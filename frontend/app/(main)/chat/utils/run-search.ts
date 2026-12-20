@@ -21,6 +21,11 @@ export function latestSearchRefines(): boolean {
   return latestRefines;
 }
 
+/** The latest search's number: a callback that saved an older one must not start another search over a newer one. */
+export function currentSearchGeneration(): number {
+  return searchSubmitGeneration;
+}
+
 /**
  * Runs `query` on the search page and puts its answer in the chat store. `refine`: the same search asked again with
  * other filters, a refinement of the search already in history, not a new one.

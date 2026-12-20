@@ -11,6 +11,7 @@ import { useChatStore } from '@/chat/store';
 import type { SearchResultItem } from '@/chat/types';
 import { useSearchFilterRowExtras, type SearchFilterRowExtras } from '../search-filter-row-extras';
 import { SearchResultsView } from '../search-results-view';
+import { runSearch } from '@/chat/utils/run-search';
 
 const { search, rowExtras } = vi.hoisted(() => ({
   search: vi.fn(),
@@ -113,6 +114,30 @@ describe('the results page filter row extension point', () => {
     expect(search).toHaveBeenCalledTimes(1);
     expect(search.mock.calls[0][0]).toMatchObject({ query: 'pricing', saveHistory: false });
     expect(useChatStore.getState().searchResults).toHaveLength(1);
+  });
+
+  it('a search-again kept from before a newer search does nothing, so it cannot cancel that search', async () => {
+    const callbacks: Array<() => void> = [];
+    rowExtras.hook = (searchAgain) => {
+      callbacks.push(searchAgain);
+      return { controls: null, active: true, clear: vi.fn() };
+    };
+    search.mockResolvedValue({ searchId: 's-2', searchResponse: { searchResults: [hit(3)] } });
+    setResults([hit(1)]);
+    renderView();
+    const stale = callbacks[0];
+    await act(async () => {
+      await runSearch('pricing');
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      stale();
+    });
+    expect(search).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      callbacks[callbacks.length - 1]();
+    });
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it('Clear all counts and clears an extra filter with the row\'s own', async () => {

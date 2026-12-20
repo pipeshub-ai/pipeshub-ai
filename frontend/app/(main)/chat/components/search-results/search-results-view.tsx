@@ -25,7 +25,7 @@ import {
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
 import { searchScopeOf } from '@/chat/utils/search-scope';
-import { latestSearchRefines, runSearch } from '@/chat/utils/run-search';
+import { currentSearchGeneration, latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
 import { HiddenForNoPersonNote } from './narrowing-notes';
 import {
@@ -218,7 +218,11 @@ export function SearchResultsView() {
   }, [widenedNow, searchResults, narrowing]);
   const visible = shown.slice(0, visibleCount);
   const showingFiltered = !isSearching && !searchError && searchResults.length > 0;
-  const rowExtras = useSearchFilterRowExtras(() => void runSearch(searchQuery, true));
+  // A callback kept from an earlier render does nothing once a newer search has started, so it cannot cancel that one.
+  const generationAtRender = currentSearchGeneration();
+  const rowExtras = useSearchFilterRowExtras(() => {
+    if (currentSearchGeneration() === generationAtRender) void runSearch(searchQuery, true);
+  });
   // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared, and
   // while a refinement runs, so the control just changed keeps its focus.
   const showsFilterRow =
