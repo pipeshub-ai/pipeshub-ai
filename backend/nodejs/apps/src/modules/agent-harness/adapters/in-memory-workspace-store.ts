@@ -99,6 +99,17 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
         current?.mergeBase ?? (write.forkOf === undefined ? null : revision),
       lastMerge: current?.lastMerge ?? null,
       ...(current?.principal != null ? { principal: current.principal } : {}),
+      // As the stores: a reopen ends the retirement and keeps its id, the root's ownership.
+      ...(current?.retirement !== undefined
+        ? { retirement: current.retirement }
+        : {}),
+      ...(current === undefined
+        ? write.forkOf !== undefined && write.rootGeneration !== undefined
+          ? { rootGeneration: write.rootGeneration }
+          : {}
+        : current.rootGeneration !== undefined
+          ? { rootGeneration: current.rootGeneration }
+          : {}),
     });
     if (fork !== undefined && write.mergedFork !== undefined) {
       fork.mergeBase = write.mergedFork.mergeBase;

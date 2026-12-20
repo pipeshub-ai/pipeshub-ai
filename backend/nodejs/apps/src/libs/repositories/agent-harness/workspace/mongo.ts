@@ -103,6 +103,9 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
       ...(typeof document.retirement === 'string'
         ? { retirement: document.retirement }
         : {}),
+      ...(document.rootGeneration !== undefined
+        ? { rootGeneration: document.rootGeneration }
+        : {}),
       ...(typeof document.principal === 'string'
         ? { principal: document.principal }
         : {}),
@@ -170,7 +173,13 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
           onCreate:
             write.forkOf === undefined
               ? undefined
-              : { forkOf: write.forkOf, mergeBase: manifest.revision },
+              : {
+                  forkOf: write.forkOf,
+                  mergeBase: manifest.revision,
+                  ...(write.rootGeneration !== undefined
+                    ? { rootGeneration: write.rootGeneration }
+                    : {}),
+                },
         },
         manifest.createdAt,
         session,

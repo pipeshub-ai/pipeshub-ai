@@ -23,7 +23,7 @@ export async function moveWorkspaceHeadIn(
   if (move.reopen !== undefined) {
     const { rowCount } = await k.query(
       `/* pipeshub:harness.workspace_heads_reopen */ UPDATE harness.workspace_heads
-          SET doc = (doc - 'retired' - 'retirement') || jsonb_build_object('revision', $4::bigint, 'runId', $5::text, 'updatedAt', $6::bigint)
+          SET doc = (doc - 'retired') || jsonb_build_object('revision', $4::bigint, 'runId', $5::text, 'updatedAt', $6::bigint)
         WHERE org_id = $1 AND workspace_id = $2 AND revision = $3 AND (doc->>'retired')::boolean IS TRUE
           AND doc->>'retirement' = $7::text`,
       [
@@ -59,6 +59,9 @@ export async function moveWorkspaceHeadIn(
                   revision: move.onCreate.forkOf.revision,
                 },
                 mergeBase: move.onCreate.mergeBase,
+                ...(move.onCreate.rootGeneration !== undefined
+                  ? { rootGeneration: move.onCreate.rootGeneration }
+                  : {}),
               }
             : {}),
         }),

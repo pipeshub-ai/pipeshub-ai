@@ -433,6 +433,65 @@ describe("a conversation's workspace when its owner changes", () => {
     expect(taken).to.include({ acquired: true, holder: admin.runId });
   });
 
+  it("a fork the previous owner's run made from what it read before the change of owner, landing after the erase, is out of everyone's reach", async () => {
+    const late = childForkId('s1', 'c2');
+    const append = repository.append.bind(repository);
+    repository.append = async (write) => {
+      if (write.manifest.workspaceId === late) {
+        repository.append = append;
+        // The source is read; the conversation moves and its root tree is erased and reopened before the fork lands.
+        await handOver();
+        expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);
+      }
+      return append(write);
+    };
+    await service.fork(claims(previous), ROOT, { atRevision: 1, forkId: late });
+    expect(await repository.head(ORG, late), 'the late fork was written').to.not.equal(null);
+    for (const read of [
+      () => service.head(claims(admin), late),
+      () => service.revision(claims(admin), late, 1),
+    ]) {
+      expect(await workspaceCode(read())).to.equal('WORKSPACE_FORBIDDEN');
+    }
+    expect(
+      lines.find(([message, meta]) => message === 'workspace.refused' && meta.reason === 'stale_fork')?.[1],
+    ).to.include({ workspaceId: late });
+    // The new owner's own forks, made after the reopen, are theirs.
+    const own = childForkId('s1', 'c3');
+    await service.fork(claims(admin), ROOT, { atRevision: 2, forkId: own });
+    expect((await service.head(claims(admin), own)).files).to.deep.equal([]);
+  });
+
+  it('an attempt that lost its run while its new writer lease is checked leaves the lease to the run', async () => {
+    // The previous attempt takes a new lease; the run is reclaimed by a newer attempt, which renews it.
+    const replacement = { ...admin, attemptId: 'attempt-run-admin-2', fence: 2 };
+    const acquire = writers.acquire.bind(writers);
+    writers.acquire = async (...args) => {
+      writers.acquire = acquire;
+      const taken = await acquire(...args);
+      Object.assign(admin, { attemptId: replacement.attemptId, fence: replacement.fence });
+      expect(
+        await service.acquireWriter(claims(replacement), ROOT, { ttlMs: 120_000 }),
+      ).to.include({ acquired: true, renewed: true });
+      return taken;
+    };
+    try {
+      const stale = await service
+        .acquireWriter(claims({ ...admin, attemptId: 'attempt-run-admin', fence: 1 }), ROOT, { ttlMs: 60_000 })
+        .then(
+          () => null,
+          (error: unknown) => error,
+        );
+      expect(stale, 'the stale attempt is refused').to.not.equal(null);
+      expect([...writers.leases.values()].find((lease) => lease.workspaceId === ROOT)).to.deep.include({
+        runId: admin.runId,
+        expiresAt: 1_000 + 120_000,
+      });
+    } finally {
+      Object.assign(admin, { attemptId: 'attempt-run-admin', fence: 1 });
+    }
+  });
+
   it('a pass that finds the root already open never reopens a later change of owner it did not erase', async () => {
     await handOver();
     expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);

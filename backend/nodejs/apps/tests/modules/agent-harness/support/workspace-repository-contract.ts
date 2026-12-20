@@ -92,6 +92,33 @@ export function describeWorkspaceStoresContract(
       stores = await make();
     });
 
+    it("a fork records the root's ownership it was made under; a later move of the fork keeps it", async () => {
+      const { repository } = stores;
+      await repository.append({
+        manifest: storedManifest('ws:s1:fork:a', 1),
+        expectedRevision: 0,
+        forkOf: { workspaceId: 'ws:s1', revision: 0 },
+        rootGeneration: 'gen-1',
+      });
+      await repository.append({
+        manifest: storedManifest('ws:s1:fork:b', 1),
+        expectedRevision: 0,
+        forkOf: { workspaceId: 'ws:s1', revision: 0 },
+        rootGeneration: null,
+      });
+      await repository.append({
+        manifest: storedManifest('ws:s1:fork:a', 2),
+        expectedRevision: 1,
+      });
+      expect(await repository.head(WS_ORG, 'ws:s1:fork:a')).to.deep.include({
+        revision: 2,
+        rootGeneration: 'gen-1',
+      });
+      expect(
+        (await repository.head(WS_ORG, 'ws:s1:fork:b'))?.rootGeneration ?? null,
+      ).to.equal(null);
+    });
+
     it('appends revisions under a head CAS', async () => {
       const { repository } = stores;
       expect(await repository.head(WS_ORG, 'ws:s1')).to.equal(null);
@@ -199,7 +226,8 @@ export function describeWorkspaceStoresContract(
       const reopened = await repository.head(WS_ORG, 'ws:s2');
       expect(reopened).to.deep.include({ revision: 1, principal: 'u-admin' });
       expect(reopened?.retired ?? false).to.equal(false);
-      expect(reopened?.retirement).to.equal(undefined);
+      // The id stays once reopened: it names the root's current ownership, which a fork in its tree carries.
+      expect(reopened?.retirement).to.equal(retirement);
       expect(
         await workspaceCode(
           repository.append({

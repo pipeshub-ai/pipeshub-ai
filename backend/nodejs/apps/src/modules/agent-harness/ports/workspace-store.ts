@@ -39,10 +39,16 @@ export interface WorkspaceHeadRecord {
    */
   retired?: boolean;
   /**
-   * Which retirement holds a retired root: every `retireRoots` gives it a new one, so a reopen binds to the retirement
-   * its erase deleted and never clears a later one.
+   * A session root's latest retirement: every `retireRoots` gives it a new one, so a reopen binds to the retirement its
+   * erase deleted and never clears a later one. It stays once the root is reopened: it names the root's current
+   * ownership, which a fork in the root tree must carry (`rootGeneration`). Absent on a root never retired.
    */
   retirement?: string;
+  /**
+   * A fork in a session's root tree: the root's `retirement` when the fork was made (null: none). A fork whose value is
+   * not the root's current one was made from what an earlier owner could read, and nobody reaches it.
+   */
+  rootGeneration?: string | null;
   /** A session root's, set when its owner changed: the only actor whose runs and views reach it. */
   principal?: string | null;
 }
@@ -70,6 +76,8 @@ export interface WorkspaceAppend {
   expectedRevision: number;
   /** Creating a fork: recorded on its head row, with merge base = its first revision. */
   forkOf?: ForkOrigin;
+  /** Creating a fork in a session's root tree: the root's ownership it was made under (`rootGeneration`). */
+  rootGeneration?: string | null;
   /**
    * Reopening a retired root (`reopenRetired`): the retirement its erase deleted. The head moves only while that
    * retirement holds it, and stops being retired.

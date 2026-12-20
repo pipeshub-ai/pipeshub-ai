@@ -51,6 +51,7 @@ import {
   MergeRecord,
   StoredManifest,
   WorkspaceAppend,
+  WorkspaceHeadRecord,
   WorkspaceRepository,
   WorkspaceWriterStore,
 } from '../ports/workspace-store';
@@ -181,6 +182,11 @@ export interface SessionWorkspaceViewer extends SessionWorkspaceScope {
  */
 type RootAccess = 'reachable' | 'retired' | 'other';
 
+interface RootState {
+  access: RootAccess;
+  generation: string | null;
+}
+
 /** What reopening a retired root (`reopenRetired`) deleted, and whether it reopened it. */
 export interface ReopenedRoot {
   manifests: number;
@@ -262,7 +268,18 @@ interface Bound {
     'orgId' | 'sessionId' | 'runId' | 'attemptId' | 'fence'
   > & { parent?: ChildOf | null };
   attempt: AttemptClaims | null;
+  /** The session root's ownership (`WorkspaceHeadRecord.retirement`) as `bind` checked it; absent: not read. */
+  rootGeneration?: string | null;
 }
+
+/** A root-tree fork is current while it carries the root's ownership; anything else in the tree always is. */
+const currentInRootTree = (
+  head: WorkspaceHeadRecord | null,
+  generation: string | null,
+): boolean =>
+  head === null ||
+  head.forkOf === null ||
+  (head.rootGeneration ?? null) === generation;
 
 /** An attempt's binding: its run as stored, whose principal decides the workspaces it reaches (OWD-16). */
 type AttemptBound = Bound & { run: HarnessRun };
@@ -436,7 +453,14 @@ export class WorkspaceService {
         emptyView(forkId),
         filesOf(source),
         'fork',
-        { forkOf: { workspaceId, revision: atRevision } },
+        {
+          forkOf: { workspaceId, revision: atRevision },
+          // The ownership `bind` checked before the source was read: a fork that lands after a change of owner's
+          // erase carries the old one, and nobody reaches it.
+          ...(workspaceInRootTree(forkId, bound.run.sessionId)
+            ? { rootGeneration: bound.rootGeneration ?? null }
+            : {}),
+        },
       );
     } catch (error) {
       // A concurrent retry of the same fork created it first: same answer.
@@ -696,11 +720,15 @@ export class WorkspaceService {
       // The access check above ran before the lease was taken: a change of owner that retired and erased the root in
       // between (its erase deleting every lease it found) would leave the next owner waiting on this lease until it
       // expired. A new lease is checked again and given back if the run lost the workspace meanwhile. A renewal needs
-      // no check: the erase deleted the lease it renews, so taking it again is a new lease.
+      // no check: the erase deleted the lease it renews, so taking it again is a new lease. Only a workspace refusal
+      // gives it back: the lease is the run's, and an attempt that lost the run (a newer attempt may have renewed the
+      // lease since) leaves it to the run.
       try {
         await this.bind(attempt, 'write', workspaceId);
       } catch (error) {
-        await this.writers.release(orgId, workspaceId, runId);
+        if (error instanceof WorkspaceError) {
+          await this.writers.release(orgId, workspaceId, runId);
+        }
         throw error;
       }
       this.logger.info(
@@ -1236,13 +1264,11 @@ export class WorkspaceService {
       principalWorkspaceId(await this.principalOf(scope)),
       childRunId,
     );
-    if (
-      workspaceInRootTree(forkId, scope.sessionId) &&
-      (await this.rootAccess(scope)) !== 'reachable'
-    ) {
-      return null;
-    }
+    const inRootTree = workspaceInRootTree(forkId, scope.sessionId);
+    const root = inRootTree ? await this.rootState(scope) : null;
+    if (root !== null && root.access !== 'reachable') return null;
     const fork = await this.repository.head(scope.orgId, forkId);
+    if (root !== null && !currentInRootTree(fork, root.generation)) return null;
     const record = fork?.lastMerge ?? null;
     if (record === null) return null;
     const plan = await this.recordedPlan(
@@ -1320,8 +1346,8 @@ export class WorkspaceService {
   ): Promise<AttemptBound> {
     const run = await this.runs.get(attempt.orgId, attempt.runId);
     if (run === null) throw new HarnessNotFoundError();
-    const bound = { run, attempt };
-    let rootAccess: RootAccess | undefined;
+    const bound: AttemptBound = { run, attempt };
+    let root: RootState | undefined;
     const allowed =
       access === 'write'
         ? attemptOwnsRun(run, attempt)
@@ -1351,14 +1377,15 @@ export class WorkspaceService {
       }
       // The session's root tree never follows a change of owner: a previous owner's files stay out of reach.
       if (workspaceInRootTree(workspaceId, run.sessionId)) {
-        rootAccess ??= await this.rootAccess(run);
-        if (rootAccess !== 'reachable') {
+        root ??= await this.rootState(run);
+        bound.rootGeneration = root.generation;
+        if (root.access !== 'reachable') {
           this.refused(
             bound,
-            rootAccess === 'retired' ? 'retired' : 'other_principal',
+            root.access === 'retired' ? 'retired' : 'other_principal',
             { workspaceId },
           );
-          throw rootAccess === 'retired'
+          throw root.access === 'retired'
             ? new WorkspaceError(
                 'WORKSPACE_OWNER_CHANGING',
                 WORKSPACE_OWNER_CHANGING_MESSAGE,
@@ -1367,6 +1394,20 @@ export class WorkspaceService {
                 'WORKSPACE_FORBIDDEN',
                 'The workspace belongs to another person in this conversation',
               );
+        }
+        // A fork made from what a previous owner could read, after the change of owner's erase had run, is theirs.
+        if (
+          workspaceId !== sessionWorkspaceId(run.sessionId) &&
+          !currentInRootTree(
+            await this.repository.head(run.orgId, workspaceId),
+            root.generation,
+          )
+        ) {
+          this.refused(bound, 'stale_fork', { workspaceId });
+          throw new WorkspaceError(
+            'WORKSPACE_FORBIDDEN',
+            'The workspace belongs to another person in this conversation',
+          );
         }
       }
     }
@@ -1379,18 +1420,31 @@ export class WorkspaceService {
     sessionId: string;
     actorId: string;
   }): Promise<RootAccess> {
+    return (await this.rootState(scope)).access;
+  }
+
+  /** `rootAccess`, with the root's ownership (`WorkspaceHeadRecord.retirement`) it was read at. */
+  private async rootState(scope: {
+    orgId: string;
+    sessionId: string;
+    actorId: string;
+  }): Promise<RootState> {
     const root = await this.repository.head(
       scope.orgId,
       sessionWorkspaceId(scope.sessionId),
     );
+    const generation = root?.retirement ?? null;
     if (
       root?.principal !== undefined &&
       root.principal !== null &&
       root.principal !== scope.actorId
     ) {
-      return 'other';
+      return { access: 'other', generation };
     }
-    return root?.retired === true ? 'retired' : 'reachable';
+    return {
+      access: root?.retired === true ? 'retired' : 'reachable',
+      generation,
+    };
   }
 
   /**
@@ -1555,7 +1609,10 @@ export class WorkspaceService {
     head: WorkspaceManifestView,
     files: WorkspaceFiles,
     reason: StoredManifest['reason'],
-    extra: Pick<WorkspaceAppend, 'forkOf' | 'mergedFork' | 'reopen'> = {},
+    extra: Pick<
+      WorkspaceAppend,
+      'forkOf' | 'rootGeneration' | 'mergedFork' | 'reopen'
+    > = {},
   ): Promise<WorkspaceManifestView> {
     const { orgId, runId } = bound.run;
     const revision = head.revision + 1;

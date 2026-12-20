@@ -38,8 +38,10 @@ user erasure job's `owner_workspaces` step then deletes the root tree's records:
 workspace, and the heads, manifests and write leases of its forks and skill bundles, every participant's own
 workspace kept. It reopens the workspace empty to the admin (`WorkspaceService.reopenRetired`) at a new revision, so
 a write to the root's head that read it before the handover never lands, and only for the retirement its erase
-deleted, so a later change of owner is never reopened unerased. That guarantee is for writes to the root's head: a
-fork created after the reopen from a source its run read before the handover is not fenced by it. A root whose owner
+deleted, so a later change of owner is never reopened unerased. A fork has no head to fence until it is created, so
+a fork in the root tree records the root's ownership its run's access check read (the root's latest retirement id,
+which stays once the root is reopened); one whose ownership is not the root's current one was made from what an
+earlier owner could read after the erase ran, and nobody reaches it. A root whose owner
 changed before roots were retired (no principal on its head) is retired by that step first, to the conversation's
 owner as the job reads it then (not the job's own recipient, which a later move may have replaced), and only while
 its head still names no principal, so a later change of owner that named its own is never overwritten. A failure is

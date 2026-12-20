@@ -33,7 +33,7 @@ export async function moveWorkspaceHead(
       },
       {
         $set: { revision: move.revision, runId: move.runId, updatedAt },
-        $unset: { retired: 1, retirement: 1 },
+        $unset: { retired: 1 },
       },
       { session },
     );
@@ -50,6 +50,9 @@ export async function moveWorkspaceHead(
             revision: move.onCreate.forkOf.revision,
           },
           mergeBase: move.onCreate.mergeBase,
+          ...(move.onCreate.rootGeneration !== undefined
+            ? { rootGeneration: move.onCreate.rootGeneration }
+            : {}),
         }
       : { revision: move.revision, runId: move.runId, updatedAt };
     const prior = await AgentWorkspaceHeadModel.findOneAndUpdate(
