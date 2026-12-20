@@ -79,13 +79,16 @@ _MULTI_REF_IN_LINK_RE = re.compile(
 # nested link.
 _ANY_MD_LINK = rf'\[{_LINK_TEXT}\]\([^)\n\[]*(?:\[[^)\n\[]*){{0,8}}\)'
 
+# The host of a tiny web-ref URL, ``https://refN.xyz``.
+_TINY_URL = r'ref\d+\.xyz'
+
 # Matches [refN] — a bracketed bare ref without a link target — which LLMs
 # commonly emit instead of proper [source](refN).  Must run BEFORE
 # _BARE_CITATION_NORMALIZE_RE to prevent double-bracket malformation
 # (e.g. [ref3] → [[source](ref3)] when _wrap_bare_refs acts on the inner token).
 _BRACKET_REF_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
-    r'|\[(ref\d+)\](?!\()'                          # Grp 2: [refN] not followed by (
+    rf'|\[(ref\d+|https?://{_TINY_URL}/?)\](?!\()'   # Grp 2: [refN] or [https://refN.xyz], not followed by (
 )
 
 # Link target that looks like a citation ref: ``ref`` followed by hex digits and
@@ -105,7 +108,8 @@ _ANY_REF_TARGET = r'ref(?=[0-9A-Fa-f-]*\d)[0-9A-Fa-f-]+'
 _BARE_CITATION_NORMALIZE_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
     r'|(https?://ref\d+\.xyz/?)'                    # Grp 2: bare tiny URL
-    r'|\b(ref\d+)\b'                               # Grp 3: bare refN token
+    # Not the name of a tiny URL: a standalone one has its scheme by now, so one left is part of a longer host or path.
+    r'|\b(ref\d+)\b(?!\.xyz\b)'                     # Grp 3: bare refN token
 )
 
 # Includes dead ids like ref444d5fad-… so a wrapped one is unwrapped and then
@@ -369,6 +373,20 @@ def canonicalize_loose_ref_links(text: str) -> str:
     return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2).lower()})', text)
 
 
+# A tiny web-ref URL written without its scheme, ``ref5.xyz`` or ``//ref5.xyz``: models often drop ``https://`` from
+# the Citation ID they copy. Every pass below reads only the full form, so the bare one stayed in the answer as a
+# link to nowhere. Only a whole token: not inside a longer host, path or URL (``docs.ref5.xyz``, ``/a/ref5.xyz``,
+# ``https://ref5.xyz``), nor followed by more of a host or a path.
+_SCHEMELESS_TINY_URL_RE = re.compile(
+    rf'(?<![\w/.:@%=?&#+-])(?://)?(?P<ref>{_TINY_URL})(?P<slash>/(?![\w-]))?(?![\w/-]|\.[\w-])'
+)
+
+
+def _add_tiny_url_scheme(text: str) -> str:
+    """Give every scheme-less tiny web-ref URL its ``https://``, so it resolves as a citation or goes as a dead one."""
+    return _SCHEMELESS_TINY_URL_RE.sub(lambda m: f"https://{m.group('ref')}{m.group('slash') or ''}", text)
+
+
 def normalize_malformed_citations(text: str) -> str:
     """Coerce malformed LLM citation formats into standard ``[label](refN)`` links.
 
@@ -383,8 +401,10 @@ def normalize_malformed_citations(text: str) -> str:
     * Multiple refs in one link  ``[source](ref1, ref2)``  →  ``[source](ref1) [source](ref2)``
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
+    * Tiny web-ref URL, no scheme ``//ref5.xyz``, ``ref5.xyz``  →  ``https://ref5.xyz``
     """
     text = canonicalize_loose_ref_links(text)
+    text = _add_tiny_url_scheme(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
