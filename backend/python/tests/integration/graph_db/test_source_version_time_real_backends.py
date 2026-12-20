@@ -240,3 +240,38 @@ async def test_a_pending_index_that_is_gone_is_built_again_by_the_reads(world: v
         except GraphIndexNotReady:
             assert time.monotonic() < deadline, "the pending index was not built again"
             await asyncio.sleep(0.5)
+
+
+async def test_an_equivalent_pending_index_under_another_name_serves_the_reads(world: vt.World, graph: object) -> None:
+    """An install that already held an index on the pending fields keeps that index's name (a build answers the one there).
+    The reads find the index by its definition: they read through it at once, and ask for no other."""
+    other = "records_pending_other_name"
+    record = world.file("other-name", "r1")
+    vt.mark_version_time_pending(record)
+    await world.write(record)
+    await _drop_pending_index(graph)
+    arango = hasattr(graph, "http_client")
+    if arango:
+        await graph.http_client.ensure_persistent_index("records", ["connectorId", "sourceVersionPendingAt", "_key"], name=other)
+    else:
+        await graph.client.execute_query(f"CREATE INDEX {other} FOR (n:Record) ON (n.connectorId, n.sourceVersionPendingAt, n.id)")
+        await graph.client.execute_query("CALL db.awaitIndexes(120)")
+    try:
+        assert await graph.count_version_time_pending(world.connector_id) == 1
+        assert [r["_key"] for r in await graph.get_version_time_pending_page(world.connector_id, 10)] == [record.id]
+    finally:
+        if arango:
+            for index in await graph.http_client.get_indexes("records"):
+                if index.get("name") == other:
+                    await graph.http_client.drop_index(index["id"])
+            graph._index_names.clear()
+            await graph.http_client.ensure_persistent_index(
+                "records", ["connectorId", "sourceVersionPendingAt", "_key"], name=PENDING_INDEX_NAME, in_background=True,
+            )
+        else:
+            await graph.client.execute_query(f"DROP INDEX {other} IF EXISTS")
+            await graph.client.execute_query(
+                f"CREATE INDEX {NEO4J_PENDING_INDEX_NAME} IF NOT EXISTS FOR (n:Record) ON (n.connectorId, n.sourceVersionPendingAt, n.id)",
+            )
+            await graph.client.execute_query("CALL db.awaitIndexes(120)")
+            graph._index_online.discard(NEO4J_PENDING_INDEX_NAME)

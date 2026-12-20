@@ -357,7 +357,8 @@ class TestVersionAndStatedDateLines:
         import fakeredis.aioredis
 
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-        monkeypatch.setattr("app.connectors.core.base.version_time._redis", lambda: (redis, ""))
+        monkeypatch.setattr("app.connectors.core.base.version_time._note_redis", lambda: (redis, ""))
+        monkeypatch.setattr("app.connectors.core.base.version_time._note_outage", [])
         copy = {
             "id": "rec-1", "virtual_record_id": "vr-1", "org_id": "org-1", "record_name": "a.pdf", "record_type": "FILE",
             "version": 1, "origin": "CONNECTOR", "connector_name": "DRIVE", "connector_id": "c-1",

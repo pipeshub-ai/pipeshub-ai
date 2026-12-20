@@ -172,14 +172,22 @@ async def _mark_old_records(graph: IGraphDBProvider, connector_id: str, app: dic
             await graph.update_node(connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VERSION_TIME_MARK_AFTER_KEY: after})
 
 
-async def _read_one(connector: Any, graph: IGraphDBProvider, doc: dict[str, Any]) -> tuple[VersionRead, bool]:  # noqa: ANN401
+async def _read_one(
+    connector: Any, graph: IGraphDBProvider, doc: dict[str, Any], time_left: float,  # noqa: ANN401
+) -> tuple[VersionRead, bool]:
     """The read, and whether its outcome was stored. A write refused because the record moved on since it was read leaves the
-    record owed: it is not settled, so it keeps its place in the demand lane."""
+    record owed: it is not settled, so it keeps its place in the demand lane. ``time_left``: what is left of the run, which
+    bounds the read too, so a read started just before RUN_TIME_LIMIT_S does not hold the sync past it."""
     try:
         # Bounded here too: a reader that does more than the wrapped call (or skips the wrapper) holds no run.
-        read = await asyncio.wait_for(connector.read_version_time(doc), READ_TIMEOUT_S * 2)
+        read = await asyncio.wait_for(connector.read_version_time(doc), max(0.0, min(READ_TIMEOUT_S * 2, time_left)))
     except asyncio.CancelledError:
         raise
+    except TimeoutError:
+        if time_left >= READ_TIMEOUT_S * 2:
+            log_event(logger, "version_time.reader_raised", level=logging.WARNING, error_class="TimeoutError")
+        # Cut at the end of the run: the record stays owed, and in the lane, for the next run.
+        return VersionRead(VersionTimeState.PENDING), False
     except Exception as error:   # a reader is meant to answer through read_version_time; one that raises owes a read
         log_event(logger, "version_time.reader_raised", level=logging.WARNING, error_class=type(error).__name__)
         return VersionRead(VersionTimeState.PENDING), False
@@ -289,13 +297,18 @@ async def run_version_times(
                         if doc.get("isDeleted") or not doc.get("externalRevisionId"):
                             # In the trash, or with no revision a read could be bound to: nothing to read; the marker goes, so the
                             # connector can read as drained. A record that later gets a revision is marked again when written.
+                            # Only as the page saw it: a record restored from the trash keeps its marker (the restore leaves it), and one
+                            # given a revision since owes the read the marker stands for.
+                            seen = {SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD), "externalRevisionId": doc.get("externalRevisionId")}
+                            if doc.get("isDeleted"):
+                                seen["isDeleted"] = True
                             if await graph.update_node_fields_if_match(
-                                doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: None},
-                                {SOURCE_VERSION_PENDING_FIELD: doc.get(SOURCE_VERSION_PENDING_FIELD)}, unset=(SOURCE_VERSION_PENDING_FIELD,),
+                                doc["_key"], CollectionNames.RECORDS.value, {SOURCE_VERSION_PENDING_FIELD: None}, seen,
+                                unset=(SOURCE_VERSION_PENDING_FIELD,),
                             ):
                                 lane_left.discard(doc["_key"])
                             continue
-                        outcome, finished = await _spend(connector, graph, budget, limit, doc, halted)
+                        outcome, finished = await _spend(connector, graph, budget, limit, doc, halted, deadline)
                         if outcome is None:
                             break
                         reads += 1
@@ -331,6 +344,7 @@ async def run_version_times(
 
 async def _spend(
     connector: Any, graph: IGraphDBProvider, budget: _Budget, limit: int, doc: dict[str, Any], halted: Callable[[], bool],  # noqa: ANN401
+    deadline: float,
 ) -> tuple[bool | None, bool]:
     """Read one record within the budget: (what next, whether the read settled the record). What next: None, nothing was
     read (the hour's budget is spent, the credential was stopped by any instance, or this run was stopped meanwhile); True,
@@ -340,11 +354,12 @@ async def _spend(
     key = await budget.take(limit)
     if key is None:
         return None, False
-    if halted():
-        # Stopped while the budget call was awaited: no read starts, and the read taken is given back.
+    # Asked again once the read is taken: another instance's throttle stored while the budget call was awaited stops this one too.
+    if halted() or await budget.stopped():
+        # No read starts, and the read taken is given back.
         await budget.give_back(key)
         return None, False
-    read, settled = await _read_one(connector, graph, doc)
+    read, settled = await _read_one(connector, graph, doc, deadline - time.monotonic())
     if read.throttled:
         await budget.stop()
         return True, False

@@ -9250,14 +9250,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
     async def _pending_read(self, query: str, bind_vars: dict, transaction: str | None) -> list:
         """A read forced onto the pending index. Without the index (its build at schema setup failed, or it was dropped) the server
         refuses the forced hint: the build is asked for again in the background and the read raises ``GraphIndexNotReady``, so the
-        run skips this pass instead of failing every pass until the schema is set up again."""
+        run skips this pass instead of failing every pass until the schema is set up again. The index is found by its definition:
+        an equivalent one under another name serves the hint, and a build asked for then keeps that name."""
+        index = await self._index_name_by_fields(CollectionNames.RECORDS.value, PENDING_INDEX_FIELDS)
+        if index is None:
+            self._rebuild_pending_index()
+            raise GraphIndexNotReady(f"the index {PENDING_INDEX_NAME} is not there: the version-time read is skipped for this pass")
         try:
-            return await self.http_client.execute_aql(query, bind_vars=bind_vars, txn_id=transaction)
+            return await self.http_client.execute_aql(query, bind_vars={**bind_vars, "index": index}, txn_id=transaction)
         except Exception as e:
             if not self._index_hint_failed(e, (CollectionNames.RECORDS.value, tuple(PENDING_INDEX_FIELDS), False)):
                 raise
             self._rebuild_pending_index()
-            raise GraphIndexNotReady(f"the index {PENDING_INDEX_NAME} is not there: the version-time read is skipped for this pass") from e
+            raise GraphIndexNotReady(f"the index {index} is not there: the version-time read is skipped for this pass") from e
 
     def _rebuild_pending_index(self) -> None:
         """Start the pending index's background build, unless one is running or was asked for lately. Not awaited: ArangoDB answers

@@ -40,6 +40,9 @@ logger = logging.getLogger(__name__)
 DEMAND_KEY = "version_time:hot:{connector_id}"
 DEMAND_CAP = 10_000
 DEMAND_TTL_S = 7 * 24 * 3600
+# The longest a demand note holds the request it sits beside (the record details, a chat answer): a Redis that does not answer
+# loses the note, never the request.
+DEMAND_NOTE_TIMEOUT_S = 1.0
 
 _REFUSED = frozenset({401, 403, 404, 410})
 _THROTTLED = frozenset({429, 503})
@@ -219,6 +222,32 @@ def _redis() -> tuple[Any, str]:
     return provider.get_client(), provider.key_namespace or ""
 
 
+# The notes' own client (no retry, short socket limits), one per event loop, and what remembers a Redis that stopped answering,
+# so the notes after a failed one are skipped at once instead of each waiting out its limit.
+_note_clients: dict[Any, Any] = {}
+_note_outage: list[Any] = []
+
+
+def _note_redis() -> tuple[Any, str]:
+    from app.services.redis.advisory import ADVISORY_OPTIONS
+    from app.services.redis.connection_provider_factory import get_redis_provider
+    from app.utils.loop_local import LoopLocal
+
+    provider = get_redis_provider()
+    clients = _note_clients.get(provider)
+    if clients is None:
+        clients = _note_clients[provider] = LoopLocal(lambda: provider.create_client(ADVISORY_OPTIONS))
+    return clients.get(), provider.key_namespace or ""
+
+
+def _outage() -> Any:  # noqa: ANN401
+    if not _note_outage:
+        from app.services.redis.advisory import Outage
+
+        _note_outage.append(Outage(logger, "Version-time demand notes"))
+    return _note_outage[0]
+
+
 # Adds ids to a lane, up to the cap, and sets its expiry, in one step: a lane is never left without its TTL. ARGV: TTL, cap, ids.
 _ADD_TO_LANE = """
 local room = tonumber(ARGV[2]) - redis.call('SCARD', KEYS[1])
@@ -248,7 +277,8 @@ def demand_key(connector_id: str, namespace: str = "") -> str:
 
 async def note_version_time_demand(docs: Iterable[Mapping[str, Any]], *, redis: Any = None, namespace: str = "") -> None:  # noqa: ANN401
     """Put the owed records among ``docs`` (records-collection documents) first in line for their connector's next run.
-    Only records with a marker are noted, so a connector that reads no version times costs nothing. Never raises.
+    Only records with a marker are noted, so a connector that reads no version times costs nothing. Never raises, and waits at most
+    DEMAND_NOTE_TIMEOUT_S (on its own client, which skips Redis for a while after it failed to answer).
 
     Fed only from records the caller has already admitted for its reader (the record route after its access check, the
     chat header after retrieval's): the lane holds record ids, no user, and its only effect is the order of the next
@@ -264,12 +294,28 @@ async def note_version_time_demand(docs: Iterable[Mapping[str, Any]], *, redis: 
             owed.setdefault(connector_id, []).append(key)
     if not owed:
         return
-    try:
-        client, namespace = (redis, namespace) if redis is not None else _redis()
+    from app.services.redis.advisory import RedisAdvisoryDown
+
+    outage = _outage() if redis is None else None
+
+    async def note(client: Any, namespace: str) -> None:  # noqa: ANN401
         for connector_id, keys in owed.items():
             await add_to_lane(client, demand_key(connector_id, namespace), keys)
+
+    try:
+        if outage is not None:
+            outage.check()
+        client, namespace = (redis, namespace) if redis is not None else _note_redis()
+        await asyncio.wait_for(note(client, namespace), DEMAND_NOTE_TIMEOUT_S)
+    except RedisAdvisoryDown:
+        return
     except Exception as error:
+        if outage is not None:
+            outage.failed(error)
         log_event(logger, "version_time.demand_not_noted", level=logging.DEBUG, error_class=type(error).__name__)
+        return
+    if outage is not None:
+        outage.ok()
 
 
 async def drop_version_time_demand(connector_ids: Iterable[str], *, redis: Any = None, namespace: str = "") -> bool:  # noqa: ANN401

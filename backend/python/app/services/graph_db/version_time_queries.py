@@ -10,6 +10,8 @@ VERSION_TIME_PAGE_FIELDS = (
 )
 # Only a record that owes a read carries the marker. The index holds those records alone on PostgreSQL (partial) and Neo4j (a composite
 # index leaves out a node without the property); on ArangoDB it is dense, and a seek reads only the entries that carry a marker.
+# ArangoDB: the name it is built with. An install that already holds an index of PENDING_INDEX_FIELDS keeps that one's name, so the reads
+# bind the name found by definition (``@index``).
 PENDING_INDEX_NAME = "records_version_time_pending"
 PENDING_INDEX_FIELDS = ["connectorId", "sourceVersionPendingAt", "_key"]
 NEO4J_PENDING_INDEX_NAME = "record_version_time_pending"
@@ -40,7 +42,7 @@ def aql_pending_page(*, has_before: bool) -> str:
     # became two index ranges, whose union the optimizer then sorted).
     before = "FILTER r.sourceVersionPendingAt <= @before_at FILTER [r.sourceVersionPendingAt, r._key] < [@before_at, @before_key]" if has_before else ""
     return f"""
-    FOR r IN records OPTIONS {{ indexHint: "{PENDING_INDEX_NAME}", forceIndexHint: true }}
+    FOR r IN records OPTIONS {{ indexHint: @index, forceIndexHint: true }}
         FILTER r.connectorId == @connector_id AND r.sourceVersionPendingAt != null
         {before}
         SORT r.connectorId DESC, r.sourceVersionPendingAt DESC, r._key DESC
@@ -49,8 +51,8 @@ def aql_pending_page(*, has_before: bool) -> str:
     """
 
 
-AQL_PENDING_COUNT = f"""
-    FOR r IN records OPTIONS {{ indexHint: "{PENDING_INDEX_NAME}", forceIndexHint: true }}
+AQL_PENDING_COUNT = """
+    FOR r IN records OPTIONS { indexHint: @index, forceIndexHint: true }
         FILTER r.connectorId == @connector_id AND r.sourceVersionPendingAt != null
         COLLECT WITH COUNT INTO n
         RETURN n

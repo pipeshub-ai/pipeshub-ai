@@ -101,13 +101,35 @@ async def test_a_missing_pending_index_is_built_again_in_the_background(read: st
     assert len(calls) == 1 and calls[0]["name"] == PENDING_INDEX_NAME and calls[0]["in_background"] is True, calls
 
 
+def _pending_index(name: str) -> list[dict]:
+    from app.services.graph_db.version_time_queries import PENDING_INDEX_FIELDS
+
+    return [{"type": "persistent", "fields": list(PENDING_INDEX_FIELDS), "sparse": False, "name": name}]
+
+
 @pytest.mark.asyncio
 async def test_another_failure_of_a_pending_read_is_not_an_index_miss() -> None:
     from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 
     provider = _provider()
+    provider.http_client.get_indexes = AsyncMock(return_value=_pending_index("records_version_time_pending"))
     provider.http_client.execute_aql = AsyncMock(side_effect=RuntimeError("connection reset"))
     with pytest.raises(RuntimeError) as raised:
         await provider.count_version_time_pending("conn-1")
     assert not isinstance(raised.value, GraphIndexNotReady)
+    provider.http_client.ensure_persistent_index.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["count", "page"])
+async def test_the_pending_reads_hint_the_index_found_by_its_definition(read: str) -> None:
+    """An install that already held an index on the same fields keeps its name (the build answers that one): the reads force
+    that index, not the name it would have been built with, and ask for no build."""
+    provider = _provider()
+    provider.http_client.get_indexes = AsyncMock(return_value=_pending_index("idx_1790000000000"))
+    provider.http_client.execute_aql = AsyncMock(return_value=[0])
+    await (provider.count_version_time_pending("conn-1") if read == "count" else provider.get_version_time_pending_page("conn-1", 20))
+    call = provider.http_client.execute_aql.await_args
+    assert call.kwargs["bind_vars"]["index"] == "idx_1790000000000"
+    assert "@index" in call.args[0]
     provider.http_client.ensure_persistent_index.assert_not_awaited()

@@ -768,3 +768,99 @@ async def test_a_lane_entry_never_outlives_the_lanes_expiry() -> None:
 
     await _restore_demand(redis, LANE, {"k-2"})
     assert await redis.smembers(LANE) == {"k-2"} and 0 < await redis.ttl(LANE) <= 7 * 24 * 3600
+
+
+async def test_a_record_restored_before_its_marker_is_cleared_keeps_it(redis) -> None:
+    """The page saw the record in the trash; it is restored (with its marker, as the restore leaves it) before the clear lands:
+    the clear is refused, so the record is still read and not dropped from the reads until a rolling scan marks it again."""
+    graph = FakeGraph([_pending("t-1", 1, isDeleted=True)], app=_marked_done())
+    graph.before_write["t-1"] = {"isDeleted": False}
+    await _run(FakeConnector(), graph, redis)
+    assert graph.records["t-1"].get("sourceVersionPendingAt") == 1
+
+
+async def test_a_record_given_a_revision_before_its_marker_is_cleared_keeps_it(redis) -> None:
+    graph = FakeGraph([_pending("n-1", 1, rev="")], app=_marked_done())
+    graph.before_write["n-1"] = {"externalRevisionId": "r2"}
+    connector = FakeConnector()
+    await _run(connector, graph, redis)
+    assert graph.records["n-1"].get("sourceVersionPendingAt") == 1
+    assert connector.asked == []
+
+
+async def test_a_throttle_stored_during_the_budget_call_starts_no_read(redis) -> None:
+    """Another instance is throttled while this one takes its read: the stop is seen before the read starts, and the read
+    taken is given back."""
+    import unittest.mock as um
+
+    from app.connectors.core.sync.version_time_runner import _Budget
+
+    graph = FakeGraph([_pending("k-1", 1)], app=_marked_done())
+    real_take = _Budget.take
+
+    async def take_then_throttle(self: _Budget, limit: int) -> str | None:
+        key = await real_take(self, limit)
+        await redis.set(self.stop_key, "1")
+        return key
+
+    connector = FakeConnector()
+    with um.patch.object(_Budget, "take", take_then_throttle):
+        await _run(connector, graph, redis)
+    assert connector.asked == []
+    assert int(await redis.get(_Budget(redis, "graph:t1:app1", NOW_MS).count_key) or 0) == 0
+
+
+async def test_a_read_is_cut_at_the_end_of_the_run(redis, monkeypatch) -> None:
+    """A read started just before RUN_TIME_LIMIT_S waits only what is left of the run, not the whole per-read limit; the
+    record stays owed and keeps its place in the lane."""
+    from app.connectors.core.sync import version_time_runner as vtr
+
+    monkeypatch.setattr(vtr, "RUN_TIME_LIMIT_S", 0.2)
+    graph = FakeGraph([_pending("k-1", 1)], app=_marked_done())
+    await note_version_time_demand([graph.records["k-1"]], redis=redis)
+
+    class Hangs(FakeConnector):
+        async def read_version_time(self, record_doc: dict) -> VersionRead:
+            self.asked.append(record_doc["_key"])
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+    connector = Hangs()
+    await asyncio.wait_for(_run(connector, graph, redis), 5)
+    assert connector.asked == ["k-1"]
+    assert graph.records["k-1"]["sourceVersionPendingAt"] == 1
+    assert await redis.smembers(LANE) == {"k-1"}
+
+
+class _Hangs(fakeredis.aioredis.FakeRedis):
+    """A Redis that takes the call and never answers."""
+
+    def register_script(self, script: str):  # noqa: ANN202
+        async def call(*_a: object, **_k: object) -> object:
+            await asyncio.Event().wait()
+
+        return call
+
+
+async def test_a_demand_note_waits_only_a_moment_on_a_redis_that_does_not_answer(monkeypatch) -> None:
+    """The note sits beside the record details and a chat answer: a Redis that does not answer costs that request at most
+    DEMAND_NOTE_TIMEOUT_S, and the notes after it skip Redis for a while instead of each waiting again."""
+    from app.connectors.core.base import version_time as vt
+
+    monkeypatch.setattr(vt, "DEMAND_NOTE_TIMEOUT_S", 0.05, raising=False)
+    graph = FakeGraph([_pending("k-1", 1)], app=_marked_done())
+    await asyncio.wait_for(note_version_time_demand([graph.records["k-1"]], redis=_Hangs(decode_responses=True)), 2)
+
+    hanging = _Hangs(decode_responses=True)
+    asked: list[int] = []
+
+    def client() -> tuple[object, str]:
+        asked.append(1)
+        return hanging, ""
+
+    monkeypatch.setattr(vt, "_note_redis", client, raising=False)
+    monkeypatch.setattr(vt, "_redis", client)
+    monkeypatch.setattr(vt, "_note_outage", [], raising=False)
+    for _ in range(3):
+        await asyncio.wait_for(note_version_time_demand([graph.records["k-1"]]), 2)
+    assert asked == [1]
