@@ -641,8 +641,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     FOLDER_OWNERS_KEY = "folder_filter_owners"
     # Sync-point key for the owner the folder browser offered each folder from (it offers a folder only from the user
     # who owns it), and the owner a look among the users no walk reads found a chosen folder as. A run reads a chosen
-    # folder not stored as that one owner instead of asking every such user. Unlike an owner hint it finds no folder
-    # whose owner no walk reads: that folder waits for them, and the folder filter holds (``_chosen_pending_owners``).
+    # folder not stored as that one owner instead of asking every such user. As with an owner hint, a folder whose owner
+    # no walk reads waits for them, and the folder filter holds (``_held_for_owner``, ``_chosen_pending_owners``).
     BROWSED_OWNERS_KEY = "folder_filter_browsed_owners"
     # Box ids from the last user list read to the end that can sign in; each has a drive record group.
     _synced_box_user_ids: frozenset = frozenset()
@@ -767,10 +767,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._chosen_owner_hints: dict[str, str] = {}
         # The hints as this run read them, so its save writes only what it learned.
         self._chosen_owner_hints_read: dict[str, str] = {}
-        # Chosen folders not found this run only because their owner has no active PipesHub account yet, read as an
-        # owner the folder browser or a look named (``_place_as_unwalked_owner``), by folder ID: the owner's login. No
-        # walk writes them, so the folder filter holds as for any folder not found, but the admin is told that they
-        # wait for their owner, never that they were not found.
+        # Chosen folders not found this run only because their owner has no active PipesHub account yet, however that
+        # owner was learned (``_held_for_owner``), by folder ID: the owner's login. No walk writes them, so the folder
+        # filter holds as for any folder not found, but the admin is told that they wait for their owner, never that
+        # they were not found.
         self._chosen_pending_owners: dict[str, str] = {}
         # Whether one of them was held while the active PipesHub users could not be read: what was told then stands.
         self._chosen_pending_unknown = False
@@ -3056,10 +3056,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def _locate_chosen_folders(self, scope: BoxScope) -> BoxScope:
         """Under the folder filter's In: each chosen folder where its owner keeps it, so the folders above it are kept
         (PASS_THROUGH). A chosen folder is read as its owner: the owner of its stored record, or, for one not stored
-        (its owner left out by the owner filter, say), the owner an earlier run learned (``_chosen_folder_place``),
-        else the owner the folder browser offered it from (``_place_as_unwalked_owner``). One not found this run holds
-        the filter: the walk reads through what it would leave out. Its applied mark is forgotten first, so the whole
-        pass runs once it is found and takes what was written meanwhile."""
+        (its owner left out by the owner filter, say), the owner an earlier run learned or a picker kept as an owner
+        hint (``_chosen_folder_place``), else the owner the folder browser offered it from. One not stored whose owner
+        has no active PipesHub account is held for them, however that owner was learned (``_held_for_owner``). One not
+        found this run holds the filter: the walk reads through what it would leave out. Its applied mark is forgotten
+        first, so the whole pass runs once it is found and takes what was written meanwhile."""
         self._chosen_folder_owners, self._chosen_left_out, self._chosen_owner_hints = {}, set(), {}
         self._chosen_owner_hints_read = {}
         self._chosen_owner_logins = {}
@@ -3074,8 +3075,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         found: dict[str, Ancestry | None] = {}
         for folder_id in sorted(folders.folder_ids):
             place = await self._chosen_folder_place(folder_id, scope)
-            if place is None and (browsed := await self._browsed_owner(folder_id)):
-                place = await self._place_as_unwalked_owner(folder_id, scope, browsed)
+            waits = folder_id in self._chosen_pending_owners
+            if place is None and not waits and (browsed := await self._browsed_owner(folder_id)):
+                place = await self._chosen_folder_place(folder_id, scope, also=[browsed])
             found[folder_id] = place
         scope = scope.locate_folders(found)
         await self._save_chosen_owner_hints(folders.folder_ids)
@@ -3104,10 +3106,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         also read as the Box users with no active PipesHub account (``_unwalked_box_users``), a few at once, until one
         sees it and Box names its owner (``_owner_named_to``): no walk reads them either, and a folder picked from their
         listing in the folder browser leaves no owner hint. The owner that look finds is kept (``remember_browsed_owners``),
-        so later runs read the folder as them alone. A folder read only as such an owner while they have no active
-        PipesHub account is not found, and the filter stays held (``_place_as_unwalked_owner``). A folder that look found
-        as none of them, each answering Box's plain 404, is not looked for that way again for a day, or until the folder
-        or owner filter or those users change (``_read_unfound``)."""
+        so later runs read the folder as them alone. A folder still not stored, read as an owner with no active PipesHub
+        account, is not found, and the filter stays held, whether that owner came from an owner hint (a typed ID or path
+        leaves one), the folder browser or this look (``_held_for_owner``). A folder that look found as none of them,
+        each answering Box's plain 404, is not looked for that way again for a day, or until the folder or owner filter
+        or those users change (``_read_unfound``)."""
         scope = self._scope
         if not scope.folders.missing:
             return scope
@@ -3124,9 +3127,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         named: dict[str, str] = {}
         for folder_id in sorted(scope.folders.missing):
             place = await self._chosen_folder_place(folder_id, scope, also=left_out)
-            waits = folder_id in self._chosen_pending_owners  # decided when the run began: no walk read its owner since
+            waits = folder_id in self._chosen_pending_owners  # held for its owner now, or when the run began
             if place is None and not waits and (browsed := await self._browsed_owner(folder_id)):
-                place = await self._place_as_unwalked_owner(folder_id, scope, browsed)
+                place = await self._chosen_folder_place(folder_id, scope, also=[browsed])
                 waits = folder_id in self._chosen_pending_owners
             if place is None and unwalked and not waits:
                 if folder_id in (kept or ()):
@@ -3135,7 +3138,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                     owner, settled = await self._owner_named_to(folder_id, unwalked)
                     if owner:
                         named[folder_id] = owner
-                        place = await self._place_as_unwalked_owner(folder_id, scope, owner)
+                        place = await self._chosen_folder_place(folder_id, scope, also=[owner])
                     elif settled:
                         unfound.add(folder_id)
             found[folder_id] = place
@@ -3202,7 +3205,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def remember_picked_owner(self, folder_id: str, owner_id: str) -> None:
         """The owner a picker read a folder as, where it found the folder by that owner's path: a run reads a chosen
         folder not stored as that owner too, as the walk may never meet it (an owner not synced as a user). Only a
-        hint: the run still reads the folder as them and checks they own it. Best effort."""
+        hint: the run still reads the folder as them and checks they own it, and while they have no active PipesHub
+        account the folder waits for them and holds the filter, as any folder not stored does (``_held_for_owner``).
+        Best effort."""
         async with self._owner_hints_lock:
             stored = await self._read_owner_hints()
             if stored is None or stored.get(folder_id) == owner_id:
@@ -3262,30 +3267,25 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             error_class.log_failure(self.logger, "box.scope.active_users_unread", e, include_error_text=False)
             return None
 
-    async def _place_as_unwalked_owner(self, folder_id: str, scope: BoxScope, owner: str) -> Ancestry | None:
-        """A chosen folder read as an owner the folder browser or a look among the users no walk reads named, not an
-        owner hint. Found, as any folder read as its owner, when that owner has an active PipesHub account: a full sync
-        walks them. Otherwise no walk writes it, so it is not found and the folder filter holds: it removes nothing
-        until the owner signs in to PipesHub and a walk writes the folder. It is kept as waiting for them
-        (``_chosen_pending_owners``) and told so, never as not found, and its owner is not kept as an owner hint, which
-        would find it on the next run. One read while the active PipesHub users cannot be read is held too."""
-        hinted = self._chosen_owner_hints.get(folder_id)
-        place = await self._chosen_folder_place(folder_id, scope, also=[owner])
-        if place is None or folder_id not in self._chosen_folder_owners:
-            return place  # not found, or found with its owner left out by the owner filter: it adds nothing
-        login = self._chosen_owner_logins.get(folder_id) or ""
+    async def _held_for_owner(self, folder_id: str, owner: str, login: str) -> bool:
+        """Whether a chosen folder with no live stored record, read as its owner (``owner``, ``login``), waits for them:
+        it does while they have no active PipesHub account, however that owner was learned (an owner hint a typed ID or
+        path left, the folder browser, a look among the users no walk reads). No full sync walks them, so no walk writes
+        the folder, and found, the filter would remove everything outside a folder nothing is written in. So it is not
+        found and the folder filter holds: it removes nothing until the owner signs in to PipesHub and a walk writes the
+        folder. It is kept as waiting for them (``_chosen_pending_owners``) and told so, never as not found, and its
+        owner hint stays as it was. One read while the active PipesHub users cannot be read is held too, and nothing is
+        told of it. Never waiting for the app's service account, which never signs in (the folder browser keeps no owner
+        that is it either): its folder is held as not found until a walk writes it."""
         active = await self._active_logins()
         if active is not None and login in active:
-            return place
-        actual = self._chosen_folder_owners.pop(folder_id)
-        self._chosen_owner_logins.pop(folder_id, None)
-        if hinted is None:
-            self._chosen_owner_hints.pop(folder_id, None)
-        else:
-            self._chosen_owner_hints[folder_id] = hinted
-        self._chosen_pending_owners[folder_id] = login or actual
-        self._chosen_pending_unknown = self._chosen_pending_unknown or active is None
-        return None
+            return False
+        service = await self.data_source.service_account_id()
+        if owner != service:
+            self._chosen_pending_owners[folder_id] = login or owner
+            # While Box does not say who the service account is, any owner may be it: nothing is told either way.
+            self._chosen_pending_unknown = self._chosen_pending_unknown or active is None or service is None
+        return True
 
     def _trashed_chosen(self, folder_id: str) -> None:
         """A chosen folder a read found in the trash: not found, a settled answer, so it no longer waits for its owner
@@ -3296,14 +3296,17 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     async def _chosen_folder_place(self, folder_id: str, scope: BoxScope, also: Sequence[str] = ()) -> Ancestry | None:
         """A chosen folder's place, read as its owner: first the owner of its stored record, then the owner learned
         for it, then ``also``. A read by someone else that names another owner is made again as that owner, whose
-        path holds every folder above it. None: not found (no such owner read it, or it is in the trash). A folder
-        whose owner the owner filter leaves out is found (``_chosen_left_out``): both filters narrow, so it adds
-        nothing, and the folder filter still applies to the rest."""
+        path holds every folder above it. None: not found (no such owner read it, or it is in the trash), or, with no
+        live stored record, read as an owner with no active PipesHub account (``_held_for_owner``). A folder whose owner
+        the owner filter leaves out is found (``_chosen_left_out``): both filters narrow, so it adds nothing, and the
+        folder filter still applies to the rest."""
         record = await self.data_entities_processor.get_record_by_external_id(
             self.connector_id, folder_id, raise_on_error=True,
         )
         if self.data_source is None or (record is not None and record.mime_type != MimeTypes.FOLDER.value):
             return None
+        # A record in the trash (an earlier filter removed it, say) is not stored content: no walk keeps it up to date.
+        stored = record is not None and not record.is_deleted
         queue = [record.external_record_group_id if record is not None else None,
                  self._chosen_owner_hints.get(folder_id), *also]
         tried: set[str] = set()
@@ -3326,10 +3329,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             if actual != owner:
                 queue.insert(0, actual)
                 continue
+            kept = scope.owner_check(entry.get('owned_by')) is not ScopeOutcome.SKIP
+            login = str((entry.get('owned_by') or {}).get('login') or '').strip().lower()
+            if kept and not stored and await self._held_for_owner(folder_id, owner, login):
+                return None
             self._chosen_owner_hints[folder_id] = owner
-            if scope.owner_check(entry.get('owned_by')) is not ScopeOutcome.SKIP:
+            if kept:
                 self._chosen_folder_owners[folder_id] = owner
-                if login := str((entry.get('owned_by') or {}).get('login') or '').strip().lower():
+                if login:
                     self._chosen_owner_logins[folder_id] = login
             elif not scope.owners.missing:
                 # While the owner filter is held it removes nothing, so the admin hears of it only once it applies.
@@ -3436,8 +3443,9 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
 
     async def _pending_owner_folders(self, scope: BoxScope) -> dict[str, str] | None:
         """The chosen folders whose owner has no active PipesHub account yet, folder ID to the owner's login: no run
-        walks their owner, so they sync once that owner signs in to PipesHub. Those found by an owner hint (read as their
-        owner) hold nothing; those this run held for their owner (``_chosen_pending_owners``) hold the folder filter.
+        walks their owner, so they sync once that owner signs in to PipesHub. Those found (stored by a walk, an earlier
+        run's or this one's) hold nothing; those this run held for their owner (``_held_for_owner``,
+        ``_chosen_pending_owners``), whatever named that owner, hold the folder filter.
         None when the active PipesHub users cannot be read, or none are read yet, so that nothing is told either way."""
         folders = scope.folders
         if folders.exclude or folders.is_everything:

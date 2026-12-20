@@ -8,7 +8,7 @@ Every statement is a literal with bound parameters. A number is read only from a
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import current_org_id
 from app.modules.named_entities.graph_ops import (
@@ -24,6 +24,17 @@ from app.services.graph_db.postgres.base import (
     PgBase,
     _doc,
 )
+from app.services.graph_db.postgres.entity_access import _WINDOW_FILTER, _window_param
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+# The live records of the org among $3; with a time range ($4, ``entity_access._window_param``) only those inside it.
+_RECORD_HITS_SQL = """/* pipeshub:graph.get_records_for_named_entities_hits */ SELECT r.id, r.doc FROM graph.nodes r
+            WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($3::text[]) AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true' ORDER BY r.id"""
+_DATED_RECORD_HITS_SQL = _RECORD_HITS_SQL.replace("get_records_for_named_entities_hits */", "get_records_for_named_entities_hits_dated */").replace(
+    " ORDER BY r.id", "\n                    " + _WINDOW_FILTER.replace("$W", "$4") + " ORDER BY r.id")
+assert _DATED_RECORD_HITS_SQL.count("$4") == 11 and _DATED_RECORD_HITS_SQL.count("ORDER BY r.id") == 1
 
 
 def _uniq(ids: list[str]) -> list[str]:
@@ -303,13 +314,14 @@ class EntityReadsMixin(PgBase):
 
     # ---- the records of a filter -------------------------------------------------------------------------------
     async def get_records_for_named_entities(self, org_id: str, entity_ids: list[str] | None = None, query: NamedEntityQuery | None = None,
-                                             limit: int = 5000, within: list[str] | None = None) -> dict:
+                                             limit: int = 5000, within: list[str] | None = None, time_range: Mapping[str, Any] | None = None) -> dict:
         """The live records of the org that satisfy every constraint of the filter: each constraint is matched on its own and the record sets
         intersected. A constraint too broad to list is checked within the narrowest one that could be; only when none can is the filter too broad
         (``truncated``). With ``within``, only those records are considered, so the answer never depends on records the caller cannot read; an
-        empty ``within`` matches nothing."""
+        empty ``within`` matches nothing. With ``time_range`` only the matched records inside it come back; ``truncated`` is the filter's alone."""
         org = current_org_id()
         cap = min(max(1, limit), _SCAN_CAP)
+        window = _window_param(time_range) if time_range else None
         if entity_ids:      # a stored id keeps working after a merge: its survivor's mentions count too
             survivors = await self.resolve_named_entity_redirects(org_id, list(entity_ids))
             entity_ids = _uniq([*entity_ids, *survivors.values()])
@@ -327,7 +339,7 @@ class EntityReadsMixin(PgBase):
                     return {"hits": [], "truncated": False}
             if len(selected) > cap:
                 return {"hits": [], "truncated": True}
-            return {"hits": await self._record_hits(org, org_id, selected), "truncated": False}
+            return {"hits": await self._record_hits(org, org_id, selected, window), "truncated": False}
         found = [await self._match(org, org_id, parts, cap) for parts in predicates]
         listed = [ids for ids in found if ids is not None]
         if not listed:
@@ -339,7 +351,7 @@ class EntityReadsMixin(PgBase):
             selected_set &= set(ids if ids is not None else await self._match_within(org, org_id, parts, sorted(selected_set)))
         if not selected_set:
             return {"hits": [], "truncated": False}
-        return {"hits": await self._record_hits(org, org_id, sorted(selected_set)), "truncated": False}
+        return {"hits": await self._record_hits(org, org_id, sorted(selected_set), window), "truncated": False}
 
     async def _match(self, org: str, org_id: str, parts: list, cap: int) -> list[str] | None:
         """Record ids for one constraint, or None when there are more than ``cap``."""
@@ -388,10 +400,12 @@ class EntityReadsMixin(PgBase):
                 matched.update(await self._value_rows(org, org_id, part.binds, "records", candidates, len(candidates) + 1))
         return sorted(matched)
 
-    async def _record_hits(self, org: str, org_id: str, ids: list[str]) -> list[dict]:
-        """The live records of the org among ``ids``; a trashed record never comes back from an entity filter."""
-        rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_for_named_entities_hits */ SELECT r.id, r.doc FROM graph.nodes r
-            WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($3::text[]) AND r.doc->>'orgId' = $2 AND r.doc->>'isDeleted' IS DISTINCT FROM 'true' ORDER BY r.id""", org, org_id, ids), None)
+    async def _record_hits(self, org: str, org_id: str, ids: list[str], window: str | None = None) -> list[dict]:
+        """The live records of the org among ``ids`` (inside the time range ``window`` when given); a trashed record never comes back from an entity filter."""
+        if window is None:
+            rows = await self._q(lambda tx: tx.fetch(_RECORD_HITS_SQL, org, org_id, ids), None)
+        else:
+            rows = await self._q(lambda tx: tx.fetch(_DATED_RECORD_HITS_SQL, org, org_id, ids, window), None)
         hits = []
         for r in rows:
             d = _doc(r["doc"])
