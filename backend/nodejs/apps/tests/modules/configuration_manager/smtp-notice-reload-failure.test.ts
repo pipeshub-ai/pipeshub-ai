@@ -14,16 +14,19 @@ describe('SMTP notice when the mail service cannot reload', () => {
     const notify = sinon.stub(configEvents, 'notifyConfigChanged').resolves();
     const kv = { delete: sinon.stub().resolves() } as any;
     const next = sinon.stub();
+    const res = { status: sinon.stub().returnsThis(), json: sinon.stub() };
 
     // Nothing listens on port 1, so the reload fails.
     await deleteSmtpConfig(kv, 'http://127.0.0.1:1', 'scoped-secret')(
       { user: { userId: 'u', orgId: 'o' }, headers: {} } as any,
-      {} as any,
+      res as any,
       next,
     );
 
     expect(kv.delete.calledOnce).to.equal(true);
     expect(notify.calledOnce).to.equal(true);
     expect(next.calledOnce).to.equal(true);
+    expect(next.firstCall.args[0]).to.be.instanceOf(Error);
+    expect(res.status.called).to.equal(false);
   });
 });
