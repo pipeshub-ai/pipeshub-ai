@@ -327,6 +327,58 @@ async def test_name_filter_narrows_and_an_oversized_match_is_truncated(graph) ->
     assert capped == {"hits": [], "truncated": True}
 
 
+async def test_a_time_range_keeps_only_the_matched_records_inside_it(graph) -> None:
+    """The turn's dates hold a value or name filter in the store's query: by name, by entity id and within readable
+    ids alike. Another org's records inside the dates never come back."""
+    provider, org_id, backend = graph
+    inside, outside, undated = f"{org_id}-in", f"{org_id}-out", f"{org_id}-undated"
+    other_org = f"{org_id}-other"
+    stamps = {inside: 1_500, outside: 9_000, undated: None}
+    await provider.batch_upsert_nodes([
+        {
+            "id": record_id, "orgId": org_id, "recordName": record_id, "externalRecordId": record_id,
+            "recordType": "FILE", "origin": "CONNECTOR", "connectorId": f"{org_id}-conn",
+            "virtualRecordId": f"v-{record_id}", "createdAtTimestamp": 1,
+            **({"sourceCreatedAtTimestamp": ts, "sourceLastModifiedTimestamp": ts} if ts is not None else {}),
+        }
+        for record_id, ts in stamps.items()
+    ], RECORDS)
+    # Cleaned up whatever fails below, the other org's records too.
+    try:
+        (theirs,) = await _records(provider, other_org, 1)
+        writer = _writer(provider)
+        for record_id in stamps:
+            await writer.write(org_id, record_id, [_org(org_id, "Acme Robotics")])
+        await writer.write(other_org, theirs, [_org(other_org, "Acme Robotics")])
+        await provider.batch_upsert_nodes([{
+            "id": theirs, "orgId": other_org, "recordName": theirs, "externalRecordId": theirs, "recordType": "FILE",
+            "origin": "CONNECTOR", "connectorId": f"{other_org}-conn", "virtualRecordId": f"v-{theirs}",
+            "createdAtTimestamp": 1, "sourceCreatedAtTimestamp": 1_500, "sourceLastModifiedTimestamp": 1_500,
+        }], RECORDS)
+        by_name = NamedEntityQuery(kinds=["organization"], name_prefix="acme")
+        window = {"source_created_after_ms": 1_000, "source_created_before_ms": 2_000}
+
+        async def found(org: str = org_id, **options: object) -> set[str]:
+            out = await provider.get_records_for_named_entities(org, options.pop("ids", None), options.pop("q", by_name), **options)
+            assert out["truncated"] is False
+            return {hit["recordId"] for hit in out["hits"]}
+
+        assert await found() == set(stamps)
+        assert await found(time_range=window) == {inside}
+        assert await found(time_range={"source_created_after_ms": 1_000}) == {inside, outside}
+        assert await found(time_range={"source_updated_before_ms": 2_000}) == {inside}
+        key = _org(org_id, "Acme Robotics").graph_key
+        assert await found(ids=[key], q=None, time_range=window) == {inside}
+        assert await found(within=[outside, undated], time_range=window) == set()
+        assert await found(within=[inside, outside], time_range=window) == {inside}
+        # Another org's record inside the dates, named or listed as readable, is never a hit.
+        assert await found(within=[inside, theirs], time_range=window) == {inside}
+        assert await found(other_org, time_range=window) == {theirs}
+        assert theirs not in await found(time_range=window)
+    finally:
+        await _cleanup(provider, other_org, backend)
+
+
 @pytest.mark.parametrize("graph", ["arango"], indirect=True)
 async def test_entity_filter_lookups_read_through_indexes(graph) -> None:
     """These run on every entity-filtered search: a collection scan here reads

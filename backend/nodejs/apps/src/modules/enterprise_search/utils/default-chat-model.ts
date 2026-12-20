@@ -1,4 +1,5 @@
 import { NextFunction, Request, Response } from 'express';
+import { Container } from 'inversify';
 import {
   FAIL_FAST_CACHE_TIMEOUT_MS,
   withTimeout,
@@ -60,25 +61,37 @@ const namesAModel = (body: Record<string, unknown>): boolean =>
  * conversation records which model answered and the AI backend answers with
  * that same model. When it can't be read, the AI backend still picks the
  * default itself; only the record of it is lost.
+ *
+ * The models are read as the container's `AiModelsReader` reads them, when a
+ * build binds one (the calling org's models), else from `KeyValueStoreService`.
  */
-export const fillDefaultChatModel =
-  (keyValueStoreService?: Pick<KeyValueStoreService, 'get'>) =>
-  async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
+export const fillDefaultChatModel = (container: Container) => {
+  const readModels: (() => Promise<unknown>) | undefined = container.isBound(
+    'AiModelsReader',
+  )
+    ? container.get<() => Promise<unknown>>('AiModelsReader')
+    : container.isBound('KeyValueStoreService')
+      ? () =>
+          readStoredAiModelsConfig(
+            container.get<KeyValueStoreService>('KeyValueStoreService'),
+          )
+      : undefined;
+  return async (
+    req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     const body = req.body as Record<string, unknown> | undefined;
-    if (
-      keyValueStoreService === undefined ||
-      body === undefined ||
-      namesAModel(body)
-    ) {
+    if (readModels === undefined || body === undefined || namesAModel(body)) {
       next();
       return;
     }
     try {
       // A hung store (Redis paused) must not hold the send; the AI backend then picks the model.
-      const aiModels = await withTimeout(
-        readStoredAiModelsConfig(keyValueStoreService),
+      const aiModels = (await withTimeout(
+        readModels(),
         FAIL_FAST_CACHE_TIMEOUT_MS,
-      );
+      )) as { llm?: unknown } | null;
       const model = pickDefaultChatModel(aiModels?.llm);
       if (model !== null) Object.assign(body, model);
     } catch (error: unknown) {
@@ -89,3 +102,4 @@ export const fillDefaultChatModel =
     }
     next();
   };
+};

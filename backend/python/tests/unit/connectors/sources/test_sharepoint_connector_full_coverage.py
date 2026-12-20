@@ -1092,7 +1092,7 @@ class TestRunIncrementalSync:
         connector._sync_users = AsyncMock()
         connector._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         connector._sync_user_groups = AsyncMock()
-        connector._remove_deleted_sites = AsyncMock()
+        connector._remove_deleted_sites = AsyncMock(return_value=[])
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._get_site_permissions = AsyncMock(return_value=[])
         connector.notify = AsyncMock()
