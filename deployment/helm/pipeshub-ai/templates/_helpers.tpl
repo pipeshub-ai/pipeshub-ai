@@ -2235,6 +2235,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}
 {{- end }}
+{{- if ne (toString (.Values.updateCheck).enabled) "" }}
+            - name: UPDATE_CHECK
+              value: {{ .Values.updateCheck.enabled | quote }}
+{{- end }}
             {{- if ne (toString .Values.config.maxConcurrentParsing) "" }}
             - name: MAX_CONCURRENT_PARSING
               value: {{ .Values.config.maxConcurrentParsing | quote }}

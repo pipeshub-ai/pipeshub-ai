@@ -1069,6 +1069,7 @@ not waited for. An image without the ready route answers it 404 and never turns 
 - Optional service account creation
 - Optional PDB, NetworkPolicy
 - Product telemetry switch: `telemetry.collection.enabled: false` sets `TELEMETRY_COLLECTION_FLAG=false`
+- Update check switch: `updateCheck.enabled: "off"` sets `UPDATE_CHECK=off` (the daily check for a newer release; on by default)
 
 ## Security profile: `hardened`
 
