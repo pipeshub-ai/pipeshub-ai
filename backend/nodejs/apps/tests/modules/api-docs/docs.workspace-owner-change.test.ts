@@ -10,7 +10,7 @@ const spec = yaml.load(readFileSync(SPEC, 'utf8')) as Node
 
 /**
  * Every route whose handler binds a workspace of the session's root tree (`WorkspaceService.bind`), or uploads to it,
- * can answer 409 AGENT_HARNESS_WORKSPACE_OWNER_CHANGING while the conversation's owner changes.
+ * can answer 409 HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING (the code on the wire) while the conversation's owner changes.
  */
 const ROOT_TREE_ROUTES: Array<[string, string]> = [
   ['/agent-harness/internal/runs/{runId}/workspaces/{workspaceId}', 'get'],
@@ -32,7 +32,7 @@ describe('OpenAPI: the routes that reach a conversation root held for its new ow
       const operation = spec.paths?.[path]?.[method] as Node | undefined
       expect(operation, 'documented').to.not.equal(undefined)
       expect(String(operation?.responses?.['409']?.description ?? '')).to.contain(
-        'AGENT_HARNESS_WORKSPACE_OWNER_CHANGING',
+        '`HTTP_AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`',
       )
     })
   }
@@ -42,7 +42,7 @@ describe("OpenAPI: the worker routes that bind a conversation root name the prev
   for (const [path, method] of ROOT_TREE_ROUTES.filter(([path]) => path.startsWith('/agent-harness/internal/'))) {
     it(`${method.toUpperCase()} ${path}`, () => {
       const description = String((spec.paths?.[path]?.[method] as Node | undefined)?.responses?.['403']?.description ?? '')
-      expect(description).to.contain('AGENT_HARNESS_WORKSPACE_FORBIDDEN')
+      expect(description).to.contain('`HTTP_AGENT_HARNESS_WORKSPACE_FORBIDDEN`')
       expect(description).to.contain('not its new owner')
       expect(description).to.contain("reaches the session's root tree")
     })
