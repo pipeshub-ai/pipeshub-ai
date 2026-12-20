@@ -1265,6 +1265,34 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findMessage(s._id, org, a._id))!.labelVer).to.equal(replaced!.labelVer);
     });
 
+    it('a regenerated, edited or removed answer saved without a lease archives the run its steps name', async () => {
+      const org = fx.newId(), user = fx.newId();
+      // No `runId` on the row: the run that wrote it is named only by its steps.
+      const leaseless = (content: string, run: string): NewMessage =>
+        botMsg(content, {
+          provenance: LABEL as never,
+          parts: [{ type: 'text', content }, { type: 'tool', toolName: 'artifacts.save_artifact', runId: run }] as never,
+        });
+      const s = await open(org, user);
+      const [q, a] = written(await repo.appendMessages(s._id, org, [userMsg('Write the notes.'), leaseless('One.', 'run-a')]), 2) as [MessageDto, MessageDto];
+      const archived = async () =>
+        ((((await repo.listMessageLabels(org, [a._id])).get(a._id)?.labelHistory ?? []) as Array<{ runId?: string; retiredAt?: unknown }>)).map(
+          (e) => [e.runId ?? null, e.retiredAt !== undefined],
+        );
+      const ofRun = async (run: string) => (await repo.listMessagesOfRuns(org, [s._id], [run])).map((r) => r._id);
+
+      expect(await repo.replaceMessage(a._id, org, leaseless('Two.', 'run-b')), 'regenerated').to.not.equal(null);
+      expect(await archived()).to.deep.equal([['run-a', false]]);
+
+      expect(await repo.updateUserQueryContent(q._id, org, s._id, 'Write the notes again.')).to.not.equal(null);
+      expect(await repo.replaceMessage(a._id, org, leaseless('Three.', 'run-c')), 'answered again after the edit').to.not.equal(null);
+      expect(await archived()).to.deep.equal([['run-a', false], ['run-b', false]]);
+
+      expect(await repo.retireMessages(s._id, org, [a._id], user), 'removed').to.equal(1);
+      expect(await archived()).to.deep.equal([['run-a', false], ['run-b', false], ['run-c', true]]);
+      for (const run of ['run-a', 'run-b', 'run-c']) expect(await ofRun(run), run).to.deep.equal([a._id]);
+    });
+
     it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, and nothing of the sources, tool output or files', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);

@@ -877,6 +877,17 @@ class ArtifactManager:
                     "Failed to resolve download URL for artifact %s — delivering the "
                     "marker without one", metadata.artifact_id, exc_info=True,
                 )
+                # Authorizing the link is what notes the read of the version shown. A run that only re-shows
+                # a file (a promote, or a save of bytes the file already holds) did not write that version, so
+                # its answer must still name the run that did, or the marker is not delivered.
+                try:
+                    await registry.note_shown_version(metadata.artifact_id, metadata.version)
+                except Exception:
+                    logger.warning(
+                        "Could not note the read of artifact %s — dropping its marker",
+                        metadata.artifact_id, exc_info=True,
+                    )
+                    return None
                 download_url = ""
             return {"type": "artifacts", "artifacts": [{
                 "documentId": metadata.document_id,

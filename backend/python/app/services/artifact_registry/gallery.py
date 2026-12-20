@@ -10,10 +10,12 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.models.entities import ArtifactRecord, ArtifactType, ArtifactVisibility, deserialize_artifact_versions
 from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
 __all__ = [
@@ -188,12 +190,21 @@ class ArtifactGalleryService:
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
-        if not row:
-            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        readable: list[int] | None
+        if row:
+            readable = await self._readable_versions(actor, row)
+        else:
+            # No edge of the reader's own: only the versions chat-content access opens to them, as the file's
+            # download does (`resolve_read_access`), so the two never disagree.
+            row = await self._row_without_edge(actor, artifact_id)
+            if not row:
+                raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+            readable = await self._access().readable_chat_versions(
+                self._graph, user_id=actor.user_id, org_id=actor.org_id, record=str(row["id"]),
+            )
         artifact_doc = row.get("artifactDoc") or {}
         if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        readable = await self._readable_versions(actor, row)
         if readable is not None and not readable:
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
         return self._to_detail(row, readable)
@@ -204,6 +215,37 @@ class ArtifactGalleryService:
 
     def _access(self) -> ChatContentAccess:
         return self._chat_access or get_chat_content_access()
+
+    async def _row_without_edge(self, actor: Actor, artifact_id: str) -> dict | None:
+        """The artifact as `get_artifact_detail` returns it, for a reader with no permission edge on it: None when it
+        is not a live artifact of the reader's org. It names no permission, so it grants nothing by itself."""
+        record = await self._graph.get_document(artifact_id, CollectionNames.RECORDS.value)
+        if (
+            not record
+            or record.get("orgId") != actor.org_id
+            or record.get("recordType") != RecordTypes.ARTIFACT.value
+            or not is_live_record(record)
+        ):
+            return None
+        art = await self._graph.get_document(artifact_id, CollectionNames.ARTIFACTS.value) or {}
+        return {
+            "id": record.get("id") or record.get("_key") or artifact_id,
+            "recordName": record.get("recordName"),
+            "recordType": record.get("recordType"),
+            "mimeType": record.get("mimeType"),
+            "sizeInBytes": record.get("sizeInBytes"),
+            "version": record.get("version"),
+            "createdAtTimestamp": record.get("createdAtTimestamp"),
+            "updatedAtTimestamp": record.get("updatedAtTimestamp"),
+            "artifactDoc": {
+                key: art.get(key)
+                for key in (
+                    "name", "artifactType", "conversationId", "visibility", "mimeType", "sizeInBytes", "logicalName",
+                    "contentHash", "versions", "description", "sourceTool", "isTemporary",
+                )
+            },
+            "permission": None,
+        }
 
     def _all_versions_granted(self, row: dict) -> bool:
         """Whether the reader's own edge on the row opens every version: their OWNER
@@ -256,7 +298,11 @@ class ArtifactGalleryService:
         return [t for t in artifact_types if t in ALLOWED_GALLERY_ARTIFACT_TYPES]
 
     @staticmethod
-    def _versions_from_doc(artifact_doc: dict, current_version: int) -> list[ArtifactGalleryVersion]:
+    def _versions_from_doc(
+        artifact_doc: dict, current_version: int, created_at: int | None = None,
+    ) -> list[ArtifactGalleryVersion]:
+        """The versions the bookkeeping records; an artifact never bumped has none, and its one version is
+        described by the artifact itself, written when its record was (`created_at`)."""
         raw = deserialize_artifact_versions(artifact_doc.get("versions"))
         versions: list[ArtifactGalleryVersion] = []
         for entry in raw:
@@ -277,7 +323,7 @@ class ArtifactGalleryService:
                     version=current_version or 1,
                     size_bytes=int(artifact_doc.get("sizeInBytes") or 0),
                     content_hash=str(artifact_doc.get("contentHash") or ""),
-                    created_at=0,
+                    created_at=int(created_at or 0),
                 )
             )
         versions.sort(key=lambda v: v.version)
@@ -305,7 +351,9 @@ class ArtifactGalleryService:
         )
         if at is None or at == current:
             return item
-        shown = next((v for v in cls._versions_from_doc(art, current) if v.version == at), None)
+        shown = next(
+            (v for v in cls._versions_from_doc(art, current, row.get("createdAtTimestamp")) if v.version == at), None,
+        )
         entry = next((e for e in deserialize_artifact_versions(art.get("versions")) if e.get("registryVersion") == at), {})
         return item.model_copy(update={
             "version": at,
@@ -322,7 +370,7 @@ class ArtifactGalleryService:
         art = row.get("artifactDoc") or {}
         current = int(row.get("version") or 1)
         item = cls._to_list_item(row, at=readable[-1] if readable else None)
-        versions = cls._versions_from_doc(art, current)
+        versions = cls._versions_from_doc(art, current, row.get("createdAtTimestamp"))
         if readable is not None:
             allowed = set(readable)
             versions = [v for v in versions if v.version in allowed]
