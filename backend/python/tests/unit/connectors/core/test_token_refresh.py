@@ -427,8 +427,7 @@ class TestScheduleTokenRefresh:
         svc._create_refresh_task = MagicMock(return_value=True)
 
         await svc.schedule_token_refresh("c1", "Jira", token)
-        # Before and again after the graph read: a schedule that ran meanwhile is replaced, not left live.
-        assert [c.args for c in svc._cancel_existing_refresh_task.call_args_list] == [("c1",), ("c1",)]
+        svc._cancel_existing_refresh_task.assert_called_once_with("c1")
         svc._create_refresh_task.assert_called_once()
 
     @pytest.mark.asyncio

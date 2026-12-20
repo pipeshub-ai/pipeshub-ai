@@ -1046,7 +1046,10 @@ function KnowledgeBasePageContent() {
 
         setTableData(data);
         // Asked again quietly while the source is being prepared or a row is still being indexed (no event says when it ends).
-        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing));
+        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => {
+          // Asked again only under the session that scheduled it: another account's token never reads this listing.
+          if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing);
+        });
         seedChildrenFromListing(nodeId, nodeType as NodeType, params, data);
         // The rows are ready: the sidebar path opened below is separate work and
         // must not hold the table's loader.
@@ -1162,7 +1165,7 @@ function KnowledgeBasePageContent() {
         } else if (statusOnly && key) {
           // A failed status refresh keeps the rows on screen and is tried again later, unless the view is refused as too wide (422):
           // asking again cannot change that, and the user's next request shows why.
-          if (status !== 422) settlePreparing(key, true, () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true));
+          if (status !== 422) settlePreparing(key, true, () => { if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true); });
         } else {
           console.error('Failed to fetch table data:', error);
           setTableDataError('Failed to load items. Please try again.');

@@ -531,3 +531,35 @@ class TestSelfReschedule:
         live = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__.endswith("_delayed_refresh") and not t.done()]
         assert live == [svc._refresh_tasks["c1"]]
         svc._refresh_tasks["c1"].cancel()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("first,second", [(7200, 3600), (3600, 7200)])
+    async def test_of_two_racing_schedules_the_earlier_deadline_wins(self, first: int, second: int) -> None:
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        svc = _make_service(graph_provider=MagicMock(get_document=AsyncMock(side_effect=get_document)))
+        early = svc._calculate_refresh_delay(_make_token(expires_in=3600))[1]
+        await asyncio.gather(
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=first)),
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=second)),
+        )
+        await asyncio.sleep(0)
+        live = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__.endswith("_delayed_refresh") and not t.done()]
+        assert live == [svc._refresh_tasks["c1"]]
+        assert abs((svc._scheduled_at["c1"] - early).total_seconds()) < 5
+        live[0].cancel()
+
+    @pytest.mark.asyncio
+    async def test_a_schedule_overtaken_by_stop_during_the_graph_read_arms_nothing(self) -> None:
+        svc = _make_service()
+        svc._running = True
+
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await svc.stop()
+            return {"status": "ACTIVE"}
+
+        svc.graph_provider = MagicMock(get_document=AsyncMock(side_effect=get_document))
+        await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
+        assert "c1" not in svc._refresh_tasks
