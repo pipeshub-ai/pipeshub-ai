@@ -1114,6 +1114,9 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
 # The edge collector's switch: the caller's value wins over the saved one, either way, and is saved, so a later run (or the
 # --upgrade a --print-env-only run hands over to) without it in the shell keeps the same profile.
 (
+  # Without --upgrade the installer checks the host first and stops below 4 CPU cores, before .env is written.
+  cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+  if (( cores > 0 && cores < 4 )); then pass "the otel switch cases (skipped: ${cores} CPU cores, the installer needs 4)"; exit 0; fi
   work="$TMP_ROOT/otel-switch"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
