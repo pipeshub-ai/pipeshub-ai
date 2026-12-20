@@ -593,6 +593,35 @@ describe('a project chat opens in its project, from any link, for anyone who can
   });
 });
 
+// ── 1b. Opened before the feature flags load (a full page load from a notice) ──
+describe('a link naming the project, opened before the feature flags have loaded', () => {
+  type Flags = Partial<ReturnType<typeof useFeatureFlagsStore.getState>>;
+  const flagsLater = (projects: boolean) => {
+    useFeatureFlagsStore.setState({ flags: null } as Flags);
+    setTimeout(() => useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: projects } } as Flags), 80);
+  };
+  it.each(['shareToast', 'mentionNotice'] as const)('%s: neutral until the project shows, never the main rail or the plain messages', { timeout: 15000 }, async (entry) => {
+    setupCaller('member');
+    flagsLater(true);
+    await open(ENTRY[entry](P), 600);
+    const at = frames.findIndex((f) => f.rail && f.mode === `project:${P}`);
+    expect(at).toBeGreaterThan(0);
+    const before = frames.slice(0, at);
+    expect(before.filter((f) => f.mode === 'main').map((f) => `${Math.round(f.t)}ms main ${f.search}`)).toEqual([]);
+    expect(before.filter((f) => f.messages).map((f) => `${Math.round(f.t)}ms messages ${f.search}`)).toEqual([]);
+    expect(new URLSearchParams(window.location.search).get('projectId')).toBe(P);
+  });
+  it('Projects turned off: the plain view and the chat, with no project read or view', { timeout: 15000 }, async () => {
+    setupCaller('member');
+    flagsLater(false);
+    await open(ENTRY.shareToast(P), 600);
+    expect(frames.some((f) => f.rail)).toBe(false);
+    expect(nameOutsideView()).toEqual([]);
+    expect(frames.at(-1)!.mode).toBe('main');
+    expect(frames.at(-1)!.messages).toBe(true);
+  });
+});
+
 // ── 2. The chat's own project not confirmed yet ──
 describe('a chat is never drawn under a project not confirmed as its own', () => {
   type Answer = 'hang' | 'ok' | 403;

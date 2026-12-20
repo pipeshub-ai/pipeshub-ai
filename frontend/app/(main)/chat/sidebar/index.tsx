@@ -79,10 +79,12 @@ function ChatSidebarRoot() {
   const addressProjectId = !agentId && projectsEnabled && rawProjectId?.trim() ? rawProjectId : null;
   const conversationId = searchParams.get('conversationId');
   const { projectId, waiting } = useShownProject(conversationId, addressProjectId);
+  // Before the flags load (a full page load from a notice), a chat link naming a project waits too, not in the main view.
+  const flagsPending = useFeatureFlagsStore((s) => s.flags === null) && Boolean(conversationId && rawProjectId?.trim());
 
   // While this open waits to learn whether the project the address names may show (`waiting`), the rail is neutral:
   // nothing of that project, and no other list either.
-  const opening = !agentId && !projectId && Boolean(addressProjectId) && waiting;
+  const opening = !agentId && !projectId && ((Boolean(addressProjectId) && waiting) || flagsPending);
   const { listRef, neutralRef } = useRailFocus(conversationId);
   // The main lists load where they show: not for an agent's or a project's chats, nor while the rail is neutral.
   useSidebarConversations(!agentId && !projectId && !opening);

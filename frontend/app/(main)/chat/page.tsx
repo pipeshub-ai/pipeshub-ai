@@ -272,7 +272,10 @@ function ChatContent() {
   // The project whose view shows: with a chat open, only once the chat is known to be in it and it loads for this
   // person. Everything below that draws or scopes the project reads this, not the address. While this open waits for
   // either answer, the chat's messages are not drawn: the page shows its loader.
-  const { projectId, waiting: projectViewWaiting } = useShownProject(conversationId, addressProjectId);
+  const { projectId, waiting: shownWaiting } = useShownProject(conversationId, addressProjectId);
+  // Before the flags load (a full page load from a notice), a chat link naming a project waits too, not in the plain view.
+  const flagsPending = useFeatureFlagsStore((s) => s.flags === null);
+  const projectViewWaiting = shownWaiting || (flagsPending && !agentId && Boolean(conversationId && rawProjectParam?.trim()));
   // Read when the chat's history answers (see the history load).
   const addressProjectIdRef = useRef(addressProjectId);
   useEffect(() => {
