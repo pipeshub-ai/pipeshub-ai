@@ -205,8 +205,29 @@ class TestMarkdownProse:
         body = "Steps\n<!-- e.g. https://github.com/acme/api/issues/1 or PROJ-123 -->\nSee OPS-7"
         assert mentions_in(markdown_prose(body)) == mentions_in("Steps\n \nSee OPS-7")
 
-    def test_unclosed_comment_runs_to_the_end(self) -> None:
-        assert markdown_prose("Fix OPS-7 <!-- e.g. PROJ-123").strip() == "Fix OPS-7"
+    @pytest.mark.parametrize("opening", ["<!--", "   <!--", "> <!--"])
+    def test_an_unclosed_comment_that_opens_a_line_runs_to_the_end(self, opening: str) -> None:
+        # An HTML block: GitHub renders nothing of the text after it.
+        prose = markdown_prose(f"Fix OPS-7\n{opening} e.g. PROJ-123\nSee https://github.com/acme/api/issues/2")
+        assert prose.strip() == "Fix OPS-7"
+
+    def test_an_unclosed_comment_inside_a_line_is_text(self) -> None:
+        # Not a comment on GitHub ("&lt;!--" is shown), so the mentions after it are the author's.
+        prose = markdown_prose("Fix OPS-7 <!-- not closed\nSee OPS-9 https://github.com/acme/api/issues/2")
+        assert "OPS-9" in prose and "issues/2" in prose
+
+    def test_a_comment_marker_in_fenced_code_does_not_hide_the_text_after_the_fence(self) -> None:
+        body = "Crash\n```html\n<!-- TODO: fix\n```\nRelated: https://github.com/acme/api/issues/12\nSee OPS-12"
+        assert mentions_in(markdown_prose(body)) == mentions_in("Related: https://github.com/acme/api/issues/12\nSee OPS-12")
+
+    def test_a_comment_marker_in_inline_code_does_not_hide_the_text_after_it(self) -> None:
+        prose = markdown_prose("Starts with `<!--` and then OPS-9")
+        assert "OPS-9" in prose and "<!--" not in prose
+
+    def test_a_fence_inside_a_comment_is_part_of_the_comment(self) -> None:
+        # The comment starts first, so its end decides: the fence marker inside it opens no code block.
+        prose = markdown_prose("Intro\n<!--\n```\nPROJ-1\n-->\nafter OPS-9")
+        assert "PROJ-1" not in prose and "OPS-9" in prose
 
     @pytest.mark.parametrize("fence", ["```", "~~~", "````"])
     def test_fenced_code_is_dropped(self, fence: str) -> None:

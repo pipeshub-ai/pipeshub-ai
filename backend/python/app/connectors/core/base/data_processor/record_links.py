@@ -227,12 +227,17 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
             _walk_text(body[key], texts, urls, depth + 1)
 
 
-# An HTML comment, to its end or the end of the text.
-_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-# A fenced code block: up to its closing fence (the same character, at least as long) or the end of the text.
-_FENCED_CODE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[`~]*[ \t]*$|\Z)", re.DOTALL | re.MULTILINE)
-# An inline code span: a run of backticks up to the next run of the same length.
-_INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+# What GitHub does not render as prose, read left to right so the construct that starts first wins: a fenced code block
+# (to its closing fence, the same character and at least as long, or the end of the text), an HTML comment that opens a
+# line (to its end or, unclosed, the end of the text: an HTML block), an inline code span, and a closed comment inside a
+# line. An unclosed "<!--" inside a line, or inside code, is literal text there, so the mentions after it count.
+_NOT_PROSE = re.compile(
+    r"(?P<fence>^ {0,3}(?P<mark>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=mark)[`~]*[ \t]*$|\Z))"
+    r"|(?P<block>^(?: {0,3}> ?)* {0,3}<!--.*?(?:-->|\Z))"
+    r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`))"
+    r"|(?P<comment><!--.*?-->)",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 def markdown_prose(text: str) -> str:
@@ -241,9 +246,7 @@ def markdown_prose(text: str) -> str:
     meant to point at."""
     # Bodies from GitHub's web editor end lines with CRLF; the fence patterns anchor on "\n" alone.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = _HTML_COMMENT.sub(" ", text)
-    text = _FENCED_CODE.sub("\n", text)
-    return _INLINE_CODE.sub(" ", text)
+    return _NOT_PROSE.sub(lambda m: "\n" if m.group("fence") else " ", text)
 
 
 def mentions_in(*bodies: object) -> list[RelatedExternalRecord]:
