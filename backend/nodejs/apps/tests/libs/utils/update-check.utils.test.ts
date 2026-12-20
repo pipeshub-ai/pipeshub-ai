@@ -96,13 +96,12 @@ describe('update-check.utils', () => {
       now = Date.parse('2026-12-18T00:00:00Z')
     })
 
-    it('keeps a slim install on slim images when naming the tag to upgrade to', async () => {
-      expect(upgradeTag('1.4.0', { PIPESHUB_COMPOSE_IMAGE_TAG: 'slim' })).to.equal('1.4.0-slim')
-      expect(upgradeTag('1.4.0', { PIPESHUB_COMPOSE_IMAGE_TAG: '1.3.0-slim' })).to.equal('1.4.0-slim')
-      for (const tag of [undefined, '', 'latest', '1.3.0', 'local']) {
-        expect(upgradeTag('1.4.0', { PIPESHUB_COMPOSE_IMAGE_TAG: tag })).to.equal('1.4.0')
+    it('keeps a slim image on slim images when naming the tag to upgrade to', async () => {
+      expect(upgradeTag('1.4.0', { PIPESHUB_IMAGE_VARIANT: 'slim' })).to.equal('1.4.0-slim')
+      for (const variant of [undefined, '', 'full']) {
+        expect(upgradeTag('1.4.0', { PIPESHUB_IMAGE_VARIANT: variant })).to.equal('1.4.0')
       }
-      const checker = new UpdateChecker(sinon.stub().resolves(release('v1.4.0')), clock, { PIPESHUB_COMPOSE_IMAGE_TAG: 'slim' })
+      const checker = new UpdateChecker(sinon.stub().resolves(release('v1.4.0')), clock, { PIPESHUB_IMAGE_VARIANT: 'slim' })
       expect((await checker.status('1.3.0')).upgradeTag).to.equal('1.4.0-slim')
     })
 

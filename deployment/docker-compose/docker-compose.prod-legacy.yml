@@ -68,7 +68,6 @@ services:
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
       - UPDATE_CHECK=${UPDATE_CHECK:-}
-      - PIPESHUB_COMPOSE_IMAGE_TAG=${IMAGE_TAG:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
 
       # Security settings - allow override with custom secret

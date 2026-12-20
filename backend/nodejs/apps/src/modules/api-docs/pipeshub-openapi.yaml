@@ -33190,7 +33190,7 @@ paths:
                   upgradeTag:
                     type: string
                     nullable: true
-                    description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on a slim install)
+                    description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on the slim image)
                     example: 1.4.0-slim
         '401':
           description: Unauthorized

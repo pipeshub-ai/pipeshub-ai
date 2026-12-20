@@ -36,13 +36,14 @@ export function updateCheckEnabled(
   return !OFF_VALUES.has((env.UPDATE_CHECK ?? '').trim().toLowerCase());
 }
 
-/** Compose passes its IMAGE_TAG in; a slim install (`slim`, `1.3.0-slim`) stays slim. */
+/** The slim release image says so (Dockerfile IMAGE_VARIANT), so a slim install stays on `X.Y.Z-slim`. */
 export function upgradeTag(
   version: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const tag = (env.PIPESHUB_COMPOSE_IMAGE_TAG ?? '').trim();
-  return tag === 'slim' || tag.endsWith('-slim') ? `${version}-slim` : version;
+  return (env.PIPESHUB_IMAGE_VARIANT ?? '').trim() === 'slim'
+    ? `${version}-slim`
+    : version;
 }
 
 type Parsed = { core: [number, number, number]; pre: boolean };
