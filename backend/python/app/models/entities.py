@@ -421,6 +421,9 @@ class Record(StampedOnce):
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
     _promotes_stub: bool = PrivateAttr(default=False)
+    # Set after the write's commit when a record change listener asked that the indexing outcome of this write be
+    # reported: its indexing request then carries ``recordEvents``. Never stored.
+    _record_events: bool = PrivateAttr(default=False)
 
     # Source information
     weburl: str | None = None
@@ -551,6 +554,15 @@ class Record(StampedOnce):
             weburl = resolve_weburl(self.weburl, frontend_url)
             if weburl:
                 lines.append(f"Web URL: {weburl}")
+
+        if self.edition_fields:
+            # Imported here: that module imports this one.
+            from app.connectors.core.base.source_metadata import source_metadata
+
+            # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
+            # NEL as well, which ``str.splitlines`` breaks a line on.
+            reader_lines = source_metadata().context_lines(self.edition_fields)
+            lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
             if include_full_semantic:
@@ -1593,6 +1605,7 @@ class TicketRecord(Record):
         frontend_url: str | None = None,
         config_service: Any = None,
         readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
@@ -1608,7 +1621,9 @@ class TicketRecord(Record):
             )
             if not is_jira_connector(self.connector_name):
                 return base
-            return await enrich_ticket_llm_context(base, self, config_service, readable_issue_ids)
+            return await enrich_ticket_llm_context(
+                base, self, config_service, readable_issue_ids, public_only_for
+            )
         except Exception:
             return base
 

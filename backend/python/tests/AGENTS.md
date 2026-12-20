@@ -16,7 +16,7 @@ flowchart LR
   Int --> Real["backend-matrix.yml, pg-runtime.yml,<br/>permission-conformance.yml, perf-*.yml, nightlies<br/>a skip fails the job"]
 ```
 
-- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` as a plugin, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments).
+- `conftest.py` runs before any test module is collected. It registers `tests.support.sys_modules_guard` as a plugin, blanks settings a checkout's `.env` could leak in, installs `_MockFinder` for optional packages that are not installed, and resets process-wide state around each test with autouse fixtures (backpressure coordinator, retry budget, `log_once`, lane assignments; `skill_blobs` gives each test in-memory skill file storage and drops the shipped pack index, `bundled_files._index`, after it).
 - The marker on a test decides which job runs it (see "Markers").
 
 ## Files
@@ -32,13 +32,14 @@ flowchart LR
 | `support/log_capture.py` | `assert_not_logged`, `assert_text_free`, `failure_line`, `logged_line`, `assert_not_logged_mock` |
 | `support/graph_read_errors.py` | Graph errors whose text carries a host, a query and content, and their `SENTINELS` |
 | `support/eventually.py` | `until(predicate)` and `done_without_waiting(coro)`: wait without a fixed sleep |
+| `support/descriptors.py` | `open_under(folder)`: this process's open descriptors under one folder, for a no-leak check (the whole process's count moves with other tests' threads) |
 | `support/page_ocr_model.py`, `support/page_ocr_fixtures.py` | A configured multimodal model whose answer per page a test chooses (`ai_config`, `fake_vlm`), and the PDFs with pages without a text layer that the page OCR tests and the cost job use |
 | `support/knowledge_fetch.py` | The knowledge-graph fetch suites' shared setup: stored records, a stand-in context (Cloud or cpu), the fetch run end to end, and readers of what it showed |
 | `support/` (the rest) | Shared fakes and worlds: graph, vector, Redis, Kafka, config, LLM server, storage |
 | `hang_dump.py` | Keeps the `faulthandler_timeout` stack dump armed through a failed test's teardown |
 | `unit/core/test_org_context_guards.py`, `org_context_baseline.json` | Per-file ratchet over all of `app/`: direct org reads and bare `create_task` |
 | `unit/schema/` | Schema parity and no-new-field checks across the graph backends |
-| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
+| `unit/test_sys_modules_guard.py`, `unit/test_log_capture_support.py`, `unit/test_fresh_module.py`, `unit/test_descriptors_support.py`, `unit/test_knowledge_fetch_support.py`, `unit/test_page_ocr_model_support.py`, `unit/modules/parsers/test_page_ocr_fixtures.py` | Tests of the helpers above |
 | `integration/` | Real services; each folder's tests skip when their service is missing |
 | `permissions/`, `perf/`, `evals/` | Permission conformance (`permission-conformance.yml`), benchmarks (`perf-*.yml`), answer-quality evals (`evals/README.md`) |
 

@@ -124,6 +124,23 @@ describe('ModeCardRow', () => {
     expect(within(effective).getByTestId('ai-mode-raw-id').textContent).toBe('from-elsewhere');
   });
 
+  it('says who can lift a deployment-held Private mode, and links to how', () => {
+    renderRow({
+      ...SWITCH_ON,
+      stored: { ...SWITCH_ON.stored, mode: 'cpu' },
+      effective: { mode: 'cpu', source: 'env', degraded: false, clampedFrom: null },
+      deploymentFloor: 'cpu',
+      cards: { ...SWITCH_ON.cards, cloud: { state: 'blocked', reasons: ['BELOW_DEPLOYMENT_FLOOR'] }, cpu: { state: 'current' } },
+    });
+    const cloud = screen.getByTestId('ai-mode-card-cloud');
+    expect(within(cloud).getByText(M.reasons.BELOW_DEPLOYMENT_FLOOR)).toBeTruthy();
+    const link = within(cloud).getByRole('link', { name: M.howToChange });
+    expect(link.getAttribute('href')).toBe('https://docs.pipeshub.com/ai-models/ai-modes#holding-a-deployment-to-a-private-mode');
+    expect(link.getAttribute('target')).toBe('_blank');
+    // A reason the admin can fix on this page gets no link.
+    expect(within(screen.getByTestId('ai-mode-card-gpu_small')).queryByRole('link')).toBeNull();
+  });
+
   it('shows the cards with their states and reasons, and offers only available ones', () => {
     renderRow(SWITCH_ON);
     const cpu = screen.getByTestId('ai-mode-card-cpu');

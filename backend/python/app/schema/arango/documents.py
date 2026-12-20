@@ -230,6 +230,19 @@ app_schema = {
             # app.services.messaging.kafka.handlers.entity: rewritten while a user-link pass runs, left to go stale after it.
             "userLinkStartedAtTimestamp": {"type": ["number", "null"]},
             "lastSyncOutcome": {"type": ["string", "null"]},
+            # The boot resume licence whose start event began the last run: a second delivery of the same event finds its own token
+            # here (app.connectors.core.sync.resume_claim.begin_licence) and is dropped.
+            "bootResumeToken": {"type": ["string", "null"]},
+            # Which clock lastSyncStartedAtTimestamp is on ("pod": written before the process knew the claim store's clock; "store"), and the
+            # same start on the store's clock once known, and the start it was made for (app.connectors.core.sync.resume_claim).
+            "syncStartClock": {"type": ["string", "null"]},
+            "syncStartedAtStore": {"type": ["number", "null"]},
+            "syncStartedAtStoreFor": {"type": ["number", "null"]},
+            # Which clock the running row's heartbeat (updatedAtTimestamp) is on, and a reader's note of a pod-clock heartbeat and the store's time then
+            # (app.connectors.core.sync.resume_claim).
+            "syncHeartbeatClock": {"type": ["string", "null"]},
+            "syncHeartbeatSeen": {"type": ["number", "null"]},
+            "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
@@ -366,9 +379,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema``; applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 7
+APP_SCHEMA_GENERATION = 10
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1080,6 +1093,8 @@ block_schema = {
             "referencedNames": {"type": ["array", "null"], "items": {"type": "string"}},
             # `specifier:name` of the library calls the block makes, rewritten by each edge build.
             "externalRefs": {"type": ["array", "null"], "items": {"type": "string"}},
+            # the build generation that wrote externalRefs: a build writes the list only over an equal or older one
+            "externalRefsGeneration": {"type": ["number", "null"]},
             "createdAtTimestamp": {"type": ["number", "null"]},
             "updatedAtTimestamp": {"type": ["number", "null"]},
         },
@@ -2098,6 +2113,9 @@ agent_skills_schema = {
             "changeNote": {"type": ["string", "null"]},
             "createdBy": {"type": ["string", "null"]},
             "updatedBy": {"type": ["string", "null"]},
+            # Who approved a learned skill's proposal and when (the store stamps them on that create).
+            "approvedBy": {"type": "string"},
+            "approvedAtTimestamp": {"type": "number"},
             # Random id drawn when the skill is created; its revisions carry it, so a
             # name created again never inherits the previous skill's history.
             "generation": {"type": "string"},
@@ -2182,7 +2200,7 @@ agent_skill_versions_schema = {
 
 # Raised by one with every change to ``agent_skills_schema`` or ``agent_skill_versions_schema``; applied as
 # ``RECORD_SCHEMA_GENERATION`` is, so an older start that put its schema back is repaired by a newer process's poll.
-AGENT_SKILLS_SCHEMA_GENERATION = 2
+AGENT_SKILLS_SCHEMA_GENERATION = 3
 agent_skills_schema["rule"]["$comment"] = f"pipeshub-agent-skills-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"
 agent_skill_versions_schema["rule"]["$comment"] = (
     f"pipeshub-agent-skill-versions-schema gen={AGENT_SKILLS_SCHEMA_GENERATION}"

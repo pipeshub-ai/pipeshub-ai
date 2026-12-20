@@ -301,6 +301,7 @@ async def test_possible_matches_are_listed_apart_cited_and_never_in_the_total(
     from app.modules.retrieval.record_query.recall import RecallCheck
 
     check = RecallCheck(ran=True, possible=[_possible(f"p{i}") for i in range(12)])
+    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))  # no search left running unread
     monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=check))
     op.cite_listed_records.return_value = {"p0": "[R1]"}
     ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
@@ -323,6 +324,7 @@ async def test_a_recall_check_that_did_not_run_says_so(
 ) -> None:
     from app.modules.retrieval.record_query.recall import RecallCheck
 
+    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))  # no search left running unread
     monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=RecallCheck(**check)))
     ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
     assert ok and line in text.splitlines()

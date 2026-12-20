@@ -8,6 +8,7 @@
  * The writer cases run the PostgreSQL writer over a repository that holds the rows in memory;
  * `conversation-writer.pg.itest.ts` and `pinned-history.mongo.itest.ts` run them on the stores.
  */
+import { PgConversationRepository } from '../../../src/libs/repositories/conversation/pg';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -242,10 +243,14 @@ describe('the PostgreSQL conversation writer, for a run with its host\'s fields'
         return messages.map((message, i) => ({ ...message, _id: String(i + 1).padStart(24, '0'), seq: i + 1 }));
       },
       recordRunState: async () => ({}),
+      writeRunState: async () => ({}),
       setHarnessFields: async () => undefined,
       createCitations: async () => [],
     };
-    setConversationRepository(repository as unknown as ConversationRepository);
+    // The repository's own durable append, over these rows: the writer reaches the store only through it.
+    setConversationRepository(
+      Object.assign(Object.create(PgConversationRepository.prototype) as object, repository) as unknown as ConversationRepository,
+    );
   });
   let built: HostAnswerFieldsMaker | undefined;
   beforeEach(() => {

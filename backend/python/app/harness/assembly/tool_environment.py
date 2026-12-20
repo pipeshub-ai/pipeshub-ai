@@ -13,7 +13,7 @@ stay in the context; nothing in it reaches the kernel, the journal or the
 from __future__ import annotations
 
 import asyncio
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.context import AgentRef, Attachment, RunContext
     from app.harness.assembly.model import ResolvedModel
     from app.harness.assembly.services import RunServices
+    from app.harness.run_usage import RunUsageScope
 
 NO_KB_SELECTED = "NO_KB_SELECTED"
 WEB_SOURCE = "web"
@@ -97,6 +98,9 @@ class ToolEnvironment:
     # Where a chat model a tool's helper builds for itself goes (``helper_model_scope``): through the run's ledger
     # and provider slot. Set by the assembler once the run's metering is known.
     helper_models: RunModelScope | None = None
+    # What the attempt's spend is recorded and checked as (``RunUsagePort.begin``), bound around each tool call too:
+    # an engine's tool calls run on the tool gateway's tasks, not the attempt's. Set by the assembler once begun.
+    usage: RunUsageScope | None = None
 
     def __post_init__(self) -> None:
         # Every tool of this run, the engines' through the Tool Gateway included, runs in this context.
@@ -106,7 +110,7 @@ class ToolEnvironment:
         """Entered around each of the run's tool calls (``RegistryToolPort``'s ``around``), in whichever task runs
         it: a model a helper builds there is the run's (WP-49), and every model call made there is classified as
         reading the records the call reads (``in_tool_call``, WP-55)."""
-        return _tool_call(self.helper_models)
+        return _tool_call(self.helper_models, self.usage)
 
     def narrowed(self, run: RunContext) -> RunContext:
         """``run`` without the MCP servers it could not connect as servers to load. Their granted tools stay granted,
@@ -498,6 +502,7 @@ async def _turn_scope(
             project_sources=None,
             retrieval_user_id=reader,
             admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -790,8 +795,8 @@ async def _agent_environment(
 
 
 @contextmanager
-def _tool_call(helper_models: RunModelScope | None) -> Iterator[None]:
-    with in_tool_call():
+def _tool_call(helper_models: RunModelScope | None, usage: RunUsageScope | None) -> Iterator[None]:
+    with in_tool_call(), usage.bound() if usage is not None else nullcontext():
         if helper_models is None:
             yield
             return

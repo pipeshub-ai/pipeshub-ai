@@ -53,8 +53,8 @@ async function s3Target(bucket: string): Promise<Target> {
   // The adapter reads these instead of a global SDK config, so every client
   // in this process talks to MinIO rather than AWS.
   const endpoint = requireEnv('STORAGE_IT_S3_ENDPOINT');
-  process.env.AWS_ENDPOINT_URL_S3 = endpoint;
-  process.env.AWS_S3_FORCE_PATH_STYLE = 'true';
+  process.env.PIPESHUB_STORAGE_S3_ENDPOINT = endpoint;
+  process.env.PIPESHUB_STORAGE_S3_FORCE_PATH_STYLE = 'true';
   const accessKeyId = requireEnv('STORAGE_IT_S3_ACCESS_KEY');
   const secretAccessKey = requireEnv('STORAGE_IT_S3_SECRET_KEY');
   const client = new S3Client({

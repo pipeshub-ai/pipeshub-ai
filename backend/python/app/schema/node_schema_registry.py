@@ -318,7 +318,7 @@ JSON_ENCODED_FIELDS: dict[str, frozenset[str]] = {
     for collection, fields in {
         **{c: _json_object_fields(s) for c, s in NODE_SCHEMA_REGISTRY.items()},
         # Has no schema. ``retired`` is a list of maps, so Neo4j stores it as a JSON
-        # string; no compare-and-set ever compares it (``switchSeq`` is the guard).
+        # string. The stored-write switch is guarded on ``switchSeq``, not on this list.
         CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value: frozenset({"retired"}),
     }.items()
     if fields

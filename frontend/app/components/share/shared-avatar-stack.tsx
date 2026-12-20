@@ -62,9 +62,14 @@ export function SharedAvatarStack({
               variant="solid"
               radius="full"
               fallback={
-                <Text style={{ fontSize: size * 0.5, lineHeight: 1, letterSpacing: '-0.02em' }}>
-                  {getInitials({ fullName: member.name })}
-                </Text>
+                member.name.trim() ? (
+                  <Text style={{ fontSize: size * 0.5, lineHeight: 1, letterSpacing: '-0.02em' }}>
+                    {getInitials({ fullName: member.name })}
+                  </Text>
+                ) : (
+                  // Still loading, or a user who no longer exists: a person, not a "?".
+                  <MaterialIcon name="person" size={size * 0.65} />
+                )
               }
               src={member.avatarUrl}
               style={{

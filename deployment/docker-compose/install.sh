@@ -72,7 +72,7 @@ if [[ $EUID -ne 0 ]] && \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
-              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
+              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE OTEL_COLLECTOR_ENABLED \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
@@ -123,6 +123,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
+# A save of .env that failed and could not be put back leaves its copy (persist_env_var): either file may be the whole
+# one, so nothing reads or writes .env until a person has settled it. Prints what to do and succeeds when the copy is
+# there. args: [what to run afterwards]
+env_copy_left() {
+  local copy="${ENV_FILE}.pipeshub-previous"
+  [[ -e "$copy" || -L "$copy" ]] || return 1
+  printf '%s is left from a save of %s that could not be finished. Compare the two files, keep the whole one as %s, delete %s, then %s.' \
+    "$copy" "$ENV_FILE" "$ENV_FILE" "$copy" "${1:-run again}"
+}
+if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
@@ -139,12 +149,20 @@ _unquote() {
       printf '%s' "${v%"${v##*[![:space:]]}"}" ;;
   esac
 }
+# The repository this run was given, before the saved one fills in for it (apply_requested_image_repo).
+_ASKED_IMAGE="${PIPESHUB_IMAGE:-}"
 PIPESHUB_IMAGE="${PIPESHUB_IMAGE:-$(_unquote "$(_saved_env_val PIPESHUB_IMAGE)")}"
 PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_env_val PIPESHUB_COMPOSE_OVERRIDES)")}"
 # The PostgreSQL metrics exporters start wherever PostgreSQL runs; off, saved in .env, keeps them off on later runs. A name of its
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
+# The edge collector's switch as the caller gave it, kept for the same reason (sourcing .env would put the saved value back
+# over it) and saved below. Unset, the profile reads .env (as env_unquoted reads it) when it is derived, so a value
+# PIPESHUB_ENV_EXTRA writes counts.
+OTEL_CHOICE="${OTEL_COLLECTOR_ENABLED:-}"
+# Exported empty is no choice: unset, so a --reconfigure carries the saved value over instead of dropping it.
+[[ -n "$OTEL_CHOICE" ]] || unset OTEL_COLLECTOR_ENABLED
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -166,7 +184,8 @@ COMPOSE_FILES=("${BASE_COMPOSE_FILES[@]}")
 # The same files, as the hints print them for an operator to paste: each shell-quoted, so a path with a space stays one.
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${BASE_COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
-APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"
+DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"
+APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
 DEFAULT_PROJECT="pipeshub-ai"
 PROJECT_NAME="$DEFAULT_PROJECT"
 INSTALL_SEPARATE=false
@@ -560,7 +579,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -701,14 +720,29 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
+# With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
 env_assignments() {
-  awk '
-    q != "" { if (index($0, q)) q = ""; next }
-    { sub(/^export[ \t]+/, "") }
-    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) q = c }' "$1"
+  awk -v lines="${2:-}" '
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+    lines != "" { print NR, NR }
+    END { if (lines != "" && q != "") exit 1 }' "$1"
 }
 
 # A key written twice counts as its last line, as Compose and `. .env` read it (a final `KEY=` is empty).
@@ -733,6 +767,14 @@ env_unquoted() {
   val="$(_unquote "$(get_existing_val "$1" "")")"
   printf '%s' "${val:-${2:-}}"
 }
+
+# Given no repository, the saved one as the rest of the installer reads .env (an `export` line counts, a line inside a
+# quoted value does not), before any image is checked or --reconfigure writes .env back from it. The start-up read
+# above sees only `^PIPESHUB_IMAGE=` lines.
+if [[ -z "$_ASKED_IMAGE" ]]; then
+  PIPESHUB_IMAGE="$(env_unquoted PIPESHUB_IMAGE "")"
+  APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+fi
 
 # A saved value the installer generates or derives when there is none: one Compose reads as empty ("" or '') takes
 # the default as a missing one does; any other keeps its quotes, so a rewritten .env means what it did. args: key default
@@ -972,6 +1014,8 @@ opt_in_profiles() {
   done
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
   if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
+  # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
+  if [[ "${OTEL_CHOICE:-$(env_unquoted OTEL_COLLECTOR_ENABLED)}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
@@ -1266,22 +1310,45 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous" steps
+  local -a ends=()
+  # A copy left by a save that could not be put back may be the only whole .env (an EXIT trap saving after it): kept.
+  if steps="$(env_copy_left)"; then die "$steps"; fi
   [[ -f "$ENV_FILE" ]] || return 0
+  # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
+  # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
+  spans="$(env_assignments "$ENV_FILE" lines)" || die "${ENV_FILE} has a quoted value that never closes, so ${key} cannot be saved in it. Close the quote, then run again."
+  while read -r first last; do [[ -z "$first" ]] || ends[first]="$last"; done <<< "$spans"
   tmp="$(mktemp)"
   while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    (( n > skip )) || continue
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    if [[ "$line" == "${key}="* || "$line" == "# ${key}="* ]]; then
-      printf '%s=%s\n' "$key" "$val"; found=true
+    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
+    # left to win over the new value.
+    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
+      printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
     else
       printf '%s\n' "$line"
     fi
   done < "$ENV_FILE" > "$tmp"
   $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
   # Overwrite contents rather than `mv` so the file keeps its inode, ownership,
-  # chmod 600, and any symlinks pointing at it.
-  cat "$tmp" > "$ENV_FILE" && rm -f "$tmp"
+  # chmod 600, and any symlinks pointing at it. A write cut short would leave .env partial, its secrets gone: a private
+  # copy beside it is made first and put back on a failure, and a copy that cannot be made stops the save untouched.
+  # The copy stays only when it could not be put back, for a person to settle (the check at start-up).
+  if ! (umask 077 && cp "$ENV_FILE" "$bak"); then
+    rm -f "${tmp:?}" "${bak:?}"
+    die "Could not copy ${ENV_FILE} to ${bak} before saving ${key} (is the disk full?). ${ENV_FILE} was not changed."
+  fi
+  if ! cat "$tmp" > "$ENV_FILE"; then
+    rm -f "${tmp:?}"
+    cat "$bak" > "$ENV_FILE" || die "Saving ${key} in ${ENV_FILE} failed partway, and it could not be put back: copy ${bak} over it."
+    rm -f "${bak:?}"
+    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
+  fi
+  rm -f "${tmp:?}" "${bak:?}"
 }
 
 # Docker Desktop VM memory in MB, or 0 when unknown. Guards against docker info
@@ -2088,9 +2155,14 @@ engines_env_differs() { # args: service key value
 # fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
 # SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
 engines_recover_after_move() {
-  local status=$?
+  local status=$? steps
   trap - EXIT
   (( status == 0 )) && exit 0
+  # After a save that could not be put back, .env may be partial: neither saved over the copy nor started from.
+  if steps="$(env_copy_left "run ./install.sh --upgrade (or --disable-engines) again")"; then
+    error "$steps"
+    exit "$status"
+  fi
   warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
   # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
   engines_set_env HARNESS_ENGINE_RUNS false
@@ -3214,7 +3286,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
 
 if $FLAG_STOP; then
   header "Stopping PipesHub"
@@ -3565,6 +3637,29 @@ apply_requested_image_source() {
   export_requested_image_source
 }
 
+# PIPESHUB_IMAGE given to a run that reuses .env: re-reading .env would hand Compose the saved repository while the
+# image checks use the new one (APP_IMAGE_REPO), so it is re-applied and saved with the image source, like a new tag.
+# After apply_requested_image_source, which starts the list afresh.
+apply_requested_image_repo() {
+  local saved
+  # Given none, the repository is the one `. .env` just read and expanded, as Compose reads it.
+  [[ -n "$_ASKED_IMAGE" ]] || APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  # A saved line (an `export` one too) counts as `. .env`, just run, expanded it: what Compose runs. No line, or an
+  # empty one, is the default repository (the installer writes the line only for another one), not a change from it.
+  saved="$DEFAULT_APP_IMAGE_REPO"
+  [[ -z "$(env_unquoted PIPESHUB_IMAGE "")" ]] || saved="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"
+  [[ -n "$_ASKED_IMAGE" && "$_ASKED_IMAGE" != "$saved" ]] || return 0
+  # The engine steps alone restart the app and exit before the save, so the new repository would run without being saved.
+  if $ENGINES_ONLY; then
+    die "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app. Add --upgrade to this command to change it and the engines in one run."
+  fi
+  info "Image repository: ${saved} -> ${_ASKED_IMAGE}"
+  # The pin names a digest in the old repository, and Compose prefers it to PIPESHUB_IMAGE. A launch that pins the new
+  # repository's digest drops this entry (pin_release_images), so the save keeps that digest.
+  _REQUESTED_SOURCE_VARS+=("PIPESHUB_IMAGE=$_ASKED_IMAGE" PIPESHUB_APP_PINNED=)
+  export_requested_image_source
+}
+
 # Re-applied after every re-read of .env, which still holds the old values until the save below.
 export_requested_image_source() {
   local kv
@@ -3591,6 +3686,7 @@ if $FLAG_UPGRADE; then
   SKIP_WIZARD=true
   # Before the engine check, which reads the capabilities of the image this run will start.
   apply_requested_image_source
+  apply_requested_image_repo
   if $FLAG_ENABLE_ENGINES; then engines_check_upgrade; fi
   apply_requested_tag
 elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
@@ -3601,6 +3697,7 @@ elif $ENV_EXISTS && ! $FLAG_RECONFIGURE && ! $INSTALL_SEPARATE; then
   set -a; . "$ENV_FILE"; set +a
   SKIP_WIZARD=true
   apply_requested_image_source
+  apply_requested_image_repo
 else
   SKIP_WIZARD=false
   if $INSTALL_SEPARATE && $ENV_EXISTS; then
@@ -4617,6 +4714,7 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 [[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
+[[ -z "$OTEL_CHOICE" ]] || persist_env_var OTEL_COLLECTOR_ENABLED "$OTEL_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
@@ -6141,11 +6239,13 @@ should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"fals
 }
 
 # Version and commit of the checkout, as build args for the image. The running
-# container has no git history, so they are read here, on the host. A value
-# already in the environment wins; a checkout without git leaves them empty.
+# container has no git history, so they are read here, on the host. The version
+# is the release tag on HEAD itself, empty for any other commit (the commit then
+# names the build). A value already in the environment wins; a checkout without
+# git leaves them empty.
 export_build_info() { # args: repo_root
   local repo_root="$1" tag
-  tag="$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  tag="$(git -C "$repo_root" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   export APP_VERSION="${APP_VERSION:-${tag#v}}"
   export GIT_COMMIT="${GIT_COMMIT:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)}"
 }
@@ -6258,13 +6358,14 @@ pin_release_image() { # args: label image_ref mode check(true|false)
 
 # The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
 # the exported value to .env's, so a stale one would pull and launch the previous pin.
-env_file_set() { # args: key value; replaces the key's line in .env or appends it, mode 600
-  local key="$1" val="$2" tmp
-  tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
-  { grep -vE "^${key}=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
-  printf -v "$key" '%s' "$val"
-  export "${key?}"
+# persist_env_var writes .env in place, so a symlinked .env stays one and keeps its owner, and it replaces only a real
+# assignment (env_assignments). Created first when absent, as the filter this replaced did.
+env_file_set() { # args: key value; written as persist_env_var writes it, mode 600, and the shell's copy
+  [[ -f "$ENV_FILE" ]] || : >"$ENV_FILE"
+  persist_env_var "$1" "$2"
+  chmod 600 "$ENV_FILE"
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
 }
 
 # Check the pulled images and pin their digests in .env. A run that did not
@@ -6284,6 +6385,10 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
   rm -f "$_COSIGN_ERR"
   env_file_set PIPESHUB_APP_PINNED "$app"
   env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
+  local kv kept=()
+  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
