@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2159,
- "claimedTestFiles": 4615,
- "claimedTests": 50632,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4616,
+ "claimedTests": 50634,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3835
+  "unit": 3836
  },
  "components": [
   {
@@ -10014,17 +10014,17 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 23,
-   "tests": 233,
+   "files": 24,
+   "tests": 235,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
-    "unit": 20
+    "unit": 21
    },
    "testsByLevel": {
     "contract": 16,
     "integration": 5,
-    "unit": 212
+    "unit": 214
    },
    "markers": {
     "memory_extraction": 1
@@ -10051,6 +10051,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-docs-truth.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-forget.test.ts",
