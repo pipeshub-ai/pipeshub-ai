@@ -8,13 +8,20 @@ Requires the graph stack from deployment/docker-compose/integration/docker-compo
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
+import time
 import uuid
 from typing import TYPE_CHECKING
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import GraphIndexNotReady
+from app.services.graph_db.version_time_queries import (
+    NEO4J_PENDING_INDEX_NAME,
+    PENDING_INDEX_NAME,
+)
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
@@ -201,3 +208,35 @@ async def test_drift_is_found_and_read(world: vt.World) -> None:
 
 async def test_stored_times_are_integers(world: vt.World) -> None:
     await vt.stored_times_are_integers(world)
+
+
+async def _drop_pending_index(graph: object) -> None:
+    if hasattr(graph, "http_client"):
+        for index in await graph.http_client.get_indexes("records"):
+            if index.get("name") == PENDING_INDEX_NAME:
+                await graph.http_client.drop_index(index["id"])
+        graph._index_names.clear()
+    else:
+        await graph.client.execute_query(f"DROP INDEX {NEO4J_PENDING_INDEX_NAME} IF EXISTS")
+        graph._index_online.discard(NEO4J_PENDING_INDEX_NAME)
+
+
+async def test_a_pending_index_that_is_gone_is_built_again_by_the_reads(world: vt.World, graph: object) -> None:
+    """The index is built at schema setup only; when that build failed (here: the index is dropped), the version-time reads
+    skip their pass (``GraphIndexNotReady``) and ask for the index again, so a later pass reads instead of every pass
+    skipping until the next start."""
+    record = world.file("gone-index", "r1")
+    vt.mark_version_time_pending(record)
+    await world.write(record)
+    await _drop_pending_index(graph)
+    with pytest.raises(GraphIndexNotReady):
+        await graph.count_version_time_pending(world.connector_id)
+    deadline = time.monotonic() + 120
+    while True:
+        try:
+            assert await graph.count_version_time_pending(world.connector_id) == 1
+            assert [r["_key"] for r in await graph.get_version_time_pending_page(world.connector_id, 10)] == [record.id]
+            break
+        except GraphIndexNotReady:
+            assert time.monotonic() < deadline, "the pending index was not built again"
+            await asyncio.sleep(0.5)

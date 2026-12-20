@@ -7169,20 +7169,43 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # After a cursor: the rest of its marker, then the markers below, each its own bounded seek (version_time_queries).
         for after in ("tie", "below") if before is not None else (None,):
             parameters["limit"] = size - len(rows)
-            rows += await self._execute_hinted(
-                cypher_pending_page(after=after, hint=NEO4J_PENDING_HINT), cypher_pending_page(after=after),
-                dict(parameters), transaction, index=NEO4J_PENDING_INDEX_NAME, background=True,
+            rows += await self._pending_read(
+                cypher_pending_page(after=after, hint=NEO4J_PENDING_HINT), cypher_pending_page(after=after), dict(parameters), transaction,
             ) or []
             if len(rows) >= size:
                 break
         return [self._neo4j_to_arango_node(dict(row["r"]), CollectionNames.RECORDS.value) for row in rows]
 
     async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
-        rows = await self._execute_hinted(
+        rows = await self._pending_read(
             cypher_pending_count(NEO4J_PENDING_HINT), cypher_pending_count(), {"connector_id": connector_id}, transaction,
-            index=NEO4J_PENDING_INDEX_NAME, background=True,
         )
         return int(rows[0]["n"]) if rows else 0
+
+    # How often a read that finds the version-time pending index missing asks for it again.
+    _PENDING_INDEX_RETRY_SECONDS = 300.0
+
+    async def _pending_read(self, hinted: str, unhinted: str, parameters: dict, transaction: str | None) -> list[dict[str, Any]]:
+        """A read hinted onto the pending index, skipped (``GraphIndexNotReady``) while the index is not online. A missing index (its
+        creation at schema setup failed, or it was dropped) is asked for again, so a later pass reads instead of skipping until the
+        schema is set up again. ``IF NOT EXISTS`` makes that a no-op while the index is only populating."""
+        try:
+            return await self._execute_hinted(hinted, unhinted, parameters, transaction, index=NEO4J_PENDING_INDEX_NAME, background=True)
+        except GraphIndexNotReady:
+            await self._recreate_pending_index()
+            raise
+
+    async def _recreate_pending_index(self) -> None:
+        at = self.__dict__.get("_pending_index_asked_at")
+        if at is not None and time.monotonic() - at < self._PENDING_INDEX_RETRY_SECONDS:
+            return
+        self._pending_index_asked_at = time.monotonic()
+        try:
+            # Returns once the index is created; Neo4j populates it in the background.
+            await self.client.execute_query(NEO4J_PENDING_INDEX)
+        except Exception as exc:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.WARNING,
+                                    op="_recreate_pending_index", step="create_index", index=NEO4J_PENDING_INDEX_NAME)
 
     async def get_virtual_record_ids_in_use(
         self,

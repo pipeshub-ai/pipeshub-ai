@@ -4,6 +4,8 @@ are left and how long they will take."""
 
 from __future__ import annotations
 
+import asyncio
+
 import fakeredis.aioredis
 import pytest
 
@@ -602,6 +604,60 @@ async def test_lane_ids_read_stay_out_and_the_rest_go_back_after_a_stop(redis) -
     await run_version_times(connector, CONNECTOR, graph, redis=redis, now_ms=NOW_MS, should_stop=lambda: len(connector.asked) >= 1)
     assert connector.asked == ["k-1"]
     assert await redis.smembers(LANE) == {"k-2", "k-3"}
+
+
+class _StoreDown(Exception):
+    pass
+
+
+@pytest.mark.parametrize("failure", [_StoreDown, asyncio.CancelledError], ids=["fetch-fails", "cancelled"])
+async def test_lane_ids_go_back_when_fetching_them_fails_or_is_cancelled(redis, failure: type[BaseException]) -> None:
+    """The ids are taken from the lane before they are fetched: a graph failure or a cancel during the fetch puts every one back,
+    the one being fetched and the ones not fetched yet."""
+    keys = ["k-1", "k-2", "k-3"]
+    graph = FakeGraph([_pending(k, i) for i, k in enumerate(keys, 1)], app=_marked_done())
+    await _noted(redis, graph, keys)
+    real = graph.get_document
+
+    async def failing(document_key: str, collection: str, *a: object, **k: object) -> dict | None:
+        if collection == "records" and document_key == "k-2":
+            raise failure()
+        return await real(document_key, collection, *a, **k)
+
+    graph.get_document = failing
+    connector = FakeConnector()
+    if failure is asyncio.CancelledError:
+        with pytest.raises(asyncio.CancelledError):
+            await _run(connector, graph, redis)
+    else:
+        assert await _run(connector, graph, redis) is None
+    assert connector.asked == []
+    assert await redis.smembers(LANE) == set(keys)
+
+
+async def test_a_lane_id_whose_outcome_write_is_refused_keeps_its_place(redis) -> None:
+    """The record moved to a new revision while it was read: the outcome is not stored, the record still owes a read, and its id
+    goes back to the lane rather than waiting behind newer markers. The record read and stored leaves the lane."""
+    keys = ["k-1", "k-2"]
+    graph = FakeGraph([_pending(k, i) for i, k in enumerate(keys, 1)], app=_marked_done())
+    await _noted(redis, graph, keys)
+    graph.before_write["k-1"] = {"externalRevisionId": "r2"}
+    connector = FakeConnector()
+    await _run(connector, graph, redis)
+    assert set(connector.asked) == {"k-1", "k-2"}
+    assert "sourceVersionPendingAt" in graph.records["k-1"] and "sourceVersionPendingAt" not in graph.records["k-2"]
+    assert await redis.smembers(LANE) == {"k-1"}
+
+
+async def test_a_lane_id_whose_marker_clear_is_refused_keeps_its_place(redis) -> None:
+    """A record with no revision to bind a read to has its marker cleared without a read; when another writer marks it again
+    first, the clear is refused and the id stays in the lane for the next run to judge."""
+    graph = FakeGraph([_pending("k-1", 1, rev=None)], app=_marked_done())
+    await redis.sadd(LANE, "k-1")
+    graph.before_write["k-1"] = {"sourceVersionPendingAt": 7}
+    await _run(FakeConnector(), graph, redis)
+    assert graph.records["k-1"]["sourceVersionPendingAt"] == 7
+    assert await redis.smembers(LANE) == {"k-1"}
 
 
 async def test_the_marking_scan_stops_between_records(redis, monkeypatch) -> None:

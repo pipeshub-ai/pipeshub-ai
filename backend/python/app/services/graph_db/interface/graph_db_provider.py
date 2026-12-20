@@ -3315,7 +3315,9 @@ class IGraphDBProvider(ABC):
     ) -> list[dict]:
         """The connector's records that owe a version-time read (``sourceVersionPendingAt`` set), as whole record
         documents with ``_key``, by ``(sourceVersionPendingAt, key)`` descending and strictly below ``before``. Read from
-        the index only those records are in; soft-deleted ones included. At most ``PENDING_PAGE_MAX``. Raises on a failure."""
+        the index only those records are in; soft-deleted ones included. At most ``PENDING_PAGE_MAX``. Raises on a failure;
+        ``GraphIndexNotReady`` while the index is missing or still building, and a missing one is asked for again (at most
+        every few minutes), so a build that failed at schema setup does not skip every run until the next start."""
 
     @abstractmethod
     async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
