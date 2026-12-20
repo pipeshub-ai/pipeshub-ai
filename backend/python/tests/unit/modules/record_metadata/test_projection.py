@@ -566,3 +566,27 @@ async def test_a_clear_that_never_wins_the_counter_raises() -> None:
     with pytest.raises(proj.ProjectionClearContention):
         await proj.clear_projection(graph, graph.records[t.id])
     assert graph.props(t.id) == {"status": "OPEN", "priority": "HIGH", "labels": ["vip"]}
+
+
+async def test_a_record_deleted_after_the_last_refused_clear_reports_nothing_dropped() -> None:
+    graph = FakeGraph()
+    t = ticket(labels=["vip"])
+    add_ticket(graph, t)
+    reg, _ = registry()
+    await project(graph, reg, ScopeUnionCache(), t.id)
+
+    async def always_first(_n: int) -> None:
+        graph.records[t.id]["propsVer"] += 1
+
+    graph.before_write = always_first
+    read = graph.get_document
+    last_try = graph.write_calls + proj.MAX_ATTEMPTS
+
+    async def gone_after_the_last_try(key: str, collection: str, *args: object, **kwargs: object) -> object:
+        if graph.write_calls == last_try:
+            graph.records.pop(key, None)
+        return await read(key, collection, *args, **kwargs)
+
+    graph.get_document = gone_after_the_last_try
+
+    assert await proj.clear_projection(graph, graph.records[t.id]) is False

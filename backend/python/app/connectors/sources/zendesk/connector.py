@@ -377,7 +377,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
         self._clear_ticket_projections = False
-        self._rebuilt_stored_tickets = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
@@ -934,9 +933,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _sync_tickets(self) -> int:
         self._ticket_sync_complete = False
-        self._rebuilt_stored_tickets = False
         synced = 0
         removed = 0
+        # A reset forgot which model wrote the stored tickets, so a rebuild over them counts only
+        # once it finishes; a first sync over an empty store may resume from its last page.
+        rebuild_over_stored = self._rebuild_ticket_edges and await self._store_holds_tickets()
         start_time = await self._get_start_time(ignore_checkpoint=self._refresh_ticket_grants)
         saved_state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
         reset_id = str(saved_state.get("resetId") or uuid4())
@@ -1044,11 +1045,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "pendingTicketIds": sorted(pending_ticket_ids),
                         # New pages carry the current grants, so a resumed first sync
                         # need not start over. A refresh counts only once it finishes, and
-                        # so does a rebuild that met stored tickets: the reset forgot their
-                        # model, and resumed as current they would keep what it stored.
+                        # so does a rebuild over stored tickets: resumed as current, the ones
+                        # on later pages would keep what the older model stored.
                         "grantModel": (
                             saved_state.get("grantModel")
-                            if self._refresh_ticket_grants or self._rebuilt_stored_tickets
+                            if self._refresh_ticket_grants or rebuild_over_stored
                             else TICKET_GRANT_MODEL
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
@@ -1094,13 +1095,24 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "Zendesk: ignoring ticket checkpoint from a superseded sync"
             )
             return synced
-        if self._rebuild_ticket_edges:
+        # The export starts at the modified filter and leaves out what Zendesk no longer lists,
+        # so a run that brings every stored ticket to the current model also settles those.
+        if self._rebuild_ticket_edges or self._refresh_ticket_grants:
             removed += await self._remove_records_outside_date_filters(RecordType.TICKET)
-            (
-                page_synced, page_removed, failed_ids, unanswered_ids,
-            ) = await self._sync_tickets_missing_from_export(
+            settled = await self._sync_tickets_missing_from_export(
                 set(seen_ticket_updated) | rewritten_ids
             )
+            if settled is None:
+                # Recorded as done, the tickets the export left out would keep the older model's
+                # fields and grants: no later run looks them up again.
+                self._skip("tickets")
+                state = await self.records_sync_point.read_sync_point(SYNC_POINT_KEY)
+                await self.records_sync_point.update_sync_point(
+                    SYNC_POINT_KEY,
+                    {**state, "pendingTicketIds": sorted(pending_ticket_ids)},
+                )
+                return synced
+            page_synced, page_removed, failed_ids, unanswered_ids = settled
             synced += page_synced
             removed += page_removed
             pending_ticket_ids.update(failed_ids)
@@ -1185,10 +1197,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             if record_tuple:
                 records_with_permissions.append(record_tuple)
         if records_with_permissions:
-            if self._rebuild_ticket_edges and any(
-                record.version > 0 for record, _ in records_with_permissions
-            ):
-                self._rebuilt_stored_tickets = True
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
                 await self.data_entities_processor.on_new_records(
                     records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
@@ -1273,18 +1281,33 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             still_pending.update(failed_ids)
         return still_pending
 
+    async def _store_holds_tickets(self) -> bool:
+        """Whether this connector has stored tickets; unknown counts as yes."""
+        try:
+            async with self.data_store_provider.transaction() as tx_store:
+                held = await tx_store.get_records_by_record_type(
+                    self.connector_id, RecordType.TICKET.value
+                )
+        except Exception as e:
+            self.logger.warning(
+                "Zendesk: could not list stored tickets (%s); counting the store as holding some",
+                type(e).__name__,
+            )
+            return True
+        return bool(held)
+
     async def _sync_tickets_missing_from_export(
         self, exported_ids: set[str]
-    ) -> tuple[int, int, list[str], list[str]]:
-        """Settle each stored ticket a complete full-sync export did not return.
+    ) -> tuple[int, int, list[str], list[str]] | None:
+        """Settle each stored ticket a complete rebuild or refresh export did not return.
 
         Absence alone is not deletion: the export holds back the last minute, so a ticket
         edited moments ago is missing from it. Zendesk is asked for each one by id.
-        Returned: it is synced like the rest. Not returned: it is gone, and the unlink
-        after the full sync takes it. No answer: it is kept as stored.
+        Returned: it is synced like the rest. Not returned: it is gone; the unlink after a
+        full sync takes it, and a refresh deletes it. No answer: it is kept as stored.
 
         Returns (stored, removed, ids set aside because their comments failed, ids kept
-        unanswered).
+        unanswered), or None when the stored tickets could not be listed.
         """
         try:
             async with self.data_store_provider.transaction() as tx_store:
@@ -1293,10 +1316,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
         except Exception as e:
             self.logger.warning(
-                f"Zendesk: could not list stored tickets; this full sync unlinks nothing: {e}"
+                "Zendesk: could not list stored tickets (%s); this sync unlinks nothing and "
+                "records no ticket model", type(e).__name__,
             )
-            self._skip("tickets")
-            return 0, 0, [], []
+            return None
         missing = {
             record.external_record_id: record
             for record in held
@@ -1333,7 +1356,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     f"Zendesk did not answer for {len(chunk)} tickets left out of the "
                     "export; keeping them as stored"
                 )
-                await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
+                if self._rebuild_ticket_edges:
+                    await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
                 unanswered_ids.extend(chunk)
                 continue
             self._cache_sideloads(payload)
@@ -1344,6 +1368,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             synced += chunk_synced
             removed += chunk_removed
             failed_ids.extend(chunk_failed)
+            if not self._rebuild_ticket_edges:
+                # No unlink follows a refresh, so a ticket Zendesk no longer has is deleted here.
+                gone = chunk_set - {str(ticket["id"]) for ticket in tickets}
+                gone_ids: list[str] = []
+                for ticket_id in sorted(gone, key=int):
+                    gone_ids.extend(await self._with_attachment_ids(missing[ticket_id]))
+                if gone_ids:
+                    await self.data_entities_processor.on_records_deleted_cascade(
+                        gone_ids, self.connector_id
+                    )
+                    removed += len(gone_ids)
         return synced, removed, failed_ids, unanswered_ids
 
     async def _keep_tickets(self, records: list[Record]) -> None:
@@ -1770,7 +1805,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "Zendesk: ignoring article checkpoint from a superseded sync"
             )
             return 0
-        if self._rebuild_article_edges:
+        # A re-read for a new article model starts at the modified filter too, so an article
+        # older than it would keep what the older model indexed.
+        if self._rebuild_article_edges or model_outdated:
             removed_articles = await self._remove_records_outside_date_filters(
                 RecordType.WEBPAGE
             )
@@ -3603,9 +3640,10 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 comment.get("id"),
                 comment.get("html_body") or comment.get("body") or "",
                 [attachment.get("id") for attachment in comment.get("attachments") or []],
-                *self._heading_alias(comment.get("author_id")),
+                # The first comment is headed "Description", which names nobody.
+                *(self._heading_alias(comment.get("author_id")) if index else ()),
             )
-            for comment in comments
+            for index, comment in enumerate(comments)
         ])
 
     def _heading_alias(self, author_id: object) -> tuple[str, ...]:

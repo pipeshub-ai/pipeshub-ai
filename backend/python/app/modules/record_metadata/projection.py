@@ -566,6 +566,7 @@ async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  
     sweep projects it again from what is stored now. The write holds only while the counter is the one read, so a
     projection that read the old values and writes after this is refused. A failed read or write raises, and so does
     losing the counter ``MAX_ATTEMPTS`` times (``ProjectionClearContention``): the caller keeps its rewrite pending.
+    A record found gone, before a try or after the last refused one, held nothing to clear: False.
     """
     doc: Mapping[str, Any] | None = record_doc
     record_id = record_doc.get("_key") or record_doc.get("id")
@@ -588,4 +589,6 @@ async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  
         if applied:
             return held
         doc = await graph.get_document(record_id, _RECORDS, raise_on_error=True)
+    if not doc:
+        return False
     raise ProjectionClearContention(record_id)

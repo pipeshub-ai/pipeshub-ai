@@ -1190,6 +1190,17 @@ class TestWhatARequesterReads:
         assert record.external_revision_id == self.INDEXED_REVISION
         assert (saved.keeps, saved.status) == (True, ProgressStatus.COMPLETED.value)
 
+    async def test_a_ticket_described_by_an_aliased_agent_keeps_its_index(self, connector) -> None:
+        """The first comment is headed "Description", which names nobody, so its author's alias is no content."""
+        connector._user_id_to_data["20"]["alias"] = "Sam from Support"
+        comments = [{**self.COMMENTS[0], "author_id": 20}]
+
+        record, _ = await connector._ticket_to_record(self.TICKET, comments=comments)
+
+        assert record.external_revision_id == ZendeskConnector._content_revision([
+            (comments[0]["id"], comments[0]["body"], []),
+        ])
+
     async def test_a_requester_who_submitted_is_the_creator_by_name_only(self, connector) -> None:
         record, _ = await connector._ticket_to_record({**self.TICKET, "submitter_id": 10})
 
@@ -6130,22 +6141,35 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
         assert states[SYNC_POINT_KEY]["grantModel"] == stamped
 
-    @pytest.mark.parametrize("stored_before, stamped", [(True, None), (False, TICKET_GRANT_MODEL)])
+    @pytest.mark.parametrize("stored_before, on_the_page, stamped", [
+        pytest.param("none", False, TICKET_GRANT_MODEL, id="first-sync"),
+        pytest.param("never-updated", True, None, id="stored-at-version-0-on-the-page"),
+        pytest.param("updated", True, None, id="stored-and-updated-on-the-page"),
+        pytest.param("never-updated", False, None, id="stored-only-on-a-later-page"),
+        pytest.param("unreadable", False, None, id="store-unreadable"),
+    ])
     async def test_a_rebuild_over_stored_tickets_counts_only_once_it_finishes(
-        self, zendesk_connector, mock_tx_store, stored_before, stamped
+        self, zendesk_connector, mock_tx_store, stored_before, on_the_page, stamped
     ) -> None:
         """A reset sync point forgot which model the stored tickets were written by. Cut short, the next run must
-        re-read them all and clear their projections, not resume as if they were current; a first sync just resumes."""
+        re-read them all and clear their projections, not resume as if they were current; a first sync just resumes.
+        A ticket never updated in Zendesk is stored at version 0, and a stored ticket may sit only on a later page."""
         datasource = _ready(zendesk_connector)
         ticket = {"id": 5, "subject": "Stored", "status": "open", "updated_at": "2026-01-02T00:00:00Z"}
         datasource.incremental_tickets = AsyncMock(side_effect=[
             _make_response(data={"tickets": [ticket], "end_of_stream": False, "after_cursor": "c1"}),
             _make_response(success=False, status_code=400, error="cut short"),
         ])
-        if stored_before:
-            stored = MagicMock()
-            stored.id, stored.version, stored.source_updated_at = "rec-5", 3, 1767312000000
-            stored.indexing_status = ProgressStatus.COMPLETED.value
+        stored = MagicMock()
+        stored.id, stored.external_record_id = "rec-5", "5"
+        stored.version = 0 if stored_before == "never-updated" else 3
+        stored.source_updated_at = 1767312000000
+        stored.indexing_status = ProgressStatus.COMPLETED.value
+        if stored_before == "unreadable":
+            mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=RuntimeError("store down"))
+        elif stored_before != "none":
+            mock_tx_store.get_records_by_record_type = AsyncMock(return_value=[stored])
+        if on_the_page:
             mock_tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
         states = _stateful_sync_points(zendesk_connector)
         zendesk_connector._rebuild_ticket_edges = True
@@ -6154,7 +6178,7 @@ class TestRunSyncAdditions:
 
         assert states[SYNC_POINT_KEY]["lastCursor"] == "c1"
         assert states[SYNC_POINT_KEY].get("grantModel") == stamped
-        assert await zendesk_connector._ticket_grants_outdated() is stored_before
+        assert await zendesk_connector._ticket_grants_outdated() is (stamped is None)
 
     async def test_a_ticket_set_aside_has_its_grants_replaced_when_retried(self, zendesk_connector) -> None:
         """It missed the grant changes of the run it failed in, and an unchanged ticket's
@@ -7174,6 +7198,54 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         assert (done, sorted(unlinked)) == (False, [])
         graph.connector.data_source.show_multiple_tickets.assert_not_awaited()
+        # Recorded as current, the tickets the export left out would never be looked up again.
+        assert graph.states.get(SYNC_POINT_KEY, {}).get("grantModel") != TICKET_GRANT_MODEL
+        assert graph.connector._ticket_sync_complete is False
+
+    @pytest.mark.parametrize("before", [
+        pytest.param({"grantModel": 2}, id="older-model"),
+        pytest.param({"grantModel": None, "lastCursor": "c1"}, id="after-an-interrupted-rebuild"),
+    ])
+    async def test_a_model_refresh_settles_the_tickets_its_export_left_out(self, graph, before) -> None:
+        """A refresh, like a rebuild, must rewrite or remove every stored ticket the older model wrote, and no
+        unlink follows it: 101 changed in the last minute is rewritten and cleared, 102 gone at the source is
+        deleted."""
+        await self._seed(graph)
+        self._change_in_the_last_minute(graph, 101)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], **before}
+        processor = graph.connector.data_entities_processor
+        processor.clear_projected_properties.reset_mock()
+        record_101 = graph.records["101"].id
+
+        await graph.connector.run_sync()
+
+        assert graph.connector._rebuild_ticket_edges is False
+        show_many = graph.connector.data_source.show_multiple_tickets
+        assert [call.kwargs["ids"] for call in show_many.await_args_list] == ["101,102"]
+        assert "102" not in graph.records and "101" in graph.records
+        assert record_101 in {
+            record_id for call in processor.clear_projected_properties.await_args_list for record_id in call.args[0]
+        }
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+
+    async def test_a_model_refresh_that_cannot_list_stored_tickets_stays_owed(
+        self, graph, mock_tx_store
+    ) -> None:
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        working = mock_tx_store.get_records_by_record_type.side_effect
+
+        async def tickets_unreadable(connector_id, record_type):
+            if record_type == RecordType.TICKET.value:
+                raise RuntimeError("store down")
+            return await working(connector_id, record_type)
+
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=tickets_unreadable)
+
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert await graph.connector._ticket_grants_outdated() is True
 
     async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
         self._add_ticket(graph, 103, 9)
