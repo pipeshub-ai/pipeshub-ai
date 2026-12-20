@@ -123,7 +123,7 @@ def label_value(label: str, raw: object) -> str:
 def translate_metrics(samples: Iterable[Sample]) -> list[Point]:
     """The v3 points for a registry snapshot: counters first, each kind sorted, one point per
     v3 series with the values of the dropped labels added up. Counter values are still
-    cumulative here; :class:`~app.plugins.telemetry.v3.delta.DeltaTracker` turns them into deltas."""
+    cumulative here; :class:`~app.plugins.telemetry_push.v3.delta.DeltaTracker` turns them into deltas."""
     sums: dict[tuple[str, str, Labels], float] = {}
     for name, _kind, labels, value in samples:
         rule = METRICS.get(name)

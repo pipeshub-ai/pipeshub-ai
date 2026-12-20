@@ -1,4 +1,4 @@
-"""aiohttp adapter for :class:`~app.plugins.telemetry.v3.sender.UsageHttpPort`."""
+"""aiohttp adapter for :class:`~app.plugins.telemetry_push.v3.sender.UsageHttpPort`."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import asyncio
 
 import aiohttp
 
-from app.plugins.telemetry.v3.sender import CONTRACT_HEADER, HttpAnswer
+from app.plugins.telemetry_push.v3.sender import CONTRACT_HEADER, HttpAnswer
 from app.utils.request_context import HEADER_REQUEST_ID, get_context, new_system_root
 
 TIMEOUT_S = 10

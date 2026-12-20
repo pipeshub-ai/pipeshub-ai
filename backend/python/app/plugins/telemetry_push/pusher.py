@@ -1,6 +1,6 @@
 """Background task that pushes this service's usage data to the collector.
 
-Two contracts, chosen each tick by :class:`~app.plugins.telemetry.v3.sender.UsageV3Sender`
+Two contracts, chosen each tick by :class:`~app.plugins.telemetry_push.v3.sender.UsageV3Sender`
 from ``USAGE_TELEMETRY_CONTRACT`` (``legacy`` by default; ``auto`` or ``v3`` opt in to v3):
 
 * legacy: the whole registry as Prometheus text to ``.../collect-metrics`` and
@@ -8,7 +8,7 @@ from ``USAGE_TELEMETRY_CONTRACT`` (``legacy`` by default; ``auto`` or ``v3`` opt
 * v3: catalogued counters (as deltas) and gauges to ``.../v3/metrics`` and
   catalogued events to ``.../v3/events``, with the install's credential.
 
-``app.plugins.telemetry.v3`` describes the setting and lists what the legacy
+``app.plugins.telemetry_push.v3`` describes the setting and lists what the legacy
 contract carries that v3 does not. Whether anything is sent at all is decided,
 as before, by ``TELEMETRY_COLLECTION_FLAG`` and the install's
 ``enableMetricCollection``.
@@ -39,9 +39,9 @@ from app.plugins.telemetry.flag import (
 from app.plugins.telemetry.modules.collection_metrics import (
     set_metric_collection_enabled,
 )
-from app.plugins.telemetry.v3 import INSTALL_SECRET_FIELD
-from app.plugins.telemetry.v3.http import AiohttpUsagePort
-from app.plugins.telemetry.v3.sender import (
+from app.plugins.telemetry_push.v3 import INSTALL_SECRET_FIELD
+from app.plugins.telemetry_push.v3.http import AiohttpUsagePort
+from app.plugins.telemetry_push.v3.sender import (
     Route,
     Secret,
     UsageHttpPort,

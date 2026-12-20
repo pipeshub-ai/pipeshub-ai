@@ -1,7 +1,8 @@
 """Write ``app/plugins_manifest.py`` for an image build.
 
-    python scripts/write_plugins_manifest.py                       # no plug-ins
-    python scripts/write_plugins_manifest.py app.plugins.telemetry # the default
+    python scripts/write_plugins_manifest.py                                                  # no plug-ins
+    python scripts/write_plugins_manifest.py app.plugins.telemetry                            # collection, no push
+    python scripts/write_plugins_manifest.py app.plugins.telemetry app.plugins.telemetry_push # the default
 
 Run it after removing the packages of the plug-ins the build leaves out. Uses
 only the standard library, so it runs before the dependencies are installed.

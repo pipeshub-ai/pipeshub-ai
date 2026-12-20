@@ -19,6 +19,7 @@ it, as the processor does.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from sharepoint_behaviour_fakes import (
     LIBRARY_REST,
     ROOT_ITEM_ID,
     SITE_ID,
+    SITE_URL,
     SP_HOST,
     delta_path,
     delta_url,
@@ -63,6 +65,7 @@ from test_sharepoint_online_sync_behaviour import (
 
 from app.config.constants.arangodb import DeleteSource
 from app.connectors.core.base.connector.connector_service import BaseConnector
+from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     FILTERED_SITES_SYNC_POINT_KEY,
@@ -199,6 +202,56 @@ def a_child_grant_unread(api: Any) -> None:  # noqa: ANN401
 
 def the_children_unlisted(api: Any) -> None:  # noqa: ANN401
     api.on("GET", f"/v1.0/drives/{DRIVE_ID}/items/f-sub/children", graph_error(403, "accessDenied"))
+
+
+class TestPagesUnderTheLibraryFilter:
+    @pytest.mark.parametrize(("library", "operator", "kept"), [
+        ("Ops Docs", "in", False), ("Ops Docs", "not_in", True), ("SitePages", "in", True), ("SitePages", "not_in", False),
+    ])
+    async def test_a_page_is_judged_as_its_site_pages_library(
+        self, synced: Any, db: Any, checkpoints: Any, library: str, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        url = synced._normalize_document_library_url(f"{SITE_URL}/{library}")
+        set_filters(synced, drive_ids={"operator": operator, "value": [url], "type": "multiselect"})
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert ({"pg1", "pg2"} <= set(db.records)) is kept
+
+    @pytest.mark.parametrize(("operator", "kept"), [("in", True), ("not_in", False)])
+    async def test_a_site_named_sitepages_is_judged_by_its_own_site_pages_library(
+        self, synced: Any, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        site = f"https://{SP_HOST}/sites/sitepages"
+        library = synced._normalize_document_library_url(f"{site}/SitePages")
+        assert library == f"{SP_HOST}/sites/sitepages/sitepages"
+        synced.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": operator, "value": [library], "type": "multiselect"}}
+        )
+
+        assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{site}/SitePages/home.aspx")) is kept
+
+    @pytest.mark.parametrize(("operator", "kept"), [("in", True), ("not_in", False)])
+    async def test_a_page_in_a_folder_named_sitepages_is_judged_by_its_site_pages_library(
+        self, synced: Any, operator: str, kept: bool,  # noqa: ANN401
+    ) -> None:
+        library = synced._normalize_document_library_url(f"{SITE_URL}/SitePages")
+        synced.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": operator, "value": [library], "type": "multiselect"}}
+        )
+
+        assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{SITE_URL}/SitePages/SitePages/home.aspx")) is kept
+
+    async def test_a_subsite_named_sitepages_is_judged_by_its_own_library_where_the_site_is_known(
+        self, synced: Any,  # noqa: ANN401
+    ) -> None:
+        subsite = f"{SITE_URL}/sitepages"
+        library = synced._normalize_document_library_url(f"{subsite}/SitePages")
+        synced.sync_filters = FilterCollection.from_dict(
+            {"drive_ids": {"operator": "in", "value": [library], "type": "multiselect"}}
+        )
+
+        assert synced._page_in_chosen_place(SimpleNamespace(web_url=f"{subsite}/SitePages/home.aspx"), subsite)
 
 
 class TestWhatAFilterRemovedComesBack:

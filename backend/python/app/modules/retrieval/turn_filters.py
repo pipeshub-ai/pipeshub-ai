@@ -8,8 +8,9 @@ turn makes (the prefetch, ``search``, the timeline search and the exact record q
 tool's own date arguments intersect with the turn's dates and never replace them. Navigation, the file listing, the
 person, entity and value lookups (``find_records_by_*``, ``search_by_entities``), ``search_entities``,
 ``find_co_mentioned_entities`` and the record scope ``search(entity_ids=...)`` and the timeline search build hold
-their records to the same dates inside their graph queries (``turn_window``). A lookup by an explicit id or url does
-not.
+their records to the same dates inside their graph queries (``turn_window``). A read by id or url (``fetch_record``,
+``lookup_record``, the record ``navigate`` opens) holds the record to them as search does (``scope.ids_by_turn_dates``),
+so an answer cites nothing from outside them whichever tool reached it; a chat attachment and a container always pass.
 """
 
 from __future__ import annotations

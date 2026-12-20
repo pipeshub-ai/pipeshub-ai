@@ -110,12 +110,12 @@ def builtin_pack_digests_extra() -> dict[str, dict[str, str]]:
 def optional_plugin_packages() -> tuple[str, ...]:
     """Every package a build may leave out, relative to ``backend/python``: each plug-in and whatever exists only
     for one. The plug-in tests delete them all for the build with no plug-in, and let only them hold a client library."""
-    return ("app/plugins/telemetry",)
+    return ("app/plugins/telemetry", "app/plugins/telemetry_push")
 
 
 def default_plugins() -> list[str]:
     """What the checked-in ``app/plugins_manifest.py`` lists."""
-    return ["app.plugins.telemetry"]
+    return ["app.plugins.telemetry", "app.plugins.telemetry_push"]
 
 
 def extra_platform_events() -> dict[str, object]:

@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4615,
- "claimedTests": 50588,
+ "claimedTestFiles": 4616,
+ "claimedTests": 50637,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3835
+  "unit": 3836
  },
  "components": [
   {
@@ -4599,7 +4599,7 @@
    "name": "Worker, claimer and loop kernel",
    "status": "built",
    "files": 281,
-   "tests": 1874,
+   "tests": 1875,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4618,7 +4618,7 @@
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1392
+    "unit": 1393
    },
    "markers": {
     "fault": 11,
@@ -5085,7 +5085,7 @@
      "path": "backend/python/tests/unit/harness/assembly/test_grounding_people_scope.py",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_handoffctx_code_task.py",
@@ -7994,7 +7994,7 @@
    "name": "Knowledge read gate and publications",
    "status": "built",
    "files": 33,
-   "tests": 315,
+   "tests": 319,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
@@ -8005,7 +8005,7 @@
     "cohesion": 3,
     "contract": 5,
     "integration": 71,
-    "unit": 236
+    "unit": 240
    },
    "markers": {
     "integration": 4
@@ -8211,7 +8211,7 @@
      "path": "backend/python/tests/unit/utils/test_fetch_record_resolution.py",
      "level": "unit",
      "markers": [],
-     "tests": 50
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/utils/test_record_access.py",
@@ -18076,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 981,
-   "tests": 20959,
+   "files": 982,
+   "tests": 21003,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 962
+    "unit": 963
    },
    "testsByLevel": {
     "contract": 93,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20778
+    "unit": 20822
    },
    "markers": {
     "ai_agents": 6,
@@ -19455,7 +19455,7 @@
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py",
      "level": "unit",
      "markers": [],
-     "tests": 60
+     "tests": 61
     },
     {
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_service_account_artifact_owner.py",
@@ -20055,7 +20055,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_kb_only.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 20
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_record_id.py",
@@ -20244,10 +20244,16 @@
      "tests": 17
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 38
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py",
      "level": "unit",
      "markers": [],
-     "tests": 63
+     "tests": 64
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_user_read_unavailable.py",

@@ -30,8 +30,9 @@ import {
   resetDataCollectionRouterFactory,
   serveDataCollectionSettingsWith,
 } from '../../../src/plugins/telemetry/settings/data-collection.routes'
+import * as collectionSetting from '../../../src/plugins/telemetry/collection-setting'
 import * as refresh from '../../../src/plugins/telemetry/metrics.refresh.service'
-import * as service from '../../../src/plugins/telemetry/telemetry.service'
+import * as service from '../../../src/plugins/telemetry-push/telemetry.service'
 
 // The Data Collection routes over HTTP, as the application mounts them: a build with the usage telemetry
 // plug-in has its router in front of the configuration routes; a build without it has the configuration
@@ -255,6 +256,8 @@ describe('telemetry plug-in: the Data Collection routes', function () {
     host = new PluginHost()
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({} as never)
     sinon.stub(KeyValueStoreService, 'getInstance').returns({ kv: true } as never)
+    // The push plug-in is not loaded here; its stand-in, the stored-setting watcher, would change the process's consent.
+    sinon.stub(collectionSetting, 'watchStoredCollectionSetting')
     sinon.stub(service, 'startTelemetry')
     sinon.stub(refresh, 'startOrgMetricsRefresh')
   })
