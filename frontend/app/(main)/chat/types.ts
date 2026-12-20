@@ -2228,6 +2228,22 @@ export interface ChatSlot {
    * source of truth and this field is not sent on follow-ups.
    */
   projectId: string | null;
+  /**
+   * The project the conversation is in, as its last history load, a check, a move made in this tab, or starting it
+   * here says: null for none, absent until then. The chat page shows a chat in its project's view only from this, and
+   * only in the open it was learnt in (`conversationProjectOpen`); never from the address alone.
+   */
+  conversationProjectId?: string | null;
+  /**
+   * The open (`useChatOpen`) in which `conversationProjectId` was asked or learnt. Any later open of the chat (it may
+   * have moved since, elsewhere) learns it again before the project's view is drawn.
+   */
+  conversationProjectOpen?: number;
+  /**
+   * The open in which reading where the conversation is failed (its history or a check): the plain view shows in it
+   * at once, without waiting for an answer that will not come.
+   */
+  conversationProjectFailedOpen?: number;
   /** True until the server assigns a real convId. */
   isTemp: boolean;
   /**

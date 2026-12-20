@@ -9,6 +9,7 @@ import { getCurrentUserId } from './utils/current-user-id';
 import { orderPinnedFirst, withPinned } from './utils/pinned-conversations';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { currentOpenSeq } from './chat-open';
 import {
   getConversationLastActivityMs,
 } from '@/lib/utils/conversation-activity';
@@ -355,6 +356,42 @@ export function isConversationStreamingInScope(
 }
 
 // ── Helper: create a default empty slot ─────────────────────────────
+
+/** A chat started here is in the project it was started in (an agent's chat is started in none), until a move. */
+function startedInProject(slot: ChatSlot): string | null {
+  if (slot.conversationProjectId !== undefined) return slot.conversationProjectId;
+  return slot.projectId ?? null;
+}
+
+/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
+let whereTicks = 0;
+/** Chats moved in this tab, and when (a `whereAsked` tick): an answer about where a chat is asked before a move is out of date. */
+const movedHere = new Map<string, number>();
+
+/** Marks a read of where a chat is (its history, a check) as asked now; `movedSince` says if it is out of date. */
+export function whereAsked(): number {
+  whereTicks += 1;
+  return whereTicks;
+}
+
+/** The chat was moved here after a read of where it is was asked (`asked`): that read's answer does not hold. */
+export function movedSince(conversationId: string, asked: number): boolean {
+  return (movedHere.get(conversationId) ?? 0) > asked;
+}
+
+function withChatProject(
+  slots: Record<string, ChatSlot>,
+  conversationId: string,
+  projectId: string | null,
+  open: number,
+): Record<string, ChatSlot> {
+  let next = slots;
+  for (const [id, slot] of Object.entries(slots)) {
+    if (slot.convId !== conversationId) continue;
+    next = { ...next, [id]: { ...slot, conversationProjectId: projectId, conversationProjectOpen: open } };
+  }
+  return next;
+}
 
 function createDefaultSlot(convId: string | null): ChatSlot {
   const isNew = convId === null;
@@ -794,6 +831,10 @@ interface ChatState {
   removeProjectFromList: (projectId: string) => void;
   bumpProjectsVersion: () => void;
   setActiveProjectId: (projectId: string | null) => void;
+  /** Open `open` could not learn which project the chat is in: its history or check failed. */
+  chatProjectNotLearnt: (conversationId: string, open: number) => void;
+  /** Open `open` has learnt the project the chat is in (a check asked in it): null for none. */
+  confirmChatProject: (conversationId: string, projectId: string | null, open: number) => void;
   /**
    * Optimistically reflects a project link/unlink in the sidebar conversation
    * lists (`conversations` / `agentConversations`) after
@@ -1345,6 +1386,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...existing,
             convId: realConvId,
             isTemp: keepTemp ? true : false,
+            ...(existing.convId
+              ? {}
+              : { conversationProjectId: startedInProject(existing), conversationProjectOpen: currentOpenSeq() }),
           },
         },
       };
@@ -1405,7 +1449,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => {
       const slot = state.slots[slotId];
       if (!slot) return state;
-      const slots = { ...state.slots, [slotId]: { ...slot, convId, isTemp: true } };
+      const slots = {
+        ...state.slots,
+        [slotId]: {
+          ...slot,
+          convId,
+          isTemp: true,
+          conversationProjectId: startedInProject(slot),
+          conversationProjectOpen: currentOpenSeq(),
+        },
+      };
       const pending = state.pendingConversations[slotId];
       const pendingConversations =
         pending && title ? { ...state.pendingConversations, [slotId]: { ...pending, title } } : state.pendingConversations;
@@ -2042,13 +2095,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setActiveProjectId: (projectId) => set({ activeProjectId: projectId }),
 
+  chatProjectNotLearnt: (conversationId, open) =>
+    set((state) => {
+      let slots = state.slots;
+      for (const [id, slot] of Object.entries(state.slots)) {
+        if (slot.convId === conversationId) slots = { ...slots, [id]: { ...slot, conversationProjectFailedOpen: open } };
+      }
+      return slots === state.slots ? state : { slots };
+    }),
+
+  confirmChatProject: (conversationId, projectId, open) =>
+    set((state) => ({ slots: withChatProject(state.slots, conversationId, projectId, open) })),
+
   moveConversationToProject: (conversationId, projectId) =>
     set((state) => {
+      movedHere.set(conversationId, whereAsked());
       const patch = (c: Conversation): Conversation =>
         c.id === conversationId ? { ...c, projectId: projectId ?? undefined } : c;
       return {
         conversations: state.conversations.map(patch),
         agentConversations: state.agentConversations.map(patch),
+        // An open copy of the chat follows the move, so the page does not put it back in the project it left.
+        slots: withChatProject(state.slots, conversationId, projectId, currentOpenSeq()),
       };
     }),
 

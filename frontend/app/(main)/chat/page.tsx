@@ -13,7 +13,7 @@ import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { getAgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { ConversationHeaderOverlay } from '@/config';
-import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
+import { useChatStore, ctxKeyFromAgent, movedSince, whereAsked } from '@/chat/store';
 import { onLeaveChat, onNewChat } from './compare/compare-controller';
 import {
   applyConversationModelInfoToStore,
@@ -26,7 +26,7 @@ import { mentionMeta } from '@/chat/utils/node-mentions';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 import { ChatApi } from '@/chat/api';
 import { resumeActiveDurableRunForSlot } from '@/chat/streaming';
-import { buildChatHref } from '@/chat/build-chat-url';
+import { buildChatHref, chatHrefWithProject } from '@/chat/build-chat-url';
 import {
   clearTemporaryChatPurgePending,
   clearTemporaryChatSession,
@@ -98,7 +98,14 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { ApiToolsetsApi } from '@/app/(main)/workspace/api-toolsets/api';
 import { buildApiActionGroups } from '@/chat/tool-groups';
-import { useProjectDetail } from '@/chat/hooks/use-project-detail';
+import { useOpenProjectDetail } from '@/chat/hooks/use-project-detail';
+import { continueOpenAsChat, currentOpenSeq, expectAddress, useOpenEndsOnLeave } from '@/chat/chat-open';
+import {
+  projectIdOf,
+  useConfirmChatProject,
+  useOpenInProject,
+  useShownProject,
+} from '@/chat/hooks/use-open-in-project';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
 import { useRemoteRunPoll } from '@/chat/hooks/use-remote-run-poll';
 import { useLoadRetry } from '@/chat/hooks/use-load-retry';
@@ -261,7 +268,16 @@ function ChatContent() {
   // When the feature flag is off, projectId is always null so the UI degrades
   // to a normal chat without project context.
   const rawProjectParam = embedded ? null : searchParams.get('projectId');
-  const projectId = !agentId && projectsEnabled && rawProjectParam?.trim() ? rawProjectParam : null;
+  const addressProjectId = !agentId && projectsEnabled && rawProjectParam?.trim() ? rawProjectParam : null;
+  // The project whose view shows: with a chat open, only once the chat is known to be in it and it loads for this
+  // person. Everything below that draws or scopes the project reads this, not the address. While this open waits for
+  // either answer, the chat's messages are not drawn: the page shows its loader.
+  const { projectId, waiting: projectViewWaiting } = useShownProject(conversationId, addressProjectId);
+  // Read when the chat's history answers (see the history load).
+  const addressProjectIdRef = useRef(addressProjectId);
+  useEffect(() => {
+    addressProjectIdRef.current = addressProjectId;
+  }, [addressProjectId]);
 
   const aui = useAui();
   useHydrateUnreadConversations();
@@ -811,6 +827,8 @@ function ChatContent() {
       // If convId changed from null to a real value, update URL
       if (slot?.isTemporaryChat) return;
       if (slot?.convId && (!prevSlot || prevSlot.convId !== slot.convId)) {
+        // A chat started on a project's home goes on with the home's open: its project's answer still holds.
+        if (prevSlot && !prevSlot.convId) continueOpenAsChat(slot.convId, slot.conversationProjectId ?? null);
         const loc = new URLSearchParams(window.location.search);
         const rawAid = slot.threadAgentId ?? loc.get('agentId');
         const aid = rawAid?.trim() ? rawAid : null;
@@ -856,6 +874,9 @@ function ChatContent() {
 
     const loadHistory = async (attempt = 0): Promise<void> => {
       const generation = generationOf();
+      // Where the chat is counts only in the open this read is asked in (`conversationProjectOpen`).
+      const askedInOpen = currentOpenSeq();
+      const askedWhere = whereAsked();
       try {
         // A failure that may pass is tried again, and the page says so: no toast for it.
         const options = { ...chatExtension.history.loadOptions(), quietWhenTransient: true };
@@ -890,7 +911,12 @@ function ChatContent() {
         // Always reset filters so pills from a previously viewed conversation
         // don't persist if this conversation carries no filter history.
         useChatStore.getState().setFilters({ apps: [], kb: [] });
-        if (projectId) useChatStore.getState().setProjectKnowledgeScope(null);
+        // The address's project when the chat is in it, read now: what the view shows meanwhile must not restart this read.
+        const restoreProjectId =
+          addressProjectIdRef.current && projectIdOf(detail.conversation) === addressProjectIdRef.current
+            ? addressProjectIdRef.current
+            : null;
+        if (restoreProjectId) useChatStore.getState().setProjectKnowledgeScope(null);
 
         // Restore filter state from the latest question, which brings back the selected
         // connectors/collections after a hard refresh. It decides even when it carried no scope (an API
@@ -904,7 +930,7 @@ function ChatContent() {
               msg.messageType === 'user_query' && opensTurn(msg.content) && chatExtension.history.restoresFiltersOf(msg, { isOwner })
           );
 
-        if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, projectId);
+        if (latest) restoreAppliedFilters(latest.appliedFilters, forAgentChat, restoreProjectId);
         replayComposerFilters(activeSlotId, messages, (msg) => chatExtension.history.restoresFiltersOf(msg, { isOwner }));
 
         const { messages: formattedMessages, unansweredAskUserQuestion } = loadHistoricalMessages(messages, {
@@ -945,6 +971,10 @@ function ChatContent() {
           ...('projectId' in detail.conversation && detail.conversation.projectId
             ? { projectId: String(detail.conversation.projectId) }
             : {}),
+          // A move made here while this read was out is newer than what it says.
+          ...(movedSince(convId, askedWhere)
+            ? {}
+            : { conversationProjectId: projectIdOf(detail.conversation), conversationProjectOpen: askedInOpen }),
           pendingAskUserQuestion: unansweredAskUserQuestion,
         });
         if (selectAgentHarnessResumeEnabled(useFeatureFlagsStore.getState())) {
@@ -963,6 +993,8 @@ function ChatContent() {
         const failedBefore = useChatStore.getState().slots[activeSlotId]?.failedLoad;
         if (!failureFields && !failedBefore) console.error('Failed to load conversation history:', error);
         if (!cancelled) {
+          // Where the chat is stays unknown in this open: the plain view shows now.
+          useChatStore.getState().chatProjectNotLearnt(convId, askedInOpen);
           // Marked as initialized, and tried again by itself when it may pass (`useLoadRetry`). isOwner is
           // left untouched: a transient fetch failure shouldn't flip the share
           // button off for an actual owner.
@@ -988,7 +1020,7 @@ function ChatContent() {
       cancelled = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-  }, [activeSlotId, hasActiveSlot, activeSlotToLoad, activeSlotIsTemp, activeSlotConvId, historyAndShareAgentId, projectId, t]);
+  }, [activeSlotId, hasActiveSlot, activeSlotToLoad, activeSlotIsTemp, activeSlotConvId, historyAndShareAgentId, t]);
   useLoadRetry(activeSlotId);
 
   // A run that outlived a refresh finishes on the server; reload once it has.
@@ -1076,23 +1108,50 @@ function ChatContent() {
   // The loaded detail also drives the composer's allow-list (connectors,
   // collections, tools) via `useProjectScopeHydration`. The project workspace
   // writes its edits into the shared cache, so the composer follows them.
+  // What this open of the chat or project was told decides, not what an earlier open read: the person may have been
+  // added or removed since (see `useOpenProjectDetail`).
+  useOpenEndsOnLeave();
   const {
     project: projectDetail,
     unavailable: projectUnavailable,
     gone: projectGone,
-  } = useProjectDetail(projectId);
+  } = useOpenProjectDetail(addressProjectId);
+  // The page's own rewrite of the address (the chat's project added, corrected or dropped): the same open goes on.
+  const replaceAddress = useCallback(
+    (href: string) => {
+      expectAddress(href);
+      window.history.replaceState(null, '', href);
+      router.replace(href);
+    },
+    [router],
+  );
   useEffect(() => {
     if (!projectUnavailable) return;
+    // An open chat whose project this person can't open (a link that names it, sent to someone outside it) stays open
+    // in the plain view, and nothing says there was a project.
+    if (projectGone && conversationId) {
+      replaceAddress(chatHrefWithProject(window.location.search, null));
+      return;
+    }
     toast.error(t('chat.projects.workspace.failedToLoad'));
     // A project the user can't open left them a working composer inside a
     // nameless project. Fall back to a plain chat (keeping an open thread).
     if (projectGone) {
       router.replace(buildChatHref({ conversationId }));
     }
-  }, [projectId, projectUnavailable, projectGone]);
-  useProjectScopeHydration(projectDetail);
-  const projectName = projectDetail?.name ?? null;
-  const projectColor = projectDetail?.color ?? null;
+  }, [addressProjectId, projectUnavailable, projectGone]);
+  useOpenInProject({
+    conversationId,
+    addressProjectId,
+    enabled: !embedded && projectsEnabled && !agentId,
+    replace: replaceAddress,
+  });
+  useConfirmChatProject({ conversationId, addressProjectId, enabled: !embedded && projectsEnabled && !agentId });
+  const shownProjectDetail = projectId ? projectDetail : null;
+  // The composer is scoped to the project only once this open confirmed the chat is in it and was told yes.
+  useProjectScopeHydration(shownProjectDetail);
+  const projectName = shownProjectDetail?.name ?? null;
+  const projectColor = shownProjectDetail?.color ?? null;
 
   // ── Consume pending chat context from widget ──────────────────────
   const pendingConsumedRef = useRef(false);
@@ -1382,8 +1441,9 @@ function ChatContent() {
     !activeSlotIsStreaming
   );
 
-  // Show loading state when slot exists but hasn't loaded history yet
-  const showLoading = hasActiveSlot && !activeSlotIsInitialized;
+  // Show loading state when slot exists but hasn't loaded history yet, or while this open still waits to learn
+  // whether the project the address names may show (`useShownProject`).
+  const showLoading = hasActiveSlot && (!activeSlotIsInitialized || projectViewWaiting);
 
   // Initial-load gate: when the URL carries a conversationId on first render,
   // the URL → store sync effect hasn't attached the slot yet, so we'd briefly
@@ -1531,7 +1591,7 @@ function ChatContent() {
   const showLoadFailed = activeSlotLoadFailed && !showInitialLoading && !showLoading && !showSearchView && !showNewChatView;
   // A chat drawn by an extension's own list keeps that list, the composer docked in it, while it loads again: the
   // list shows its own loader, and the composer stays as it is, with what is typed in it.
-  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !showSearchView && !showNewChatView && !showLoadFailed;
+  const keepOwnList = conversationAccess.ownMessageList === true && hasActiveSlot && !projectViewWaiting && !showSearchView && !showNewChatView && !showLoadFailed;
   const showMessageList = keepOwnList || (!(showInitialLoading || showLoading || showLoadFailed) && !showSearchView && !showNewChatView);
   // The list docks the composer at its foot, its own or an extension's; an extension's empty state stands in for the
   // list, so the composer keeps its own row then.

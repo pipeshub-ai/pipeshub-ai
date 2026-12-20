@@ -18,7 +18,7 @@ import {
   type ProjectConversationSection,
   type ProjectConversationsResult,
 } from '@/chat/project-api';
-import { useProjectDetail } from '@/chat/hooks/use-project-detail';
+import { useOpenProjectDetail, useProjectDetail } from '@/chat/hooks/use-project-detail';
 import type { ChatSlot, Conversation } from '@/chat/types';
 import { ChatSidebarHeader } from './header';
 import { ChatSidebarFooter } from '@/config';
@@ -234,8 +234,15 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
 
   const versions = `${conversationsVersion}:${projectsVersion}`;
   const [shownProjectId, setShownProjectId] = useState(projectId);
-  // The project is the shared, cached read every reader of it uses (one request); the rail caches its rows.
-  const { project, unavailable: projectUnavailable, gone: projectGone } = useProjectDetail(projectId);
+  // On the chat page the project is the read the page makes for this open (one request); the Projects page reads the
+  // shared, cached one. With a chat open the rail shows only once the chat page lets it (`useShownProject`). Until this
+  // open is told yes nothing of the project is drawn, on its home too: not its name, nor its chats (the rail caches
+  // them).
+  const onChatPage = pathname === '/chat' || pathname === '/chat/';
+  const openDetail = useOpenProjectDetail(onChatPage ? projectId : null);
+  const pageDetail = useProjectDetail(onChatPage ? null : projectId);
+  const projectDetail = onChatPage ? openDetail : pageDetail;
+  const { project, unavailable: projectUnavailable, gone: projectGone } = projectDetail;
   const [lists, setLists] = useState<RailLists>(() => cachedProjectRail(projectId)?.lists ?? NO_LISTS);
   const [isLoading, setIsLoading] = useState(() => !cachedProjectRail(projectId));
   const [conversationsFailed, setConversationsFailed] = useState(false);
@@ -547,7 +554,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
           <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: '#ef4444' }}>
             {t('chat.failedToLoad')}
           </Text>
-        ) : isLoading || !viewerKnown ? (
+        ) : isLoading || !viewerKnown || !project ? (
           <Flex direction="column" gap="1">
             {Array.from({ length: YOUR_CHATS_SKELETON_COUNT }, (_, i) => (
               <ChatItemSkeleton key={i} />

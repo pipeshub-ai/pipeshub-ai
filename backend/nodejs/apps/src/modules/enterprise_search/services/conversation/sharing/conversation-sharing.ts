@@ -297,6 +297,7 @@ export class ConversationSharing implements IConversationSharing {
       conversationId,
       chatTitle: title,
       agentKey: grant.session.agentKey,
+      projectId,
     });
     // The owner's project sidebar files the chat as shared now, and the people it reached list it there.
     announceSectionChange({ conversationId, projectId, readers });
