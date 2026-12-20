@@ -1,6 +1,10 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import {
+  MemoryEntry,
+  MemoryPrecondition,
+  preconditionOf,
+} from '../../../../modules/agent-harness/domain/memory';
 import {
   MemoryChange,
   MemoryEraser,
@@ -88,15 +92,17 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected?: MemoryEntry['status'],
+    expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
     const set = Object.fromEntries(
       Object.entries(change).filter(([, value]) => value !== undefined),
     );
+    const { status, current } = preconditionOf(expected);
     const updated = await AgentMemoryModel.findOneAndUpdate(
       {
         _id: documentId(orgId, memoryId),
-        ...(expected !== undefined ? { status: expected } : {}),
+        ...(status !== undefined ? { status } : {}),
+        ...(current === true ? { supersededBy: null } : {}),
       },
       { $set: set },
       { returnDocument: 'after' },

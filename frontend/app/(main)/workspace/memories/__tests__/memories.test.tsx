@@ -202,6 +202,24 @@ describe('MyMemories', () => {
     expect(within(await rowWith('Prefers bullet points')).queryByRole('note')).toBeNull();
   });
 
+  it('a correction whose memory changed says so, naming the current version when the list holds it', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+      memory({ memoryId: 'm10', status: 'proposed', content: 'Office: Lisbon', targetChanged: { currentMemoryId: null } }),
+      memory({ memoryId: 'm11', status: 'proposed', content: 'Office: Faro', targetChanged: { currentMemoryId: 'm-elsewhere' } }),
+    ];
+    renderMine();
+    expect(within(await rowWith('Fiscal year starts in June')).getByRole('note').textContent).toBe(
+      'The memory this corrects was changed after it was suggested. Accepting it replaces the current version: \u201cFiscal year starts in July\u201d.',
+    );
+    expect(within(await rowWith('Office: Lisbon')).getByRole('note').textContent).toMatch(/was deleted after it was suggested/);
+    expect(within(await rowWith('Office: Faro')).getByRole('note').textContent).toBe(
+      'The memory this corrects was changed after it was suggested. Accepting it replaces the current version.',
+    );
+    expect(within(await rowWith('Fiscal year starts in July')).queryByRole('note')).toBeNull();
+  });
+
   it('MM-4: edit sends the new content; a refusal shows its sentence; Cancel restores', async () => {
     renderMine();
     let item = await rowWith('Prefers short answers');

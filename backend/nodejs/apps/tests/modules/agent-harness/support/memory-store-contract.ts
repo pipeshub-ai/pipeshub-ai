@@ -135,6 +135,66 @@ export function describeMemoryStoreContract(
       expect(await store.update(entry.orgId, 'mem_missing', { updatedAt: 1 })).to.equal(null);
     });
 
+    it('an update that requires a current memory writes nothing once a correction replaced it', async () => {
+      const entry = memoryFixture();
+      await store.propose(entry);
+      const current = { status: 'accepted' as const, current: true as const };
+      const retired = await store.update(
+        entry.orgId,
+        entry.memoryId,
+        { supersededBy: 'mem_first', updatedAt: 50 },
+        current,
+      );
+      expect(retired?.supersededBy).to.equal('mem_first');
+      expect(
+        await store.update(entry.orgId, entry.memoryId, { supersededBy: 'mem_second', updatedAt: 51 }, current),
+      ).to.equal(null);
+      expect(await store.update(entry.orgId, entry.memoryId, { content: 'x', updatedAt: 52 }, { current: true })).to.equal(null);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.deep.include({ supersededBy: 'mem_first', updatedAt: 50 });
+      // The status still counts with it.
+      const proposed = memoryFixture({ status: 'proposed' });
+      await store.propose(proposed);
+      expect(await store.update(proposed.orgId, proposed.memoryId, { updatedAt: 53 }, current)).to.equal(null);
+    });
+
+    it('corrections racing to retire one memory: exactly one does', async () => {
+      const entry = memoryFixture();
+      await store.propose(entry);
+      const results = await Promise.all(
+        ['mem_a', 'mem_b', 'mem_c', 'mem_d'].map((by) =>
+          store.update(
+            entry.orgId,
+            entry.memoryId,
+            { supersededBy: by, updatedAt: 60 },
+            { status: 'accepted', current: true },
+          ),
+        ),
+      );
+      const winners = results.filter((r) => r !== null);
+      expect(winners).to.have.length(1);
+      expect((await store.get(entry.orgId, entry.memoryId))?.supersededBy).to.equal(winners[0]?.supersededBy);
+    });
+
+    it('a held correction keeps its reason and the version it names, and clears them', async () => {
+      const entry = memoryFixture({ status: 'accepted' });
+      await store.propose(entry);
+      const held = await store.update(
+        entry.orgId,
+        entry.memoryId,
+        { status: 'proposed', settleReason: 'target_changed', currentHead: 'mem_head', updatedAt: 70 },
+        'accepted',
+      );
+      expect(held).to.deep.include({ status: 'proposed', settleReason: 'target_changed', currentHead: 'mem_head' });
+      expect(await store.get(entry.orgId, entry.memoryId)).to.deep.include({ settleReason: 'target_changed', currentHead: 'mem_head' });
+      const cleared = await store.update(
+        entry.orgId,
+        entry.memoryId,
+        { status: 'accepted', replaces: 'mem_head', settleReason: null, currentHead: null, updatedAt: 71 },
+        'proposed',
+      );
+      expect(cleared).to.deep.include({ replaces: 'mem_head', settleReason: null, currentHead: null });
+    });
+
     it('MS-4: byIds answers the org\'s named memories only', async () => {
       const a = memoryFixture();
       const b = memoryFixture({ orgId: MEMORY_OTHER_ORG });

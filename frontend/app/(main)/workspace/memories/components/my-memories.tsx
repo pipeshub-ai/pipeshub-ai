@@ -91,6 +91,11 @@ export function MyMemories() {
                     <MemoryRow
                       key={memory.memoryId}
                       memory={memory}
+                      // shortcut: names the current version only when this list holds it (the "All" filter); a
+                      // server-side name needs a visibility check of its own.
+                      currentVersion={
+                        memories.find((m) => m.memoryId === memory.targetChanged?.currentMemoryId)?.content ?? null
+                      }
                       actions={{
                         edit: (content) => editOwn(memory.memoryId, content),
                         review: (decision) => reviewOwn(memory.memoryId, decision),

@@ -33,6 +33,9 @@ const memorySchema = new Schema<MemoryDocument>(
     reviewedAt: { type: Number, default: null },
     replaces: { type: String, default: null },
     supersededBy: { type: String, default: null },
+    // No default, so a memory that never waited on a changed target carries neither.
+    settleReason: { type: String },
+    currentHead: { type: String },
   },
   { collection: 'agentMemories', versionKey: false, autoIndex: false },
 );

@@ -84,7 +84,29 @@ export interface MemoryEntry {
    * recalled or listed as current.
    */
   supersededBy?: string | null;
+  /**
+   * Why a correction that would have been kept waits for review instead. `target_changed`: the memory it
+   * corrects was replaced or deleted meanwhile, so it replaces nothing until its owner decides.
+   */
+  settleReason?: MemorySettleReason | null;
+  /** With `target_changed`: the version current when it settled; null when the memory it corrected is gone. */
+  currentHead?: string | null;
 }
+
+export type MemorySettleReason = 'target_changed';
+
+/** What `MemoryStore.update` requires of the stored memory; nothing is written otherwise. */
+export interface MemoryPrecondition {
+  status?: MemoryStatus;
+  /** Only while no accepted correction replaced it (`supersededBy` null). */
+  current?: true;
+}
+
+/** `MemoryStore.update`'s `expected` as one shape: a bare status is `{ status }`. */
+export const preconditionOf = (
+  expected: MemoryStatus | MemoryPrecondition | undefined,
+): MemoryPrecondition =>
+  typeof expected === 'string' ? { status: expected } : (expected ?? {});
 
 /** Whether `entry` is the current version of what it says: not replaced by an accepted correction. */
 export const isCurrent = (entry: MemoryEntry): boolean =>
@@ -348,6 +370,8 @@ export interface MemoryView {
   createdAt: number;
   updatedAt: number;
   reviewedAt: number | null;
+  /** Present when a correction waits because what it corrected changed; `currentMemoryId` null: deleted. */
+  targetChanged?: { currentMemoryId: string | null };
 }
 
 export const memoryView = (entry: MemoryEntry): MemoryView => ({
@@ -364,6 +388,9 @@ export const memoryView = (entry: MemoryEntry): MemoryView => ({
   createdAt: entry.createdAt,
   updatedAt: entry.updatedAt,
   reviewedAt: entry.reviewedAt,
+  ...(entry.settleReason === 'target_changed'
+    ? { targetChanged: { currentMemoryId: entry.currentHead ?? null } }
+    : {}),
 });
 
 /** A label accepted by a person for content whose provenance is unknown (REPORT 6.5.1: an approval declassifies). */

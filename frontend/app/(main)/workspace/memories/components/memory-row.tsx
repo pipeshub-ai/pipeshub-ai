@@ -19,7 +19,16 @@ export interface MemoryActions {
 }
 
 /** One memory: what it says, where it applies, and what its viewer may decide. */
-export function MemoryRow({ memory, actions }: { memory: Memory; actions: MemoryActions }) {
+export function MemoryRow({
+  memory,
+  actions,
+  currentVersion = null,
+}: {
+  memory: Memory;
+  actions: MemoryActions;
+  /** With `memory.targetChanged`: what the version it would now replace says, when known here. */
+  currentVersion?: string | null;
+}) {
   const { t, i18n } = useTranslation();
   const id = useId();
   const [editing, setEditing] = useState(false);
@@ -112,6 +121,16 @@ export function MemoryRow({ memory, actions }: { memory: Memory; actions: Memory
       {!memory.labelComplete && (
         <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
           {t('memories.unknownOrigin')}
+        </Text>
+      )}
+
+      {reviewable && memory.targetChanged && (
+        <Text size="1" role="note" style={{ color: 'var(--amber-11)' }}>
+          {memory.targetChanged.currentMemoryId === null
+            ? t('memories.targetDeleted')
+            : currentVersion !== null
+              ? t('memories.targetChangedTo', { content: currentVersion })
+              : t('memories.targetChanged')}
         </Text>
       )}
 

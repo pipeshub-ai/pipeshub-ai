@@ -2777,6 +2777,12 @@ components:
         createdAt: { type: integer, description: Epoch milliseconds }
         updatedAt: { type: integer, description: Epoch milliseconds }
         reviewedAt: { type: integer, nullable: true, description: Epoch milliseconds }
+        targetChanged:
+          type: object
+          required: [currentMemoryId]
+          description: "Present on a correction that waits for review because the memory it corrects was replaced or deleted after it was proposed. Accepting it replaces the version named here. Absent from a server that predates it."
+          properties:
+            currentMemoryId: { type: string, nullable: true, description: "The version current when it settled; null: the memory it corrected was deleted, so accepting it replaces nothing" }
     MemoryList:
       type: object
       required: [memories]
@@ -97478,6 +97484,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not the caller's, or not visible to the caller now" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_CHANGED`: a correction replaced it after it was read; reload to edit the current version" }
         '503': { description: Memory is not configured on this deployment }
     delete:
       tags: [Agent Harness Memory]
@@ -97527,7 +97534,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
-        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile. `HTTP_AGENT_HARNESS_MEMORY_CHANGED`: accepting a correction whose memory was replaced since the review card was shown; it waits again, naming the version now current" }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/internal/runs/{runId}/memories/search:
     get:

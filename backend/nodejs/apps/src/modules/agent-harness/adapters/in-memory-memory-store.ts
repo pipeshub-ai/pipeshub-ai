@@ -1,5 +1,11 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
-import { MemoryEntry, newestFirst } from '../domain/memory';
+import {
+  isCurrent,
+  MemoryEntry,
+  MemoryPrecondition,
+  newestFirst,
+  preconditionOf,
+} from '../domain/memory';
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
   MemoryChange,
@@ -116,11 +122,13 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected?: MemoryEntry['status'],
+    expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored === undefined) return null;
-    if (expected !== undefined && stored.status !== expected) return null;
+    const { status, current } = preconditionOf(expected);
+    if (status !== undefined && stored.status !== status) return null;
+    if (current === true && !isCurrent(stored)) return null;
     const updated: MemoryEntry = {
       ...stored,
       ...Object.fromEntries(

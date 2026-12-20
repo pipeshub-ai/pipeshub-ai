@@ -609,6 +609,104 @@ describe('P7.3 memory service (SV)', () => {
     });
   });
 
+  describe('a correction retires only a memory that is still current', () => {
+    const RUN = { orgId: ORG, runId: 'run-d57-a', actorId: 'alice', sessionId: 'ses-d57' } as HarnessRun;
+    const RUN2 = { ...RUN, runId: 'run-d57-b' } as HarnessRun;
+    let april: MemoryEntry;
+    const correctAs = async (run: HarnessRun, content: string, replaces: string) => {
+      subject = {
+        run,
+        agentDefinition: null,
+        via: 'session',
+        pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: [replaces], writeScopes: ['user'] } } } } },
+      } as unknown as typeof subject;
+      return service.propose(ORG, run.runId, { content, kind: 'fact', scope: 'user', replaces });
+    };
+    const current = async () =>
+      (await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice' }))?.recalled.map(
+        (m) => m.memoryId,
+      );
+
+    beforeEach(async () => {
+      april = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in April.' });
+    });
+
+    it('two corrections of one memory: the first to settle replaces it; the other waits for review, naming it', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead: july.memoryId,
+      });
+      expect(await current()).to.deep.equal([july.memoryId]);
+      const view = (await service.listOwn(viewerOf('alice'))).find((m) => m.memoryId === june.memoryId);
+      expect(view?.targetChanged).to.deep.equal({ currentMemoryId: july.memoryId });
+      const settled = logged.filter((l) => l.event === 'memory.settled').map((l) => l.meta);
+      expect(settled[1]).to.include({ accepted: 0, proposed: 1, targetChanged: 1 });
+    });
+
+    it('accepting the waiting correction replaces the version its card named', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      const accepted = await service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted');
+      expect(accepted?.targetChanged).to.equal(undefined);
+      expect((await store.get(ORG, july.memoryId))?.supersededBy).to.equal(june.memoryId);
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({ replaces: july.memoryId, settleReason: null });
+      expect(await current()).to.deep.equal([june.memoryId]);
+    });
+
+    it('accepted after the named version changed again: MEMORY_CHANGED, and it waits again naming the newest', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+      await store.update(ORG, july.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+      expect(await refusal(service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead: newest.memoryId,
+      });
+      expect((await store.get(ORG, july.memoryId))?.supersededBy).to.equal(newest.memoryId);
+      expect((await store.get(ORG, newest.memoryId))?.supersededBy ?? null).to.equal(null);
+    });
+
+    it('a correction whose memory was deleted meanwhile waits; accepted, it is kept as a memory of its own', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      await store.delete(ORG, april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      expect(await store.get(ORG, july.memoryId)).to.deep.include({
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead: null,
+      });
+      const accepted = await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted');
+      expect(accepted?.status).to.equal('accepted');
+      expect(await current()).to.deep.equal([july.memoryId]);
+    });
+
+    it('an edit that a correction overtook answers MEMORY_CHANGED and writes nothing', async () => {
+      const update = store.update.bind(store);
+      store.update = async (orgId, memoryId, change, expected) => {
+        if (memoryId === april.memoryId && change.content !== undefined) {
+          await update(orgId, memoryId, { supersededBy: 'mem_correction', updatedAt: 6 });
+        }
+        return update(orgId, memoryId, change, expected);
+      };
+      expect(await refusal(service.editOwn(viewerOf('alice'), april.memoryId, 'Starts in March.'))).to.equal(
+        'MEMORY_CHANGED',
+      );
+      expect((await store.get(ORG, april.memoryId))?.content).to.equal(april.content);
+    });
+  });
+
   describe('DEEPROUTE2: a child run\'s memories are its turn\'s', () => {
     const ROOT = { orgId: ORG, runId: 'run-root', actorId: 'alice', sessionId: 'ses-1' } as HarnessRun;
     const CHILD = {

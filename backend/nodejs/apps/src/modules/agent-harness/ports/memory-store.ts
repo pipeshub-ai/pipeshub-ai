@@ -4,7 +4,9 @@ import type {
   MemoryKind,
   MemoryOrigin,
   MemoryPolicy,
+  MemoryPrecondition,
   MemoryScope,
+  MemorySettleReason,
   MemoryStatus,
 } from '../domain/memory';
 import type { TurnLabel } from '../domain/turn-labels';
@@ -29,6 +31,9 @@ export interface MemoryChange {
   reviewedBy?: string | null;
   reviewedAt?: number | null;
   supersededBy?: string | null;
+  replaces?: string | null;
+  settleReason?: MemorySettleReason | null;
+  currentHead?: string | null;
   updatedAt: number;
 }
 
@@ -53,14 +58,14 @@ export interface MemoryStore {
   /** Newest first (ties by id), at most `filter.limit`. */
   list(orgId: string, filter: MemoryFilter): Promise<MemoryEntry[]>;
   /**
-   * Applies `change` when the memory is still in `expected` status (when
-   * given); null when it is gone or moved on, nothing written.
+   * Applies `change` when the memory still meets `expected` (a bare status, or a status and whether it must still
+   * be current), checked in the same write; null when it is gone or moved on, nothing written.
    */
   update(
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected?: MemoryStatus,
+    expected?: MemoryStatus | MemoryPrecondition,
   ): Promise<MemoryEntry | null>;
   /**
    * Deletes the memory and, transitively, the memories it superseded (FIX-R2 C2): a superseded memory

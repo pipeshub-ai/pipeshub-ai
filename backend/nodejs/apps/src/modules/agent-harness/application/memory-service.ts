@@ -165,6 +165,15 @@ export interface ForgetOutcome {
 const memoryNotFound = (): HarnessMemoryRefusedError =>
   new HarnessMemoryRefusedError('MEMORY_NOT_FOUND', 'Memory not found');
 
+const memoryChanged = (): HarnessMemoryRefusedError =>
+  new HarnessMemoryRefusedError(
+    'MEMORY_CHANGED',
+    'This memory changed meanwhile; reload it',
+  );
+
+/** Corrections followed to find a memory's current version; a longer chain answers none. */
+const MAX_VERSION_HOPS = 20;
+
 /** The pin a claimed run carries (`x.pipeshub.memory`), or null. */
 export function pinnedMemory(
   pinned: PinnedRunSpec | null | undefined,
@@ -780,15 +789,22 @@ export class MemoryService {
     return replaces;
   }
 
-  /** An accepted correction retires the memory it replaces; that one stays for audit and erasure only. */
-  private async supersede(correction: MemoryEntry, now: number): Promise<void> {
+  /**
+   * An accepted correction retires the memory it replaces; that one stays for audit and erasure only. Only a memory
+   * that is still current is retired: two corrections of one memory never both become current. False: the
+   * memory it replaces was replaced or deleted meanwhile, and nothing was retired.
+   */
+  private async supersede(
+    correction: MemoryEntry,
+    now: number,
+  ): Promise<boolean> {
     const replaces = correction.replaces ?? null;
-    if (replaces === null) return;
+    if (replaces === null) return true;
     const old = await this.store.update(
       correction.orgId,
       replaces,
       { supersededBy: correction.memoryId, updatedAt: now },
-      'accepted',
+      { status: 'accepted', current: true },
     );
     this.logger.info(
       'memory.superseded',
@@ -801,6 +817,47 @@ export class MemoryService {
         found: old !== null,
       }),
     );
+    return old !== null;
+  }
+
+  /**
+   * A correction kept while what it corrects changed goes back to its owner (`target_changed`), naming the
+   * version current now, so it never sits current beside that version.
+   */
+  private async holdForChangedTarget(
+    correction: MemoryEntry,
+    now: number,
+  ): Promise<MemoryEntry | null> {
+    const currentHead = await this.currentVersionOf(
+      correction.orgId,
+      correction.replaces ?? null,
+    );
+    return this.store.update(
+      correction.orgId,
+      correction.memoryId,
+      {
+        status: 'proposed',
+        settleReason: 'target_changed',
+        currentHead,
+        updatedAt: now,
+      },
+      'accepted',
+    );
+  }
+
+  /** The current version of `memoryId`, following the corrections that replaced it; null when it is gone. */
+  private async currentVersionOf(
+    orgId: string,
+    memoryId: string | null,
+  ): Promise<string | null> {
+    let id = memoryId;
+    for (let hop = 0; id !== null && hop < MAX_VERSION_HOPS; hop += 1) {
+      const entry = await this.store.get(orgId, id);
+      if (entry === null) return null;
+      if (isCurrent(entry)) return entry.memoryId;
+      id = entry.supersededBy ?? null;
+    }
+    return null;
   }
 
   /**
@@ -826,7 +883,13 @@ export class MemoryService {
       policy = { mode: 'user', review: 'always' };
     }
     const off = await this.personOff(run.orgId, run.actorId);
-    const counts = { accepted: 0, proposed: 0, discarded: 0, buried: 0 };
+    const counts = {
+      accepted: 0,
+      proposed: 0,
+      discarded: 0,
+      buried: 0,
+      targetChanged: 0,
+    };
     const now = this.now();
     const accepted: MemoryEntry[] = [];
     const tombstoneIds = new Map(
@@ -870,7 +933,13 @@ export class MemoryService {
       now,
       counts,
     );
-    for (const correction of kept) await this.supersede(correction, now);
+    for (const correction of kept) {
+      if (await this.supersede(correction, now)) continue;
+      if ((await this.holdForChangedTarget(correction, now)) === null) continue;
+      counts.accepted -= 1;
+      counts.proposed += 1;
+      counts.targetChanged += 1;
+    }
     const event =
       label === null ? 'memory.settled_unlabelled' : 'memory.settled';
     this.logger.info(
@@ -1018,12 +1087,19 @@ export class MemoryService {
         'A memory is 1 to 500 characters of text',
       );
     }
-    const updated = await this.store.update(viewer.orgId, memoryId, {
-      content: text,
-      origin: 'user',
-      updatedAt: this.now(),
-    });
-    if (updated === null) throw memoryNotFound();
+    const updated = await this.store.update(
+      viewer.orgId,
+      memoryId,
+      { content: text, origin: 'user', updatedAt: this.now() },
+      { current: true },
+    );
+    if (updated === null) {
+      // A correction replaced it since it was read; the edit would land on a version no one sees.
+      if ((await this.store.get(viewer.orgId, memoryId)) !== null) {
+        throw memoryChanged();
+      }
+      throw memoryNotFound();
+    }
     this.logGovernance('memory.edited', viewer, entry);
     return memoryView(updated);
   }
@@ -1228,6 +1304,14 @@ export class MemoryService {
         reviewedBy: principalRefFor(viewer.userId),
         reviewedAt: now,
         updatedAt: now,
+        // Accepted from a card that named the version current then, it replaces that version.
+        ...(entry.settleReason === 'target_changed'
+          ? {
+              replaces: entry.currentHead ?? null,
+              settleReason: null,
+              currentHead: null,
+            }
+          : {}),
       },
       entry.status,
     );
@@ -1237,7 +1321,10 @@ export class MemoryService {
         'This memory changed meanwhile; reload it',
       );
     }
-    await this.supersede(updated, now);
+    if (!(await this.supersede(updated, now))) {
+      await this.holdForChangedTarget(updated, now);
+      throw memoryChanged();
+    }
     // The person kept it again: a later restatement of it is kept as any other. Never the tombstone a delete of this
     // same memory is writing meanwhile (ADR-MEM-04: the tombstone names the memory whose delete buried it), so a
     // forget racing this acceptance keeps it whatever the order. A tombstone from before that was recorded has no

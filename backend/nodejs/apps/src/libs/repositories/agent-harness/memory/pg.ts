@@ -1,4 +1,8 @@
-import { MemoryEntry } from '../../../../modules/agent-harness/domain/memory';
+import {
+  MemoryEntry,
+  MemoryPrecondition,
+  preconditionOf,
+} from '../../../../modules/agent-harness/domain/memory';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryChange,
@@ -119,11 +123,12 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     orgId: string,
     memoryId: string,
     change: MemoryChange,
-    expected?: MemoryEntry['status'],
+    expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
     const set = Object.fromEntries(
       Object.entries(change).filter(([, value]) => value !== undefined),
     );
+    const { status, current } = preconditionOf(expected);
     return orgOrJobsUnit(
       undefined,
       orgId,
@@ -133,8 +138,9 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
         const { rows } = await k.query<{ doc: unknown }>(
           `/* pipeshub:harness.memories_update */ UPDATE harness.memories SET doc = doc || $3::jsonb
           WHERE org_id = $1 AND memory_id = $2 AND ($4::text IS NULL OR status = $4)
+            AND (NOT $5::boolean OR doc->>'supersededBy' IS NULL)
           RETURNING doc`,
-          [orgId, memoryId, docParam(set), expected ?? null],
+          [orgId, memoryId, docParam(set), status ?? null, current === true],
         );
         return rows[0] === undefined ? null : entryOf(rows[0].doc);
       },

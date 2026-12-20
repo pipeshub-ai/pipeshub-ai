@@ -26,6 +26,8 @@ export interface Memory {
   labelComplete: boolean;
   /** Content someone outside the organization could write (a web page, an outside email) led to it (SEC-B-05). */
   followedOutsideContent: boolean;
+  /** A correction waiting because what it corrects changed: the version current then, or null when it was deleted. */
+  targetChanged: { currentMemoryId: string | null } | null;
   createdAt: number;
 }
 
@@ -50,6 +52,9 @@ export function toMemory(value: unknown): Memory | null {
     agentKey: text(value.agentKey),
     labelComplete: value.labelComplete === true,
     followedOutsideContent: value.followedOutsideContent === true,
+    targetChanged: isObject(value.targetChanged)
+      ? { currentMemoryId: text(value.targetChanged.currentMemoryId) }
+      : null,
     createdAt: num(value.createdAt) ?? 0,
   };
 }
@@ -114,6 +119,7 @@ export const MEMORY_REFUSALS: Readonly<Record<ErrorCodeOf<'memory'>, string>> = 
   MEMORY_LIMIT: 'memories.refusal.limit',
   MEMORY_REPLACE_UNKNOWN: 'memories.refusal.replaceUnknown',
   MEMORY_NOT_REVIEWABLE: 'memories.refusal.notReviewable',
+  MEMORY_CHANGED: 'memories.refusal.changed',
   MEMORY_POLICY_INVALID: 'memories.refusal.policyInvalid',
   MEMORY_FORGET_NOT_APPROVED: 'memories.refusal.forgetNotApproved',
 };
