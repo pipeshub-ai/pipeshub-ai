@@ -52,18 +52,18 @@ function storedSwitch(raw: string | null | undefined): boolean {
 }
 
 /**
- * Reads the stored setting once and applies it, unless `isCurrent` says a newer read has
- * started meanwhile. A failed read throws: an outage is not the edition default.
+ * Reads the stored setting once and applies it, unless `mayApply` refuses (a newer read was
+ * applied meanwhile). A failed read throws: an outage is not the edition default.
  */
 export async function applyStoredCollectionSetting(
   kv: KeyValueStoreService,
-  isCurrent: () => boolean = () => true,
+  mayApply: () => boolean = () => true,
 ): Promise<void> {
   const enabled = storedSwitch(
     await kv.get<string>(configPaths.metricsCollection),
   );
-  // Reads can complete out of order (PostgreSQL); the newest one's value is the current one.
-  if (!isCurrent()) return;
+  // Reads can complete out of order (PostgreSQL); an older one must not undo a newer one.
+  if (!mayApply()) return;
   setCollectionConsent(enabled);
   if (!COLLECTION_NEEDS_CONSENT) return;
   if (enabled) {
@@ -87,10 +87,16 @@ export function watchStoredCollectionSetting(
 ): NodeJS.Timeout {
   // One warning per outage, not one per re-read.
   let failing = false;
-  let generation = 0;
+  // Newest applied, not newest started: reads slower than the interval must still apply.
+  let started = 0;
+  let applied = 0;
   const apply = (): void => {
-    const mine = ++generation;
-    applyStoredCollectionSetting(kv, () => mine === generation).then(
+    const mine = ++started;
+    applyStoredCollectionSetting(kv, () => {
+      if (mine < applied) return false;
+      applied = mine;
+      return true;
+    }).then(
       () => {
         failing = false;
       },
