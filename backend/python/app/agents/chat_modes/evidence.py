@@ -416,6 +416,12 @@ def replayable_answer(text: str) -> str:
     separators that stood only between citations. Citation ids go too. The model then sees only this turn's ids, and
     neither copies an old link nor reuses an old id. Code and every other part of the answer stay byte for byte. A pure
     function of the stored text: the replayed history is the same bytes on every turn, so it stays cached."""
+    # A loosely written id (`REF1`, `#ref1`) is read as this turn's answer filter reads it, or it would cite this turn's.
+    parts, pos = [], 0
+    for start, end in sorted(_code_spans(text)):
+        parts += [canonicalize_loose_ref_links(text[pos:start]), text[start:end]]
+        pos = end
+    text = "".join([*parts, canonicalize_loose_ref_links(text[pos:])])
     edits: list[tuple[int, int, str]] = []
     pos = 0
     for start, end in sorted(_code_spans(text)):
