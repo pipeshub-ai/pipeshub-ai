@@ -2190,6 +2190,7 @@
         "backend/python/tests/unit/harness/test_wp29_session_grants.py",
         "backend/python/tests/unit/harness_core/gates/**",
         "backend/python/tests/unit/harness/test_ga04_pipeshub_verify_ports.py",
+        "backend/python/tests/unit/harness/test_run_citation_sources.py",
         "backend/nodejs/apps/tests/modules/agent-harness/ga02-*.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp54-answer-continues-model.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/wp64-answer-gates*.ts",
