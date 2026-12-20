@@ -1473,6 +1473,8 @@
       "deleteProject": "प्रोजेक्ट हटाएँ",
       "shareProject": "प्रोजेक्ट साझा करें",
       "backToProjects": "सभी प्रोजेक्ट",
+      "unavailable": "यह प्रोजेक्ट आपके लिए उपलब्ध नहीं है",
+      "unavailableBody": "हो सकता है इसे हटा दिया गया हो, या आपके पास इसकी पहुँच न हो।",
       "backToProject": "प्रोजेक्ट पर वापस जाएं",
       "newChatInProject": "नई चैट",
       "recentChats": "हाल की चैट",

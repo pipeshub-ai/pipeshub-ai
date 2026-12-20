@@ -1136,12 +1136,13 @@ function ChatContent() {
       replaceAddress(chatHrefWithProject(window.location.search, null));
       return;
     }
-    toast.error(t('chat.projects.workspace.failedToLoad'));
-    // A project the user can't open left them a working composer inside a
-    // nameless project. Fall back to a plain chat (keeping an open thread).
+    // A project the user can't open (deleted, left, never theirs) left them a working composer inside a nameless
+    // project: back to a plain chat, saying nothing. Only a real failure (5xx, no network) says it failed.
     if (projectGone) {
       router.replace(buildChatHref({ conversationId }));
+      return;
     }
+    toast.error(t('chat.projects.workspace.failedToLoad'));
   }, [addressProjectId, projectUnavailable, projectGone]);
   useOpenInProject({
     conversationId,

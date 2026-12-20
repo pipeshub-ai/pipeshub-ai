@@ -1567,6 +1567,8 @@
       "deleteProject": "Smazat projekt",
       "shareProject": "Sdílet projekt",
       "backToProjects": "Všechny projekty",
+      "unavailable": "Tento projekt pro vás není dostupný",
+      "unavailableBody": "Mohl být smazán, nebo k němu nemáte přístup.",
       "backToProject": "Zpět na projekt",
       "newChatInProject": "Nový chat",
       "recentChats": "Nedávné chaty",

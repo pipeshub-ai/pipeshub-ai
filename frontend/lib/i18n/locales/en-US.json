@@ -1531,6 +1531,8 @@
       "deleteProject": "Delete project",
       "shareProject": "Share project",
       "backToProjects": "All projects",
+      "unavailable": "This project isn't available to you",
+      "unavailableBody": "It may have been deleted, or you may not have access.",
       "backToProject": "Back to project",
       "newChatInProject": "New chat",
       "recentChats": "Recent chats",

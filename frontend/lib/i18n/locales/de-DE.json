@@ -1470,6 +1470,8 @@
       "deleteProject": "Projekt löschen",
       "shareProject": "Projekt teilen",
       "backToProjects": "Alle Projekte",
+      "unavailable": "Dieses Projekt ist für Sie nicht verfügbar",
+      "unavailableBody": "Es wurde möglicherweise gelöscht, oder Sie haben keinen Zugriff.",
       "backToProject": "Zurück zum Projekt",
       "newChatInProject": "Neuer Chat",
       "recentChats": "Letzte Chats",

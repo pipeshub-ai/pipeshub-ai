@@ -58,6 +58,8 @@ import { clearSessionCache } from '@/lib/api/session-cache';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import { projectDetailKey } from '@/chat/project-api';
 import { useUserStore, type UserProfile } from '@/lib/store/user-store';
+import { useChatStore } from '@/chat/store';
+import { ErrorType } from '@/lib/api/api-error';
 import { ProjectConversationsSidebar } from '../project-conversations-sidebar';
 
 const renderSidebar = () => render(<Theme><ProjectConversationsSidebar projectId="p1" /></Theme>);
@@ -97,6 +99,45 @@ describe('project sidebar', () => {
     act(() => writeSwrKey(projectDetailKey('p1'), null));
 
     await waitFor(() => expect(screen.queryByText('Launch plan')).toBeNull());
+    expect(screen.queryByText('chat.failedToLoad')).toBeNull();
+  });
+
+  const gone = (statusCode: 403 | 404) => ({ type: statusCode === 404 ? ErrorType.NOT_FOUND : ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode });
+
+  it.each([403, 404] as const)(
+    'a project the person cannot open (%i) is one calm line: no name, no "…", no New chat, no red "Failed to load"',
+    async (statusCode) => {
+      h.get.mockRejectedValue(gone(statusCode));
+      h.listConversations.mockRejectedValue(gone(statusCode));
+      renderSidebar();
+
+      expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
+      expect(screen.queryByText('chat.failedToLoad')).toBeNull();
+      expect(screen.queryByText('…')).toBeNull();
+      expect(screen.queryByText('chat.projects.newChatInProject')).toBeNull();
+      expect(screen.getByText('chat.projects.backToProjects')).toBeTruthy();
+    },
+  );
+
+  it('a project deleted while someone watches: the next read of its chats says it is gone, and the rail drops it', async () => {
+    h.listConversations.mockResolvedValue({
+      conversations: [{ _id: 'c1', title: 'Kickoff', sessionType: 'chat', userId: 'u1', initiator: 'u1', isShared: false, status: 'Complete', lastActivityAt: Date.now(), projectVisibility: 'private' }],
+      pagination: { totalCount: 1, totalPages: 1 },
+    });
+    // The rail keeps the last project's rows between renders: a bump makes this one read them again.
+    act(() => useChatStore.getState().bumpConversationsVersion());
+    renderSidebar();
+    expect(await screen.findByText('Kickoff')).toBeTruthy();
+    expect(screen.getByText('Launch plan')).toBeTruthy();
+
+    // The delete notice bumps the projects version; the rail reads its chats again and the project is gone.
+    h.listConversations.mockRejectedValue(gone(404));
+    act(() => useChatStore.getState().bumpProjectsVersion());
+
+    expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
+    expect(screen.queryByText('Launch plan')).toBeNull();
+    expect(screen.queryByText('Kickoff')).toBeNull();
+    expect(screen.queryByText('chat.projects.newChatInProject')).toBeNull();
     expect(screen.queryByText('chat.failedToLoad')).toBeNull();
   });
 });

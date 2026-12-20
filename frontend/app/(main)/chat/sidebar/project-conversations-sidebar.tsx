@@ -11,6 +11,7 @@ import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useUserStore } from '@/lib/store/user-store';
 import { useChatStore } from '@/chat/store';
+import { isGoneError } from '@/lib/api/api-error';
 import { usePendingForSidebar } from './use-pending-for-sidebar';
 import {
   ProjectApi,
@@ -246,8 +247,11 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const [lists, setLists] = useState<RailLists>(() => cachedProjectRail(projectId)?.lists ?? NO_LISTS);
   const [isLoading, setIsLoading] = useState(() => !cachedProjectRail(projectId));
   const [conversationsFailed, setConversationsFailed] = useState(false);
-  // A project deleted or left in this tab is not a load failure: the page is about to move away.
-  const hasError = conversationsFailed || (projectUnavailable && !projectGone);
+  // Its chats answered 403/404: deleted, or no longer this person's to open (how someone watching learns of a delete).
+  const [listGone, setListGone] = useState(false);
+  // Gone is not a load failure: the rail says calmly that the project isn't available, and names nothing of it.
+  const gone = projectGone || listGone;
+  const hasError = !gone && (conversationsFailed || projectUnavailable);
   // Another project in the same rail: its own cached rows, or a skeleton, never the last project's.
   if (shownProjectId !== projectId) {
     const cached = cachedProjectRail(projectId);
@@ -255,6 +259,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     setLists(cached?.lists ?? NO_LISTS);
     setIsLoading(!cached);
     setConversationsFailed(false);
+    setListGone(false);
   }
 
   // The project the rail shows now: a load for another one, still out when the rail moved on, is dropped.
@@ -307,10 +312,15 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       };
       if (!stillShown) return false;
       setLists(loaded);
+      setListGone(false);
       return true;
-    } catch {
+    } catch (error) {
       if (getCurrentUserId() !== userId || shownProject.current !== projectId || loadNo < projectRailShownLoad) return false;
-      if (!shown) {
+      if (isGoneError(error)) {
+        if (projectRailCache?.projectId === projectId) projectRailCache = null;
+        setListGone(true);
+        setLists(NO_LISTS);
+      } else if (!shown) {
         setConversationsFailed(true);
         setLists(NO_LISTS);
       }
@@ -402,10 +412,10 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   // On the workspace itself "Back to project" would link to the current page
   // (a no-op click); step out to the all-projects list instead.
   const isOnWorkspace = pathname === '/projects' || pathname === '/projects/';
-  const backHref = isOnWorkspace
+  const backHref = isOnWorkspace || gone
     ? '/projects/'
     : `/projects/?projectId=${encodeURIComponent(projectId)}`;
-  const backLabel = isOnWorkspace
+  const backLabel = isOnWorkspace || gone
     ? t('chat.projects.backToProjects')
     : t('chat.projects.backToProject');
 
@@ -500,14 +510,29 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       </Flex>
     ));
 
+  const backItem = (
+    <SidebarItem
+      icon={<MaterialIcon name="chevron_left" size={ICON_SIZE_DEFAULT} />}
+      label={backLabel}
+      href={backHref}
+      onClick={handleBackToProject}
+    />
+  );
+
+  if (gone) {
+    return (
+      <Flex direction="column" gap="3" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+        {backItem}
+        <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--slate-11)' }}>
+          {t('chat.projects.unavailable')}
+        </Text>
+      </Flex>
+    );
+  }
+
   return (
     <Flex direction="column" gap="3" style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-      <SidebarItem
-        icon={<MaterialIcon name="chevron_left" size={ICON_SIZE_DEFAULT} />}
-        label={backLabel}
-        href={backHref}
-        onClick={handleBackToProject}
-      />
+      {backItem}
 
       <Link
         href={`/projects/?projectId=${encodeURIComponent(projectId)}`}

@@ -1491,6 +1491,8 @@
       "deleteProject": "删除项目",
       "shareProject": "分享项目",
       "backToProjects": "所有项目",
+      "unavailable": "你无法访问此项目",
+      "unavailableBody": "它可能已被删除，或者你没有访问权限。",
       "backToProject": "返回项目",
       "newChatInProject": "新对话",
       "recentChats": "最近对话",

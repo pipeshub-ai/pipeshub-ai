@@ -3218,14 +3218,23 @@ function commitStoppedAfterGrace(
     // Already settled (normal RUN_FINISHED, a later error, or a brand-new
     // stream started on this slot in the meantime) — nothing to do.
     if (!cur || !cur.isStreaming || !isSameRun(cur)) return;
-
-    cur.abortController?.abort();
-    useChatStore.getState().updateSlot(slotId, stoppedSlotUpdate(cur));
-    if (cur.isTemp) {
-      useChatStore.getState().clearPendingConversation(slotId);
-    }
-    debugLog.flush('stream-stop-grace-timeout', { slotId });
+    commitStoppedNow(slotId, 'stream-stop-grace-timeout');
   }, graceMs);
+}
+
+/**
+ * Drops the slot's stream now and commits what streamed as a stopped answer, asking the server nothing: Stop's
+ * fallback above, and a chat this person can no longer open, whose run the server no longer serves them.
+ */
+export function commitStoppedNow(slotId: string, reason = 'stream-stopped-locally'): void {
+  const cur = useChatStore.getState().slots[slotId];
+  if (!cur?.isStreaming) return;
+  cur.abortController?.abort();
+  useChatStore.getState().updateSlot(slotId, stoppedSlotUpdate(cur));
+  if (cur.isTemp) {
+    useChatStore.getState().clearPendingConversation(slotId);
+  }
+  debugLog.flush(reason, { slotId });
 }
 
 /**

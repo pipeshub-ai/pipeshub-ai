@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import type { ProcessedError } from '@/lib/api/api-error';
 import { useChatStore } from './store';
 import { revalidateSwrKey, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
 import type {
@@ -70,6 +71,9 @@ export interface ProjectConversationsResult {
   };
 }
 
+/** `suppressErrorToast` as the API client takes it: always, or for the failures the caller shows itself. */
+type QuietWhen = boolean | ((error: ProcessedError) => boolean);
+
 export const ProjectApi = {
   async list(params: ListProjectsParams = {}, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectsListResult> {
     const { data } = await apiClient.get<ProjectsListResult>(PROJECTS_BASE_URL, {
@@ -90,10 +94,10 @@ export const ProjectApi = {
     return data;
   },
 
-  async get(projectId: string, options: { suppressErrorToast?: boolean } = {}): Promise<ProjectDetail> {
+  async get(projectId: string, options: { suppressErrorToast?: QuietWhen } = {}): Promise<ProjectDetail> {
     const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`;
     const { data } = options.suppressErrorToast
-      ? await apiClient.get<{ project: ProjectDetail }>(url, { suppressErrorToast: true })
+      ? await apiClient.get<{ project: ProjectDetail }>(url, { suppressErrorToast: options.suppressErrorToast })
       : await apiClient.get<{ project: ProjectDetail }>(url);
     return data.project;
   },
@@ -129,7 +133,7 @@ export const ProjectApi = {
   async listConversations(
     projectId: string,
     params: { page?: number; limit?: number; section?: ProjectConversationSection } = {},
-    options: { suppressErrorToast?: boolean } = {},
+    options: { suppressErrorToast?: QuietWhen } = {},
   ): Promise<ProjectConversationsResult> {
     const { data } = await apiClient.get<ProjectConversationsResult>(
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/conversations`,
@@ -139,7 +143,7 @@ export const ProjectApi = {
           limit: params.limit ?? 20,
           ...(params.section && { section: params.section }),
         },
-        ...(options.suppressErrorToast ? { suppressErrorToast: true } : {}),
+        ...(options.suppressErrorToast ? { suppressErrorToast: options.suppressErrorToast } : {}),
       },
     );
     return data;

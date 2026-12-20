@@ -1789,7 +1789,7 @@ describe('Chat page — projects and previews', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('Failed to load this project'));
   });
 
-  it('treats a project deleted or left in this tab as gone: one toast, back to a plain chat, no request', async () => {
+  it('treats a project deleted or left in this tab as gone: back to a plain chat, no toast, no request', async () => {
     useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
     getProject.mockResolvedValue({ id: 'p-1', name: 'Launch plan', color: '#f00' });
     renderPage('projectId=p-1');
@@ -1801,9 +1801,19 @@ describe('Chat page — projects and previews', () => {
     renderPage('projectId=p-1');
 
     await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/'));
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError).toHaveBeenCalledWith('Failed to load this project');
+    expect(toastError).not.toHaveBeenCalled();
     expect(getProject).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([403, 404])('a project the person cannot open (%i): back to a plain chat, with no error toast', async (status) => {
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as Partial<ReturnType<typeof useFeatureFlagsStore.getState>>);
+    getProject.mockRejectedValue(httpFailure(status));
+
+    renderPage('projectId=p-1');
+
+    await waitFor(() => expect(routerReplace).toHaveBeenCalledWith('/chat/'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 30)); });
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   it('reports each project that fails to load, not only the first', async () => {

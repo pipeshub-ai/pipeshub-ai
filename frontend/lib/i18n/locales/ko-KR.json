@@ -1491,6 +1491,8 @@
       "deleteProject": "프로젝트 삭제",
       "shareProject": "프로젝트 공유",
       "backToProjects": "모든 프로젝트",
+      "unavailable": "이 프로젝트를 사용할 수 없습니다",
+      "unavailableBody": "삭제되었거나 접근 권한이 없을 수 있습니다.",
       "backToProject": "프로젝트로 돌아가기",
       "newChatInProject": "새 채팅",
       "recentChats": "최근 채팅",
