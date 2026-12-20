@@ -190,6 +190,7 @@ describe('ChatStreamRun', () => {
       ['mcp_server_config_missing', 'bad_request'],
       ['AI_MODE_PLACEMENT_REFUSED', 'bad_request'],
       ['invalid_request', 'bad_request'],
+      ['code_vector_scope_not_ready', 'bad_request'],
       ['rate_limit', 'rate_limited'],
       ['model_access_denied', 'forbidden'],
       ['needs_reconciliation', 'conflict'],

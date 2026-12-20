@@ -74,6 +74,7 @@ const CODE_STATUS: Readonly<Record<string, number>> = {
   content_filter: 422,
   selection_too_large: 422,
   selection_not_ready: 422,
+  code_vector_scope_not_ready: 422,
   selection_empty: 422,
   accessible_records_not_found: 422,
   auth_error: 424,
@@ -196,7 +197,7 @@ export class ChatStreamRun {
     this.ended = true;
     try {
       const { level, reason, ...fields } = this.ending(how);
-      // So the request's server span ends in error and its trace is kept, also when the stream answered 200.
+      // On the request context, for a tracing plug-in to end the request's span in error although the stream answered 200.
       if (fields.outcome === 'failure')
         markRequestFailed(fields.error_class ?? 'internal');
       logger[level](EVENT, {
