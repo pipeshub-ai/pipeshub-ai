@@ -38,7 +38,7 @@ import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
 import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
-import { preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
+import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import type {
   KnowledgeBaseItem,
   FolderTreeNode,
@@ -1043,7 +1043,8 @@ function KnowledgeBasePageContent() {
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
-        if (key) settlePreparing(key, data.preparing, () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration));
+        // Asked again quietly while the source is being prepared or a row is still being indexed (no event says when it ends).
+        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration));
         seedChildrenFromListing(nodeId, nodeType as NodeType, params, data);
         // The rows are ready: the sidebar path opened below is separate work and
         // must not hold the table's loader.
