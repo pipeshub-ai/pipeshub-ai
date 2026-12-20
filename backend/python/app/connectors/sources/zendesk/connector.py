@@ -137,6 +137,7 @@ from app.sources.client.zendesk.zendesk import (
     redact_attachment_url,
 )
 from app.sources.external.zendesk.zendesk import ZendeskDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.html_markdown import html_to_markdown_async
@@ -377,6 +378,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
         self._clear_ticket_projections = False
+        self._pending_retry_raised = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
@@ -960,6 +962,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
+        self._pending_retry_raised = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
         while True:
@@ -1050,6 +1053,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "grantModel": (
                             saved_state.get("grantModel")
                             if self._refresh_ticket_grants or rebuild_over_stored
+                            or self._pending_retry_raised
                             else TICKET_GRANT_MODEL
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
@@ -1131,11 +1135,16 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
-                "grantModel": TICKET_GRANT_MODEL,
+                # A retried ticket that raised may still hold what the older model stored.
+                "grantModel": (
+                    saved_state.get("grantModel") if self._pending_retry_raised else TICKET_GRANT_MODEL
+                ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
-        self._ticket_sync_complete = True
+        if self._pending_retry_raised:
+            self._skip("some tickets")
+        self._ticket_sync_complete = not self._pending_retry_raised
         if removed:
             self.logger.info(
                 f"Zendesk: removed {removed} tickets and attachments deleted at source or "
@@ -1278,9 +1287,23 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # Set aside, it missed whatever grant change the run it failed in made.
             # A ticket set aside during a model refresh is retried after the model was recorded,
             # so its projection is cleared here; the few retried tickets make that cheap.
-            _, _, failed_ids = await self._process_ticket_batch(
-                [ticket], replace_grants=True, clear_projections=True
-            )
+            try:
+                _, _, failed_ids = await self._process_ticket_batch(
+                    [ticket], replace_grants=True, clear_projections=True
+                )
+            except ZendeskAuthError:
+                raise
+            except Exception as e:
+                # Raised, one ticket whose write or projection clear keeps failing would stop every
+                # later sync before its export: it stays pending, tried once a run, and the run
+                # records no model.
+                error_class.log_failure(
+                    self.logger, "zendesk.pending_ticket.retry_failed", e,
+                    include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
+                )
+                self._pending_retry_raised = True
+                still_pending.add(ticket_id)
+                continue
             still_pending.update(failed_ids)
         return still_pending
 

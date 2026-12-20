@@ -6248,6 +6248,57 @@ class TestRunSyncAdditions:
 
         assert await zendesk_connector._retry_pending_tickets(["5"]) == {"5"}
 
+    async def test_a_retried_ticket_that_raises_does_not_stop_the_others(self, zendesk_connector) -> None:
+        """One ticket whose write or projection clear keeps failing must not stop the tickets after it, nor the
+        export, on every sync."""
+        datasource = _ready(zendesk_connector)
+        tickets = {5: {"id": 5, "subject": "Stuck", "status": "open"}, 6: {"id": 6, "subject": "Fine", "status": "open"}}
+        datasource.show_ticket = AsyncMock(
+            side_effect=lambda ticket_id, **_: _make_response(data={"ticket": tickets[ticket_id]})
+        )
+
+        async def process(batch, **_):
+            if batch[0]["id"] == 5:
+                raise RuntimeError("projection clear failed")
+            return 1, 0, []
+
+        zendesk_connector._process_ticket_batch = AsyncMock(side_effect=process)
+
+        assert await zendesk_connector._retry_pending_tickets(["5", "6"]) == {"5"}
+        assert [call.args[0][0]["id"] for call in zendesk_connector._process_ticket_batch.await_args_list] == [5, 6]
+
+    async def test_a_retried_ticket_whose_clear_fails_stays_pending_and_the_run_is_incomplete(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """The export still runs; the ticket stays pending and no model is recorded while it may hold what the older
+        model stored."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(return_value=_make_response(
+            data={"ticket": {"id": 5, "subject": "Stuck", "status": "open"}}
+        ))
+        datasource.incremental_tickets = AsyncMock(return_value=_make_response(data={
+            "tickets": [{"id": 6, "subject": "New", "status": "open", "updated_at": "2026-01-02T00:00:00Z"}],
+            "end_of_stream": True,
+        }))
+        mock_data_entities_processor.clear_projected_properties = AsyncMock(side_effect=RuntimeError("store down"))
+        states = _stateful_sync_points(zendesk_connector, {
+            SYNC_POINT_KEY: {"lastEndTime": 100, "grantModel": 2, "pendingTicketIds": ["5"]},
+        })
+        zendesk_connector._refresh_ticket_grants = True
+
+        await zendesk_connector._sync_tickets()
+
+        written = {
+            record.external_record_id
+            for call in mock_data_entities_processor.on_new_records.await_args_list
+            for record, _ in call.args[0]
+        }
+        assert "6" in written
+        assert states[SYNC_POINT_KEY]["pendingTicketIds"] == ["5"]
+        assert states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert zendesk_connector._ticket_sync_complete is False
+        assert zendesk_connector.full_sync_coverage().complete is False
+
     async def test_a_ticket_set_aside_has_its_grants_replaced_when_retried(self, zendesk_connector) -> None:
         """It missed the grant changes of the run it failed in, and an unchanged ticket's
         grants are otherwise only added to."""
