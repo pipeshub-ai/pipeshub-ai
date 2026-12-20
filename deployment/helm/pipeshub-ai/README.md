@@ -218,9 +218,13 @@ count to your controller does not reset it.
 `app.kubernetes.io/instance` only, which the release's MongoDB, Neo4j, Qdrant, Redis, etcd and sandbox-broker pods
 carry too. So:
 
-- Do not point a CPU or memory HorizontalPodAutoscaler at it: the autoscaler reads pods through the Deployment's
-  selector, which it cannot narrow, and would average the store pods in. Scale on a metric only the app pods emit (for
-  example their queue depth or request rate).
+- Do not point a HorizontalPodAutoscaler at it with a `Resource` or `Pods` metric. The autoscaler reads those per pod
+  through the Deployment's selector, which it cannot narrow. CPU or memory averages the store pods in, and a per-pod
+  metric only the app pods emit is no safer: on a scale-up the autoscaler counts each selected pod without the metric
+  (every store pod) as zero, so it can keep fewer app replicas than the load needs. An `External` or `Object` metric
+  with a `Value` target counts ready pods through the selector too. Use an `External` or `Object` metric with an
+  `AverageValue` target (for example the queue depth): the autoscaler divides it by the Deployment's own replica count
+  and reads no pods.
 - Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
   pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
   (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or, when your role may not read Services, the labels
@@ -424,7 +428,7 @@ openssl rand -hex 32
 ```
 
 On a later `helm upgrade` against the cluster you may leave `qdrant.apiKey`
-unset: the chart reuses the key already in `<release>-pipeshub-ai-secrets`
+unset: the chart reuses the key already in `<release fullname>-secrets`
 (or `pipeshub-ai-secrets` for the release name used above). `helm template`,
 `--dry-run=client`, Argo CD and Flux cannot read the cluster, so they need the
 key in values every time.

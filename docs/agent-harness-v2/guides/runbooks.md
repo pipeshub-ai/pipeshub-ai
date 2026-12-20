@@ -336,8 +336,9 @@ Make the new key with `openssl rand -hex 32`.
    - Compose: in `.env`, keep `SECRET_KEY` and set `SECRET_KEY_NEXT=<new key>`, then
      `docker compose --profile sandbox up -d`.
    - Helm: `helm upgrade <release> <chart> --reuse-values --set secretKeyNext=<new key>`, then
-     `kubectl rollout status deployment/<release>-pipeshub-ai`. With `existingSecrets` or `externalSecrets`, add
-     the key `secret-key-next` to the app secret instead (`secretManagement.externalSecrets.remoteRefs.secretKeyNext`).
+     `kubectl rollout status deployment/<release fullname>`. The release fullname is the release name when it
+     contains `pipeshub-ai`, otherwise `<release>-pipeshub-ai`; `fullnameOverride` replaces it. With
+     `existingSecrets` or `externalSecrets`, add the key `secret-key-next` to the app secret instead (`secretManagement.externalSecrets.remoteRefs.secretKeyNext`).
 2. **Switch.** The new key writes; the old one is still read.
    - Compose: set `SECRET_KEY=<new key>` and `SECRET_KEY_PREVIOUS=<old key>`, empty `SECRET_KEY_NEXT`, then
      `docker compose --profile sandbox up -d`. On one host you may join steps 1 and 2.
@@ -348,7 +349,7 @@ Make the new key with `openssl rand -hex 32`.
    - Compose:
      `docker compose exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js dry-run --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`,
      then the same with `rotate`, then with `verify`.
-   - Helm: `kubectl exec svc/<release>-pipeshub-ai -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
+   - Helm: `kubectl exec svc/<release fullname> -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
      (`dry-run` and `verify` the same way). On `DOC_STORE=postgres` leave out `--mongo-uri` and `--db`. If your
      role may not read Services, name an app pod by its labels instead of `svc/…`:
      `kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name`.

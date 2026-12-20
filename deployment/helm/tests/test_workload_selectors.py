@@ -13,6 +13,9 @@ release). Everything else that picks app pods names the component, so it never r
   workload's pods (the release-wide default deny, which selects by instance only, is exempt).
 - WS-5: no doc or script in the repository runs `kubectl exec` or `kubectl logs` on `deploy/<the app Deployment>`,
   which can pick a store pod; they use the Service (`svc/...`) instead.
+- WS-6: no doc or script names a chart object in a `kubectl` command as `<release>-pipeshub-ai`: the chart's fullname
+  is the release name alone when that contains `pipeshub-ai`, and `fullnameOverride` replaces it, so the command
+  would fail with NotFound. They write `<release fullname>`.
 """
 
 import re
@@ -143,19 +146,32 @@ SCANNED = ("docs", "deployment", "integration-tests", "scripts")
 SUFFIXES = {".md", ".mdx", ".sh", ".py", ".txt", ".yaml", ".yml", ".tpl"}
 
 
+FIXED_SUFFIX_NAME = re.compile(r"kubectl\b[^\n]*\b[a-z]+/[\"']?(?:<release>|\$\{?RELEASE\}?)-pipeshub-ai(?![\w])")
+
+
+def scanned_lines():
+    for top in SCANNED:
+        for path in (REPO / top).rglob("*"):
+            if path.suffix not in SUFFIXES or not path.is_file() or "node_modules" in path.parts:
+                continue
+            if path.resolve() == Path(__file__).resolve():
+                continue
+            for n, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
+                yield f"{path.relative_to(REPO)}:{n}", line
+
+
 class AppDeploymentExec(unittest.TestCase):
     def test_ws5_no_exec_or_logs_on_the_app_deployment(self) -> None:
-        hits = []
-        for top in SCANNED:
-            for path in (REPO / top).rglob("*"):
-                if path.suffix not in SUFFIXES or not path.is_file() or "node_modules" in path.parts:
-                    continue
-                if path.resolve() == Path(__file__).resolve():
-                    continue
-                for n, line in enumerate(path.read_text(errors="ignore").splitlines(), 1):
-                    if APP_DEPLOY_EXEC.search(line) and "Do not run" not in line:
-                        hits.append(f"{path.relative_to(REPO)}:{n}: {line.strip()}")
+        hits = [
+            f"{where}: {line.strip()}"
+            for where, line in scanned_lines()
+            if APP_DEPLOY_EXEC.search(line) and "Do not run" not in line
+        ]
         self.assertEqual(hits, [], "use svc/<release fullname> instead:\n" + "\n".join(hits))
+
+    def test_ws6_kubectl_names_the_release_fullname(self) -> None:
+        hits = [f"{where}: {line.strip()}" for where, line in scanned_lines() if FIXED_SUFFIX_NAME.search(line)]
+        self.assertEqual(hits, [], "write <release fullname>, not <release>-pipeshub-ai:\n" + "\n".join(hits))
 
 
 if __name__ == "__main__":
