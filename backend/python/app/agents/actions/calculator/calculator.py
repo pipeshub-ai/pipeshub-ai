@@ -200,7 +200,8 @@ class Calculator:
             "Characters are what a reader sees as one: an emoji or a flag counts once. "
             "Words are whitespace-separated tokens containing a letter or digit. The "
             "single-letter count ignores case but not accents. Use it instead of counting "
-            "by hand."
+            "by hand, on text you are given or asked to count. Never use it to check the length "
+            "of text you write: a length you are asked for (a 400-word essay) is a target."
         ),
         parameters=[
             ToolParameter(

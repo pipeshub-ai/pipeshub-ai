@@ -55,6 +55,10 @@ class TestToolset:
         assert "evaluate_expression" in tool.description
         assert "evaluate_expression" in tool.short_description
 
+    def test_count_text_is_not_for_checking_the_length_of_what_the_agent_writes(self) -> None:
+        # One "write a 400-word essay" turn counted and rewrote its drafts 16 times.
+        assert "a length you are asked for (a 400-word essay) is a target" in _tool("calculator__count_text").description
+
     @pytest.mark.parametrize(
         ("name", "required"),
         [
