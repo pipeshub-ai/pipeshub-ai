@@ -992,6 +992,33 @@ functions:
       RETURN QUERY SELECT n.coll, n.id FROM graph.nodes n WHERE n.org_id = v_org AND n.coll IN ('records', 'recordGroups') AND n.doc->>'connectorId' = p_connector_id
         AND (coalesce(n.doc->>'name', '') || ' ' || coalesce(n.doc->>'recordName', '') || ' ' || coalesce(n.doc->>'groupName', '')) ILIKE p_pattern LIMIT p_limit;
 
+# ---- the code graph's build counter --------------------------------------------------------------------------------------
+# The highest buildGeneration among a repo's edges: the counter of a repo whose build state was deleted restarts above it. The repo's group as a plain
+# equality (index edges_by_record_group). Row-level security keeps that equality (a jsonb field read, not leakproof) out of the index
+# conditions of a statement it binds, so the read goes through this function, which applies the org itself. p_kind is the edge scope (0 all, 1 the
+# edges without a key, 2 record links and keyed edges), p_keys and p_vals the provider's other filters (an edge must hold every value).
+  - name: graph.edges_max_generation
+    class: read
+    scope: org
+    grants: [pipeshub_connectors, pipeshub_indexing]       # the build path; the query service never reads the build counter
+    args:
+      - {name: p_colls, type: "text[]", max_items: 8, item_not_null: true, item_length: [1, 100]}
+      - {name: p_kind, type: int, range: [0, 2]}
+      - {name: p_group, type: text, length: [1, 200]}
+      - {name: p_keys, type: "text[]", max_items: 32, item_not_null: true, item_length: [1, 200]}
+      - {name: p_vals, type: "jsonb[]", max_items: 32, item_not_null: true, same_length_as: p_keys}
+    returns: "TABLE (generation text)"
+    reads: [graph.edges]
+    custom_plan: true
+    body: |
+      -- the highest as text (the longest digit string, then the greatest: no cast in a vetted body), right for any canonical integer of up to
+      -- 30 digits; the build writes its counter as a plain integer, so anything else is not a generation. The caller reads it as an integer.
+      RETURN QUERY SELECT e.doc->>'buildGeneration' FROM graph.edges e
+        WHERE e.org_id = v_org AND e.coll = ANY(p_colls) AND e.doc->>'recordGroupId' = p_group AND e.doc->>'buildGeneration' ~ '^(0|[1-9][0-9]{0,29})$'
+          AND (p_kind = 0 OR (p_kind = 1 AND e.ekey = '') OR (p_kind = 2 AND (e.coll = 'recordLinks' OR e.ekey <> '')))
+          AND NOT EXISTS (SELECT 1 FROM unnest(p_keys, p_vals) f(k, v) WHERE e.doc->f.k IS DISTINCT FROM f.v)
+        ORDER BY length(e.doc->>'buildGeneration') DESC, e.doc->>'buildGeneration' DESC LIMIT 1;
+
 # ---- which virtual records a record holds (graph_0029) ------------------------------------------------------------------------------------
 # Of the given virtual record ids, those a record of the org holds: by its virtualRecordId, or by its pendingVirtualRecordId while it is indexing into it
 # (IN_PROGRESS, QUEUED or NOT_STARTED), as get_virtual_record_ids_in_use reads them. p_visibility: 0 any record, 1 live ones, 2 trashed ones (a json

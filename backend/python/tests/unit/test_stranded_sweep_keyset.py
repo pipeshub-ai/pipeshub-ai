@@ -9,6 +9,7 @@ import pytest
 
 import tests.unit.test_indexing_main as base
 from app.config.constants.arangodb import CollectionNames, ProgressStatus
+from tests.support.platform_event_capture import event_calls
 from tests.unit.test_indexing_main import _run_stranded, _stranded_env, _sweep_graph
 
 
@@ -206,8 +207,6 @@ def _foreign_page(rows: list[dict], foreign: int, rows_read: int, last_key: str 
 
 @pytest.mark.asyncio
 async def test_waiting_records_of_another_org_are_counted_logged_once_and_never_sent_and_the_walk_continues_past_them() -> None:
-    from app.indexing_main import FOREIGN_ORG_WAITING_RECORDS
-
     own = _rows("a", 3)
     pages = [
         _foreign_page(own[:2], foreign=98, rows_read=100, last_key="a-9999"),          # a full page of 100 rows read, 98 of them another org's
@@ -224,16 +223,14 @@ async def test_waiting_records_of_another_org_are_counted_logged_once_and_never_
 
     graph.get_waiting_record_page = AsyncMock(side_effect=serve)
     producer, logger = AsyncMock(), MagicMock()
-    before = FOREIGN_ORG_WAITING_RECORDS._metric._value.get() if hasattr(FOREIGN_ORG_WAITING_RECORDS, "_metric") else None
-    with _stranded_env():
+    with _stranded_env(), event_calls("recovery.foreign_org_records.seen", "count") as counted:
         await _run_stranded(graph, producer, logger=logger)
     assert calls == [None, "a-9999"], "the cursor is the last row read, the other org's rows included"
     sent = {c.kwargs["key"] for c in producer.send_event.await_args_list}
     assert sent == {own[0]["_key"], own[1]["_key"], "a-9999b"}, "the foreign rows do not stop the owned ones after them"
     lines = [c for c in logger.warning.call_args_list if "belong to another organisation" in c.args[0]]
     assert len(lines) == 1 and lines[0].args[1] == 100, "one line per pass, with the count"
-    if before is not None:
-        assert FOREIGN_ORG_WAITING_RECORDS._metric._value.get() == before + 100
+    counted.assert_called_once_with(100)
 
 
 @pytest.mark.asyncio
@@ -307,18 +304,17 @@ async def test_the_orgs_walk_reuses_the_connector_list_the_unowned_scan_made(mon
 
 
 @pytest.mark.asyncio
-async def test_a_recovery_scan_skipped_for_its_index_is_counted_every_time(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_recovery_scan_skipped_for_its_index_is_counted_every_time() -> None:
     import app.indexing_main as module
     from app.exceptions.graph_db_exceptions import GraphIndexNotReady
 
-    seen: list[tuple] = []
-    monkeypatch.setattr(module.INDEX_NOT_READY_SKIPS, "inc", lambda *labels, value=1.0: seen.append(labels))
     graph = MagicMock()
     graph.get_virtual_record_mappings_page = AsyncMock(side_effect=GraphIndexNotReady("not online"))
-    for _ in range(2):
-        await module._sweep_orphaned_virtual_record_mappings(
-            graph_provider=graph, pipeline=MagicMock(), logger=MagicMock(), page_size=10, org_id="org-1")
-    assert seen == [("orphan_mappings",), ("orphan_mappings",)]
+    with event_calls("recovery.index_not_ready.skipped", "sweep") as skipped:
+        for _ in range(2):
+            await module._sweep_orphaned_virtual_record_mappings(
+                graph_provider=graph, pipeline=MagicMock(), logger=MagicMock(), page_size=10, org_id="org-1")
+    assert [c.args for c in skipped.call_args_list] == [("orphan_mappings",), ("orphan_mappings",)]
 
 
 @pytest.mark.asyncio

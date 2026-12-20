@@ -5,11 +5,11 @@
  */
 import { readAccessBreaker, recordAccessBreaker } from '../../src/modules/enterprise_search/adapters/harness-record-access';
 import { viewSyncBreaker } from '../../src/modules/enterprise_search/services/conversation/sharing/chat-content-access';
-import { accessCheckBreaker } from '../../src/modules/enterprise_search/utils/access-check-breaker';
+import { accessCheckBreakers } from '../../src/modules/enterprise_search/utils/access-check-breaker';
 
 export const mochaHooks = {
   beforeEach(): void {
-    accessCheckBreaker.reset();
+    accessCheckBreakers.reset();
     recordAccessBreaker.reset();
     readAccessBreaker.reset();
     viewSyncBreaker.reset();
