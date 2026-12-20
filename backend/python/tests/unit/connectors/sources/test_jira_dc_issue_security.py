@@ -509,10 +509,11 @@ class TestAnAddressGivenToANewAccount:
     @pytest.mark.parametrize("read", ["unfinished", "search_fallback", "listing_cut"])
     async def test_a_read_not_complete_removes_nothing(self, read: str) -> None:
         """Two live users can share an address, and a read not complete (stopped early, the capped search fallback,
-        an end Jira did not state) may just have left the old account out: it keeps its grants and its last state."""
+        an end Jira did not state) may just have left the old account out: it keeps its grants and its last state, and
+        the new account is not linked, since linking it moves the address to it (``SourceAccounts.before_link``)."""
         old, other = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("o-key", "o@x.com", "node-o")
-        new = _linked("JIRAUSER10900", "d@x.com")
-        c, calls = self._linking([old, other], [new])
+        new, listed_other = _linked("JIRAUSER10900", "d@x.com"), _linked("o-key", "o@x.com")
+        c, calls = self._linking([old, other], [new, listed_other])
         if read == "unfinished":
             c._user_read_unfinished = True
         elif read == "search_fallback":
@@ -520,12 +521,12 @@ class TestAnAddressGivenToANewAccount:
         else:
             c._user_listing.cut("the user list did not say it ended")
 
-        await c._link_app_users([new])
+        await c._link_app_users([new, listed_other])
 
-        assert calls.mock_calls == [call.link([new])]
+        assert calls.mock_calls == [call.link([listed_other])], "everyone else is still linked"
         assert c._stored_app_users == [old, other]
         if read != "listing_cut":  # only a read not in full resolves the accounts it did not show
-            assert c._linked_not_read() == [old, other], "the old account keeps its last complete state"
+            assert c._linked_not_read() == [old], "the old account keeps its last complete state"
 
     async def test_a_cut_short_read_that_shows_the_old_account_deactivated_removes_its_grants(self) -> None:
         """The old account's own row says it is deactivated: that is evidence on any read, and it no longer counts as
@@ -636,6 +637,126 @@ class TestAnAddressGivenToANewAccount:
 
         assert [m[0] for m in calls.mock_calls if m[0] != "read"] == ["save", "remove", "withdraw", "link"]
         calls.save.assert_awaited_once_with("people_reread", {"accounts": json.dumps(["B"]), "generation": 1, "base": 0})
+
+    async def test_an_unproven_new_account_is_not_queued_for_reread_or_handed_to_the_groups(self) -> None:
+        """On the search fallback a deactivated old account is never shown, so the handover stays unproven on every
+        pass: the new account is left out before the reread queue, so no pass bumps its generation (each bump walks
+        every project's leveled issues), and its groups do not grant the address the old account still holds."""
+        old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
+        other = _linked("o-key", "o@x.com", "node-o")
+        c, calls = self._linking([old, other], [new, other])
+        c._user_bulk_incomplete = True
+        self._queue(c, calls, {"accounts": "[]", "generation": 4, "base": 0})
+        c.data_source = MagicMock()
+        c._read_server_version = AsyncMock()
+
+        async def fetch() -> list[AppUser]:
+            c._stored_app_users = [old, other]
+            return [new, other]
+
+        c._fetch_users = fetch
+        c._eligible_users = AsyncMock(side_effect=lambda users: users)
+        c._sync_user_groups = AsyncMock()
+
+        for _ in range(2):
+            await c._link_users_and_groups()
+
+        assert not [m for m in calls.save.await_args_list if m.args[0] == "people_reread"]
+        calls.remove.assert_not_awaited()
+        assert calls.link.await_args_list == [call([other])] * 2
+        assert c._sync_user_groups.await_args_list == [call([other])] * 2
+
+    async def _unproven(self) -> tuple[JiraDataCenterConnector, AppUser, AppUser, AppUser]:
+        """A search-fallback read listing a new account at an address the old account is still linked to: the handover
+        cannot be proven, so the new account is left out of the list every later write replaces members from."""
+        old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
+        other = _linked("o-key", "o@x.com", "node-o")
+        c, _calls = self._linking([old, other], [new, other])
+        c._user_bulk_incomplete = True
+        listed, _links = await c._without_unproven_handovers([new, other])
+        assert listed == [other]
+        c.data_entities_processor.has_stored_permissions = AsyncMock(return_value=True)
+        c.data_source = MagicMock()
+        return c, old, new, other
+
+    @staticmethod
+    def _answer(body: object) -> SimpleNamespace:
+        return SimpleNamespace(status=200, json=lambda: body)
+
+    async def test_an_unproven_handover_keeps_the_stored_members_of_the_groups_naming_the_address(self) -> None:
+        """The group naming the new account would be saved without the address (the old account, deactivated, is
+        not in an active-only member list), deleting its stored edge: it keeps its stored members. A group that does
+        not name the address is saved as read."""
+        from app.ee.permission_sync.jira_data_center import GroupPickerPage
+
+        c, _old, new, other = await self._unproven()
+        c.data_entities_processor.on_new_user_groups = AsyncMock()
+        members = {"devs": [new.source_user_id, other.source_user_id], "ops": [other.source_user_id]}
+        c._fetch_groups = AsyncMock(return_value=GroupPickerPage([{"groupId": g, "name": g} for g in members]))
+        c._fetch_group_members = AsyncMock(side_effect=lambda gid, _name: members[gid])
+
+        await c._sync_user_groups([other])
+
+        saved = [batch[0][0].source_user_group_id
+                 for (batch,), _ in c.data_entities_processor.on_new_user_groups.await_args_list]
+        assert saved == ["ops"]
+        assert c._groups_naming_unproven == {"devs"}
+
+    async def test_an_unproven_handover_keeps_the_stored_members_of_the_roles_naming_the_address(self) -> None:
+        """By key, by username, or through a group that kept its members: each such role keeps what is stored."""
+        c, _old, new, other = await self._unproven()
+        c._dc_name_to_source_id = {"dee": new.source_user_id, "o": other.source_user_id}
+        c._groups_naming_unproven = {"devs"}
+        c.data_entities_processor.on_new_app_roles = AsyncMock()
+        actors = {
+            "1": [{"type": "atlassian-user-role-actor", "actorUser": {"key": new.source_user_id}}],
+            "2": [{"type": "atlassian-user-role-actor", "name": "dee"}],
+            "3": [{"type": "atlassian-group-role-actor", "name": "devs"}],
+            "4": [{"type": "atlassian-user-role-actor", "name": "o"}, {"type": "atlassian-group-role-actor", "name": "ops"}],
+        }
+        ds = MagicMock()
+        ds.get_project_roles_v2 = AsyncMock(return_value=self._answer({f"r{i}": f"https://j/role/{i}" for i in actors}))
+        ds.get_project_role_v2 = AsyncMock(
+            side_effect=lambda projectIdOrKey, id, excludeInactiveUsers: self._answer({"name": f"r{id}", "actors": actors[id]}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+
+        await c._sync_project_roles(["P"], [other], {"devs": [other], "ops": [other]})
+
+        (saved,), _ = c.data_entities_processor.on_new_app_roles.await_args
+        assert [(role.source_role_id, members) for role, members in saved] == [("P_4", [other, other])]
+
+    async def test_an_unproven_handover_keeps_the_stored_lead_at_the_address(self) -> None:
+        c, old, new, other = await self._unproven()
+        c.data_entities_processor.on_new_app_roles = AsyncMock()
+        projects = [{"key": "P", "id": "10", "lead": {"key": old.source_user_id}},
+                    {"key": "N", "id": "12", "lead": {"key": new.source_user_id}},
+                    {"key": "Q", "id": "11", "lead": {"key": other.source_user_id}}]
+
+        await c._sync_project_lead_roles(projects, [other])
+
+        (saved,), _ = c.data_entities_processor.on_new_app_roles.await_args
+        assert [(role.source_role_id, members) for role, members in saved] == [("Q_projectLead", [other])]
+
+    async def test_an_unproven_handover_keeps_the_stored_access_of_a_project_granting_the_address(self) -> None:
+        c, _old, new, other = await self._unproven()
+        grants = {
+            "P": [{"permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": new.source_user_id}},
+                  {"permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": other.source_user_id}}],
+            "Q": [{"permission": "BROWSE_PROJECTS", "holder": {"type": "user", "parameter": other.source_user_id}}],
+        }
+        ds = MagicMock()
+        ds.get_assigned_permission_scheme_v2 = AsyncMock(return_value=self._answer({"id": 1}))
+        c._get_fresh_datasource = AsyncMock(return_value=ds)
+        projects = []
+        for key in grants:
+            ds.get_permission_scheme_grants_v2 = AsyncMock(return_value=self._answer({"permissions": grants[key]}))
+            perms = await c._fetch_project_permission_scheme(key, {}, {other.source_user_id: other})
+            assert [p.email for p in perms] == [other.email]
+            projects.append((SimpleNamespace(short_name=key, external_group_id=key), perms))
+
+        kept = await c._keep_stored_project_access(projects)
+
+        assert [group.short_name for group, _ in kept] == ["Q"], "P keeps its stored access, the address included"
 
     async def test_a_failed_removal_leaves_the_old_link_so_the_next_pass_tries_again(self) -> None:
         old, new = _linked("JIRAUSER10001", "d@x.com", "node-old"), _linked("JIRAUSER10900", "d@x.com")
