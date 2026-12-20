@@ -23,7 +23,10 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/config', () => ({ gettingStartedExtraSteps: [] }));
+vi.mock('@/config', () => ({
+  gettingStartedExtraSteps: [],
+  useUserPermission: () => true,
+}));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({
   useIsBelowDesktop: () => false,
 }));
@@ -37,9 +40,6 @@ vi.mock('@/lib/store/feature-flags-store', () => ({
   selectSkillsEnabled: () => true,
   selectProjectsEnabled: () => flags.projects,
   selectScheduledRunsEnabled: () => flags.schedules,
-}));
-vi.mock('@/lib/hooks/use-user-permission', () => ({
-  useUserPermission: () => true,
 }));
 
 import { GettingStartedCard } from '../getting-started-card';
@@ -160,6 +160,29 @@ describe('Getting started', () => {
     useGettingStartedStore.getState().hydrate('u1');
     expect(useGettingStartedStore.getState().progress).toBeNull();
     expect(() => recordStep('createSchedule')).not.toThrow();
+  });
+
+  it('ends a repeated tour, and keeps ticks that could not be written', async () => {
+    mount();
+    await waitFor(() => expect(saved()?.on).toBe(true));
+    recordStep('projectInstructions:p1');
+    recordStep('projectFiles:p1');
+    useGettingStartedStore.getState().setGuide('instructions');
+    recordStep('projectInstructions:p1');
+    expect(useGettingStartedStore.getState().guide).toBeNull();
+    recordStep('createAgent');
+    useGettingStartedStore.getState().setGuide('createAgent');
+    recordStep('createAgent');
+    expect(useGettingStartedStore.getState().guide).toBeNull();
+    localStorage.setItem(KEY, JSON.stringify({ on: true, done: [] }));
+    useGettingStartedStore.getState().hydrate('u1');
+    expect(useGettingStartedStore.getState().progress?.done).toContain('createAgent');
+  });
+
+  it.each([{ done: [null] }, { done: [], visited: 1 }])('ignores stored progress shaped %j', (stored) => {
+    localStorage.setItem(KEY, JSON.stringify({ on: true, ...stored }));
+    useGettingStartedStore.getState().hydrate('u1');
+    expect(useGettingStartedStore.getState().progress).toBeNull();
   });
 
   it('opens on the goal of the page the first time there', async () => {

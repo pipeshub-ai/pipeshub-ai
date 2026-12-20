@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Box, Flex, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useUserStore } from '@/lib/store/user-store';
+import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { gettingStartedExtraSteps } from '@/config';
 import { COMPOSER, GUIDES, pageOf, type GuideSpec, type Target } from './steps';
 import { useGettingStartedStore } from './store';
@@ -34,6 +35,12 @@ export function GettingStartedGuide() {
   const [typed, setTyped] = useState(0);
   const text = guide ? t(`gettingStarted.guides.${target?.text ?? guide}`) : '';
   const onComposer = target?.on === COMPOSER;
+
+  // Desktop only, like the card that starts it.
+  const belowDesktop = useIsBelowDesktop();
+  useEffect(() => {
+    if (belowDesktop && guide) setGuide(null);
+  }, [belowDesktop, guide, setGuide]);
 
   // Here, not only with the card: a step can happen on a page whose rail has no card.
   useEffect(() => {

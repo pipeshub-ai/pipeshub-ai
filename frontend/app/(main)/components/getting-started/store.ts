@@ -33,7 +33,10 @@ const read = (userId: string): Progress | null => {
   try {
     const stored = JSON.parse(window.localStorage.getItem(key(userId)) ?? 'null') as Progress | null;
     // Anything else here is read as "not decided yet", so it is asked again rather than broken on.
-    return typeof stored?.on === 'boolean' && Array.isArray(stored.done) ? stored : null;
+    const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === 'string');
+    return typeof stored?.on === 'boolean' && strings(stored.done) && (stored.visited === undefined || strings(stored.visited))
+      ? stored
+      : null;
   } catch {
     return null;
   }
@@ -60,7 +63,11 @@ export const useGettingStartedStore = create<State>()((set, get) => ({
   guide: null,
   fresh: null,
   seen: () => set({ fresh: null }),
-  hydrate: (userId) => set({ userId, progress: read(userId) }),
+  hydrate: (userId) => {
+    // What is in memory is newer than storage when a write failed.
+    if (get().userId === userId && get().progress) return;
+    set({ userId, progress: read(userId) });
+  },
   save: (progress) => {
     const { userId } = get();
     if (!userId) return;
@@ -72,8 +79,14 @@ export const useGettingStartedStore = create<State>()((set, get) => ({
     set({ progress });
   },
   mark: (...steps) => {
-    const { progress, save } = get();
+    const { progress, save, guide } = get();
     if (!progress?.on) return;
+    // Doing what a bubble is about ends it, also when the step is being done a second time.
+    const redone =
+      guide === 'instructions' &&
+      progress.done.includes('instructions') &&
+      steps.some((id) => id.startsWith('projectInstructions:'));
+    if (guide && (steps.includes(guide) || redone)) set({ guide: null });
     const fresh = steps.filter((step) => !progress.done.includes(step));
     if (fresh.length === 0) return;
     const done = [...progress.done, ...fresh];
@@ -87,8 +100,6 @@ export const useGettingStartedStore = create<State>()((set, get) => ({
     }
     save({ ...progress, done });
     const shown = fresh.filter((id) => !id.includes(':'));
-    // Doing what a bubble is about ends it.
-    const { guide } = get();
     if (guide && shown.includes(guide)) set({ guide: null });
     if (shown.length > 0) set({ fresh: shown[shown.length - 1] });
   },

@@ -267,7 +267,10 @@ export async function decideApprovals(
     { again: () => void decideApprovals(slotId, cards, decision, scope, reason) },
   );
   if ('cancelled' in outcome) return;
-  if ('sent' in outcome && decision === 'approved') recordStep('approveAction');
+  // A card someone else had already denied stays denied: then nothing here was approved.
+  if ('sent' in outcome && decision === 'approved' && ids.some((id) => (outcome.sent.decided[id] ?? decision) === 'approved')) {
+    recordStep('approveAction');
+  }
   updateApprovals(slotId, (list) =>
     list.map((a) => {
       if (!isOne(a) || a.status !== 'sending') return a;

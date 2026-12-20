@@ -2,7 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
 import { SchedulesApi, toSchedule } from '../api';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
+vi.mock('@/app/(main)/components/getting-started/store', () => ({ recordStep: vi.fn() }));
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
 }));
@@ -167,6 +169,12 @@ describe('SchedulesApi', () => {
     expect(post.mock.calls[0][0]).toBe('/api/v1/agent-harness/schedules/sch-1/run');
     expect(keys[0]).toMatch(/^[A-Za-z0-9._:~-]+$/);
     expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it.each([['admitted', 1], ['refused', 0], ['skipped', 0]])('ticks Getting started for a %s run %i times', async (status, times) => {
+    post.mockResolvedValue({ data: { id: 'f1', kind: 'manual', slotAt: '2026-10-06T10:00:00.000Z', status } });
+    await SchedulesApi.runNow('sch-1');
+    expect(recordStep).toHaveBeenCalledTimes(times as number);
   });
 
   it('SA-4: pause, resume, delete and firings use their routes quietly', async () => {

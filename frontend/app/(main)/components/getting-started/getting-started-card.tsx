@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import useSWR from 'swr';
 import { Box, Button, Flex, IconButton, Popover, Text, VisuallyHidden } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { gettingStartedExtraSteps } from '@/config';
+import { gettingStartedExtraSteps, useUserPermission } from '@/config';
 import { ChatApi } from '@/chat/api';
 import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
@@ -19,7 +19,6 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { SWR_POLICY } from '@/lib/api/swr-cache';
-import { useUserPermission } from '@/lib/hooks/use-user-permission';
 import { GOALS, GOAL_PAGES, GUIDES, STEPS, pageOf, type GoalId, type Step } from './steps';
 import { useGettingStartedStore, type GuideId } from './store';
 

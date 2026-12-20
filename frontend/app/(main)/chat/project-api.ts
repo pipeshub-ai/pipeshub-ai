@@ -99,6 +99,7 @@ export const ProjectApi = {
       input,
     );
     recordStep('createProject');
+    if (input.instructions?.trim()) recordStep(`projectInstructions:${data.project._id}`);
     return data.project;
   },
 
