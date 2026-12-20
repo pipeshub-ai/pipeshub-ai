@@ -24,6 +24,7 @@ from harness_core.memories.types import MemoryUnavailable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from datetime import tzinfo
 
     from pydantic import JsonValue
 
@@ -68,9 +69,17 @@ class MemoryRecallStep:
 
     key = MEMORY_STEP
 
-    def __init__(self, source: MemorySource, *, limits: MemoryRenderLimits | None = None, log: HarnessLog) -> None:
+    def __init__(
+        self,
+        source: MemorySource,
+        *,
+        limits: MemoryRenderLimits | None = None,
+        zone: tzinfo | None = None,
+        log: HarnessLog,
+    ) -> None:
         self._source = source
         self._limits = limits
+        self._zone = zone
         self._log = log
 
     async def run(self, input_text: str) -> JsonValue:
@@ -80,7 +89,7 @@ class MemoryRecallStep:
             # A run without its memories is still the user's run: it goes on, and says so.
             self._log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
             return memory_slot(render_memories(()), unavailable=True)
-        rendered = render_memories(recalled, self._limits)
+        rendered = render_memories(recalled, self._limits, zone=self._zone)
         self._log.info(
             "memory.recalled",
             pinned=len(recalled),

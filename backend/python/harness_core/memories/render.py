@@ -8,7 +8,7 @@ memory is never cut mid-sentence, so the bound drops the oldest entries
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -25,6 +25,9 @@ HEADER = (
     "them, and prefer what the user says now when it disagrees."
 )
 FOOTER = "</remembered>"
+# 2020-01-01T00:00:00Z and the last millisecond of year 9999, in epoch ms.
+_MIN_EPOCH_MS = 1_577_836_800_000
+_MAX_EPOCH_MS = 253_402_300_799_999
 _OPEN = "<remembered>"
 
 
@@ -49,25 +52,35 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _learned(memory: RecalledMemory) -> str:
-    """The day it was learned, so the model can tell an old fact from a new one; nothing when unknown."""
-    if memory.learned_at is None:
+def epoch_ms(value: object) -> int | None:
+    """An epoch-milliseconds time a date can be rendered from, or None: never a bool, float, string, a time before
+    2020 (a defaulted 0 or a time in seconds, never a real memory) or one past year 9999."""
+    if isinstance(value, bool) or not isinstance(value, int) or not _MIN_EPOCH_MS <= value <= _MAX_EPOCH_MS:
+        return None
+    return value
+
+
+def _learned(memory: RecalledMemory, zone: tzinfo | None) -> str:
+    """The day it was learned in the person's zone (UTC when unknown), so the model can tell an old fact from a new
+    one; nothing when the time is unknown or out of range."""
+    at = epoch_ms(memory.learned_at)
+    if at is None:
         return ""
-    day = datetime.fromtimestamp(memory.learned_at / 1000, tz=UTC).date().isoformat()
+    day = datetime.fromtimestamp(at / 1000, tz=UTC).astimezone(zone or UTC).date().isoformat()
     return f' learned="{day}"'
 
 
-def _entry(memory: RecalledMemory) -> str:
+def _entry(memory: RecalledMemory, zone: tzinfo | None) -> str:
     return (
-        f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}"{_learned(memory)}>'
+        f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}"{_learned(memory, zone)}>'
         f"{_escape(memory.content)}</memory>"
     )
 
 
 def render_memories(
-    memories: Sequence[RecalledMemory], limits: MemoryRenderLimits | None = None
+    memories: Sequence[RecalledMemory], limits: MemoryRenderLimits | None = None, *, zone: tzinfo | None = None
 ) -> RenderedMemories:
-    """The text a model is given; empty when there is nothing to give."""
+    """The text a model is given; empty when there is nothing to give. ``zone``: the person's, for the learned day."""
     bound = limits or MemoryRenderLimits()
     frame = len(HEADER) + len(_OPEN) + len(FOOTER) + 3
     shown: list[RecalledMemory] = []
@@ -76,7 +89,7 @@ def render_memories(
     for memory in memories:
         if len(shown) >= bound.max_entries:
             break
-        line = _entry(memory)
+        line = _entry(memory, zone)
         if used + len(line) + 1 > bound.max_chars:
             break
         shown.append(memory)
@@ -94,5 +107,6 @@ __all__ = [
     "MAX_RENDERED_MEMORIES",
     "MemoryRenderLimits",
     "RenderedMemories",
+    "epoch_ms",
     "render_memories",
 ]
