@@ -8,6 +8,7 @@ memory is never cut mid-sentence, so the bound drops the oldest entries
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -48,9 +49,17 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _learned(memory: RecalledMemory) -> str:
+    """The day it was learned, so the model can tell an old fact from a new one; nothing when unknown."""
+    if memory.learned_at is None:
+        return ""
+    day = datetime.fromtimestamp(memory.learned_at / 1000, tz=UTC).date().isoformat()
+    return f' learned="{day}"'
+
+
 def _entry(memory: RecalledMemory) -> str:
     return (
-        f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}">'
+        f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}"{_learned(memory)}>'
         f"{_escape(memory.content)}</memory>"
     )
 

@@ -71,3 +71,20 @@ def test_py2_a_smaller_bound_and_nothing_to_render() -> None:
     assert empty.text == "" and empty.shown == () and not empty.truncated
     too_big = render_memories([memory(1, "y" * 500)], MemoryRenderLimits(max_chars=100))
     assert too_big.text == "" and too_big.truncated
+
+
+def test_an_entry_carries_the_day_it_was_learned_and_one_without_a_date_renders_as_before() -> None:
+    # 2026-12-20T23:59:59.999Z: the day is read in UTC, never the worker's own zone.
+    dated = RecalledMemory("mem_1", "user", "fact", "Moved to Lisbon.", learned_at=1_797_811_199_999)
+    rendered = render_memories([dated, memory(2)])
+    lines = rendered.text.split("\n")
+    assert lines[2] == '<memory id="mem_1" scope="user" kind="fact" learned="2026-12-20">Moved to Lisbon.</memory>'
+    assert lines[3] == '<memory id="mem_002" scope="user" kind="preference">Prefers short answers.</memory>'
+
+
+def test_the_date_counts_against_the_size_bound() -> None:
+    plain = render_memories([memory(1)])
+    dated = render_memories([RecalledMemory("mem_001", "user", "preference", "Prefers short answers.", learned_at=0)])
+    assert dated.chars == plain.chars + len(' learned="1970-01-01"')
+    bound = MemoryRenderLimits(max_chars=plain.chars)
+    assert render_memories([RecalledMemory("mem_001", "user", "preference", "Prefers short answers.", learned_at=0)], bound).shown == ()

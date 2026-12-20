@@ -209,3 +209,28 @@ def test_cb3_with_the_compiler_flag_on_a_run_given_memories_compiles_through_the
     assert _context_host(shaper, None) is shaper
     monkeypatch.setenv("HARNESS_CONTEXT_COMPILER", "false")
     assert build_context_compiler(model, "scripted-1", _context_host(shaper, recalled)) is None
+
+
+@pytest.mark.parametrize(
+    ("created", "learned"),
+    [
+        (1_797_811_199_999, 1_797_811_199_999),
+        (0, 0),
+        (None, None),
+        ("1797811199999", None),
+        (True, None),
+        (-1, None),
+        (1.5e12, None),
+        (253_402_300_800_000, None),
+    ],
+)
+def test_node_s_learned_time_is_read_when_valid_and_left_unknown_otherwise(created: object, learned: int | None) -> None:
+    """Reader first: a Node that sends no `createdAt`, or a bad one, still serves the memory, undated."""
+    from app.harness.memories import _recalled  # pyright: ignore[reportPrivateUsage]
+
+    item: dict[str, Any] = {"memoryId": "m1", "scope": "user", "kind": "fact", "content": "x", "label": {"complete": True, "sources": []}}
+    if created is not None:
+        item["createdAt"] = created
+    parsed = _recalled(item)
+    assert parsed.learned_at == learned
+    render_memories([parsed])

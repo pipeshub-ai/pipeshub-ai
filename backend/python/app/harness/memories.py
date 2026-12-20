@@ -40,6 +40,8 @@ if TYPE_CHECKING:
 LOGGER = "app.harness.memories"
 RECALLED_EVENT = "x.pipeshub.memory.recalled"
 _PATH = "/memories"
+# The last millisecond of year 9999: past it a date cannot be rendered.
+_MAX_EPOCH_MS = 253_402_300_799_999
 
 
 def _segment(memory_id: str) -> str:
@@ -60,12 +62,15 @@ def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
     label = item.get("label")
     if scope not in MEMORY_SCOPES or kind not in MEMORY_KINDS or not isinstance(label, dict):
         raise MemoryUnavailable("invalid memory from Node")
+    created = item.get("createdAt")
     return RecalledMemory(
         memory_id=str(item["memoryId"]),
         scope=scope,
         kind=kind,
         content=str(item["content"]),
         label=cast("dict[str, JsonValue]", label),
+        # Reader first: a Node that does not send it yet, or sends something else, leaves it unknown.
+        learned_at=created if isinstance(created, int) and not isinstance(created, bool) and 0 <= created <= _MAX_EPOCH_MS else None,
     )
 
 
