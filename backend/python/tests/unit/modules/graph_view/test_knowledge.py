@@ -729,6 +729,21 @@ def test_revalidate_lists_only_what_is_still_visible_and_a_failed_check_is_503()
     assert failed.json() != {"nodes": [], "edges": []}
 
 
+def test_a_failed_app_list_fails_only_the_checks_that_need_it() -> None:
+    # The app list decides app nodes alone. When it cannot be read, a check of records still answers, and a check of an
+    # app is 503: a failed read is never "no apps".
+    graph = world()
+
+    async def down(*_a: object, **_k: object) -> list[dict]:
+        raise RuntimeError("down")
+
+    graph.get_gated_apps = down
+    records = revalidate(graph, "ada", ["record:R1", "record:R3"])
+    assert records.status_code == 200 and records.json()["visible"] == ["record:R1"]
+    app = revalidate(graph, "eve", ["app:A"])
+    assert app.status_code == 503 and app.json()["detail"] == "Graph unavailable."
+
+
 def test_caps_scopes_and_service_tokens() -> None:
     graph = world()
     assert expand(graph, "ada", ["record:R1"], limit=0).status_code == 422

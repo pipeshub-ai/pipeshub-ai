@@ -190,12 +190,15 @@ class KnowledgeVisibilityPolicy:
             if groups:
                 readable -= await self._groups_outside(groups)
 
-        team_rows = await self.teams()
+        # Each read below decides only its own kinds of node and is made only when the batch holds one: a failed read fails
+        # the batch (an outage is not "none"), and must not fail one whose answer does not depend on it.
+        kinds = {pair[0] for _nid, pair in parsed}
+        team_rows = await self.teams() if kinds & {"team", "user", "person"} else []
         team_ids = {t["id"] for t in team_rows}
-        own_apps = await self._within_limit(await self._own_app_ids())
+        own_apps = await self._within_limit(await self._own_app_ids()) if "app" in kinds else set()
         # Human members of a team the Teams page would list. Service accounts are already absent.
         co_members = {m["id"] for t in team_rows for m in t.get("members") or [] if m.get("id")}
-        own_groups = set(await self.memberships()) if any(p[0] in {"group", "role"} for _nid, p in parsed) else set()
+        own_groups = set(await self.memberships()) if kinds & {"group", "role"} else set()
 
         out: set[NodeId] = set()
         unproven: list[tuple[NodeId, str, str]] = []
