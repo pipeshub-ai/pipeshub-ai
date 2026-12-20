@@ -5,9 +5,10 @@ access, and the run does not count as a success. A field the org does not expose
 of the query instead of failing it.
 """
 
+import contextlib
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -29,7 +30,7 @@ from app.connectors.sources.salesforce.connector import (
     TASKS_SYNC_POINT_KEY,
     SalesforceConnector,
 )
-from app.connectors.sources.salesforce.deletions import DeletionStart
+from app.connectors.sources.salesforce.deletions import TRACKED, DeletionStart
 from app.models.entities import RecordType
 from app.services.notification.types import NotificationType
 from app.sources.client.salesforce.salesforce import SalesforceResponse
@@ -378,7 +379,7 @@ async def test_a_full_sync_that_missed_an_object_leaves_deletion_tracking_to_a_c
         await _run(connector)
 
     runs = connector._deletions.return_value.run_one.await_args_list
-    assert runs and all(c.kwargs["when_unset"] is DeletionStart.LATER for c in runs)
+    assert runs and all(c.kwargs["mode"] is DeletionStart.LATER for c in runs)
 
 
 @pytest.mark.asyncio
@@ -389,7 +390,7 @@ async def test_a_complete_full_sync_still_starts_deletion_tracking_from_now() ->
     await _run(connector)
 
     runs = connector._deletions.return_value.run_one.await_args_list
-    assert runs and all(c.kwargs["when_unset"] is DeletionStart.FROM_NOW for c in runs)
+    assert runs and all(c.kwargs["mode"] is DeletionStart.FROM_NOW for c in runs)
 
 
 @pytest.mark.asyncio
@@ -653,3 +654,194 @@ async def test_a_describe_that_could_not_be_read_is_asked_again() -> None:
 
     assert first == steps.OPPORTUNITY_SOQL
     assert "Description" not in second
+
+
+# --- review round 3: no incomplete sync removes what Salesforce's delete log did not list ---
+
+_STORED = {  # tracked object -> (stored record, what removing it looks like)
+    "Opportunity": {"id": "rec-deal", "externalRecordId": "006000000000001AAA", "recordType": RecordType.DEAL.value},
+    "Case": {"id": "rec-case", "externalRecordId": "500000000000001AAA", "recordType": RecordType.CASE.value},
+    "Task": {"id": "rec-task", "externalRecordId": "00T000000000001AAA", "recordType": RecordType.TASK.value},
+    "Product2": {"id": "rec-product", "externalRecordId": "01t000000000001AAA",
+                 "recordType": RecordType.PRODUCT.value},
+    "ContentDocument": {"id": "rec-file", "externalRecordId": "069000000000001-006000000000002",
+                        "recordType": RecordType.FILE.value, "externalParentId": "006000000000002AAA"},
+}
+_ACCOUNT_ID = "001000000000001AAA"
+_DELETED_ID = {**{k: v["externalRecordId"].split("-")[0] for k, v in _STORED.items()}, "Account": _ACCOUNT_ID}
+_STEP_MOCKS = {
+    "Account": "_sync_accounts", "Contact": "_sync_contacts", "Lead": "_sync_leads", "Product2": "_sync_products",
+    "Opportunity": "_sync_opportunities", "OpportunityLineItem": "_sync_sold_in_edges", "Case": "_sync_cases",
+    "Task": "_sync_tasks", "ContentVersion": "_sync_files",
+}
+
+
+class _DeleteLog(_FakeSalesforce):
+    """getDeleted answers one way for every object: ``listed`` names the object's stored record."""
+
+    def __init__(self, log: str, **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self.log = log
+
+    async def s_object_get_deleted(self, sobject_api_name: str, version: str, start: str, end: str) -> SalesforceResponse:
+        if sobject_api_name in self.deleted_fail:
+            return await super().s_object_get_deleted(sobject_api_name, version, start, end)
+        if self.log == "lost":
+            body = [{"errorCode": "INVALID_REPLICATION_DATE", "message": "too old"}]
+            return SalesforceResponse(success=False, error="HTTP 400", message=json.dumps(body), status_code=400)
+        if self.log == "unreplicated":
+            return SalesforceResponse(success=False, error="HTTP 404", message="[]", status_code=404)
+        rows = [{"id": _DELETED_ID[sobject_api_name]}] if self.log == "listed" else []
+        return SalesforceResponse(success=True, status_code=200,
+                                  data={"deletedRecords": rows, "latestDateCovered": None})
+
+
+def _graph(connector: SalesforceConnector) -> tuple[list[str], list[str]]:
+    """The stored records and the account's group; returns (records removed, groups removed)."""
+    nodes = [{**n, "connectorId": connector.connector_id} for n in _STORED.values()]
+    group = {"externalGroupId": _ACCOUNT_ID, "groupType": "SALESFORCE_ORG", "connectorId": connector.connector_id}
+
+    async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+        if collection != "records":
+            return [group] if field == "connectorId" else []
+        return [n for n in nodes if n.get(field) in values]
+
+    tx_store = MagicMock()
+    tx_store.get_nodes_by_field_in = AsyncMock(side_effect=_nodes)
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx_store)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    connector.data_store_provider.transaction = MagicMock(return_value=transaction)
+    removed: list[str] = []
+
+    groups: list[str] = []
+
+    async def _deleted(record_id: str) -> None:
+        removed.append(record_id)
+
+    async def _group_deleted(external_group_id: str, connector_id: str) -> None:
+        groups.append(external_group_id)
+
+    connector.data_entities_processor.on_record_deleted = AsyncMock(side_effect=_deleted)
+    connector.data_entities_processor.on_record_group_deleted = AsyncMock(side_effect=_group_deleted)
+    return removed, groups
+
+
+def _incomplete(connector: SalesforceConnector, fake: _FakeSalesforce, shape: str) -> None:
+    """Make one part of the sync go unread: a step that fails, a row a step skips, or a getDeleted read."""
+    kind, _, what = shape.partition(":")
+    if kind == "getDeleted":
+        fake.deleted_fail[what] = 503
+        return
+    if what == "Case":
+        connector._sync_cases = AsyncMock(return_value=set())
+    real = getattr(connector, _STEP_MOCKS[what])
+
+    async def _step(*args: object, **kwargs: object) -> object:
+        if kind == "skipped":
+            connector._skip_record(what, "x", ValueError("unreadable row"))
+            return await real(*args, **kwargs)
+        from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
+        raise RuntimeError(f"{what} query failed") from SalesforceRequestFailed(503, "[]")
+
+    setattr(connector, _STEP_MOCKS[what], _step)
+
+
+@pytest.mark.asyncio
+async def test_no_incomplete_sync_removes_a_record_salesforce_did_not_list_as_deleted() -> None:
+    shapes = (
+        [f"failed:{step}" for step in _STEP_MOCKS]
+        + [f"skipped:{step}" for step in ("Account", "Opportunity", "Case", "Task")]
+        + ["getDeleted:Opportunity"]
+    )
+    violations: list[str] = []
+    runs = 0
+    for shape in shapes:
+        for log in ("no_cursor", "lost", "unreplicated", "listed", "empty"):
+            if shape.startswith("getDeleted") and log == "no_cursor":
+                continue  # no cursor, no getDeleted read to fail
+            for incremental in (False, True):
+                order: list[str] = []
+                fake = _DeleteLog(log)
+                connector = _connector(fake, order, real_deletions=True, incremental=incremental,
+                                       deletion_points=log != "no_cursor")
+                connector._file_links = SalesforceConnector._file_links.__get__(connector)
+                removed, groups = _graph(connector)
+                _incomplete(connector, fake, shape)
+                with patch("app.connectors.sources.salesforce.connector.get_epoch_timestamp_in_ms",
+                           return_value=NOW_MS):
+                    with contextlib.suppress(IncompleteSyncError):
+                        await _run(connector)
+                assert connector.full_sync_coverage().complete is False, shape
+                runs += 1
+                listed = {sobject for sobject in TRACKED if log == "listed" and sobject not in fake.deleted_fail}
+                allowed = {_STORED[s]["id"] for s in listed if s in _STORED}
+                wrong = sorted(set(removed) - allowed)
+                wrong_groups = sorted(set(groups) - ({_ACCOUNT_ID} if "Account" in listed else set()))
+                if wrong or wrong_groups:
+                    violations.append(f"{shape} log={log} incremental={incremental}: {wrong} {wrong_groups}")
+    assert runs == len(shapes) * 10 - 2
+    assert violations == []
+    # The same graph is emptied by a complete sync whose delete log was lost: the check sees removals.
+    order.clear()
+    fake = _DeleteLog("lost")
+    connector = _connector(fake, order, real_deletions=True, incremental=True)
+    removed, _ = _graph(connector)
+    with patch("app.connectors.sources.salesforce.connector.get_epoch_timestamp_in_ms", return_value=NOW_MS):
+        await _run(connector)
+    assert set(removed) == {n["id"] for n in _STORED.values()}
+
+
+def _stored_points(connector: SalesforceConnector, points: dict[str, dict[str, Any]]) -> None:
+    async def _read(key: str) -> dict[str, Any]:
+        return dict(points.get(key) or {})
+
+    async def _update(key: str, value: dict[str, Any], **_: object) -> None:
+        points[key] = dict(value)
+
+    connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_read)
+    connector.records_sync_point.update_sync_point = AsyncMock(side_effect=_update)
+
+
+@pytest.mark.asyncio
+async def test_a_deal_new_in_a_sync_whose_tasks_and_files_wait_still_gets_its_older_children_read() -> None:
+    # The deal is stored and its checkpoint moves on; its older tasks and files predate the child
+    # checkpoints and are found only by its id, which the next sync no longer sees as new.
+    order: list[str] = []
+    fake = _FakeSalesforce(fail=("Case", 503, "SERVER_UNAVAILABLE"))
+    connector = _connector(fake, order, incremental=True)
+    an_hour_ago = {"lastSyncTimestamp": NOW_MS - 3_600_000}
+    points = {key: dict(an_hour_ago) for key in (
+        "accounts", "contacts", "leads", "products", "deals", "sold_in", "cases", "tasks", "files",
+        *(f"deleted_{s}" for s in TRACKED),
+    )}
+    points["files_layout"] = {"version": 99}
+    _stored_points(connector, points)
+    asked: dict[str, list[set[str]]] = {"tasks": [], "files": []}
+
+    async def _no_pages() -> AsyncIterator[list[Any]]:
+        return
+        yield
+
+    def _children(kind: str) -> Callable[..., AsyncIterator[list[Any]]]:
+        def _pages(*_a: object, newly_synced_parent_ids: set[str], **_k: object) -> AsyncIterator[list[Any]]:
+            asked[kind].append(set(newly_synced_parent_ids))
+            return _no_pages()
+        return _pages
+
+    connector._get_updated_task = _children("tasks")
+    connector._get_updated_file = _children("files")
+
+    with pytest.raises(IncompleteSyncError):
+        await _run(connector)
+    assert "tasks" not in order and asked == {"tasks": [], "files": []}
+
+    # The next sync reads the cases, and the deal is no longer new.
+    fake.fail = None
+    connector._sync_opportunities = AsyncMock(return_value=set())
+    await _run(connector)
+
+    assert asked["tasks"] == [{"006A"}] and asked["files"] == [{"006A"}]
+    # Read once: the sync after that owes them nothing.
+    await _run(connector)
+    assert asked["tasks"][-1] == set() and asked["files"][-1] == set()

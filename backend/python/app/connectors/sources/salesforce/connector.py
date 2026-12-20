@@ -586,6 +586,9 @@ ACCOUNTS_SYNC_POINT_KEY = "accounts"
 DISCUSSIONS_SYNC_POINT_KEY = "discussions"
 FROZEN_USERS_SYNC_POINT_KEY = "frozen_users"
 FILES_LAYOUT_SYNC_POINT_KEY = "files_layout"
+# Parents whose older children a child step still owes a read: {"Task": [ids], "ContentVersion": [ids]}.
+OWED_BACKFILL_SYNC_POINT_KEY = "owed_parent_backfill"
+_CHILD_CHECKPOINTS = {"Task": TASKS_SYNC_POINT_KEY, "ContentVersion": FILES_SYNC_POINT_KEY}
 # Files moved out of the org-wide files group into their parent's group (FILES_LAYOUT 2).
 FILES_LAYOUT_VERSION = 2
 
@@ -2563,10 +2566,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
     full_sync_deletes_unseen = True
 
-    async def _run_step(self, what: str, soql: str, body: Callable[[], Awaitable[None]]) -> None:
-        """One record step (steps.py). It is not run when a step its records hang under failed or
-        was not run in this sync: nothing of it is written under a parent the sync could not read,
-        its checkpoint stays put, and the next sync reads it again."""
+    async def _run_step(self, what: str, soql: str, body: Callable[[], Awaitable[None]]) -> bool:
+        """One record step (steps.py); whether it ran to the end. It is not run when a step its
+        records hang under failed or was not run in this sync: nothing of it is written under a
+        parent the sync could not read, its checkpoint stays put, and the next sync reads it again."""
         waiting_on = sorted(parents_of(soql) & self._failed_objects)
         if waiting_on:
             log_event(
@@ -2577,9 +2580,46 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._failed_steps.append(f"{what} (waits for {', '.join(waiting_on)})")
             self._problems.note(object_waits(what, waiting_on))
             self._read_everything = False
-            return
+            return False
         async with self._object_step(what):
             await body()
+            return True
+        return False  # the step failed: _object_step reported it
+
+    async def _owe_children(self, *, tasks: set[str] | None = None, files: set[str] | None = None) -> None:
+        """Record, before a parent step moves its checkpoint, the parents whose older children
+        the task and file steps must read (a parent newly in scope, a record that moved group).
+        Those children predate the child checkpoints and are found only through these ids; a
+        child step that does not run in this sync reads them in a later one. A child step with
+        no checkpoint reads everything anyway, so it is owed nothing."""
+        wanted = {"Task": set(tasks or ()), "ContentVersion": set(files or ())}
+        if not any(wanted.values()):
+            return
+        point = dict(await self.records_sync_point.read_sync_point(OWED_BACKFILL_SYNC_POINT_KEY) or {})
+        changed = False
+        for child, ids in wanted.items():
+            if not ids:
+                continue
+            child_point = await self.records_sync_point.read_sync_point(_CHILD_CHECKPOINTS[child]) or {}
+            if not child_point.get("lastSyncTimestamp"):
+                continue
+            owed = set(point.get(child) or [])
+            if not ids <= owed:
+                point[child] = sorted(owed | ids)
+                changed = True
+        if changed:
+            await self.records_sync_point.update_sync_point(OWED_BACKFILL_SYNC_POINT_KEY, point)
+
+    async def _owed_to(self, child: str) -> set[str]:
+        point = await self.records_sync_point.read_sync_point(OWED_BACKFILL_SYNC_POINT_KEY) or {}
+        return set(point.get(child) or [])
+
+    async def _settle_owed(self, child: str) -> None:
+        """A child step that ran to the end read every parent it was owed."""
+        point = dict(await self.records_sync_point.read_sync_point(OWED_BACKFILL_SYNC_POINT_KEY) or {})
+        if point.get(child):
+            point[child] = []
+            await self.records_sync_point.update_sync_point(OWED_BACKFILL_SYNC_POINT_KEY, point)
 
     @asynccontextmanager
     async def _object_step(self, what: str) -> AsyncIterator[None]:
@@ -2606,13 +2646,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._read_everything = False
 
     def _deletions_start(self) -> DeletionStart:
-        """What deletion tracking does for an object it has no checkpoint for.
+        """What deletion tracking does where Salesforce's delete log does not say what was deleted
+        (an object with no checkpoint, or a log that no longer reaches back to it).
 
         A full sync that read everything owes only deletions from its start on: its cleanup
-        unlinks what it did not see. An incremental one lists the object's live ids once and
-        removes the rest. A sync that did not read everything does neither: its cleanup unlinked
+        unlinks what it did not see. An incremental one lists the object's live ids and removes
+        the rest. A sync that did not read everything does neither: its cleanup unlinked
         nothing, and a listing cannot tell a deleted record from one the connected user no
-        longer sees, so only a getDeleted answer may remove anything until a complete sync."""
+        longer sees, so only ids the log lists may be removed until a complete sync."""
         if not self._read_everything:
             return DeletionStart.LATER
         return DeletionStart.FROM_NOW if self._full_run_parents is not None else DeletionStart.RECONCILE
@@ -2803,6 +2844,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             SalesforceAccount,
                         )
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
+                    await self._owe_children(tasks=newly_synced_account_ids, files=newly_synced_account_ids)
                     await self.records_sync_point.update_sync_point(
                         ACCOUNTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -2901,6 +2943,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             opp_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_opp_ids = await self._sync_opportunities(opp_pages)
+                    await self._owe_children(
+                        tasks=newly_synced_opp_ids, files=newly_synced_opp_ids | self._moved_parents,
+                    )
                     await self.records_sync_point.update_sync_point(
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -2972,6 +3017,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             case_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_case_ids = await self._sync_cases(case_pages)
+                    await self._owe_children(
+                        tasks=newly_synced_case_ids, files=newly_synced_case_ids | self._moved_parents,
+                    )
                     await self.records_sync_point.update_sync_point(
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -3023,18 +3071,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             api_version,
                             tasks_last_ts_ms,
                             base_tasks_soql,
-                            newly_synced_parent_ids=newly_synced_parent_ids,
+                            newly_synced_parent_ids=newly_synced_parent_ids | await self._owed_to("Task"),
                         ),
                         created_after_ms=opp_case_created_after_ms,
                         created_before_ms=opp_case_created_before_ms,
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
+                    await self._owe_children(files=self._moved_parents)
                     await self.records_sync_point.update_sync_point(
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                await self._run_step("Task", TASK_SOQL, _tasks)
+                if await self._run_step("Task", TASK_SOQL, _tasks):
+                    await self._settle_owed("Task")
 
                 # Step 11: Sync Files
                 async def _files() -> None:
@@ -3052,7 +3102,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             api_version,
                             files_last_ts_ms,
                             # A parent that moved to another record group takes its files along.
-                            newly_synced_parent_ids=newly_synced_parent_ids | self._moved_parents,
+                            newly_synced_parent_ids=(
+                                newly_synced_parent_ids | self._moved_parents | await self._owed_to("ContentVersion")
+                            ),
                         ),
                         created_after_ms=opp_case_created_after_ms,
                         created_before_ms=opp_case_created_before_ms,
@@ -3066,7 +3118,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self.records_sync_point.update_sync_point(
                         FILES_LAYOUT_SYNC_POINT_KEY, {"version": FILES_LAYOUT_VERSION},
                     )
-                await self._run_step("ContentVersion", FILE_LINKS_SELECT, _files)
+                if await self._run_step("ContentVersion", FILE_LINKS_SELECT, _files):
+                    await self._settle_owed("ContentVersion")
 
                 # Step 11.5: take out what Salesforce deleted since the last sync (getDeleted),
                 # before the permission step asks Salesforce about those records.
@@ -3076,7 +3129,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     async with self._object_step(f"deleted {sobject}"):
                         # Read per object: an earlier object's failed read makes this run incomplete.
                         await deletions.run_one(
-                            api_version, sobject, run_started_ms, when_unset=self._deletions_start(),
+                            api_version, sobject, run_started_ms, mode=self._deletions_start(),
                         )
                 async with self._object_step("deleted Account groups"):
                     await deletions.release_held_account_groups()
