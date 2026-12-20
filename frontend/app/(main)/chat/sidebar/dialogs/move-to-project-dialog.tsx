@@ -9,6 +9,7 @@ import { Spinner } from '@/app/components/ui/spinner';
 import { ProjectApi } from '@/chat/project-api';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { useChatStore } from '@/chat/store';
+import { useFocusReturn } from '@/lib/hooks/use-focus-return';
 
 export interface MoveToProjectDialogProps {
   open: boolean;
@@ -35,6 +36,8 @@ export function MoveToProjectDialog({
   const [isLoading, setIsLoading] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
   const [selected, setSelected] = useState<string | null>(currentProjectId ?? null);
+  // Opened from a row's menu, whose item is gone by the time this closes: focus goes back to the menu's trigger.
+  const focusReturn = useFocusReturn();
 
   useEffect(() => {
     if (!open) return;
@@ -65,7 +68,7 @@ export function MoveToProjectDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={(v) => !isMoving && onOpenChange(v)}>
-      <Dialog.Content style={{ maxWidth: '26rem', width: '100%', padding: 'var(--space-5)' }}>
+      <Dialog.Content {...focusReturn} style={{ maxWidth: '26rem', width: '100%', padding: 'var(--space-5)' }}>
         <VisuallyHidden>
           <Dialog.Title>{t('chat.projects.moveDialog.title')}</Dialog.Title>
         </VisuallyHidden>

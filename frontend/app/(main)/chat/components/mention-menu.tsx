@@ -636,7 +636,7 @@ function RowCheckbox({
       tickKey.current = null;
     };
   }, [tickKey, toggle]);
-  return <NodeCheckbox name={node.name} description={node.subtitle} selection={selection} />;
+  return <NodeCheckbox name={node.name} description={node.subtitle} selection={selection} inOption />;
 }
 
 function NodeIcon({ row, size }: { row: Row; size: number }) {
@@ -688,7 +688,6 @@ function ItemRow({
   onOpen: () => void;
   checkbox?: React.ReactNode;
 }) {
-  const { t } = useTranslation();
   const wraps = Boolean(item.wrapDescription && item.description);
   return (
     <Flex
@@ -763,10 +762,11 @@ function ItemRow({
       </Flex>
       {item.trailing}
       {item.canOpen ? (
-        <button
-          type="button"
-          tabIndex={-1}
-          aria-label={t('chat.treeExpand', { name: item.label })}
+        // Not a button: an option may hold no control (axe nested-interactive), and focus stays in the composer.
+        // The keyboard opens a level with ArrowRight; this is the mouse's way in.
+        <span
+          aria-hidden
+          data-mention-open=""
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -788,7 +788,7 @@ function ItemRow({
           }}
         >
           <MaterialIcon name="chevron_right" size={18} />
-        </button>
+        </span>
       ) : null}
     </Flex>
   );
@@ -974,9 +974,15 @@ function markKeysHintSeen(): void {
   }
 }
 
-function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: string; ancestorIds?: string[] }>): Row {
+/** `projectFiles`: the project's own collection and the name to show for it; its stored name is an internal id. */
+function searchRow(
+  item: KnowledgeHubNode,
+  metaCache: Record<string, { name: string; ancestorIds?: string[] }>,
+  projectFiles: { id: string; label: string } | null
+): Row {
   const ancestorIds = item.nodeType === 'app' ? [] : metaCache[item.id]?.ancestorIds;
-  const path = (ancestorIds ?? []).map((id) => metaCache[id]?.name).filter(Boolean);
+  const placeName = (id: string | undefined, name: string | undefined) => (id && id === projectFiles?.id ? projectFiles.label : name);
+  const path = (ancestorIds ?? []).map((id) => placeName(id, metaCache[id]?.name)).filter(Boolean);
   const connector = item.connector || (item.origin === 'COLLECTION' ? 'KB' : '');
   return {
     node: {
@@ -989,7 +995,7 @@ function searchRow(item: KnowledgeHubNode, metaCache: Record<string, { name: str
       placeUnknown: !ancestorIds,
       mimeType: item.mimeType,
       extension: item.extension,
-      subtitle: path.length > 0 ? path.join(' / ') : item.parent?.name || undefined,
+      subtitle: path.length > 0 ? path.join(' / ') : placeName(item.parent?.id, item.parent?.name) || undefined,
     },
     subType: item.subType,
     isPlaceholder: item.isPlaceholder,
@@ -1205,7 +1211,10 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     }));
   const filesStatus: MentionGroupStatus =
     projectFilesId && (files.loadedFor === projectFilesId || files.status === 'error') ? files.status : 'loading';
-  const remoteSearchItems = search.items.map((item) => sourceItem(searchRow(item, metaCache)));
+  const projectFilesLabel = t('chat.atMenu.projectFiles', { defaultValue: 'Project files' });
+  const remoteSearchItems = search.items.map((item) =>
+    sourceItem(searchRow(item, metaCache, projectFilesId ? { id: projectFilesId, label: projectFilesLabel } : null))
+  );
   // A root's own name: the search under it returns what it holds, not the root.
   const searchItems =
     scoped && level === null
@@ -1266,7 +1275,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
         ? [
             {
               key: 'projectFiles',
-              label: t('chat.atMenu.projectFiles', { defaultValue: 'Project files' }),
+              label: projectFilesLabel,
               items: filterMentionItems(fileRows.map(sourceItem), filter),
               limit: MENTION_SOURCE_ROWS,
               status: filesStatus,

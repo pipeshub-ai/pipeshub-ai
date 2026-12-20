@@ -129,17 +129,34 @@ export function NodeCheckbox({
   name,
   description,
   selection,
+  inOption = false,
 }: {
   name: string;
   /** Where the node sits, so two nodes of one name can be told apart. */
   description?: string;
   selection: ReturnType<typeof useNodeSelection>;
+  /**
+   * The box sits in a listbox option, which may hold no focusable control (axe nested-interactive). It is then inert, so
+   * a click passes to the span around it, which ticks; the list's own tick key ticks from the keyboard.
+   */
+  inOption?: boolean;
 }) {
   const { t } = useTranslation();
   const { state, locked, toggle, includedByName, pickLockReason } = selection;
   const checkbox = (
-    <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0, lineHeight: 0 }}>
+    <span
+      style={{ display: 'flex', alignItems: 'center', flexShrink: 0, lineHeight: 0 }}
+      onClick={
+        inOption
+          ? (e) => {
+              e.stopPropagation();
+              if (!locked) toggle();
+            }
+          : undefined
+      }
+    >
       <Checkbox
+        inert={inOption || undefined}
         size="1"
         variant="classic"
         checked={state === 'indeterminate' ? 'indeterminate' : state !== 'unchecked'}

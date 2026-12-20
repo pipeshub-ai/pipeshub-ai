@@ -167,6 +167,20 @@ describe('@ menu in a project chat', () => {
     expect(api.listCollectionsForChat).not.toHaveBeenCalled();
   });
 
+  it('names a found project file\'s place "Project files", never the hidden collection\'s own name', async () => {
+    const id = ids();
+    hub({ readable: { [id.jira]: 'Team Jira', [id.specs]: 'Specs' } });
+    const hidden = { id: id.files, name: 'project:6b2627c44759002f94a9440a', type: 'app' };
+    api.searchNodes.mockImplementation((params: SearchParams) =>
+      Promise.resolve(page(params.parent?.id === id.files ? [{ ...record('hit-file', 'quartz-brief-D'), parent: hidden }] : []))
+    );
+    render(<Menu query="quartz" sources={project(id)} />);
+    await screen.findByText('quartz-brief-D', undefined, WAIT);
+    const row = screen.getByRole('option', { name: /quartz-brief-D/ });
+    expect(within(row).getByTestId('mention-description').textContent).toBe('Project files');
+    expect(screen.queryByText(/project:/)).toBeNull();
+  });
+
   it('picks a project file as a source', async () => {
     const id = ids();
     hub({ readable: { [id.jira]: 'Team Jira', [id.specs]: 'Specs' }, files: { [id.files]: [record(id.brief, 'brief.pdf')] } });
