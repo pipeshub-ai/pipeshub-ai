@@ -896,7 +896,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
