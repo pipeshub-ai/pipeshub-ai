@@ -37,6 +37,7 @@ from app.config.constants.service import TokenScopes
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
+    OcrRefusedError,
     PasswordProtectedError,
 )
 from app.exceptions.non_retryable import NonRetryableError
@@ -47,7 +48,6 @@ from app.modules.parsers.pdf.docling_processor import (
     mark_worker_priced,
     unmark_worker_priced,
 )
-from app.modules.parsers.pdf.ocr_resolution import OcrProviderMisconfiguredError
 from app.modules.pipeline.fingerprint import content_revision
 from app.services.docling.client import DoclingNotServing
 from app.services.messaging.consumer_concurrency import ParseAdmissionTimeout
@@ -199,8 +199,8 @@ class _StageDeadlineExceeded(Exception):
 
 # Verdicts, stops and waits that say nothing about the file's content (a pod with no memory now answers 429).
 _NOT_A_REJECTION = (
-    PasswordProtectedError, MultimodalModelNotConfiguredError, RecordGone, DoclingNotServing, LaneWaitTimeout,
-    PodMemoryFull, PodMemoryTooSmall,
+    PasswordProtectedError, MultimodalModelNotConfiguredError, OcrRefusedError, RecordGone, DoclingNotServing,
+    LaneWaitTimeout, PodMemoryFull, PodMemoryTooSmall,
 )
 
 
@@ -839,15 +839,19 @@ async def _parse_file(
                     ).to_dict(),
                 },
             )
-        except OcrProviderMisconfiguredError as exc:
-            # The org's saved OCR provider cannot be used (an Azure entry with no endpoint or key): a fact about its
-            # settings, not an outage. Answered 422 with the message that says what to set; never read from the text layer.
-            logger.warning("Parse refused: record='%s' provider=%s: %s", record_name, provider_enum.value, exc.message)
+        except OcrRefusedError as exc:
+            # Refused before anything was sent, for a reason a retry repeats (the org's OCR settings, the scan's size): a
+            # 422, not a 500 the client resends. ``user_reason`` is what the record stores, as it would in process.
+            logger.warning(
+                "Parse refused: record='%s' provider=%s by %s", record_name, provider_enum.value, type(exc).__name__,
+            )
             return JSONResponse(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 content={
                     "success": False,
-                    "error": ParseError(ParseErrorCode.PARSE_FAILED, exc.message, exc.details).to_dict(),
+                    "error": ParseError(
+                        ParseErrorCode.PARSE_FAILED, exc.message, {**exc.details, "user_reason": exc.user_reason}
+                    ).to_dict(),
                 },
             )
         except OcrBackendError as exc:

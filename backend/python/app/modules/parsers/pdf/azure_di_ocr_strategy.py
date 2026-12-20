@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Final
 
-from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.exceptions.indexing_exceptions import OcrRefusedError
 from app.modules.ocr.azure_di import AzureDocumentIntelligenceProvider
 from app.modules.parsers.pdf.ocr_handler import OCRStrategy
 from app.utils.env_config import env_float, env_int
+from app.utils.user_errors import FILE_TOO_LARGE
 
 if TYPE_CHECKING:
     import logging
@@ -69,8 +70,10 @@ class AzureDIOCRStrategy(OCRStrategy):
             return
         max_pages = max(1, env_int(MAX_PAGES_ENV, DEFAULT_MAX_PAGES))
         if count > max_pages:
-            raise DocumentProcessingError(
-                f"The file is too large for OCR: {count} pages, more than the {max_pages} read with OCR ({MAX_PAGES_ENV})"
+            raise OcrRefusedError(
+                f"The file is too large for OCR: {count} pages, more than the {max_pages} read with OCR ({MAX_PAGES_ENV})",
+                user_reason=FILE_TOO_LARGE,
+                details={"pages": count, "max_pages": max_pages},
             )
         wanted = list(range(1, count + 1))
         result = await self._provider.recognize(content, wanted, timeout_s=document_timeout_s(count))

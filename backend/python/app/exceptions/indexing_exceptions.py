@@ -64,6 +64,16 @@ class MultimodalModelNotConfiguredError(DocumentProcessingError):
     """
 
 
+class OcrRefusedError(DocumentProcessingError):
+    """OCR refused the document before anything was sent, for a reason a retry repeats (the org's OCR settings, the
+    document's size). ``user_reason`` is what the record stores: ``to_user_reason`` reads it in process, and the parsing
+    service answers it 422 as ``details.user_reason``, so both routes store the same reason."""
+
+    def __init__(self, message: str, user_reason: str, details: dict | None = None) -> None:
+        super().__init__(message, details=details)
+        self.user_reason = user_reason
+
+
 class AISettingsUnavailableError(IndexingError):
     """The workspace's AI settings could not be read (the store did not answer).
 

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
-from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.exceptions.indexing_exceptions import OcrRefusedError
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
 
 if TYPE_CHECKING:
@@ -20,9 +20,13 @@ if TYPE_CHECKING:
 
     from app.config.configuration_service import ConfigurationService
 
-class OcrProviderMisconfiguredError(DocumentProcessingError):
+class OcrProviderMisconfiguredError(OcrRefusedError):
     """The org's configured OCR provider cannot be used as saved (an Azure entry with no endpoint or key). A fact about the
-    settings: final for the record, answered 422 by the parsing service, and never read from the text layer instead."""
+    settings: final for the record, answered 422 by the parsing service, and never read from the text layer instead. Its
+    message says what to set, and is the reason the record stores."""
+
+    def __init__(self, message: str, details: dict | None = None) -> None:
+        super().__init__(message, user_reason=message, details=details)
 
 
 # Providers whose handler returns ``{"pages": [{"page_number", "markdown"}], "unreadable_pages": [...]}``.

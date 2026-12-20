@@ -19,6 +19,7 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.services.paid_cache.orphan import ensure_bound_record_alive
 
 
 def _box(polygon: Sequence[Any], width: float, height: float) -> tuple[float, float, float, float]:
@@ -100,6 +101,9 @@ class AzureDocumentIntelligenceProvider:
 
         if not self._endpoint or not self._api_key:
             raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
+        # Billed per page: a record deleted since its parse started is not sent. Outside the try below, so the stop is
+        # not read as an outage and retried.
+        await ensure_bound_record_alive("ocr")
         wanted = sorted(set(page_numbers))
         client = self._client_factory(self._endpoint, self._api_key)
 

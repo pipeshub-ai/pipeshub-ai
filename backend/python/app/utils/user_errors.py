@@ -26,6 +26,7 @@ from app.exceptions.indexing_exceptions import (
     EmbeddingNotConfiguredError,
     ExtractionError,
     MultimodalModelNotConfiguredError,
+    OcrRefusedError,
     PasswordProtectedError,
     ProcessingError,
     ProviderRateLimitedTooLongError,
@@ -1014,6 +1015,8 @@ def _reason(exc: BaseException | None) -> str:
             return EMBEDDING_NOT_CONFIGURED
         if isinstance(e, MultimodalModelNotConfiguredError):
             return SCANNED_DOCUMENT_NEEDS_OCR
+        if isinstance(e, OcrRefusedError):
+            return e.user_reason
         if isinstance(e, AISettingsUnavailableError):
             return TEMPORARY_PROBLEM
         if isinstance(e, StorageRequestRejectedError):
