@@ -487,9 +487,9 @@ class TestBuildOAuthFlowFromAuthConfig:
 
 class TestSelfReschedule:
     @pytest.mark.asyncio
-    async def test_timer_rescheduling_itself_is_not_cancelled_mid_graph_read(self):
+    async def test_timer_rescheduling_itself_is_not_cancelled_mid_graph_read(self) -> None:
         """The timer task reschedules after its refresh; cancelling itself tore down the graph read that follows."""
-        async def get_document(*_a, **_kw):
+        async def get_document(*_a: object, **_kw: object) -> dict:
             await asyncio.sleep(0)
             return {"status": "ACTIVE"}
 
@@ -497,7 +497,7 @@ class TestSelfReschedule:
         gp.get_document = AsyncMock(side_effect=get_document)
         svc = _make_service(graph_provider=gp)
 
-        async def timer_body():
+        async def timer_body() -> None:
             await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
 
         task = asyncio.create_task(timer_body())
