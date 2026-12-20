@@ -23,6 +23,7 @@ services:
     ports: !reset []
     environment:
       - TELEMETRY_COLLECTION_FLAG=false
+      - UPDATE_CHECK=off
       - HF_HUB_OFFLINE=1
       - TRANSFORMERS_OFFLINE=1
       # The sparse model indexing loads, fetched before the air gap (run.sh ensure_fastembed_cache), as the app image

@@ -430,7 +430,6 @@ export default function AuthenticationPage() {
         isSaving={isSaving}
         onDiscard={handleDiscard}
         onSave={handleSave}
-        saveLabel="Save"
       />
 
       {/* ── Configure side panel ── */}

@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Flex, Box, Text, Badge, Button, IconButton, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { SearchResultsExtras } from '@/config';
+import { SearchResultsExtras, useSearchFilterRowExtras } from '@/config';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { withCurrentOrgId } from '@/lib/navigation';
 import { SearchDegradedNote } from '../message-area/search-degraded-note';
@@ -18,13 +18,14 @@ import { useDemoDataActive } from '@/app/(main)/workspace/connectors/demo-data/u
 import { ConnectorIcon } from '@/app/components/ui';
 import { ChatApi } from '@/chat/api';
 import {
-  buildAssistantApiFilters,
   type RecordPerson,
   type SearchResponse,
   type SearchResultItem,
   type UnindexedMatch,
 } from '@/chat/types';
 import { isRequestCancelledError } from '@/lib/api';
+import { searchScopeOf } from '@/chat/utils/search-scope';
+import { currentSearchGeneration, latestSearchRefines, runSearch } from '@/chat/utils/run-search';
 import { SearchFilterRow } from './search-filter-row';
 import { HiddenForNoPersonNote } from './narrowing-notes';
 import {
@@ -35,6 +36,7 @@ import {
   narrowingCount,
   narrowingToSearchFields,
   sameNarrowing,
+  sourceKeyOf,
   type ResultNarrowing,
 } from './narrowing';
 
@@ -162,7 +164,22 @@ export function SearchResultsView() {
   const responseNow = (widenedNow ? widenedNow.response : searchResponseMeta?.searchResponse) as
     | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean }
     | undefined;
-  const unindexedMatches = responseNow?.unindexedMatches ?? [];
+  // A Source filter the page applies itself applies to the name-only matches too, by the apps of the results that
+  // showed it: a name-only match names its app by the app's own name, not by its type.
+  const allUnindexed = responseNow?.unindexedMatches ?? [];
+  const pickedApps =
+    widenedNow?.sourcesInBrowser && narrowing.sources.length
+      ? new Set(
+          [...searchResults, ...widenedNow.results]
+            .filter((r) => narrowing.sources.includes(sourceKeyOf(r.metadata)))
+            .map((r) => r.metadata.connectorId),
+        )
+      : null;
+  const unindexedMatches = pickedApps
+    ? allUnindexed.filter(
+        (m) => (m.connectorId && pickedApps.has(m.connectorId)) || narrowing.sources.includes(m.connector ?? ''),
+      )
+    : allUnindexed;
   const accessNotices = readAccessNotices(responseNow?.accessNotices);
   // "Nothing to search yet" is only true of a connector that has never finished a sync; a resync gets the banner and the usual no-match text.
   const syncing = accessNotices.find((n) => n.code === 'connector_syncing' && n.firstSync === true);
@@ -171,10 +188,15 @@ export function SearchResultsView() {
   const setMode = useChatStore((s) => s.setMode);
   const { onPreview } = useCitationActions();
 
+  // Every result of this search and its refinements: a Source kept through a refinement still knows all the sources it
+  // stood for when searching everything, even those the refined answer no longer shows.
+  const resultsSinceSearch = useRef<SearchResultItem[]>(searchResults);
   useEffect(() => {
     widenAbort.current?.abort();
     widenAbort.current = null;
-    setNarrowing(EMPTY_NARROWING);
+    resultsSinceSearch.current = latestSearchRefines() ? [...resultsSinceSearch.current, ...searchResults] : searchResults;
+    // Asking the same search again with a build's filter keeps the person's own; a new search starts unfiltered.
+    if (!latestSearchRefines()) setNarrowing(EMPTY_NARROWING);
     setVisibleCount(SEARCH_PAGE_SIZE);
     setWidened(null);
     setWidening(false);
@@ -200,6 +222,17 @@ export function SearchResultsView() {
   }, [widenedNow, searchResults, narrowing]);
   const visible = shown.slice(0, visibleCount);
   const showingFiltered = !isSearching && !searchError && searchResults.length > 0;
+  // A callback kept from an earlier render does nothing once a newer search has started or search was closed, so it
+  // cannot cancel that search or bring a closed one back.
+  const generationAtRender = currentSearchGeneration();
+  const rowExtras = useSearchFilterRowExtras(() => {
+    const unchanged = currentSearchGeneration() === generationAtRender;
+    if (unchanged && searchQuery && useChatStore.getState().searchQuery === searchQuery) void runSearch(searchQuery, true);
+  });
+  // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared, and
+  // while a refinement runs, so the control just changed keeps its focus.
+  const showsFilterRow =
+    showingFiltered || (!!searchQuery && (rowExtras.active || (isSearching && latestSearchRefines())));
 
   const searchEverything = async () => {
     widenAbort.current?.abort();
@@ -207,11 +240,18 @@ export function SearchResultsView() {
     widenAbort.current = controller;
     const asked = narrowing;
     setWidenError(null);
-    const request = narrowingToSearchFields(
-      buildAssistantApiFilters(useChatStore.getState().settings.filters),
-      asked,
-      searchResults,
-    );
+    // The scope the first search ran in: inside a project, the project's sources and its id (`searchScopeOf`). Search
+    // is never offered with an agent, so the agent is read from the open chat alone.
+    const state = useChatStore.getState();
+    const activeSlot = state.activeSlotId ? state.slots[state.activeSlotId] : undefined;
+    const scope = searchScopeOf(state, activeSlot?.threadAgentId?.trim() || null);
+    // Inside a project, what it lists (nothing known before its details load).
+    const project = scope.projectId
+      ? state.projectScope?.projectId === scope.projectId
+        ? state.projectScope
+        : { connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: { apps: [], kb: [] } }
+      : undefined;
+    const request = narrowingToSearchFields(scope.filters, asked, resultsSinceSearch.current, project);
     // The picked sources are all outside what this search may read: nothing can match, so nothing is asked.
     if (request === null) {
       widenAbort.current = null;
@@ -223,7 +263,14 @@ export function SearchResultsView() {
     try {
       const response = await ChatApi.search(
         // A refinement of the search already in history, not a new one.
-        { query: searchQuery, limit: SEARCH_FETCH_LIMIT, ...request.fields, saveHistory: false },
+        {
+          query: searchQuery,
+          limit: SEARCH_FETCH_LIMIT,
+          ...request.fields,
+          ...(scope.projectId ? { projectId: scope.projectId } : {}),
+          ...(scope.noSources ? { noSources: true } : {}),
+          saveHistory: false,
+        },
         controller.signal,
       );
       if (controller.signal.aborted) return;
@@ -372,14 +419,14 @@ export function SearchResultsView() {
           backgroundColor: 'var(--slate-a6)',
           marginLeft: 'var(--space-2)',
           marginRight: 'var(--space-2)',
-          marginBottom: showingFiltered ? 'var(--space-3)' : 'var(--space-4)',
+          marginBottom: showsFilterRow ? 'var(--space-3)' : 'var(--space-4)',
         }}
       />
 
-      {showingFiltered && (
+      {showsFilterRow && (
         <Flex direction="column" gap="2" style={{ marginBottom: 'var(--space-3)' }}>
-          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing} />
-          {activeFilters > 0 && (
+          <SearchFilterRow results={searchResults} value={narrowing} onChange={changeNarrowing} extras={rowExtras} />
+          {showingFiltered && activeFilters > 0 && (
             <Flex
               align="center"
               gap="3"

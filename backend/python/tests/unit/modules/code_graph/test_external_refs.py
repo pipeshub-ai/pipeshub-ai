@@ -437,3 +437,20 @@ async def test_a_builtin_named_function_of_an_imported_js_module_is_a_call(graph
              for e in graph.code_edges(RecordRelations.CALLS.value)}
     assert ("function:load", "function:get") in calls
     assert not _refs(graph)["function:load"]  # a repo module, so no external ref
+
+
+async def test_a_lapsed_owner_cannot_put_its_list_over_the_newer_owners(graph, index_file) -> None:
+    """The owner of generation 5 passes its last lease check, and the owner of generation 6 writes the lists before this one's write lands."""
+    await _python(graph, index_file)
+    await _build(graph, generation=6)
+    newer = {k: list(b["externalRefs"]) for k, b in graph.blocks.items() if "externalRefs" in b}
+    assert newer and all(b.get("externalRefsGeneration") == 6 for b in graph.blocks.values() if "externalRefs" in b)
+    await index_file("recC", "shop/client.py", CLIENT.replace(b"return get(url)", b"return url"), "python")
+    for key, refs in newer.items():                      # what the scan of the older owner reads: the stored lists, with their stamp
+        graph.blocks[key].update(externalRefs=refs, externalRefsGeneration=6)
+    graph.blocks[next(k for k, b in graph.blocks.items() if b.get("qualifiedName") == "function:fetch")]["externalRefs"] = ["stale:x"]
+    graph.ref_updates = []
+    await _build(graph, touched_record_ids={"recC"}, generation=5)
+    assert _ref_writes(graph) == [], "the older owner wrote a list a newer owner had written"
+    fetch = next(k for k, b in graph.blocks.items() if b.get("qualifiedName") == "function:fetch")
+    assert graph.blocks[fetch]["externalRefsGeneration"] == 6
