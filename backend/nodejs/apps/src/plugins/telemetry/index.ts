@@ -11,6 +11,8 @@ import type { Container } from 'inversify';
 import type { PlatformPlugin, PluginContext } from '../../libs/plugins/types';
 import type { McpCaller } from '../../libs/platform-events/events';
 import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
+import { forEnumeratedOrg } from '../../libs/context/orgContext';
+import { getUserRepository } from '../../libs/repositories/user';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
 import { recordEvent } from './event-buffer';
@@ -56,6 +58,25 @@ function mcpProps(caller: McpCaller): Record<string, unknown> {
   };
 }
 
+/**
+ * Whether the account joined the org by invitation: anyone but the org's longest-standing account, the one that
+ * created it. False when that cannot be read, so a lookup failure never invents an acceptance.
+ */
+async function joinedByInvitation(
+  orgId: string | undefined,
+  userId: string | undefined,
+): Promise<boolean> {
+  if (!orgId || !userId) return false;
+  try {
+    const creator = await forEnumeratedOrg(orgId, 'account_setup', () =>
+      getUserRepository().getOldestId(orgId),
+    );
+    return creator !== null && creator !== userId;
+  } catch {
+    return false;
+  }
+}
+
 function subscribeProductEvents(ctx: PluginContext): void {
   ctx.onEvent('auth.attempted', (e) => {
     recordAuthAttempt(e.method, e.outcome);
@@ -70,13 +91,28 @@ function subscribeProductEvents(ctx: PluginContext): void {
       auth_method: e.authMethod,
     });
   });
-  ctx.onEvent('user.account_setup.completed', (e) => {
+  ctx.onEvent('user.account_setup.completed', async (e) => {
     recordEvent('signup', {
       orgId: e.orgId,
       userId: e.userId,
       email: e.email,
       domain: domainFromEmail(e.email),
     });
+    if (await joinedByInvitation(e.orgId, e.userId)) {
+      recordEvent('invite_accepted', { orgId: e.orgId, userId: e.userId });
+    }
+  });
+  ctx.onEvent('user.invited', (e) => {
+    recordEvent('invite_sent', { orgId: e.orgId, userId: e.userId });
+  });
+  ctx.onEvent('user.password_reset.completed', (e) => {
+    recordEvent('password_reset', { orgId: e.orgId, userId: e.userId });
+  });
+  ctx.onEvent('user.deactivated', (e) => {
+    recordEvent('user_deactivated', { orgId: e.orgId, userId: e.userId });
+  });
+  ctx.onEvent('user.removed', (e) => {
+    recordEvent('user_removed', { orgId: e.orgId, userId: e.userId });
   });
   ctx.onEvent('org.created', (e) => {
     recordEvent('org_created', {
@@ -131,6 +167,13 @@ function subscribeProductEvents(ctx: PluginContext): void {
     recordServiceActivity('pat_created', {
       org: e.orgId,
       domain: e.emailDomain,
+    });
+  });
+  ctx.onEvent('personal_access_token.revoked', (e) => {
+    recordEvent('pat_revoked', {
+      orgId: e.orgId,
+      userId: e.userId,
+      by_admin: e.byAdmin,
     });
   });
   ctx.onEvent('personal_access_token.knowledge_limit.changed', (e) => {

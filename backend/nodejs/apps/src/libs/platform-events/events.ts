@@ -82,12 +82,24 @@ export interface PlatformEvents {
     authMethod: string;
   };
 
-  /** An invited user finished setting up their account. */
+  /** A user signed in to an organisation for the first time: their account there is set up. */
   'user.account_setup.completed': {
     orgId?: string;
     userId?: string;
     email?: string;
   };
+
+  /** An invitation to join the organisation was sent (a new one, again, or to a removed account brought back). */
+  'user.invited': { orgId: string; userId: string };
+
+  /** A user set a new password through an emailed link (a reset, or an invited user's first password). */
+  'user.password_reset.completed': { orgId: string; userId: string };
+
+  /** An administrator deactivated a user. */
+  'user.deactivated': { orgId: string; userId: string };
+
+  /** An administrator removed a user from the organisation. */
+  'user.removed': { orgId: string; userId: string };
 
   /** An organisation was created together with its first administrator. */
   'org.created': {
@@ -155,6 +167,14 @@ export interface PlatformEvents {
     limited: boolean;
     /** How many items the limit names (the items themselves are not listed). */
     itemCount: number;
+  };
+
+  /** A personal access token was revoked; `userId` is whoever revoked it. */
+  'personal_access_token.revoked': {
+    orgId: string;
+    userId: string;
+    /** True when an administrator revoked another user's token. */
+    byAdmin: boolean;
   };
 
   /** The OAuth token endpoint issued a first token for a grant (not a refresh). */

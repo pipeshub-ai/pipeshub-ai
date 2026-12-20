@@ -1157,6 +1157,10 @@ export class UserAccountController {
           passwordSaved = true;
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
+        emitPlatformEvent('user.password_reset.completed', {
+          orgId: String(orgId),
+          userId: String(userId),
+        });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
         // handed back for another attempt. Once it is saved the link is spent,
@@ -2204,6 +2208,10 @@ export class UserAccountController {
           { hasLoggedIn: true, email: user.email },
           accessToken,
         );
+        emitPlatformEvent('user.account_setup.completed', {
+          orgId: user.orgId?.toString(),
+          userId: user._id?.toString(),
+        });
       }
 
       const { refreshToken } = await this.sessions.start(
@@ -2538,12 +2546,6 @@ export class UserAccountController {
       audit('auth.account.setup', {
         outcome: 'success',
         authMethod: AuthMethodType.PASSWORD,
-      });
-
-      emitPlatformEvent('user.account_setup.completed', {
-        orgId: orgId?.toString(),
-        userId: userId?.toString(),
-        email,
       });
 
       res.status(200).json(updatedUser);
