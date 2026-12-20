@@ -411,23 +411,42 @@ def test_the_plan_gate_fails_a_function_that_scans_a_big_org_table_or_misses_its
     assert threshold == []                                                  # a table under the threshold is not a finding
 
 
-def test_the_planner_guard_keeps_the_index_when_the_caller_and_the_costs_favour_a_sequential_scan(vdb):
-    """A caller turns index and bitmap scans off and makes random reads look expensive (as statistics that favour a sequential scan do):
-    the function without the guard reads the whole table, the guarded one still reads its index on the first call and on the seventh
-    (the plpgsql plan cache's generic plan)."""
+GUARD_CALLER = ("enable_indexscan = off", "enable_bitmapscan = off", "enable_seqscan = on")
+
+
+@pytest.mark.parametrize("cache_mode", ["force_custom_plan", "force_generic_plan"])
+def test_the_planner_guard_keeps_the_index_when_the_caller_turns_index_scans_off(vdb, cache_mode):
+    """A caller turns index and bitmap scans off: the function without the guard reads the whole table, the guarded one still reads
+    its index, on every call, with the plpgsql plan cache forced to a custom and to a generic plan (each on its own connection, so no
+    plan is carried over from the other mode)."""
     plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
     assert guarded.planner_guard and not plain.planner_guard and guarded.body == plain.body
     volume(vdb, plain)
     seed(vdb, plain)
     got = {}
-    with vdb.admin() as c, c.transaction(force_rollback=True):
-        for setting in ("enable_indexscan = off", "enable_bitmapscan = off", "enable_seqscan = on", "random_page_cost = 1000", "seq_page_cost = 0.01"):
-            c.execute(f"SET LOCAL {setting}")
-        for fn in (plain, guarded):
+    for fn in (plain, guarded):
+        with vdb.admin() as c, c.transaction(force_rollback=True):
+            for setting in (*GUARD_CALLER, f"plan_cache_mode = {cache_mode}"):
+                c.execute(f"SET LOCAL {setting}")
             got[fn.name] = vetted_harness.plans_auto_explain(c, "pipeshub_node", ORG_B, call_sql(fn, 2), ("findme", 5))
     assert all("Seq Scan on notes" in p for p in got["notes_by_title"]), got["notes_by_title"][0]
-    assert all(vetted_harness.plan_uses_index(got["notes_by_title_guarded"][i], "notes_title_idx") for i in (0, 6)), got["notes_by_title_guarded"][0]
+    assert all(vetted_harness.plan_uses_index(p, "notes_title_idx") for p in got["notes_by_title_guarded"]), got["notes_by_title_guarded"]
     assert not any("Seq Scan" in p for p in got["notes_by_title_guarded"])
+
+
+def test_the_plan_gate_explain_fallback_applies_the_planner_guard(vdb):
+    """Where auto_explain cannot load, the gate EXPLAINs the bare query, which does not carry the function's settings: it applies the
+    guard itself, or a guarded function that keeps its index would be reported as scanning the table under the same caller."""
+    plain, guarded = FNS["kt.notes_by_title(text, int)"], FNS["kt.notes_by_title_guarded(text, int)"]
+    volume(vdb, plain)
+    got = {}
+    for fn in (plain, guarded):
+        with vdb.admin() as c, c.transaction(force_rollback=True):
+            for setting in GUARD_CALLER:
+                c.execute(f"SET LOCAL {setting}")
+            got[fn.name] = vetted_harness.check_plans(c, fn, ORG_B, call_sql(fn, 2), ["findme", 5], "pipeshub_node", "notes_title_idx", "explain")
+    assert "EXPLAIN does not use index notes_title_idx" in got["notes_by_title"]           # unguarded: the caller's settings stand
+    assert got["notes_by_title_guarded"] == []
 
 
 def test_an_index_is_matched_by_its_whole_name():
@@ -655,9 +674,29 @@ def test_checklist_violation_is_caught(vdb, case):
     assert any(r.startswith(rule) for r, _ in found), f"{rule!r} not reported; got {sorted({r for r, _ in found})}"
 
 
-def test_the_planner_guard_is_accepted_whole(vdb):
-    assert run_plant(vdb, plant(config=PLANNER_GUARD_SQL)) == []
-    assert run_plant(vdb, plant(config="SET enable_bitmapscan = on SET enable_seqscan = off SET enable_indexscan = on")) == []      # in any order
+OPT_IN = "SELECT kernel.set_planner_guard('kt.plant(text)', true);"
+
+
+def test_the_planner_guard_is_accepted_whole_on_a_function_that_opted_in(vdb):
+    assert run_plant(vdb, plant(config=PLANNER_GUARD_SQL, extra=OPT_IN)) == []
+    assert run_plant(vdb, plant(config="SET enable_bitmapscan = on SET enable_seqscan = off SET enable_indexscan = on", extra=OPT_IN)) == []      # in any order
+
+
+def test_the_catalog_refuses_the_planner_guard_on_a_function_that_did_not_opt_in(vdb):
+    """The catalog check is the whole verification on some paths (no manifest at hand): the guard needs the registry's opt-in."""
+    found = run_plant(vdb, plant(config=PLANNER_GUARD_SQL))
+    assert {r for r, _ in found} >= {"99 SECURITY DEFINER function sets enable_seqscan", "99 SECURITY DEFINER function sets enable_indexscan",
+                                     "99 SECURITY DEFINER function sets enable_bitmapscan"}, found
+
+
+def test_a_prologue_cannot_opt_into_the_planner_guard(vdb):
+    with vdb.admin() as c, c.transaction(force_rollback=True), pytest.raises(pg.CheckViolation):
+        c.execute("SELECT kernel.set_planner_guard(proc, true) FROM kernel.function_registry WHERE class = 'prologue' LIMIT 1")
+
+
+def test_the_planner_guard_opt_in_is_refused_for_an_unregistered_function(vdb):
+    with vdb.admin() as c, c.transaction(force_rollback=True), pytest.raises(pg.RaiseException, match="is not registered"):
+        c.execute("SELECT kernel.set_planner_guard('kernel.src_text(text, boolean)', true)")
 
 
 def test_a_content_column_is_allowed_when_the_function_is_registered_for_it(vdb):
@@ -717,6 +756,32 @@ def test_a_planner_guard_that_disagrees_with_the_manifest_is_reported(vdb, name,
         finally:
             c.rollback()
     assert ("71 manifest and function planner settings disagree", name) in found
+
+
+@pytest.mark.parametrize("name, flag", [
+    ("kt.notes_by_title(text,integer)", "true"),              # opted in in the registry, not in the manifest
+    ("kt.notes_by_title_guarded(text,integer)", "false"),     # the manifest flag without the registry's opt-in
+])
+def test_a_planner_guard_opt_in_that_disagrees_with_the_manifest_is_reported(vdb, name, flag):
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute(f"SELECT kernel.set_planner_guard('{name}', {flag})")
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 manifest and function planner settings disagree", name) in found
+
+
+def test_a_planner_guard_opt_in_on_a_hand_written_function_is_reported(vdb):
+    """Hand-written functions are left out of the manifest comparison, so their opt-in is checked on its own."""
+    sig = sorted(vetted.HAND_WRITTEN)[0]
+    with vdb.admin(autocommit=False) as c:
+        try:
+            c.execute("SELECT kernel.set_planner_guard(%s, true)", (sig,))
+            found = vetted.problems(c, FNS)
+        finally:
+            c.rollback()
+    assert ("71 planner guard opted in for a function no manifest declares it for", sig) in found
 
 
 def test_a_manifest_entry_that_reads_a_table_without_vetted_read_is_reported(vdb):
@@ -835,6 +900,14 @@ def test_the_planner_guard_pins_exactly_its_three_settings_and_only_when_asked()
     assert re.findall(r"SET (enable_\w+) = (\w+)", head) == [("enable_seqscan", "off"), ("enable_indexscan", "on"), ("enable_bitmapscan", "on")]
     assert vetted.PLANNER_GUARD == ("enable_seqscan=off", "enable_indexscan=on", "enable_bitmapscan=on")       # what check 99 accepts, as pg_proc.proconfig holds it
     assert "enable_" not in vetted.render(vetted.parse(entry()))
+
+
+def test_the_generated_sql_records_the_planner_guard_opt_in_in_the_registry():
+    opt_in = "SELECT kernel.set_planner_guard('kt.f(text)', true);"
+    assert opt_in in vetted.render(vetted.parse(entry(planner_guard=True)))
+    assert "set_planner_guard" not in vetted.render(vetted.parse(entry()))                  # a new function starts opted out
+    # a replaced function that dropped the flag withdraws its opt-in
+    assert "SELECT kernel.set_planner_guard('kt.f(text)', false);" in vetted.render(vetted.parse(entry()), replace=True)
 
 
 def test_a_hostile_argument_name_or_message_cannot_break_out_of_the_generated_sql():

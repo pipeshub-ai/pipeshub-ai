@@ -93,8 +93,9 @@ _THRESHOLD = re.compile(r"(^|_)(limit|threshold|cap|max|min|count|size|top|offse
 _TABLE_REF = re.compile(r"\b(?:from|join|into|update)\s+([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\b(?!\s*\()", re.I)
 _STMT = re.compile(r"^\s*select\b[^;$\x00]*$", re.I | re.S)
 PERSON_LOCK_CLASS = 7350                                                            # kernel.lock_keys: person_email
-# A function-level SET overrides the caller's session on entry, so neither the caller's enable_* settings nor costs or statistics that
-# favour a sequential scan can move an index read off its index. Catalog check 99 accepts these three only together, with these values.
+# A function-level SET overrides the caller's enable_* settings on entry and makes a sequential scan the planner's last resort. It
+# discourages one, it does not forbid one: on PostgreSQL 17 and older a disabled scan only costs more, so extreme cost settings can
+# still pick it. Catalog check 99 accepts these three only together, with these values, on a function whose registry row opted in.
 PLANNER_GUARD = ("enable_seqscan=off", "enable_indexscan=on", "enable_bitmapscan=on")
 
 
@@ -667,6 +668,8 @@ def render(fn: Fn, *, replace: bool = False) -> str:
     volatility = "STABLE" if fn.cls == "read" else "VOLATILE"
     grants = [qi(g) for g in _grants(fn) if g]
     guard = "".join(f"\nSET {k} = {v}" for k, _, v in (g.partition("=") for g in PLANNER_GUARD)) if fn.planner_guard else ""
+    # a replaced function may have dropped the flag: its registry row must follow, or check 99 would still accept a guard put back by hand
+    mark_guard = f"SELECT kernel.set_planner_guard({_lit(sig)}, {str(fn.planner_guard).lower()});\n" if fn.planner_guard or replace else ""
     annotate = (f"SELECT kernel.annotate_function({_lit(sig)}, {_lit(fn.effect) if fn.effect else 'NULL'}, {_lit(fn.dedupe) if fn.dedupe else 'NULL'});\n"
                 if fn.effect or fn.dedupe else "")
     return f"""-- generated from the manifest by python -m db.lib.vetted render: edit the manifest, not this file
@@ -688,7 +691,7 @@ REVOKE ALL ON FUNCTION {sig} FROM PUBLIC;
 REVOKE CREATE ON SCHEMA {schema} FROM {owner};
 REVOKE {owner} FROM {OWNER};
 SELECT kernel.register_function({_lit(sig)}, {_lit(fn.cls)}, {_lit(fn.writer) if fn.writer else 'NULL'}, {_lit(fn.registry_scope)}, {str(fn.content_ok).lower()});
-{annotate}{"".join(pin_sql(sig, p) for p in fn.pins)}"""
+{annotate}{mark_guard}{"".join(pin_sql(sig, p) for p in fn.pins)}"""
 
 
 def render_all(fns: list[Fn], *, replace: bool = False) -> dict[str, str]:
@@ -721,6 +724,9 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
     registry = {r[0]: r[1:] for r in conn.execute(
         "SELECT proc::text, class, scope, COALESCE(writer, ''), content_ok, COALESCE(person_effect, ''), COALESCE(dedupe_rel::text, '') "
         "FROM kernel.function_registry WHERE class <> 'prologue'")}
+    # every registry row, hand-written ones included: the catalog accepts the guard wherever this flag is set
+    guarded = {r[0] for r in conn.execute(
+        "SELECT g.proc::text FROM kernel.function_registry g WHERE COALESCE((to_jsonb(g) ->> 'planner_guard')::boolean, false)")}
     for h in HAND_WRITTEN:
         registry.pop(h, None)
     out, seen = [], set()
@@ -734,7 +740,7 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
         if registry[canon] != (f.cls, f.registry_scope, f.writer or "", f.content_ok, f.effect or "", dedupe):
             out.append(("71 manifest and function registry disagree", canon))
         config = conn.execute("SELECT COALESCE(proconfig, '{}') FROM pg_proc WHERE oid = %s::regprocedure", (canon,)).fetchone()[0]
-        if {c for c in config if c.startswith("enable_")} != (set(PLANNER_GUARD) if f.planner_guard else set()):
+        if {c for c in config if c.startswith("enable_")} != (set(PLANNER_GUARD) if f.planner_guard else set()) or (canon in guarded) != f.planner_guard:
             out.append(("71 manifest and function planner settings disagree", canon))
         for t in f.reads:
             ok = conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND (vetted_read OR vetted_write))", (t,)).fetchone()[0]
@@ -761,6 +767,7 @@ def problems(conn: psycopg.Connection, fns: dict[str, Fn] | None = None) -> list
         out += [("71 fanout names a table that is not an org-scoped table", f"{canon} -> {t}") for t in f.fanout
                 if not conn.execute("SELECT EXISTS (SELECT 1 FROM kernel.rls_registry WHERE rel = to_regclass(%s) AND class IN ('org', 'lineage'))", (t,)).fetchone()[0]]
     out += [("71 vetted function is not in any manifest", sig) for sig in sorted(set(registry) - seen)]
+    out += [("71 planner guard opted in for a function no manifest declares it for", sig) for sig in sorted(guarded - seen)]
     out += [("71 pin for a function that is not in any manifest", sig) for (sig,) in conn.execute("SELECT DISTINCT proc::text FROM kernel.vetted_write_pins")
             if sig not in seen]
     return out

@@ -1,12 +1,32 @@
--- Check 99: a SECURITY DEFINER function sets only search_path, plan_cache_mode and standard_conforming_strings, and now also the
--- planner guard of a vetted function (db.lib.vetted PLANNER_GUARD): enable_seqscan = off, enable_indexscan = on and
--- enable_bitmapscan = on, accepted only all three together and with exactly these values. A function-level SET overrides the
--- caller's session on entry, so the caller's enable_* settings, and costs or statistics that favour a sequential scan, cannot move
--- the function's index read to a sequential scan. Planner settings change plans, never results. The manifest check (71) holds a
--- function's guard to its manifest's planner_guard flag.
--- kernel_0024's view, written out with that one edit (the rest as pg_get_viewdef prints it), so the revision runs no dynamic SQL:
+-- The planner guard of a vetted function (db.lib.vetted PLANNER_GUARD): enable_seqscan = off, enable_indexscan = on and
+-- enable_bitmapscan = on. A function-level SET overrides the caller's enable_* settings on entry, and the disabled scan types become
+-- a last resort for the planner. That discourages a sequential scan; it does not forbid one: on PostgreSQL 17 and older a disabled
+-- scan only costs more (1e10), so extreme cost settings can still choose it, and a table with no usable index is still read. Verify
+-- the plan. The guard changes no predicate and no permission; a query whose LIMIT picks among several matching rows needs an
+-- ORDER BY to return the same rows under any plan.
+--
+-- The opt-in is recorded in the function registry (planner_guard, set by the generated SQL from the manifest flag), so the catalog
+-- check alone refuses a guard on a function that did not opt in, with no manifest at hand. A prologue cannot opt in.
+ALTER TABLE kernel.function_registry ADD COLUMN planner_guard boolean NOT NULL DEFAULT false;
+ALTER TABLE kernel.function_registry ADD CONSTRAINT function_registry_planner_guard_not_prologue
+  CHECK (NOT planner_guard OR class <> 'prologue') NOT VALID;
+ALTER TABLE kernel.function_registry VALIDATE CONSTRAINT function_registry_planner_guard_not_prologue;
+
+CREATE FUNCTION kernel.set_planner_guard(p_proc regprocedure, p_on boolean) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, kernel, pg_temp AS $fn$
+BEGIN
+  UPDATE kernel.function_registry SET planner_guard = p_on WHERE proc = p_proc;
+  IF NOT FOUND THEN RAISE EXCEPTION 'set_planner_guard: % is not registered', p_proc; END IF;
+END $fn$;
+REVOKE ALL ON FUNCTION kernel.set_planner_guard(regprocedure, boolean) FROM PUBLIC;
+
+-- Check 99: a SECURITY DEFINER function sets only search_path, plan_cache_mode and standard_conforming_strings, plus the whole
+-- planner guard (all three settings, exactly these values) when its registry row opted in. The manifest check (71) holds the
+-- registry flag and the function's settings to the manifest's planner_guard flag.
+-- kernel_0024's view, written out with those edits (the rest as pg_get_viewdef prints it), so the revision runs no dynamic SQL:
+--   fn: g.planner_guard
 --   WHERE (c.c !~ '^(search_path|plan_cache_mode|standard_conforming_strings)=')
---     AND NOT (c.c = ANY (<the guard>) AND fn.proconfig @> <the guard>)
+--     AND NOT (fn.planner_guard AND c.c = ANY (<the guard>) AND fn.proconfig @> <the guard>)
 CREATE OR REPLACE VIEW kernel.person_violations WITH (security_invoker = true) AS
 WITH RECURSIVE s AS (
          SELECT settings.one,
@@ -137,6 +157,7 @@ WITH RECURSIVE s AS (
             g.scope,
             g.person_effect,
             g.dedupe_rel,
+            g.planner_guard,
             p.proconfig,
             p.pronargs,
             p.proretset,
@@ -429,7 +450,7 @@ WITH RECURSIVE s AS (
             fn.name
            FROM fn,
             LATERAL unnest(fn.proconfig) c(c)
-          WHERE ((c.c !~ '^(search_path|plan_cache_mode|standard_conforming_strings)='::text) AND (NOT ((c.c = ANY (ARRAY['enable_seqscan=off'::text, 'enable_indexscan=on'::text, 'enable_bitmapscan=on'::text])) AND (fn.proconfig @> ARRAY['enable_seqscan=off'::text, 'enable_indexscan=on'::text, 'enable_bitmapscan=on'::text]))))
+          WHERE ((c.c !~ '^(search_path|plan_cache_mode|standard_conforming_strings)='::text) AND (NOT (COALESCE(fn.planner_guard, false) AND (c.c = ANY (ARRAY['enable_seqscan=off'::text, 'enable_indexscan=on'::text, 'enable_bitmapscan=on'::text])) AND (fn.proconfig @> ARRAY['enable_seqscan=off'::text, 'enable_indexscan=on'::text, 'enable_bitmapscan=on'::text]))))
         UNION ALL
          SELECT '99 SECURITY DEFINER function does not set standard_conforming_strings = on'::text AS text,
             fn.name

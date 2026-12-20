@@ -20,7 +20,7 @@ functions:
       index: notes_title_idx
       max_ms: 250
 
-  # the same lookup with its planner settings pinned: a caller's settings or costs cannot turn its index read into a sequential scan
+  # the same lookup with its planner settings pinned: a caller's enable_* settings cannot turn its index read into a sequential scan
   - name: kt.notes_by_title_guarded
     class: read
     scope: org
