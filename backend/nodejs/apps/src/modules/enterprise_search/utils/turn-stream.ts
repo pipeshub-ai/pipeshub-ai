@@ -2,6 +2,7 @@ import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import { GatewayTimeoutError } from '../../../libs/errors/http.errors';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import {
   IAIModel,
   IAIResponse,
@@ -1285,12 +1286,16 @@ export class TurnStreamPump {
       }
       cause = inner;
     }
-    // The end line already reported the failure; a second failure, marking it, is said here.
+    // The end line already reported the failure; a second failure, marking it, is said here, at its class's level: a
+    // chat deleted while the answer streamed refuses this write too, and that is not our fault.
     if (cause !== error) {
-      logger.error('Failed to mark the unsaved answer as failed', {
-        conversationId: conversation._id,
-        error: cause,
-      });
+      logger[levelFor(classifyError(cause))](
+        'Failed to mark the unsaved answer as failed',
+        {
+          conversationId: conversation._id,
+          error: cause,
+        },
+      );
     }
     return {
       outcome: 'failed',

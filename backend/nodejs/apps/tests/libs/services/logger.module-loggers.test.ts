@@ -6,7 +6,8 @@ import { AxiosError } from 'axios'
 import { Logger, formatTextValue } from '../../../src/libs/services/logger.service'
 import * as seam from '../../../src/libs/services/structured-logging'
 import { bindLogContext, runWithRequestContext, setContextIdentity } from '../../../src/libs/context/request-context'
-import { NotFoundError } from '../../../src/libs/errors/http.errors'
+import { ForbiddenError, NotFoundError } from '../../../src/libs/errors/http.errors'
+import { withLogMessage } from '../../../src/libs/errors/base.error'
 import { PgError } from '../../../src/libs/db/errors'
 import { mochaHooks } from '../../helpers/logger-isolation-global'
 
@@ -280,6 +281,31 @@ describe('Logger: per-module service, error fields and log context', () => {
     it('an error passed bare as the metadata gets the same fields', () => {
       const err = new NotFoundError('nf')
       expect(errorOf(err)).to.include({ name: 'NotFoundError', code: err.code, statusCode: 404 })
+    })
+
+    it('an error with a log message logs that sentence in place of its message, in the stack too', () => {
+      const err = withLogMessage(new ForbiddenError('Carol Reader is not in Launch Plan.'), 'Refused people who are not in the project')
+      const e = errorOf({ error: err }).error
+      expect(e).to.include({ name: 'ForbiddenError', statusCode: 403, message: 'Refused people who are not in the project' })
+      expect(e.stack).to.match(/^ForbiddenError: Refused people who are not in the project/)
+      expect(JSON.stringify(e)).to.not.match(/Carol|Launch Plan/)
+      expect(err.message, 'the reader still gets the message').to.equal('Carol Reader is not in Launch Plan.')
+      const symbols = Object.getOwnPropertySymbols(err)
+      expect(symbols, 'held under a symbol').to.have.length(1)
+      const symbol = symbols[0] as symbol
+      expect(Object.prototype.propertyIsEnumerable.call(err, symbol), 'not enumerable').to.equal(false)
+      const fields: object = err
+      expect(Reflect.ownKeys({ ...fields }), 'no body or spread carries it').to.not.include(symbol)
+      expect(Object.getOwnPropertySymbols(Object.assign({}, err))).to.deep.equal([])
+    })
+
+    it('prints a log sentence with replacement patterns verbatim, in the stack too', () => {
+      const logMessage = 'Refused $& and $1 and $` and $\' as written'
+      const err = withLogMessage(new ForbiddenError('Carol Reader is not in Launch Plan.'), logMessage)
+      const e = errorOf({ error: err }).error
+      expect(e.message).to.equal(logMessage)
+      expect(e.stack.split('\n')[0]).to.equal(`ForbiddenError: ${logMessage}`)
+      expect(JSON.stringify(e)).to.not.match(/Carol|Launch Plan/)
     })
 
     it('redacts a secret in the message and stack', () => {

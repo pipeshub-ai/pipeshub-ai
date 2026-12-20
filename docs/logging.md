@@ -1589,7 +1589,10 @@ none of them. A line about one user's result logged after `gather` passes the id
 
 If an exception's text can quote an email (a driver error, `Email already in use: <address>`), keep its class only: in Python
 pass `include_error_text=False` to `log_failure` (it logs the text by default, and the redactor masks secrets, not emails); in
-Node, drop the address from the thrown message.
+Node, drop the address from the thrown message. A Node refusal whose sentence must name people or things for the reader ("Carol
+isn't in Launch Plan") keeps that sentence as its message and gives the log a fixed one with `withLogMessage(error, text)`
+(`libs/errors/base.error.ts`): the logger prints that text as the error's message, in the stack's first line too, and the
+client is still answered with the message.
 
 **Finding a user's lines (support).** Get the PipesHub id from the admin console (Users, open the user: the profile URL has
 `userId=<id>`) or `GET /api/v1/users?search=<email>` (`_id`), then filter on `user_id=<id>` (requests made by that user) or

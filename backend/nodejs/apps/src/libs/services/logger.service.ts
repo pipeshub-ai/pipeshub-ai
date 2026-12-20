@@ -10,7 +10,7 @@ import {
   getRequestContext,
   LOG_CONTEXT_KEYS,
 } from '../context/request-context';
-import { BaseError } from '../errors/base.error';
+import { BaseError, logMessageOf } from '../errors/base.error';
 import {
   axiosErrorForLog,
   redactLogMetadata,
@@ -672,6 +672,15 @@ export class Logger {
       cause?: unknown;
       status?: unknown;
     };
+    // A message written for the reader can name people (withLogMessage): the log gets its fixed sentence, in the
+    // stack's first line too.
+    const logMessage = logMessageOf(error);
+    const message =
+      typeof error.message === 'string' ? error.message : undefined;
+    const stack =
+      logMessage !== undefined && message !== undefined
+        ? error.stack?.replace(message, () => logMessage)
+        : error.stack;
     const out: Record<string, unknown> = axios.isAxiosError(error)
       ? axiosErrorForLog(error, withStack)
       : {
@@ -690,12 +699,11 @@ export class Logger {
               }
             : Number.isInteger(status) && { status }),
           message:
-            typeof error.message === 'string'
-              ? redactSecretsInText(error.message)
-              : undefined,
+            logMessage ??
+            (message !== undefined ? redactSecretsInText(message) : undefined),
           ...(withStack &&
-            error.stack !== undefined && {
-              stack: redactSecretsInText(error.stack),
+            stack !== undefined && {
+              stack: redactSecretsInText(stack),
             }),
         };
     if (cause !== undefined) {

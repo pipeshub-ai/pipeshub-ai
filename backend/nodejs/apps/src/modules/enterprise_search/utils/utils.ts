@@ -145,6 +145,7 @@ import { StreamRelay } from './relay-events';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { markErasureRequested } from '../../../libs/repositories/agent-harness/session-fields';
 import { parseSourcesRead } from '../../agent-harness/domain/sources-read';
 
@@ -2892,8 +2893,10 @@ export const saveCompletedTurn = async (
       options.frame,
     )) as Record<string, unknown>;
   } catch (error: unknown) {
-    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6).
-    const level = error instanceof LeaseLostError ? 'info' : 'error';
+    // A run a removal or Stop fenced out is the designed path, not a fault (L6 P6). A write the store refused (the chat
+    // was deleted while its answer streamed) is WARNING, as any 4xx-class failure; only our own failure is ERROR.
+    const level =
+      error instanceof LeaseLostError ? 'info' : levelFor(classifyError(error));
     logger[level](`Error saving complete ${noun}`, {
       conversationId: conversation._id,
       ...(options.agent && { agentKey: conversation.agentKey }),
@@ -3152,8 +3155,8 @@ const persistFailedTurn = async (
       conversationId: conversation._id,
     });
   } catch (error: unknown) {
-    // Each family keeps the line its own mark function has always logged.
-    logger.error(
+    // Each family keeps the line its own mark function has always logged, at its class's level.
+    logger[levelFor(classifyError(error))](
       options.agent
         ? 'Failed to mark agent conversation as failed'
         : 'Error marking conversation as failed',

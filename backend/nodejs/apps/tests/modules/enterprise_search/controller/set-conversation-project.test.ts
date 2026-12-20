@@ -18,6 +18,8 @@ import { IProjectDocument, ProjectAccess } from '../../../../src/modules/project
 import { testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { inRequestOrg } from '../../../helpers/request-org-context'
+import { ConflictError } from '../../../../src/libs/errors/http.errors'
+import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
 
 const setConversationProject = inRequestOrg(setConversationProjectHandler)
 const setConversationProjectVisibility = inRequestOrg(setConversationProjectVisibilityHandler)
@@ -213,5 +215,43 @@ describe('setConversationProject response', () => {
       expect(update.calledOnce).to.equal(true)
       expect(res.json.firstCall.args[0]).to.deep.equal({ conversationId: CONVERSATION_ID, projectVisibility: 'project' })
     })
+  })
+})
+
+describe('setConversationProject on an archived project', () => {
+  beforeEach(() => {
+    sinon.stub(ProjectsFeature, 'isEnabled').resolves(true)
+  })
+  beforeEach(() => useConversationExtensions({ acl: testAcl }))
+  afterEach(() => useConversationExtensions(undefined))
+  afterEach(() => {
+    sinon.restore()
+  })
+
+  it('passes the 409 on and logs nothing itself: the error middleware writes its one WARNING line', async () => {
+    const projectObjectId = new mongoose.Types.ObjectId(PROJECT_ID)
+    const access: ProjectAccess = {
+      role: 'owner',
+      project: { _id: projectObjectId, isArchived: true } as unknown as IProjectDocument,
+    }
+    sinon.stub(ChatSession, 'findOne').resolves({ _id: CONVERSATION_ID } as never)
+    sinon.stub(ProjectService, 'assertAccess').resolves(access)
+    const update = sinon.stub(ChatSession, 'findOneAndUpdate')
+    const records = captureLogRecords()
+    const requestId = newRequestId('archived-link')
+
+    const next = sinon.stub()
+    await inRequestContext(requestId, () =>
+      setConversationProject(
+        createMockRequest({ projectId: PROJECT_ID }),
+        createMockResponse() as unknown as Response,
+        next as unknown as NextFunction,
+      ),
+    )
+
+    expect(update.called).to.equal(false)
+    expect(next.calledOnce).to.equal(true)
+    expect(next.firstCall.args[0]).to.be.instanceOf(ConflictError)
+    expect(recordsOf(records, requestId).map((r) => `${r.level} ${r.message}`)).to.deep.equal([])
   })
 })

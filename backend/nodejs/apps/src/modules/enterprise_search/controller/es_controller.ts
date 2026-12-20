@@ -2186,14 +2186,7 @@ export const shareConversationById =
         },
       });
     } catch (error: any) {
-      logger.error('Error sharing conversation', {
-        requestId,
-        message: 'Error sharing conversation',
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
+      // The error middleware logs it once, at its level and with its log sentence (a refusal can name people).
       next(error);
     }
   };
@@ -2283,7 +2276,6 @@ export const setConversationProject = async (
   // Passed by the router so a team member can move a chat into the project.
   appConfig?: AppConfig,
 ) => {
-  const requestId = req.context?.requestId;
   try {
     const userId = req.user?.userId;
     const orgId = req.user?.orgId;
@@ -2376,12 +2368,7 @@ export const setConversationProject = async (
       projectId: updated.projectId ?? null,
       projectVisibility: updated.projectVisibility ?? null,
     });
-  } catch (error: any) {
-    logger.error('Error linking conversation to project', {
-      requestId,
-      error: error.message,
-      stack: error.stack,
-    });
+  } catch (error: unknown) {
     next(error);
   }
 };
