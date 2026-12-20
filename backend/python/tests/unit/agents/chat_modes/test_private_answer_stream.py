@@ -4,7 +4,7 @@ person, on the live text channel, the live overlay, or either path of the finali
 from __future__ import annotations
 
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -21,6 +21,9 @@ from app.ai_mode.contract import load_contract
 from app.ai_mode.resolver import ResolvedMode
 from app.utils.chat_helpers import CitationRefMapper, build_block_web_url
 from tests.unit.agents.adapter.conftest import make_context
+
+if TYPE_CHECKING:
+    from app.agents.agent_loop.context import AgentContext
 
 _URL = build_block_web_url("https://app.example.com", "rec-1", 3)
 _ROOT = RunContext(role_name="pipeshub-agent", model="m")
@@ -39,7 +42,7 @@ def _mapper() -> CitationRefMapper:
     return mapper
 
 
-def _private_context() -> Any:
+def _private_context() -> AgentContext:
     contract = load_contract()
     context = make_context()
     context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
