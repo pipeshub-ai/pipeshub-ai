@@ -1545,7 +1545,7 @@
           "flag": "/services/agentHarness/memory",
           "on": "mode user or agent for the org",
           "whenNot": "absent",
-          "reason": "absent: off (today's behaviour); unreadable or malformed: off (fail closed)"
+          "reason": "unbound: every org runs under PERSONAL_MEMORY (user, auto); a bound source that is absent, unreadable or malformed for the org: off (fail closed)"
         },
         {
           "condition": "worker_feature_governed_memory",
