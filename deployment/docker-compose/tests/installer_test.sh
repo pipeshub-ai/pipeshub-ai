@@ -713,13 +713,15 @@ eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
 eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
+eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
 eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
 eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
 # migrates); the plan step sets it before this runs (sandbox_plane_test.sh).
-dp() { DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
+dp() { ENV_FILE="${ENV_FILE:-/nonexistent}" DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
 check "arango + kafka + redis kv" "$(dp arangodb redis kafka)" "graph-arango,broker-kafka,sandbox"
 check "neo4j + redis + redis (slim)" "$(dp neo4j redis redis)" "graph-neo4j,sandbox"
 check "eval omits sandbox" "$(DEPLOY_TYPE=eval dp neo4j redis redis '')" "graph-neo4j"
@@ -1115,9 +1117,13 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   work="$TMP_ROOT/otel-switch"; mkdir -p "$work"
   cp "$INNER_INSTALLER" "$work/install.sh"
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # A stub docker, as in the upgrade cases below: the host's real one (or none) must not decide what the installer does.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
   base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
-  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
+  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED PATH="$nodocker:$PATH" "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
     || fail "the installer exits 0 (${*:-unset} ${mode:-on reuse})"; }
   for mode in "" --reconfigure; do
     printf "${base}OTEL_COLLECTOR_ENABLED=0\n" >"$work/.env"
@@ -1140,6 +1146,18 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   rm -f "$work/.env"; printf 'OTEL_COLLECTOR_ENABLED=1\n' >"$work/extra.env"
   run PIPESHUB_ENV_EXTRA="$work/extra.env"
   check "OTEL_COLLECTOR_ENABLED=1 from PIPESHUB_ENV_EXTRA adds otel on the first run" "$(profiles)" ",otel,"
+  # Exported empty is no choice: a saved 1 survives a --reconfigure.
+  printf "${base}OTEL_COLLECTOR_ENABLED=1\n" >"$work/.env"; mode=--reconfigure
+  run OTEL_COLLECTOR_ENABLED=
+  check "an empty OTEL_COLLECTOR_ENABLED keeps a saved 1 across --reconfigure" "$(profiles)" ",otel,"
+  check_exact "and in .env" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=1"
+  mode=""
+  # A saved switch is read as the rest of the installer reads .env: an `export` line, indented, quoted.
+  for line in 'export OTEL_COLLECTOR_ENABLED=1' '  OTEL_COLLECTOR_ENABLED="1"' "OTEL_COLLECTOR_ENABLED='1'"; do
+    printf "${base}%s\n" "$line" >"$work/.env"
+    run
+    check "a saved [${line}] adds otel" "$(profiles)" ",otel,"
+  done
 )
 
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.

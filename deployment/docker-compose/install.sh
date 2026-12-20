@@ -158,8 +158,11 @@ PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_e
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
 # The edge collector's switch as the caller gave it, kept for the same reason (sourcing .env would put the saved value back
-# over it) and saved below. Unset, the profile reads .env when it is derived, so a value PIPESHUB_ENV_EXTRA writes counts.
+# over it) and saved below. Unset, the profile reads .env (as env_unquoted reads it) when it is derived, so a value
+# PIPESHUB_ENV_EXTRA writes counts.
 OTEL_CHOICE="${OTEL_COLLECTOR_ENABLED:-}"
+# Exported empty is no choice: unset, so a --reconfigure carries the saved value over instead of dropping it.
+[[ -n "$OTEL_CHOICE" ]] || unset OTEL_COLLECTOR_ENABLED
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -1012,7 +1015,7 @@ opt_in_profiles() {
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
   if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
   # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
-  if [[ "${OTEL_CHOICE:-$(_unquote "$(_saved_env_val OTEL_COLLECTOR_ENABLED)")}" == 1 ]]; then echo otel; fi
+  if [[ "${OTEL_CHOICE:-$(env_unquoted OTEL_COLLECTOR_ENABLED)}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
