@@ -12,8 +12,7 @@ from app.utils.env_config import env_int
 ROOT = pathlib.Path(__file__).resolve().parents[6]
 KNOBS = [
     "CODE_EDGE_BUILD_RECONCILE_INTERVAL_SECONDS", "CODE_EDGE_FULL_REBUILD_INTERVAL_SECONDS",
-    "CODE_EDGE_BUILD_MAX_CONCURRENT", "CODE_EDGE_BUILD_MAX_PER_ORG", "CODE_EDGE_BUILD_MAX_BLOCKS",
-    "CODE_EDGE_BUILD_CHUNK_FILES",
+    "CODE_EDGE_BUILD_MAX_CONCURRENT", "CODE_EDGE_BUILD_MAX_PER_ORG", "CODE_EDGE_BUILD_CHUNK_FILES", "CODE_GRAPH_SCRATCH_DIR",
     "CODE_EDGE_BUILD_MAX_FAILURES", "PARSE_MAX_ORG_SHARE", "CODE_GRAPH_ENABLED",
     "CODE_GRAPH_BACKFILL",
 ]
@@ -33,5 +32,53 @@ def test_each_deployment_passes_every_knob(path: str) -> None:
 
 def test_an_empty_value_from_compose_means_the_default(monkeypatch) -> None:
     """Compose passes `${X:-}` as an empty string, which int() would reject at import."""
-    monkeypatch.setenv("CODE_EDGE_BUILD_MAX_BLOCKS", "")
-    assert env_int("CODE_EDGE_BUILD_MAX_BLOCKS", 3000000) == 3000000
+    monkeypatch.setenv("CODE_EDGE_BUILD_MAX_CONCURRENT", "")
+    assert env_int("CODE_EDGE_BUILD_MAX_CONCURRENT", 2) == 2
+
+
+def test_the_scratch_directory_resolves_to_the_data_volume_each_deployment_mounts(monkeypatch, tmp_path) -> None:
+    """Without it the scratch file lands in the container's writable layer, which Kubernetes counts as ephemeral storage
+   . Both deployments name the data volume's mount point as PIPESHUB_DATA_DIR, and the code reads it."""
+    from app.modules.code_graph.symbol_store import scratch_dir
+
+    compose = (ROOT / "deployment/docker-compose/docker-compose.yml").read_text()
+    assert "PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}" in compose and "pipeshub_data:/data/pipeshub" in compose
+    monkeypatch.delenv("CODE_GRAPH_SCRATCH_DIR", raising=False)
+    monkeypatch.setenv("PIPESHUB_DATA_DIR", str(tmp_path))
+    assert scratch_dir() == str(tmp_path / "code-graph-scratch")
+
+
+def _compose(path) -> dict:
+    """A compose file as ``docker compose`` reads it: YAML with its own tags (``!reset``, ``!override``) kept as plain values."""
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+    return yaml.load(path.read_text(), Loader=Loader)
+
+
+def test_every_compose_file_that_mounts_the_data_volume_sets_the_data_dir() -> None:
+    """Scratch in the writable layer on the files that did not say where the volume is. Parsed, not grepped: the
+    first version mixed list and mapping entries in one ``environment`` and broke four files' YAML."""
+    missing = []
+    for path in sorted((ROOT / "deployment" / "docker-compose").rglob("*.yml")):
+        services = (_compose(path) or {}).get("services") or {}
+        for name, service in services.items():
+            volumes = [v for v in (service or {}).get("volumes") or [] if isinstance(v, str)]
+            if not any(v.startswith("pipeshub_data:/data/pipeshub") for v in volumes):
+                continue
+            env = service.get("environment") or []
+            keys = {e.split("=", 1)[0] for e in env} if isinstance(env, list) else set(env)
+            if "PIPESHUB_DATA_DIR" not in keys:
+                missing.append(f"{path.relative_to(ROOT)}:{name}")
+    assert missing == []
+
+
+def test_the_helm_scratch_volume_uses_the_builds_own_bytes_per_block() -> None:
+    """The chart's rendered behaviour is tested in deployment/helm/tests/test_code_graph_scratch.py; this pins its constant."""
+    helpers = (ROOT / "deployment/helm/pipeshub-ai/templates/_helpers.tpl").read_text()
+    assert "mul (int64 $raw) 3250" in helpers
+    from app.modules.code_graph import bounded_build
+    assert int(bounded_build._SCRATCH_PER_BLOCK * bounded_build._DISK_HEADROOM) == 3250

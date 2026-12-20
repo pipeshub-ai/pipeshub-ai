@@ -91,7 +91,7 @@ FILES = {
 }
 
 
-async def _edges(salt: str, seed: int, touched: tuple[str, ...] = ()) -> set[str]:
+async def _edges(salt: str, seed: int, touched: tuple[str, ...] = (), *, bounded_dir: str | None = None, cache: int = 2_000) -> set[str]:
     """The code edges of a build, named by file and qualified name (record ids differ run to run). With *touched*,
     an incremental build of those files follows the full one."""
     graph, parser = FakeGraphProvider(), CodeFileParser()
@@ -109,14 +109,25 @@ async def _edges(salt: str, seed: int, touched: tuple[str, ...] = ()) -> set[str
                                            connector_id="conn1", language=language, file_path=path),
             block_containers=container,
         )
-    await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph)
-    if touched:
+    if bounded_dir is not None:
+        # The bounded build: its symbol tables in a scratch store behind a tiny cache, one file to a unit.
+        from app.modules.code_graph.partitioned_build import build_partitioned_edges
+        from app.modules.code_graph.symbol_store import ScratchStore
+        store = ScratchStore(bounded_dir, cache)
+        try:
+            await build_partitioned_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
+                                          batch_files=1, partition_files=1, scratch=store)
+        finally:
+            store.close()
+    else:
+        await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph)
+    if touched and bounded_dir is None:
         await build_code_graph_edges(graph_provider=graph, org_id=ORG_ID, record_group_id=GROUP_ID, facts_source=graph,
                                      touched_record_ids={rid for rid, p in graph.code_files.items() if p in touched})
 
     def name(node: str) -> str:
         block = graph.blocks.get(node.partition("/")[2])
-        return f"{graph.code_files[block['recordId']]}::{block['qualifiedName']}" if block \
+        return f"{graph.code_files[block['recordId']]}::{block['qualifiedName']}@{block.get('startLine')}" if block \
             else graph.code_files.get(node.partition("/")[2], node)
 
     return {f"{name(e['_from'])} -{e['relationshipType']}/{e.get('resolution')}-> {name(e['_to'])}"
@@ -134,8 +145,19 @@ async def test_the_same_repo_indexed_again_builds_the_same_edges() -> None:
         assert got == want, f"run {run}\n{_diff(want, got)}"
 
 
+@pytest.mark.parametrize("cache", [2_000, 50_000_000], ids=["evicting", "everything-hot"])
+async def test_the_bounded_build_breaks_every_tie_as_the_whole_build_does(tmp_path, cache) -> None:
+    """The symbol tables of a bounded build are in a scratch store, scanned in the same hash order: its lists are put in source order
+    there too, so it builds the whole build's edges, run after run."""
+    want = await _edges("first", 0)
+    for run in range(4):
+        got = await _edges(f"bounded{run}", run, bounded_dir=str(tmp_path), cache=cache)
+        assert got == want, f"run {run}\n{_diff(want, got)}"
+
+
 async def test_the_ties_go_to_the_body_the_first_definition_and_the_last_import() -> None:
-    edges = await _edges("first", 0)
+    import re
+    edges = {re.sub(r"@-?\d+|@None", "", edge) for edge in await _edges("first", 0)}      # the pinned names carry no line
     assert {
         "py/main.py::function:go -CALLS/import-binding-> py/b.py::function:helper",
         "py/late.py::function:go2 -CALLS/import-binding-> py/b.py::function:helper",

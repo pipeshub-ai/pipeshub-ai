@@ -64,6 +64,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.agent_loop_lib.transport.opik_tracing import (
     is_opik_configured,
     maybe_start_named_span,
@@ -83,9 +84,7 @@ from app.agents.agent_loop.tool_approvals import PENDING_MESSAGE, RESUMING
 from app.models.citation_source import count_live_citations
 from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.agents.qna.helpers import _tool_names_and_results_from_state
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
-from app.telemetry.modules.activity_metrics import record_service_activity
+from app.utils.email_domain import domain_from_email
 from app.utils.citations import normalize_citations_and_chunks
 from app.utils.diff_blocks import repair_diff_blocks
 from app.utils.error_class import failure_reason
@@ -279,6 +278,7 @@ class AnswerFinalizer:
         ref_to_url: dict[str, str] | None,
         virtual_record_id_to_result: dict[str, dict[str, Any]],
         web_records: list[dict[str, Any]],
+        dropped_before: int = 0,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Normalize citations across ALL text parts for consistent numbering.
 
@@ -296,6 +296,11 @@ class AnswerFinalizer:
                 text_entries.append((i, part["content"]))
 
         if not text_entries:
+            if dropped_before:  # every text part was a citation the turn removed: still one warning for the answer
+                normalize_citations_and_chunks(
+                    "", final_results, records, ref_to_url=ref_to_url, report_unresolved=True,
+                    dropped_before=dropped_before,
+                )
             return "", []
 
         if len(text_entries) == 1:
@@ -305,6 +310,8 @@ class AnswerFinalizer:
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 web_records=web_records,
+                report_unresolved=True,
+                dropped_before=dropped_before,
             )
             parts[idx]["content"] = normalized
             return normalized, citations
@@ -317,6 +324,8 @@ class AnswerFinalizer:
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            report_unresolved=True,
+            dropped_before=dropped_before,
         )
 
         segments = normalized_combined.split(delimiter)
@@ -442,7 +451,7 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
-            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
+            removed = _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts,
                 final_results,
@@ -450,6 +459,7 @@ class AnswerFinalizer:
                 ref_to_url,
                 virtual_record_map,
                 prior_web_records,
+                dropped_before=removed,
             )
             # _normalize_all_parts_citations returns ALL text parts joined —
             # use only the isFinal part's content as the answer; narration
@@ -459,11 +469,14 @@ class AnswerFinalizer:
                     normalized = part["content"]
                     break
         else:
+            kept_output, removed = _kept_turn_citations(clean_output, ref_mapper, self._context)
             normalized, citations = normalize_citations_and_chunks(
-                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
+                kept_output, final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
+                report_unresolved=True,
+                dropped_before=removed,
             )
 
         if self._context.conversation_id:
@@ -591,21 +604,24 @@ class AnswerFinalizer:
             )
 
             strip_llm_authored_markers_in_parts(parts)
-            _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
+            removed = _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
             normalized, citations = self._normalize_all_parts_citations(
                 parts, final_results, self._collector.tool_records,
-                ref_to_url, virtual_record_map, prior_web_records,
+                ref_to_url, virtual_record_map, prior_web_records, dropped_before=removed,
             )
             for part in reversed(parts):
                 if part.get("isFinal") and part.get("type") == "text":
                     normalized = part["content"]
                     break
         else:
+            kept_output, removed = _kept_turn_citations(clean_output, ref_mapper, self._context)
             normalized, citations = normalize_citations_and_chunks(
-                _keep_turn_citations(clean_output, ref_mapper, self._context), final_results, self._collector.tool_records,
+                kept_output, final_results, self._collector.tool_records,
                 ref_to_url=ref_to_url,
                 virtual_record_id_to_result=virtual_record_map,
                 web_records=prior_web_records,
+                report_unresolved=True,
+                dropped_before=removed,
             )
 
         for evt in self._context.formatter.answer_delta(
@@ -737,12 +753,15 @@ class AnswerFinalizer:
         clean, _ = parse_confidence_from_answer(text)
         # As a finished answer is: no marker the model wrote, no half-written confidence trailer.
         clean = _strip_llm_authored_markers(strip_partial_confidence_trailer(clean)).rstrip()
+        kept, removed = _kept_turn_citations(clean, ref_mapper, self._context)
         return normalize_citations_and_chunks(
-            _keep_turn_citations(clean, ref_mapper, self._context), self._collector.final_results,
+            kept, self._collector.final_results,
             self._collector.tool_records,
             ref_to_url=ref_mapper.ref_to_url if ref_mapper is not None else None,
             virtual_record_id_to_result=self._collector.virtual_records,
             web_records=self._collector.web_records,
+            report_unresolved=True,
+            dropped_before=removed,
         )
 
 
@@ -791,48 +810,50 @@ def _record_answer_generated(
                 demo_sources = True
         # The address itself stays out: the domain says which organisation
         # without naming a person, and the user id already identifies them.
-        record_event("answer_generated", {
-            "orgId": context.org_id,
-            "userId": context.user_id,
-            "domain": domain_from_email(str(context.user_email or "")),
-            "chat_mode": state.get("chat_mode"),
-            "citation_count": len(citations),
-            "connectors": sorted(connectors),
-            "demo_sources": demo_sources,
+        platform_events.emit(
+            "answer.generated",
+            org_id=context.org_id,
+            user_id=context.user_id,
+            email_domain=domain_from_email(str(context.user_email or "")),
+            chat_mode=state.get("chat_mode"),
+            citation_count=len(citations),
+            connectors=sorted(connectors),
+            demo_sources=demo_sources,
             # Stopped by the person after text was on screen: kept apart so
             # the cited ratio of finished answers stays comparable.
-            "stopped": stopped,
-        })
-        # The Grafana counter for the same step: org and domain only. The
-        # connector label marks demo answers so the demo funnel has its own line.
-        record_service_activity(
-            "query_service",
-            "answer_generated",
-            connector="demo" if demo_sources else "none",
-            status="stopped" if stopped else ("cited" if citations else "uncited"),
-            org=str(context.org_id or "unknown"),
-            domain=domain_from_email(str(context.user_email or "")),
+            stopped=stopped,
         )
-    except Exception as exc:  # telemetry must never break an answer
-        logging.getLogger(__name__).debug("telemetry: answer_generated not recorded: %s", exc)
+    except Exception as exc:  # announcing the answer must never break it
+        logging.getLogger(__name__).debug("answer.generated not announced: %s", exc)
 
 
 def _keep_turn_citations(text: str, ref_mapper: object, context: Any) -> str:  # noqa: ANN401 - AgentContext
     """In a Private mode, only citations of this turn's evidence survive in ``text`` (`evidence.py`)."""
+    return _kept_turn_citations(text, ref_mapper, context)[0]
+
+
+def _kept_turn_citations(text: str, ref_mapper: object, context: Any) -> tuple[str, int]:  # noqa: ANN401
+    """`_keep_turn_citations`, and how many citation ids it removed (for `citations.unresolved_refs`)."""
     from app.agents.agent_loop.private_turn import SHOWN_STATE_KEY, turn_profile
-    from app.agents.chat_modes.evidence import accept_turn_citations
+    from app.agents.chat_modes.evidence import accepted_turn_citations
     from app.utils.chat_helpers import CitationRefMapper
 
     if not text or not turn_profile(context).private:
-        return text
+        return text, 0
     mapper = ref_mapper if isinstance(ref_mapper, CitationRefMapper) else CitationRefMapper()
-    kept, accepted, removed = accept_turn_citations(text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
+    kept, accepted, removed, removed_refs = accepted_turn_citations(
+        text, mapper, context.tool_state.get(SHOWN_STATE_KEY) or ())
     if removed:
         logger.info("citations.private_removed", extra={"kept": accepted, "removed": removed})
-    return kept
+    # Only citation ids: an ordinary link or URL it removes is on `citations.private_removed`, not unresolved.
+    return kept, removed_refs
 
 
-def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> None:  # noqa: ANN401
+def _keep_turn_citations_in_parts(parts: list[dict[str, Any]], ref_mapper: object, context: Any) -> int:  # noqa: ANN401
+    """`_keep_turn_citations` on every text part; how many citation ids it removed in all."""
+    removed = 0
     for part in parts:
         if part.get("type") == "text" and part.get("content"):
-            part["content"] = _keep_turn_citations(part["content"], ref_mapper, context)
+            part["content"], dropped = _kept_turn_citations(part["content"], ref_mapper, context)
+            removed += dropped
+    return removed

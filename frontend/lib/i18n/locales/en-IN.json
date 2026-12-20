@@ -574,7 +574,11 @@
     "sortDescending": "Descending",
     "otherMembers": "Other members",
     "otherMembersNote": "Nothing recent by them is in what you can access here.",
-    "authorsMore": "Showing the first {{count}} people. Type a name to find others."
+    "authorsMore": "Showing the first {{count}} people. Type a name to find others.",
+    "modifier": "Last modified by",
+    "modifiers": "Editors",
+    "modifiersNone": "No people who last modified a record match. Type more of the name.",
+    "modifiersLimit": "You can filter by up to {{max}} people. Only the first {{max}} are used."
   },
   "form": {
     "leaveBlankToKeep": "Leave blank to keep the existing value.",
@@ -946,7 +950,9 @@
     "uploadExtrasNotice": "Index these files first",
     "uploadExtrasNoticeEnterprise": "Choosing which uploads are indexed first is part of the Enterprise Edition.",
     "replaceFileWrongType": "Pick a .{{extension}} file to replace this one.",
-    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters."
+    "authorFilterEmptyHint": "Nothing by the chosen authors matches these filters. Choose other authors or clear the filters.",
+    "modifierFilterEmptyHint": "Nothing last modified by the chosen people matches these filters. Choose other people or clear the filters.",
+    "peopleFilterEmptyHint": "Nothing matches these author and last modified by choices together. Change them or clear the filters."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2279,7 +2285,7 @@
       "button": "Filters",
       "buttonWithCount_one": "Filters, {{count}} set",
       "buttonWithCount_other": "Filters, {{count}} set",
-      "tooltip": "Filters: answer only from the authors you choose",
+      "tooltip": "Filters: answer only from the people and dates you choose",
       "title": "Answer only from",
       "helper": "Applies to your next question and stays until you remove it.",
       "author": "Author",
@@ -2292,22 +2298,44 @@
       "setCount_one": "{{count}} set",
       "setCount_other": "{{count}} set",
       "peopleMinChars": "Type at least 2 letters to find people.",
-      "peopleNone": "No authors match",
-      "peopleError": "Couldn't load people. Try again.",
+      "peopleNone": "No people match. Type more of the name.",
+      "peopleTypeMore": "No people match. Type at least 3 letters to search part of a name.",
+      "peopleError": "Couldn't load people.",
       "unnamedPerson": "Unnamed person",
       "otherPeople": "People",
-      "peopleLimit_one": "You can choose up to {{count}} authors.",
-      "peopleLimit_other": "You can choose up to {{count}} authors.",
       "searchPeople": "Search people",
       "groupPeople": "People",
       "cleared": "Filters cleared",
-      "clearedDescription": "Your next question is no longer limited by author.",
+      "clearedDescription": "Your next question is no longer limited by person or date.",
       "removeChip": "Remove {{name}}",
       "selectedCount_one": "{{count}} selected",
       "selectedCount_other": "{{count}} selected",
       "groupOtherMembers": "Other members",
       "otherMembersNote": "Nothing recent by them is in what you can access here.",
-      "peopleMore": "Showing the first {{count}} people. Type a name to find others."
+      "peopleMore": "Showing the first {{count}} people. Type a name to find others.",
+      "dateCreated": "Date created",
+      "dateModified": "Last updated",
+      "dateRange": "{{from}} to {{to}}",
+      "noEditorNote": "Sources that don't record who last modified them are left out while Last modified by is set.",
+      "peopleLimit_one": "You can choose up to {{count}} people.",
+      "peopleLimit_other": "You can choose up to {{count}} people.",
+      "anyone": "Anyone",
+      "anyDate": "Any time",
+      "anyValue": "Any",
+      "valueAndMore_one": "{{first}} and {{count}} more",
+      "valueAndMore_other": "{{first}} and {{count}} more",
+      "backToFilters": "Back to filters",
+      "showAll": "Show all in {{kind}}",
+      "clearDate": "Clear date",
+      "searchIn": "Search in {{kind}}",
+      "tryAgain": "Try again",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Date",
+      "dateOp_on": "on",
+      "dateOp_before": "before",
+      "dateOp_after": "after",
+      "dateRefused": "That date filter can't be used. Change or clear it, then send again.",
+      "dateRefusedFuture": "A date can't start in the future. Pick today or an earlier day, then send again."
     },
     "quickFilters": {
       "tab": "Quick filters",
@@ -4518,6 +4546,9 @@
             "retrying": "Retrying",
             "failed": "Failed",
             "too_large": "Too large",
+            "partial": "Partly built",
+            "waiting_on_memory": "Waiting for memory",
+            "deferred_disk": "Waiting for disk space",
             "unknown": "Unknown"
           }
         },
@@ -5273,6 +5304,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Credentials (optional)",
         "credentialsHint": "Add them now, or sign in later from the server's page.",
+        "credentialsHeadingRequired": "Credentials",
+        "credentialsHintRequired": "Required to save this server.",
         "multiEnvIncomplete": "Fill in every required environment variable, or leave them all blank to connect later.",
         "oauthPairRequired": "Enter both the client ID and client secret, or leave both blank.",
         "timeoutsHeading": "Timeouts",
@@ -8347,6 +8380,12 @@
       "mismatch": "Passwords do not match."
     }
   },
+  "dateRangePicker": {
+    "on": "On",
+    "before": "Before",
+    "after": "After",
+    "between": "Between"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} selected",
     "is": "is",
@@ -8439,6 +8478,9 @@
       "building": "The graph is being built, so what you see may be incomplete.",
       "retrying": "The graph build hit a problem and is trying again.",
       "failed": "The last graph build failed, so this view may be out of date.",
+      "partial": "Part of the graph is still being built; some links may be missing.",
+      "waiting_on_memory": "The graph is waiting for memory on the host, so what you see may be incomplete.",
+      "deferred_disk": "The graph is waiting for disk space on the host, so what you see may be incomplete.",
       "unknown": "The state of this graph could not be read."
     },
     "empty": {
@@ -11792,5 +11834,17 @@
       "hideDetails": "Hide details",
       "showDetails": "Show details"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} is available. You're on {{current}}.",
+    "whatsNew": "What's new",
+    "howToUpgrade": "How to upgrade",
+    "hideSteps": "Hide steps",
+    "comparePlans": "Compare plans",
+    "composeSteps": "Back up your data first. Then run this in the folder that holds install.sh:",
+    "copy": "Copy",
+    "copied": "Copied",
+    "otherInstalls": "Installed another way, such as with Helm? Follow the upgrade steps in the release notes.",
+    "dismiss": "Dismiss"
   }
 }

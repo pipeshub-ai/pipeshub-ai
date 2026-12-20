@@ -9,11 +9,8 @@ import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
 import { useComposerPrefill } from '@/chat/commands';
-import {
-  buildAssistantApiFilters,
-  type AttachmentRef,
-  type SearchRequest,
-} from '@/chat/types';
+import { type AttachmentRef, type SearchRequest } from '@/chat/types';
+import { searchScopeOf } from '@/chat/utils/search-scope';
 import {
   isRequestCancelledError,
   isSearchNoAccessibleDocumentsNotFound,
@@ -28,6 +25,7 @@ import { readAccessNotices } from '@/app/components/feedback/access-notice';
 import { chatSlots } from '@/config';
 import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
+import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
 import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 
@@ -104,10 +102,11 @@ export function ChatInputWrapper() {
     // The query first, so the heading shows while loading and a closed search can be told apart.
     store.setSearchResults([], null, query);
 
+    // Inside a project, the project's sources and its id, as a chat question there sends them.
     const request: SearchRequest = {
       query,
       limit: SEARCH_FETCH_LIMIT,
-      filters: buildAssistantApiFilters(store.settings.filters),
+      ...searchScopeOf(store, effectiveAgentId ?? null),
     };
 
     // Closing search (clearSearchResults) or a newer search makes this answer stale.
@@ -220,7 +219,15 @@ export function ChatInputWrapper() {
     const active = store.activeSlotId ? store.slots[store.activeSlotId] : undefined;
     if (queueSends && store.activeSlotId && shouldQueueSend(active)) {
       const mentionIds = mentions && mentions.length > 0 ? mentions.map((node) => node.id) : undefined;
-      return queueSend(store.activeSlotId, { query: message, attachments, ...(mentionIds ? { mentionIds } : {}) }) ? undefined : false;
+      // The request fields are read now, from the box of the chat it was asked in: it goes out with them later.
+      return queueSend(store.activeSlotId, {
+        query: message,
+        attachments,
+        ...(mentionIds ? { mentionIds } : {}),
+        requestExtras: requestExtrasOf(),
+      })
+        ? undefined
+        : false;
     }
     // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
     // refused text in the composer.

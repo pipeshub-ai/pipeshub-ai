@@ -87,10 +87,11 @@ SHARDS: dict[str, tuple[str, ...]] = {
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/modules/named_entities",
-        "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
+    # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
+    "code-graph": ("tests/unit/modules/code_graph",),
     # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",

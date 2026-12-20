@@ -587,6 +587,20 @@ class TestChatTurns:
         assert filters == {"prepared": True}
         assert prepare.call_args.kwargs["connection_sources"]["records"] == ["rec-in"]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("strict", "apps"), [(True, []), (False, ["app-in"])])
+    async def test_a_project_turn_left_with_no_source_keeps_its_empty_pick_under_the_limit(
+        self, strict: bool, apps: list[str],
+    ) -> None:
+        # A project chat whose scope came to nothing: the app's limit only bounds the pick, it never fills it.
+        filters = await _resolve_turn_filters(
+            agent_id="agentIdPlaceholder", agent_knowledge=[], requested_filters={"apps": [], "kb": []},
+            graph_provider=_graph(), caller_user_id="user-1", org_id="org-1", logger=MagicMock(),
+            connection_sources={"apps": ["app-in"], "recordGroups": [], "records": []}, strict=strict,
+        )
+        assert filters["apps"] == apps
+        assert filters["connectionApps"] == ["app-in"]
+
 
 #: A file in a folder of app-in; a limit naming only the file leaves the folder out.
 FILE_LIMIT = {"apps": [], "recordGroups": [], "records": ["rec-in"]}

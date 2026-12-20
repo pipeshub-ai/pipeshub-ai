@@ -398,6 +398,7 @@ check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val 
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
 check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-render switch in .env reaches the app" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}'
 # The installer reads .env at load time (ARANGO_MEMORY_LIMIT_WAS), so every helper that read uses must be
 # defined above that line: replay the file's function definitions in order up to it, then the line itself.
 _load_env="$(mktemp)"
@@ -1679,8 +1680,11 @@ mkdir -p "$BI_REPO"
     && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
 )
 BI_HEAD="$(git -C "$BI_REPO" rev-parse HEAD)"
-check "version is the newest release tag, without the v" \
-  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.3]"
+check "a commit after the release tag has no version" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[]"
+git -C "$BI_REPO" tag v1.2.4
+check "version is the release tag on HEAD, without the v" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.4]"
 check "commit is the full HEAD SHA" \
   "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$GIT_COMMIT]")" "[$BI_HEAD]"
 check "values already in the environment win" \
