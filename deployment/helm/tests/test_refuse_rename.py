@@ -9,8 +9,10 @@ StatefulSets and PVCs would be recreated empty under new names.
 - RR-2: `allowRename=true` lets a renamed upgrade through (the check is not rendered at all).
 - RR-4: the real `_rename.tpl` (`renameCheck`, lookup the only thing replaced) run against the objects the real chart
   renders, labelled with the release annotation as Helm adds them: unchanged upgrades pass; a rename is refused by the app
-  Deployment alone and by any one store StatefulSet alone; `allowRename`, a fresh install and another release's objects
-  pass; a release named like a store (`mongodb-qdrant`) is not refused. Each guard has a test that fails if it is removed.
+  Deployment alone, by any one store StatefulSet alone, by the arango or etcd Deployment alone, and by any one of the
+  chart's own volume claims alone (every workload gone, the data left); `allowRename`, a fresh install, another
+  release's objects and a subchart's claim pass; a release named like a store (`mongodb-qdrant`) is not refused. Each
+  guard has a test that fails if it is removed.
 - RR-5: `allowRename=true` is called out in NOTES (it persists under `--reuse-values`), and the values comments say so and
   that `mongodb.fullnameOverride` is unsupported.
 - RR-3: the real chart wires the check into its always-rendered Deployment, and renders (a no-op, as lookup returns
@@ -92,18 +94,26 @@ BASE_HELM = ["--set", "secretKey=ci", "--set", "mongodb.auth.rootPassword=ci", "
              "--set", "mongodb.auth.replicaSetKey=ci", "-f", str(CHART / "values-local.yaml")]
 
 
-def installed(release: str, namespace: str = "ns", *args: str) -> tuple[list, list]:
-    """The Deployments and StatefulSets the real chart renders, with the annotations Helm puts on installed ones."""
+KINDS = {"Deployment": ("apps/v1", "deploys"), "StatefulSet": ("apps/v1", "stss"), "PersistentVolumeClaim": ("v1", "pvcs")}
+
+
+def installed(release: str, namespace: str = "ns", *args: str) -> tuple[list, list, list]:
+    """The Deployments, StatefulSets and volume claims the real chart renders, annotated as Helm annotates installed ones."""
     out = subprocess.run(["helm", "template", release, str(CHART), "-n", namespace, *BASE_HELM, *args],
                          capture_output=True, text=True, timeout=120, check=True).stdout
-    deps, stss = [], []
+    found: dict[str, list] = {kind: [] for kind in KINDS}
     for obj in yaml.safe_load_all(out):
-        if not obj or obj["kind"] not in ("Deployment", "StatefulSet"):
+        if not obj or obj["kind"] not in KINDS:
             continue
-        obj["metadata"].setdefault("annotations", {}).update(
-            {"meta.helm.sh/release-name": release, "meta.helm.sh/release-namespace": namespace})
-        (deps if obj["kind"] == "Deployment" else stss).append(obj)
-    return deps, stss
+        obj["metadata"]["annotations"] = {**(obj["metadata"].get("annotations") or {}),
+                                          "meta.helm.sh/release-name": release, "meta.helm.sh/release-namespace": namespace}
+        found[obj["kind"]].append(obj)
+    return found["Deployment"], found["StatefulSet"], found["PersistentVolumeClaim"]
+
+
+def component(obj: dict) -> str:
+    template = obj.get("spec", {}).get("template", {}).get("metadata", {}).get("labels", {})
+    return template.get("app.kubernetes.io/component") or obj["metadata"].get("labels", {}).get("app.kubernetes.io/component", "")
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
@@ -114,9 +124,10 @@ class RenameFilter(unittest.TestCase):
     def setUpClass(cls) -> None:
         subprocess.run(["helm", "dependency", "build", "."], cwd=CHART, check=True, capture_output=True, timeout=120)
         tpl = (CHART / "templates" / "_rename.tpl").read_text(encoding="utf-8")
-        for kind, key in (("Deployment", "deploys"), ("StatefulSet", "stss")):
-            old = f'(lookup "apps/v1" "{kind}" .Release.Namespace "")'
-            assert tpl.count(old) == 1, f"_rename.tpl must call lookup for {kind} exactly once"
+        cls.lookups = {}
+        for kind, (api, key) in KINDS.items():
+            old = f'(lookup "{api}" "{kind}" .Release.Namespace "")'
+            cls.lookups[kind] = tpl.count(old)
             tpl = tpl.replace(old, f'(dict "items" .Values.{key})')
         cls._tmp = tempfile.TemporaryDirectory(prefix="pxh-rename-filter-")
         cls.probe = Path(cls._tmp.name)
@@ -130,14 +141,18 @@ class RenameFilter(unittest.TestCase):
         cls.ph = installed("ph")
         cls.other = installed("ph-x", "ns", "--set", "fullnameOverride=phx-full")
         cls.mongo_named = installed("mongodb-qdrant", "ns")
+        cls.kv = installed("ph", "ns", "--set", "arango.enabled=true", "--set", "arango.auth.rootPassword=ci",
+                         "--set", "etcd.enabled=true")
+        cls.mongo_standalone = installed("ph", "ns", "--set", "mongodb.architecture=standalone")
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls._tmp.cleanup()
 
-    def upgrade(self, release: str, deploys: list, stss: list, *args: str, install: bool = False) -> subprocess.CompletedProcess:
+    def upgrade(self, release: str, deploys: list, stss: list, pvcs: list | None = None, *args: str,
+                install: bool = False) -> subprocess.CompletedProcess:
         values = self.probe / "v.json"
-        values.write_text(json.dumps({"deploys": deploys, "stss": stss}), encoding="utf-8")
+        values.write_text(json.dumps({"deploys": deploys, "stss": stss, "pvcs": pvcs or []}), encoding="utf-8")
         cmd = ["helm", "template", release, str(self.probe), "-n", "ns", "-f", str(values), *args]
         return subprocess.run(cmd if install else [*cmd, "--is-upgrade"], capture_output=True, text=True, timeout=60)
 
@@ -163,7 +178,7 @@ class RenameFilter(unittest.TestCase):
 
     def test_rr_4_the_app_deployment_alone_refuses(self) -> None:
         # The Deployment is matched by the label it really carries, so it guards without any store StatefulSet.
-        self.assertRefused(self.upgrade("ph", self.ph[0], [], "--set", "fullnameOverride=renamed"))
+        self.assertRefused(self.upgrade("ph", self.ph[0], [], [], "--set", "fullnameOverride=renamed"))
 
     def test_rr_4_each_store_statefulset_alone_refuses(self) -> None:
         # The local preset renders the stores the chart guards; the broker pair depends on the message broker in use.
@@ -174,7 +189,7 @@ class RenameFilter(unittest.TestCase):
             with self.subTest(role=role):
                 one = [s for s in self.ph[1] if s["metadata"]["labels"].get("app.kubernetes.io/component") == role]
                 self.assertEqual(len(one), 1)
-                self.assertRefused(self.upgrade("ph", [], one, "--set", "fullnameOverride=renamed"))
+                self.assertRefused(self.upgrade("ph", [], one, [], "--set", "fullnameOverride=renamed"))
 
     def test_rr_4_allow_rename_lets_the_rename_through(self) -> None:
         out = self.upgrade("ph", *self.ph, "--set", "fullnameOverride=renamed", "--set", "allowRename=true")
@@ -185,21 +200,54 @@ class RenameFilter(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_rr_4_another_releases_objects_are_not_this_ones(self) -> None:
-        deps, stss = self.ph[0] + self.other[0], self.ph[1] + self.other[1]
-        self.assertEqual(self.upgrade("ph", deps, stss).returncode, 0)
-        self.assertEqual(self.upgrade("ph-x", deps, stss, "--set", "fullnameOverride=phx-full").returncode, 0)
-        self.assertNotEqual(self.upgrade("ph-x", deps, stss, "--set", "fullnameOverride=phx-new").returncode, 0)
+        deps, stss, pvcs = (self.ph[i] + self.other[i] for i in range(3))
+        self.assertEqual(self.upgrade("ph", deps, stss, pvcs).returncode, 0)
+        self.assertEqual(self.upgrade("ph-x", deps, stss, pvcs, "--set", "fullnameOverride=phx-full").returncode, 0)
+        self.assertNotEqual(self.upgrade("ph-x", deps, stss, pvcs, "--set", "fullnameOverride=phx-new").returncode, 0)
 
     def test_rr_4_another_releases_stores_alone_do_not_trip_this_release(self) -> None:
         # The annotation filter on the StatefulSets and on the Deployments are each asserted without the other.
         self.assertEqual(self.upgrade("ph", [], self.other[1]).returncode, 0)
         self.assertEqual(self.upgrade("ph", self.other[0], []).returncode, 0)
 
+    def test_rr_4_each_kind_is_looked_up_once(self) -> None:
+        self.assertEqual(self.lookups, {kind: 1 for kind in KINDS})
+
+    def test_rr_4_a_claim_alone_refuses_once_every_workload_is_gone(self) -> None:
+        # The claims hold the data and outlive their workloads; with only them left, a rename still orphans them.
+        pvcs = self.kv[2]
+        self.assertEqual({component(p) for p in pvcs}, {"", "arango", "etcd"})
+        for pvc in pvcs:
+            with self.subTest(pvc=pvc["metadata"]["name"]):
+                self.assertRefused(self.upgrade("ph", [], [], [pvc], "--set", "fullnameOverride=renamed"))
+                self.assertEqual(self.upgrade("ph", [], [], [pvc]).returncode, 0)
+
+    def test_rr_4_the_arango_and_etcd_deployments_alone_refuse(self) -> None:
+        for role in ("arango", "etcd"):
+            with self.subTest(role=role):
+                one = [d for d in self.kv[0] if component(d) == role]
+                self.assertEqual(len(one), 1)
+                self.assertRefused(self.upgrade("ph", one, [], [], "--set", "fullnameOverride=renamed"))
+                self.assertEqual(self.upgrade("ph", one, [], []).returncode, 0)
+
+    def test_rr_4_a_subcharts_claim_is_not_read_as_the_apps(self) -> None:
+        # Bitnami MongoDB's standalone claim is "ph-mongodb", annotated with this release but from another chart.
+        claims = [p for p in self.mongo_standalone[2] if p["metadata"]["name"] == "ph-mongodb"]
+        self.assertEqual(len(claims), 1, [p["metadata"]["name"] for p in self.mongo_standalone[2]])
+        self.assertEqual(self.upgrade("ph", [], [], claims).returncode, 0)
+        # Without a component label too: the chart label alone keeps it apart from the app's claim.
+        bare = json.loads(json.dumps(claims[0]))
+        bare["metadata"]["labels"].pop("app.kubernetes.io/component", None)
+        self.assertEqual(self.upgrade("ph", [], [], [bare]).returncode, 0)
+
+    def test_rr_4_another_releases_claims_do_not_trip_this_release(self) -> None:
+        self.assertEqual(self.upgrade("ph", [], [], self.other[2]).returncode, 0)
+
     def test_rr_4_a_release_named_like_a_store_is_not_refused(self) -> None:
         # The Mongo StatefulSet of release "mongodb-qdrant" is named "mongodb-qdrant"; the role is the label.
-        deps, stss = self.mongo_named
+        deps, stss, pvcs = self.mongo_named
         self.assertTrue(any(s["metadata"]["name"] == "mongodb-qdrant" for s in stss))
-        self.assertEqual(self.upgrade("mongodb-qdrant", deps, stss).returncode, 0)
+        self.assertEqual(self.upgrade("mongodb-qdrant", deps, stss, pvcs).returncode, 0)
 
 
 @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
