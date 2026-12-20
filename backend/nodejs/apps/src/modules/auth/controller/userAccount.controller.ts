@@ -1155,12 +1155,13 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
-        emitPlatformEvent('user.password_reset.completed', {
-          orgId: String(orgId),
-          userId: String(userId),
-        });
       } catch (error) {
         // Until the new password is saved nothing has changed, so the link is
         // handed back for another attempt. Once it is saved the link is spent,

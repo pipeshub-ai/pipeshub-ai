@@ -3070,6 +3070,30 @@ describe('UserAccountController', () => {
       expect(Object.keys(seen[0] as object).sort()).to.deep.equal(['orgId', 'userId']);
       expect(JSON.stringify(seen)).not.to.include('@');
     });
+
+    it('announces the reset once the password is saved, even when recording the change fails after', async () => {
+      fakeUsedResetLinks();
+      const req = resetLinkRequest('NewValidPass1!');
+      mockIamService.getUserById.resolves({
+        statusCode: 200,
+        data: { _id: 'u1', email: 'test@test.com', orgId: 'o1' },
+      });
+      sinon.stub(UserCredentials, 'findOne').resolves(null);
+      sinon.stub(UserCredentials.prototype, 'save').resolves({});
+      sinon.stub(UserActivities, 'create').rejects(new Error('activity store down'));
+      const seen: unknown[] = [];
+      const stop = onPlatformEvent('user.password_reset.completed', (e) => {
+        seen.push(e);
+      });
+      try {
+        await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
+      } finally {
+        stop();
+      }
+
+      expect(next.called).to.equal(true);
+      expect(seen).to.have.length(1);
+    });
   });
 
   describe('resetPassword - success flow', () => {

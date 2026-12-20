@@ -89,7 +89,10 @@ export interface PlatformEvents {
     email?: string;
   };
 
-  /** An invitation to join the organisation was sent (a new one, again, or to a removed account brought back). */
+  /**
+   * An invitation to join the organisation was accepted for delivery by the mail service (a new one, again, or to a
+   * removed account brought back). Queued mail can still bounce later; the mail metrics count that.
+   */
   'user.invited': { orgId: string; userId: string };
 
   /** A user set a new password through an emailed link (a reset, or an invited user's first password). */
@@ -173,7 +176,7 @@ export interface PlatformEvents {
   'personal_access_token.revoked': {
     orgId: string;
     userId: string;
-    /** True when an administrator revoked another user's token. */
+    /** True when revoked through the admin route (usually another user's token; an admin may revoke their own there). */
     byAdmin: boolean;
   };
 
