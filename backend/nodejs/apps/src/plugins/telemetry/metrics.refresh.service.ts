@@ -7,6 +7,7 @@ import {
   detachedInterval,
   spawnDetached,
   system,
+  systemTick,
 } from '../../libs/context/orgContext';
 import type { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
@@ -95,7 +96,7 @@ export function startOrgMetricsRefresh(
 
   // Kick off immediately, then on an interval. unref so it never blocks exit.
   // Cross-org aggregation: explicit system scope, and a timer that keeps no caller context.
-  const run = (): void => void system('metrics_refresh', refresh);
+  const run = systemTick((): void => void system('metrics_refresh', refresh));
   const timer = spawnDetached(() => {
     run();
     return setInterval(run, intervalMs);

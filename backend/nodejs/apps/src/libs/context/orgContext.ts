@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Logger } from '../services/logger.service';
-import { getRootId } from './request-context';
+import {
+  getRootId,
+  newSystemRoot,
+  runWithRequestContext,
+} from './request-context';
 
 /**
  * Ambient org identity for the work in flight (AsyncLocalStorage). Mirrors
@@ -201,6 +205,14 @@ export function spawnDetached<T>(fn: () => T): T {
   return orgContextStorage.exit(fn);
 }
 
+/** `tick`, run each time under a fresh `sys-` root: one id per tick of a timer, never the starter's. */
+export function systemTick<A extends unknown[], R>(
+  tick: (...args: A) => R,
+): (...args: A) => R {
+  return (...args) =>
+    runWithRequestContext({ rootId: newSystemRoot() }, () => tick(...args));
+}
+
 /**
  * A repeating timer started with an empty context (see `spawnDetached`): its ticks never carry the org of the request or job
  * that started it. Unref'd unless `keepAlive`, so a periodic job does not hold a process open. Every repeating timer starts
@@ -211,7 +223,7 @@ export function detachedInterval(
   ms: number,
   opts: { keepAlive?: boolean } = {},
 ): NodeJS.Timeout {
-  const timer = spawnDetached(() => setInterval(tick, ms));
+  const timer = spawnDetached(() => setInterval(systemTick(tick), ms));
   if (!opts.keepAlive) timer.unref();
   return timer;
 }

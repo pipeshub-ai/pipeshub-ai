@@ -70,6 +70,9 @@ export const LOG_CONTEXT_KEYS = [
   'tool_call_id',
   'mcp_server_id',
   'toolset_id',
+  // A /mcp request: the client's Mcp-Session-Id (a stateless server keeps none of its own) and JSON-RPC id.
+  'mcp_session',
+  'jsonrpc_id',
 ] as const;
 
 export type LogContextFields = Partial<
@@ -236,6 +239,23 @@ export function getOrgId(): string | undefined {
  */
 export function newSystemRoot(): string {
   return `sys-${randomUUID().replace(/-/g, '')}`;
+}
+
+/**
+ * A socket.io `socket.use` middleware: each packet the browser sends runs under its own `web-` root, so the
+ * work it starts is one chain and never shares the id of the packet before it.
+ */
+export function webPacketContext(
+  _packet: unknown,
+  next: (err?: Error) => void,
+): void {
+  runWithRequestContext(
+    {
+      rootId: `web-${randomUUID().replace(/-/g, '')}`,
+      client: { channel: 'web' },
+    },
+    () => next(),
+  );
 }
 
 /** Fallback root id when an inbound request carries none (mirrors Python `new_anon_root`). */

@@ -16,6 +16,7 @@ import {
   system,
   spawnDetached,
   detachedInterval,
+  systemTick,
   MissingOrgContext,
   OrgMismatch,
   SystemContextNotAllowed,
@@ -24,11 +25,27 @@ import {
   SYSTEM_ORG_ID,
   orgContextViolations,
 } from '../../../src/libs/context/orgContext'
+import { getRootId, runWithRequestContext } from '../../../src/libs/context/request-context'
 
 const user = (orgId: string) => makeOrgContext({ orgId, userId: 'u1', kind: 'user', source: 'jwt' })
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 describe('orgContext', () => {
+  it('each timer tick gets its own sys- root, never the starter\'s request id', async () => {
+    const seen: (string | undefined)[] = []
+    await runWithRequestContext({ rootId: 'web-starter' }, async () => {
+      const tick = systemTick(() => seen.push(getRootId()))
+      tick()
+      tick()
+      const timer = detachedInterval(() => seen.push(getRootId()), 5)
+      await sleep(30)
+      clearInterval(timer)
+    })
+    expect(seen.length).to.be.greaterThan(2)
+    expect(seen).to.satisfy((ids: string[]) => ids.every((id) => id.startsWith('sys-')))
+    expect(new Set(seen).size).to.equal(seen.length)
+  })
+
   it('fails closed when nothing is bound', () => {
     expect(() => currentOrgContext()).to.throw(MissingOrgContext)
     expect(() => currentOrgContextOrSystem()).to.throw(MissingOrgContext)
