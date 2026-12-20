@@ -4,7 +4,8 @@ A watermark is valid only under the collection's current epoch (``CollectionEpoc
 change moves it) and the org's current generation. An org-scoped model change moves the generation and marks it in progress
 before its deletes (``begin_reset``) and moves it again when they are done (``finish_reset``): while a reset is in progress
 no commit is accepted and no read is complete, and a mark of an older generation is refused at commit and rejected on read,
-so the partition reads as rebuilding until it is reconciled. A reset that fails part way stays in progress until retried.
+so the partition reads as rebuilding until it is reconciled. A failed delete still finishes the reset, so the reconciler
+can refill; only a ``finish_reset`` that itself fails leaves the org in progress until the reset is retried.
 
 Writes are compare-and-set (``ConfigurationService.compare_and_set_config``): two overlapping passes can never move a
 watermark back, and an incremental pass keeps the time of the last full pass (``full_at_ms``), which schedules the next.
