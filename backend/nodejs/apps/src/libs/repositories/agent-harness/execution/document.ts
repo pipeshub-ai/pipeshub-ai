@@ -84,6 +84,8 @@ export interface WorkspaceHeadDocument {
    * deleted (the sealed objects and the session key stay).
    */
   retired?: boolean;
+  /** The retirement holding a retired root; a reopen names it (`WorkspaceHeadRecord.retirement`). */
+  retirement?: string;
   /** The session root's only principal once its owner changed. */
   principal?: string | null;
 }

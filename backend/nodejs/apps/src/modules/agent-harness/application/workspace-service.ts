@@ -1384,46 +1384,69 @@ export class WorkspaceService {
   }
 
   /**
-   * After a change of the session's owner: deletes the root tree's manifests, fork and skill-bundle heads and write
-   * leases (every participant's own workspace stays) and reopens the root, empty, to the new owner. The sealed file
-   * objects and the session's key stay; no product path names them afterwards. Idempotent; a root that is
-   * not retired is left as it is. A writer that moved the head meanwhile fails it with `WORKSPACE_CONFLICT`, and
-   * the caller's retry erases again.
+   * After a change of the session's owner to `principal`: deletes the root tree's manifests, fork and skill-bundle
+   * heads and write leases (every participant's own workspace stays) and reopens the root, empty, to the new owner at
+   * a new revision, so a write that read the old head never lands. The sealed file objects and the session's key stay;
+   * no product path names them afterwards. The reopen is bound to the retirement this call erased: a root already
+   * reopened, or retired again by a later change of owner, is left to that change's own pass. A root its owner
+   * change never retired (moved before roots were retired) is retired here first. Idempotent; a writer that moved the
+   * head meanwhile fails it with `WORKSPACE_CONFLICT`, and the caller's retry erases again.
    */
-  async reopenRetired(orgId: string, sessionId: string): Promise<ReopenedRoot> {
+  async reopenRetired(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+  ): Promise<ReopenedRoot> {
     const workspaceId = sessionWorkspaceId(sessionId);
+    const before = await this.repository.head(orgId, workspaceId);
+    if (
+      before !== null &&
+      before.retired !== true &&
+      (before.principal ?? null) === null
+    ) {
+      // Every change of owner names the root's principal, so a root without one moved before roots were retired:
+      // whatever it holds was written under the previous owner's access, and the new owner's writes since go with it.
+      await this.repository.retireRoots(
+        orgId,
+        [sessionId],
+        principal,
+        this.now(),
+      );
+      this.logger.warn(
+        'workspace.root_retired_late',
+        harnessLogMeta('workspace.root_retired_late', {
+          orgId,
+          sessionId,
+          workspaceId,
+          revision: before.revision,
+        }),
+      );
+    }
     const erased = await this.repository.eraseRetired(orgId, sessionId);
-    const head = await this.repository.head(orgId, workspaceId);
     const result = {
       manifests: erased.manifests,
       workspaces: erased.heads,
       writers: erased.writers,
     };
-    if (head?.retired !== true) return { ...result, reopened: false };
-    if (head.revision === 0) {
-      // Never written: it stays without a revision, and the new owner's first commit creates it.
-      if (!(await this.repository.reopenUnwritten(orgId, sessionId))) {
-        throw new WorkspaceError(
-          'WORKSPACE_CONFLICT',
-          'The workspace moved while it was reopened',
-        );
-      }
-    } else {
-      await this.append(
-        sessionBound({ orgId, sessionId }, RETIRED_ROOT_HOLDER),
-        { ...emptyView(workspaceId), revision: head.revision },
-        new Map(),
-        'rollback',
-        { reopen: true },
-      );
+    if (erased.retirement === null) return { ...result, reopened: false };
+    const head = await this.repository.head(orgId, workspaceId);
+    if (head?.retired !== true || head.retirement !== erased.retirement) {
+      return { ...result, reopened: false };
     }
+    await this.append(
+      sessionBound({ orgId, sessionId }, RETIRED_ROOT_HOLDER),
+      { ...emptyView(workspaceId), revision: head.revision },
+      new Map(),
+      'rollback',
+      { reopen: erased.retirement },
+    );
     this.logger.info(
       'workspace.root_reopened',
       harnessLogMeta('workspace.root_reopened', {
         orgId,
         sessionId,
         workspaceId,
-        revision: head.revision === 0 ? 0 : head.revision + 1,
+        revision: head.revision + 1,
         ...result,
       }),
     );

@@ -37,3 +37,13 @@ describe('OpenAPI: the routes that reach a conversation root held for its new ow
     })
   }
 })
+
+describe("OpenAPI: the worker routes that bind a conversation root name the previous owner's 403", () => {
+  for (const [path, method] of ROOT_TREE_ROUTES.filter(([path]) => path.startsWith('/agent-harness/internal/'))) {
+    it(`${method.toUpperCase()} ${path}`, () => {
+      const description = String((spec.paths?.[path]?.[method] as Node | undefined)?.responses?.['403']?.description ?? '')
+      expect(description).to.contain('AGENT_HARNESS_WORKSPACE_FORBIDDEN')
+      expect(description).to.contain('not its new owner')
+    })
+  }
+})

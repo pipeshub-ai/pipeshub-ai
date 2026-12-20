@@ -85,29 +85,34 @@ describe('workspace head CAS: the move is rebuilt from checked fields (CodeQL js
     expect(change).to.deep.equal({ $set: { revision: 5, runId: 'r1', updatedAt: 9 } })
   })
 
-  it('a reopen moves only a retired head and clears it; a reopen flag that is not a boolean is refused', async () => {
-    expect(await moveWorkspaceHead({ ...base, expectedRevision: 4, revision: 5, reopen: true }, 9, session)).to.equal(true)
+  it('a reopen moves only the head its retirement holds and clears it; a reopen that is not a string is refused', async () => {
+    expect(await moveWorkspaceHead({ ...base, expectedRevision: 4, revision: 5, reopen: 'rt-1' }, 9, session)).to.equal(true)
     const [filter, change] = update.firstCall.args
-    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: { $eq: 4 }, retired: true })
-    expect(change).to.deep.equal({ $set: { revision: 5, runId: 'r1', updatedAt: 9 }, $unset: { retired: 1 } })
+    expect(filter).to.deep.equal({
+      orgId: { $eq: 'o1' },
+      workspaceId: { $eq: 'w1' },
+      revision: { $eq: 4 },
+      retired: true,
+      retirement: { $eq: 'rt-1' },
+    })
+    expect(change).to.deep.equal({ $set: { revision: 5, runId: 'r1', updatedAt: 9 }, $unset: { retired: 1, retirement: 1 } })
     expect(insert.called).to.equal(false)
-    await moveWorkspaceHeadIn(pg(), { ...base, expectedRevision: 4, revision: 5, reopen: true }, 9)
+    await moveWorkspaceHeadIn(pg(), { ...base, expectedRevision: 4, revision: 5, reopen: 'rt-1' }, 9)
     expect(String(query.firstCall.args[0])).to.contain("(doc->>'retired')::boolean IS TRUE")
-    expect(query.firstCall.args[1]).to.deep.equal(['o1', 'w1', 4, 5, 'r1', 9])
+    expect(String(query.firstCall.args[0])).to.contain("doc->>'retirement' = $7::text")
+    expect(query.firstCall.args[1]).to.deep.equal(['o1', 'w1', 4, 5, 'r1', 9, 'rt-1'])
     update.resetHistory()
     query.resetHistory()
-    await refused({ ...base, reopen: { $ne: false } }, 'reopen')
+    await refused({ ...base, reopen: { $ne: '' } }, 'reopen')
+    await refused({ ...base, reopen: true }, 'reopen')
   })
 
-  it('a create over a head kept at 0 takes it only while it is at 0 and not retired', async () => {
-    insert.returns({ lean: async () => ({ revision: 0 }) } as never)
-    expect(await moveWorkspaceHead(base, 5, session)).to.equal(true)
-    const [filter, change] = update.firstCall.args
-    expect(filter).to.deep.equal({ orgId: { $eq: 'o1' }, workspaceId: { $eq: 'w1' }, revision: 0, retired: { $ne: true } })
-    expect(change).to.deep.equal({ $set: { revision: 1, runId: 'r1', updatedAt: 5 } })
-    insert.returns({ lean: async () => ({ revision: 3 }) } as never)
-    update.resetHistory()
+  it('a create loses to any head already there, a retired root kept at 0 included', async () => {
+    insert.returns({ lean: async () => ({ revision: 0, retired: true }) } as never)
     expect(await moveWorkspaceHead(base, 5, session)).to.equal(false)
     expect(update.called).to.equal(false)
+    query.resolves({ rowCount: 0 })
+    expect(await moveWorkspaceHeadIn(pg(), base, 5)).to.equal(false)
+    expect(String(query.firstCall.args[0])).to.contain('ON CONFLICT (org_id, workspace_id) DO NOTHING')
   })
 })

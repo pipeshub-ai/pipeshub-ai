@@ -78,30 +78,40 @@ const chunksOf = (ids: readonly string[]): Types.ObjectId[][] =>
       .map((id) => new Types.ObjectId(id)),
   );
 
-/** The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of them, in `tx`. */
+/**
+ * The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of
+ * them, in `tx`; the ids moved. The ids are read in `tx` and moved by the same filter: a transfer of one of them that
+ * commits first fails this transaction's write, and its retry reads them again.
+ */
 export async function transferConversations(
   orgId: string,
   fromUserId: string,
   sessionIds: readonly string[],
   toUserId: string,
   txHandle: StoreSession,
-): Promise<void> {
+): Promise<string[]> {
   const tx = asMongoSession(txHandle);
   const to = new Types.ObjectId(toUserId);
+  const moved: string[] = [];
   for (const ids of chunksOf(sessionIds)) {
+    const filter = {
+      _id: { $in: ids },
+      orgId: new Types.ObjectId(orgId),
+      userId: new Types.ObjectId(fromUserId),
+    };
+    const owned = await ChatSession.find(filter, { _id: 1 }).session(tx).lean();
+    if (owned.length === 0) continue;
     await ChatSession.updateMany(
-      {
-        _id: { $in: ids },
-        orgId: new Types.ObjectId(orgId),
-        userId: new Types.ObjectId(fromUserId),
-      },
+      { ...filter, _id: { $in: owned.map((session) => session._id) } },
       {
         $set: { userId: to, initiator: to },
         $pull: { sharedWith: { userId: to } },
       },
       { session: tx },
     );
+    moved.push(...owned.map((session) => String(session._id)));
   }
+  return moved;
 }
 
 /** The conversations are marked deleted, their erasure asked for at `now`, in `tx`. */

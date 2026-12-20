@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2159,
- "claimedTestFiles": 4610,
- "claimedTests": 50562,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4611,
+ "claimedTests": 50586,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3830
+  "unit": 3831
  },
  "components": [
   {
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1070,
+   "tests": 1072,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2900,7 +2900,7 @@
    "testsByLevel": {
     "cohesion": 10,
     "component": 26,
-    "contract": 181,
+    "contract": 183,
     "fault": 1,
     "integration": 215,
     "unit": 637
@@ -3590,7 +3590,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/principal-erasure-jobs-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 6
+     "tests": 8
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/run-ready-notifier-contract.ts",
@@ -13402,8 +13402,8 @@
    "id": "WSP",
    "name": "Workspace store, snapshots and warm pool",
    "status": "built (warm pool and snapshots off by default)",
-   "files": 68,
-   "tests": 627,
+   "files": 69,
+   "tests": 640,
    "filesByLevel": {
     "cohesion": 2,
     "component": 1,
@@ -13411,16 +13411,16 @@
     "gate-slow": 1,
     "integration": 3,
     "integration-docker": 4,
-    "unit": 51
+    "unit": 52
    },
    "testsByLevel": {
     "cohesion": 3,
     "component": 6,
-    "contract": 116,
+    "contract": 122,
     "gate-slow": 2,
     "integration": 8,
     "integration-docker": 62,
-    "unit": 430
+    "unit": 437
    },
    "markers": {
     "docker": 4,
@@ -13442,6 +13442,12 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts",
@@ -13513,7 +13519,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/workspace-repository-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 12
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat-load-order.test.ts",
@@ -13641,7 +13647,7 @@
      "path": "backend/python/tests/unit/harness/test_node_workspace_contract.py",
      "level": "contract",
      "markers": [],
-     "tests": 56
+     "tests": 57
     },
     {
      "path": "backend/python/tests/unit/harness/test_pipeshub_object_store.py",
@@ -17010,7 +17016,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 429,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17023,7 +17029,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 247
+    "unit": 255
    },
    "markers": {
     "docker": 2
@@ -17197,7 +17203,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/principal-erasure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qa21-schedule-erasure-races.mongo.itest.ts",
@@ -17377,7 +17383,7 @@
      "path": "backend/nodejs/apps/tests/modules/user_management/services/principal-deletion.service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/harness/sandbox_broker/test_docker_session_erase.py",
@@ -24666,14 +24672,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 694,
-   "tests": 6759,
+   "tests": 6760,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 613
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6404
+    "unit": 6405
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -25247,7 +25253,7 @@
      "path": "frontend/app/(main)/chat/__tests__/slash3-sandbox-commands.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 56
+     "tests": 57
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/split-width.test.ts",

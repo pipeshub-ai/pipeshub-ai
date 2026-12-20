@@ -30,6 +30,7 @@ const query = (value: unknown) => {
     batchSize: () => chain,
     select: () => chain,
     read: () => chain,
+    session: () => chain,
     lean: () => Promise.resolve(value),
   };
   return chain as never;
@@ -74,7 +75,9 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const mine = owned(false);
       const sharedOne = owned(true);
       const sharedFlagOnly = { _id: new Types.ObjectId(), isShared: true, sharedWith: [] };
-      sinon.stub(ChatSession, 'find').returns(query([mine, sharedOne, sharedFlagOnly]));
+      const find = sinon.stub(ChatSession, 'find');
+      find.onFirstCall().returns(query([mine, sharedOne, sharedFlagOnly]));
+      find.onSecondCall().returns(query([{ _id: sharedOne._id }]));
       const findAdmin = sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
       const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
@@ -114,6 +117,24 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         { orgId: ORG, userId: USER, by: `p_${BY}`, requestedAt: NOW, transfers: [{ sessionId: String(sharedOne._id), to: ADMIN }] },
         TX,
       ]);
+    });
+
+    it('a shared conversation another deletion moved first is neither retired nor journaled again', async () => {
+      const sharedOne = owned(true);
+      const find = sinon.stub(ChatSession, 'find');
+      find.onFirstCall().returns(query([sharedOne]));
+      // In the transaction it is no longer the user's: the other deletion's transfer committed first.
+      find.onSecondCall().returns(query([]));
+      sinon.stub(Users, 'findOne').returns(query({ _id: new Types.ObjectId(ADMIN) }));
+      const updates = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      const jobs = jobsStub();
+      const { svc, workspaces } = service(jobs);
+      expect(await svc.handOverUser(ORG, USER, BY)).to.deep.equal({ erased: 0, transferred: 0 });
+      const [filter] = find.secondCall.args as unknown as [Record<string, unknown>];
+      expect(String(filter['userId'])).to.equal(USER);
+      expect(updates.called).to.equal(false);
+      expect(workspaces.retireRoots.called).to.equal(false);
+      expect(jobs.requestUser.firstCall.args[0]).to.deep.include({ transfers: [] });
     });
 
     it('a user with only private conversations needs no admin', async () => {

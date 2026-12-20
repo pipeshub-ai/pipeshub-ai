@@ -9,10 +9,10 @@ import { checkedWorkspaceHeadMove, type WorkspaceHeadMove } from './move';
 
 /**
  * The one CAS on `harness.workspace_heads`, shared by the journal commit's `workspaceHeadCAS` and the workspace store:
- * from 0 it inserts (the primary key makes a concurrent creator insert nothing) or takes a head kept at 0 that is not
- * retired; otherwise it moves only from `expectedRevision`, a guard in the UPDATE: of two movers from one revision
- * the second, once the first commits, finds the head elsewhere. A retired head moves only by a move that reopens it.
- * false when the head was elsewhere.
+ * from 0 it inserts (the primary key makes a concurrent creator insert nothing), otherwise it moves only from
+ * `expectedRevision`, a guard in the UPDATE: of two movers from one revision the second, once the first commits,
+ * finds the head elsewhere. A retired head moves only by the move that reopens its retirement. false when the head
+ * was elsewhere.
  */
 export async function moveWorkspaceHeadIn(
   k: PgKernelTx,
@@ -20,11 +20,12 @@ export async function moveWorkspaceHeadIn(
   now: number,
 ): Promise<boolean> {
   const move = checkedWorkspaceHeadMove(given);
-  if (move.reopen === true) {
+  if (move.reopen !== undefined) {
     const { rowCount } = await k.query(
       `/* pipeshub:harness.workspace_heads_reopen */ UPDATE harness.workspace_heads
-          SET doc = (doc - 'retired') || jsonb_build_object('revision', $4::bigint, 'runId', $5::text, 'updatedAt', $6::bigint)
-        WHERE org_id = $1 AND workspace_id = $2 AND revision = $3 AND (doc->>'retired')::boolean IS TRUE`,
+          SET doc = (doc - 'retired' - 'retirement') || jsonb_build_object('revision', $4::bigint, 'runId', $5::text, 'updatedAt', $6::bigint)
+        WHERE org_id = $1 AND workspace_id = $2 AND revision = $3 AND (doc->>'retired')::boolean IS TRUE
+          AND doc->>'retirement' = $7::text`,
       [
         move.orgId,
         move.workspaceId,
@@ -32,6 +33,7 @@ export async function moveWorkspaceHeadIn(
         move.revision,
         move.runId,
         now,
+        move.reopen,
       ],
     );
     return rowCount === 1;
@@ -40,8 +42,7 @@ export async function moveWorkspaceHeadIn(
     const { rowCount } = await k.query(
       `/* pipeshub:harness.workspace_heads_create */ INSERT INTO harness.workspace_heads (org_id, workspace_id, doc, region)
        VALUES ($1, $2, $3::jsonb, $4)
-       ON CONFLICT (org_id, workspace_id) DO UPDATE SET doc = harness.workspace_heads.doc || EXCLUDED.doc
-         WHERE harness.workspace_heads.revision = 0 AND (harness.workspace_heads.doc->>'retired')::boolean IS NOT TRUE`,
+       ON CONFLICT (org_id, workspace_id) DO NOTHING`,
       [
         move.orgId,
         move.workspaceId,

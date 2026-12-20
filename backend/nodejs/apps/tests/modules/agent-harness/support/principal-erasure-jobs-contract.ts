@@ -52,6 +52,7 @@ export function describePrincipalErasureJobsContract<Tx>(
         cursor: null,
         transfers: [],
         journaled: 0,
+        requests: 1,
         counts: {},
         extension: null,
         failures: 0,
@@ -156,6 +157,7 @@ export function describePrincipalErasureJobsContract<Tx>(
         lastErrorType: null,
         nextAttemptAt: 9_000,
         requestedAt: 2_000,
+        requests: 2,
       });
       expect(rearmed.transfers).to.have.length(2);
 
@@ -168,6 +170,30 @@ export function describePrincipalErasureJobsContract<Tx>(
       // The current copy still writes and removes.
       expect(await jobs.writeProgress({ ...rearmed, step: USER_ERASURE_STEPS[1]! }, rearmed.step)).to.equal(true);
       await jobs.remove((await mine())!);
+      expect(await mine()).to.equal(null);
+    });
+
+    it('PJ-8: a user deleted again with no conversation to move still re-arms the job past a pass that read it before', async () => {
+      const { jobs, transact } = await create();
+      const orgId = hex();
+      const user = { orgId, userId: hex(), by: 'p_admin', requestedAt: 2_000 };
+      const mine = async () =>
+        (await jobs.due(Number.MAX_SAFE_INTEGER, 1_000)).find((job) => job.orgId === orgId) ?? null;
+      await transact(orgId, (tx) => jobs.requestUser({ ...user, transfers: [] }, tx));
+      const first = (await mine())!;
+      expect(first.requests).to.equal(1);
+      const late = USER_ERASURE_STEPS.at(-1)!;
+      const atLast = { ...first, step: late };
+      expect(await jobs.writeProgress(atLast, first.step)).to.equal(true);
+
+      await transact(orgId, (tx) => jobs.requestUser({ ...user, requestedAt: 9_000, transfers: [] }, tx));
+      const rearmed = (await mine())!;
+      expect(rearmed).to.deep.include({ step: USER_ERASURE_STEPS[0], requests: 2, transfers: [] });
+      // The earlier pass, at the last step with the same (empty) transfers, neither writes nor removes it.
+      expect(await jobs.writeProgress({ ...atLast, failures: 3 }, late)).to.equal(false);
+      await jobs.remove(atLast);
+      expect(await mine()).to.deep.include({ step: USER_ERASURE_STEPS[0], requests: 2 });
+      await jobs.remove(rearmed);
       expect(await mine()).to.equal(null);
     });
 

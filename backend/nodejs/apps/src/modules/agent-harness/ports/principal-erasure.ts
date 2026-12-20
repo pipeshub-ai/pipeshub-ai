@@ -38,14 +38,14 @@ export interface PrincipalErasureJobStore<Tx> {
   due(now: number, limit: number): Promise<PrincipalErasureJob[]>;
   /**
    * Writes the job's progress; false when the job changed under it (removed, another holder, or another deletion of
-   * the user added transfers since the writer read it).
+   * the user asked for it since the writer read it, `requests`).
    */
   writeProgress(
     job: PrincipalErasureJob,
     expectedStep: PrincipalErasureStep,
     tx?: Tx,
   ): Promise<boolean>;
-  /** Removes the job, unless another deletion of the user added transfers since `job` was read. */
+  /** Removes the job, unless another deletion of the user asked for it since `job` was read (`requests`). */
   remove(job: PrincipalErasureJob): Promise<void>;
 }
 

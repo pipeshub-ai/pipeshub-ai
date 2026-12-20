@@ -62,6 +62,11 @@ export interface PrincipalErasureJob {
   /** User: the conversations moved to an admin, and how many are journaled. */
   transfers: OwnerTransfer[];
   journaled: number;
+  /**
+   * How many deletions asked for this job: each `requestUser` adds one, so a pass that read the job before a later
+   * request (which may add no transfers) neither writes its progress nor removes it.
+   */
+  requests: number;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job beyond these fields (`HarnessEdition.orgErasure`); null: none. */
   extension: Readonly<Record<string, unknown>> | null;

@@ -3324,19 +3324,27 @@ export class MongoConversationRepository implements ConversationRepository {
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number> {
+  ): Promise<string[]> {
     const valid = ids.filter((id) => mongoose.Types.ObjectId.isValid(id));
-    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return 0;
+    if (valid.length === 0 || !validIds(orgId, fromUserId, toUserId)) return [];
     const to = oid(toUserId);
-    const result = await ChatSession.updateMany(
-      { _id: { $in: oids(valid) }, orgId: oid(orgId), userId: oid(fromUserId) },
+    const filter = {
+      _id: { $in: oids(valid) },
+      orgId: oid(orgId),
+      userId: oid(fromUserId),
+    };
+    // Read and moved by one filter in `tx`: a transfer of one of them that commits first fails this write.
+    const owned = await ChatSession.find(filter, { _id: 1 }, opts(tx)).lean();
+    if (owned.length === 0) return [];
+    await ChatSession.updateMany(
+      { ...filter, _id: { $in: owned.map((session) => session._id) } },
       {
         $set: { userId: to, initiator: to },
         $pull: { sharedWith: { userId: to } },
       },
       opts(tx),
     );
-    return result.matchedCount;
+    return owned.map((session) => String(session._id));
   }
 
   async markDeletedForErasure(

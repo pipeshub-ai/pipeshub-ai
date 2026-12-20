@@ -34,6 +34,7 @@ const orgJob = (overrides: Partial<PrincipalErasureJob> = {}): PrincipalErasureJ
   cursor: null,
   transfers: [],
   journaled: 0,
+  requests: 1,
   counts: {},
   extension: null,
   failures: 0,
@@ -185,6 +186,7 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
 function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } = {}) {
   let stored: PrincipalErasureJob | null = { ...job };
+  const info = sinon.stub();
   const calls: Array<{ name: string; args: unknown[] }> = [];
   const record = (name: string, value?: unknown) =>
     sinon.stub().callsFake(async (...args: unknown[]) => {
@@ -239,10 +241,11 @@ function fullWorld(job: PrincipalErasureJob, options: { workspaces?: boolean } =
         ? null
         : { reopenRetired: record('reopenRetired', { manifests: 4, workspaces: 1, writers: 0, reopened: true }) },
     transaction: <T>(work: (tx: unknown) => Promise<T>) => work('tx'),
+    logger: { info, warn: sinon.stub(), error: sinon.stub(), debug: sinon.stub() },
   };
   const runner = new PrincipalErasureRunner(deps as never);
   const named = (name: string) => calls.filter((call) => call.name === name);
-  return { runner, named, stored: () => stored };
+  return { runner, named, stored: () => stored, info };
 }
 
 describe('CLEANUP-G2: every step of the user job, over fakes', () => {
@@ -263,7 +266,7 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
       's-shared',
       { by: 'p_admin', fromUserId: 'u-gone', toUserId: 'admin-1' },
     ]);
-    expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([['org-1', 's-shared']]);
+    expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([['org-1', 's-shared', 'admin-1']]);
     const erased = w
       .named('eraseAttachments')
       .flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
@@ -273,6 +276,32 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
   });
 
+});
+
+describe('a step that fails after writing part of its progress keeps that progress', () => {
+  it('a move journaled before a later one failed is not journaled again', async () => {
+    const w = fullWorld(
+      orgJob({
+        kind: 'user',
+        userId: 'u-gone',
+        step: 'journal_transfers',
+        transfers: [
+          { sessionId: 's-1', to: 'admin-1' },
+          { sessionId: 's-2', to: 'admin-1' },
+        ],
+      }),
+    );
+    const journaled: string[] = [];
+    const deps = (w.runner as unknown as { deps: { recorder: { ownerChanged: unknown } } }).deps;
+    deps.recorder.ownerChanged = async (_orgId: string, sessionId: string) => {
+      journaled.push(sessionId);
+      if (journaled.length === 2) throw new Error('journal down');
+    };
+    expect(await w.runner.tick(NOW)).to.equal(0);
+    expect(w.stored()).to.deep.include({ step: 'journal_transfers', journaled: 1, failures: 1 });
+    await w.runner.tick(NOW + erasureBackoffMs(1));
+    expect(journaled).to.deep.equal(['s-1', 's-2', 's-2']);
+  });
 });
 
 describe("a moved conversation's workspace is reopened to its new owner, or retried", () => {
@@ -291,10 +320,34 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
     const w = fullWorld(userJob());
     await w.runner.tick(NOW);
     expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([
-      ['org-1', 's-1'],
-      ['org-1', 's-2'],
+      ['org-1', 's-1', 'admin-1'],
+      ['org-1', 's-2', 'admin-1'],
     ]);
     expect(w.stored()).to.equal(null);
+  });
+
+  it('a retry after a partial pass resumes at the next conversation and keeps what the earlier pass counted', async () => {
+    const w = fullWorld(userJob());
+    const seen: string[] = [];
+    const deps = (w.runner as unknown as { deps: { ownerWorkspaces: { reopenRetired: unknown } } }).deps;
+    deps.ownerWorkspaces.reopenRetired = async (_orgId: string, sessionId: string) => {
+      seen.push(sessionId);
+      if (sessionId === 's-1') return { manifests: 4, workspaces: 1, writers: 0, reopened: true };
+      if (seen.length === 2) throw new Error('store down');
+      return { manifests: 3, workspaces: 0, writers: 0, reopened: true };
+    };
+    expect(await w.runner.tick(NOW)).to.equal(0);
+    expect(w.stored()).to.deep.include({
+      step: 'owner_workspaces',
+      cursor: '1',
+      failures: 1,
+      counts: { workspacesReopened: 1, workspaceManifests: 4, workspaceForks: 1 },
+    });
+    await w.runner.tick(NOW + erasureBackoffMs(1));
+    expect(seen).to.deep.equal(['s-1', 's-2', 's-2']);
+    expect(w.stored()).to.equal(null);
+    const completed = w.info.getCalls().find((call) => call.args[0] === 'principal_erasure.completed');
+    expect(completed?.args[1]).to.deep.include({ workspacesReopened: 2, workspaceManifests: 7, workspaceForks: 1 });
   });
 
   it('without the workspaces to reopen, the step fails and is retried, never passed as done', async () => {

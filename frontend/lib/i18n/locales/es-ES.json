@@ -10439,7 +10439,7 @@
         "tooLarge": "Demasiado grande: hasta 100 MiB por archivo, 512 MiB por subida y 2 GiB en el espacio de trabajo.",
         "refusedPath": "Estos archivos no pueden ir ahí: un nombre que algunos equipos no admiten (como CON o uno que termina en punto), la carpeta de ajustes de un motor o una ruta fuera del espacio de trabajo.",
         "failed": "No se pudieron añadir los archivos al espacio de trabajo. Inténtalo de nuevo.",
-        "ownerChanging": "Se están preparando los archivos de este chat para ti como su nuevo propietario. Espera unos minutos y vuelve a intentarlo. Si sigue fallando después de una hora, pide a quien gestiona PipesHub en tu organización que lo revise."
+        "ownerChanging": "Se está preparando el espacio de trabajo de este chat para ti como su nuevo propietario; los archivos del propietario anterior no estarán en él. Espera unos minutos y vuelve a intentarlo. Si sigue fallando después de una hora, pide a quien gestiona PipesHub en tu organización que lo revise."
       },
       "engine": {
         "heading": "Motor de código de este chat",

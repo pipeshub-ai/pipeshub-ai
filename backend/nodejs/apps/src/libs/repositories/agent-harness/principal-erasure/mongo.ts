@@ -49,6 +49,7 @@ const toJob = (document: PrincipalErasureDocument): PrincipalErasureJob => ({
   cursor: document.cursor ?? null,
   transfers: [...document.transfers],
   journaled: document.journaled,
+  requests: document.requests ?? 0,
   counts: { ...document.counts },
   extension: document.extension ?? null,
   failures: document.failures,
@@ -97,6 +98,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           cursor: null,
           transfers: [],
           journaled: 0,
+          requests: 1,
           counts: {},
           extension: request.extension ?? null,
           failures: 0,
@@ -122,7 +124,8 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     const tx = asMongoSession(txHandle);
     // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
     // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
-    // `journaled` is kept, so moves already journaled are not journaled twice.
+    // `journaled` is kept, so moves already journaled are not journaled twice. `requests` moves on every request, so
+    // a pass that read the job before cannot write over or remove the re-armed job.
     await AgentPrincipalErasureModel.updateOne(
       { _id: userErasureJobId(request.orgId, request.userId) },
       {
@@ -145,6 +148,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           lastErrorType: null,
         },
         $push: { transfers: { $each: request.transfers } },
+        $inc: { requests: 1 },
       },
       { upsert: true, session: tx },
     );
@@ -205,13 +209,14 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
 }
 
 /**
- * A writer's copy is current only while no later deletion of the user added transfers (`requestUser` only appends):
- * a pass that read the job before is refused, and the next pass reads the re-armed job.
+ * A writer's copy is current only while no later deletion of the user asked for the job (`requestUser` adds one to
+ * `requests` every time, with or without transfers): a pass that read the job before is refused, and the next pass
+ * reads the re-armed job. A job stored before `requests` was kept has none: 0.
  */
 const sameRequests = (
   job: PrincipalErasureJob,
-): { transfers: { $size: number } } => ({
-  transfers: { $size: job.transfers.length },
+): { requests: number | { $in: [0, null] } } => ({
+  requests: job.requests === 0 ? { $in: [0, null] } : job.requests,
 });
 
 /** The collections keyed by a string `_id` are typed as ObjectId-keyed by the driver's default document. */

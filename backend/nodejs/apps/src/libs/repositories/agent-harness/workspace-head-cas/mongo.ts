@@ -10,10 +10,9 @@ export type { WorkspaceHeadMove };
 /**
  * The one CAS on `agentWorkspaceHeads`, shared by the journal commit's
  * `workspaceHeadCAS` and the workspace store: from 0 it inserts (the unique
- * (orgId, workspaceId) index makes a concurrent creator lose) or takes a head
- * kept at 0 that is not retired; otherwise it moves only from
- * `expectedRevision`. A retired head moves only by a move that reopens it.
- * false when the head was elsewhere.
+ * (orgId, workspaceId) index makes a concurrent creator lose), otherwise it
+ * moves only from `expectedRevision`. A retired head moves only by the move
+ * that reopens its retirement. false when the head was elsewhere.
  */
 export async function moveWorkspaceHead(
   given: WorkspaceHeadMove,
@@ -23,17 +22,18 @@ export async function moveWorkspaceHead(
   const move = checkedWorkspaceHeadMove(given);
   const updatedAt = now;
   const session = asMongoSession(sessionHandle);
-  if (move.reopen === true) {
+  if (move.reopen !== undefined) {
     const reopened = await AgentWorkspaceHeadModel.updateOne(
       {
         orgId: eq(move.orgId),
         workspaceId: eq(move.workspaceId),
         revision: eq(move.expectedRevision),
         retired: true,
+        retirement: eq(move.reopen),
       },
       {
         $set: { revision: move.revision, runId: move.runId, updatedAt },
-        $unset: { retired: 1 },
+        $unset: { retired: 1, retirement: 1 },
       },
       { session },
     );
@@ -57,20 +57,9 @@ export async function moveWorkspaceHead(
       { $setOnInsert: created },
       { upsert: true, returnDocument: 'before', session },
     ).lean();
-    if (prior === null) return true;
-    if (prior.revision !== 0) return false;
-    // A head kept at 0 (a reopened root that was never written) is created over, from 0 only.
-    const result = await AgentWorkspaceHeadModel.updateOne(
-      {
-        orgId: eq(move.orgId),
-        workspaceId: eq(move.workspaceId),
-        revision: 0,
-        retired: { $ne: true },
-      },
-      { $set: created },
-      { session },
-    );
-    return result.modifiedCount === 1;
+    // A head already there loses, a retired root kept at 0 too: its reopen moves it to 1, so a writer that read 0
+    // before the owner changed never lands in the new owner's workspace.
+    return prior === null;
   }
   const result = await AgentWorkspaceHeadModel.updateOne(
     {

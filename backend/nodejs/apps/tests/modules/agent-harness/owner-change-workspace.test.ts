@@ -180,7 +180,7 @@ describe("a conversation's workspace when its owner changes", () => {
     expect(JSON.stringify(refused)).to.not.contain(EXPORT);
   });
 
-  it('while the files are being prepared, the new owner is told to try again, not that they belong to someone else', async () => {
+  it('while the workspace is being set up, the new owner is told to try again, not that they belong to someone else', async () => {
     await handOver();
     const refusal = async (pending: Promise<unknown>) =>
       pending.then(
@@ -229,14 +229,14 @@ describe("a conversation's workspace when its owner changes", () => {
       throw new Error('store down');
     };
     expect(
-      await service.reopenRetired(ORG, 's1').catch((error: Error) => error.message),
+      await service.reopenRetired(ORG, 's1', 'u9').catch((error: Error) => error.message),
     ).to.equal('store down');
     expect(await workspaceCode(service.head(claims(admin), ROOT))).to.equal(
       'WORKSPACE_OWNER_CHANGING',
     );
     repository.eraseRetired = erase;
 
-    expect(await service.reopenRetired(ORG, 's1')).to.deep.equal({
+    expect(await service.reopenRetired(ORG, 's1', 'u9')).to.deep.equal({
       manifests: 2,
       workspaces: 1,
       writers: 0,
@@ -278,7 +278,7 @@ describe("a conversation's workspace when its owner changes", () => {
       lines.find(([message]) => message === 'workspace.root_reopened')?.[1],
     ).to.include({ orgId: ORG, sessionId: 's1', revision: 2, manifests: 2 });
 
-    expect(await service.reopenRetired(ORG, 's1')).to.deep.equal({
+    expect(await service.reopenRetired(ORG, 's1', 'u9')).to.deep.equal({
       manifests: 0,
       workspaces: 0,
       writers: 0,
@@ -287,7 +287,7 @@ describe("a conversation's workspace when its owner changes", () => {
     expect((await service.head(claims(admin), ROOT)).revision).to.equal(3);
   });
 
-  it('a conversation that had no workspace yet gets none until the new owner writes one, and only they reach it', async () => {
+  it('a conversation that had no workspace yet reopens empty at 1, so a write that read 0 before the handover never lands', async () => {
     await repository.retireRoots(ORG, ['s3'], 'u9', 5_000);
     const adminIn3 = { ...admin, runId: 'run-admin-3', sessionId: 's3' };
     const previousIn3 = { ...previous, runId: 'run-prev-3', sessionId: 's3' };
@@ -306,24 +306,99 @@ describe("a conversation's workspace when its owner changes", () => {
           }),
         ),
       ).to.equal('WORKSPACE_FORBIDDEN');
-      expect((await service.reopenRetired(ORG, 's3')).reopened).to.equal(true);
-      expect((await service.head(claims(adminIn3), 'ws:s3')).revision).to.equal(0);
-      expect(await service.versions({ ...asAdmin, sessionId: 's3' }, { limit: 10 })).to.deep.equal({
-        workspaceId: 'ws:s3',
-        head: 0,
-        versions: [],
-      });
+      expect((await service.reopenRetired(ORG, 's3', 'u9')).reopened).to.equal(true);
+      const opened = await service.head(claims(adminIn3), 'ws:s3');
+      expect(opened).to.include({ revision: 1 });
+      expect(opened.files).to.deep.equal([]);
+      // What a write that read the head before the handover carries: it loses, whoever sends it.
+      expect(
+        await workspaceCode(
+          service.commit(claims(adminIn3), 'ws:s3', {
+            baseRevision: 0,
+            reason: 'autosave',
+            changes: { upserts: [file('late.txt', 'late')], deletes: [] },
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
       const first = await service.commit(claims(adminIn3), 'ws:s3', {
-        baseRevision: 0,
+        baseRevision: 1,
         reason: 'autosave',
         changes: { upserts: [file('a.txt', 'a')], deletes: [] },
       });
-      expect(first.revision).to.equal(1);
+      expect(first.revision).to.equal(2);
+      expect(first.files.map((entry) => entry.path)).to.deep.equal(['a.txt']);
       expect(
         await workspaceCode(service.head(claims(previousIn3), 'ws:s3')),
       ).to.equal('WORKSPACE_FORBIDDEN');
     } finally {
       (service as unknown as { runs: unknown }).runs = original;
     }
+  });
+
+  it('a pass that finds the root already open never reopens a later change of owner it did not erase', async () => {
+    await handOver();
+    expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);
+    await service.commit(claims(admin), ROOT, {
+      baseRevision: 2,
+      reason: 'autosave',
+      changes: { upserts: [file('admin.txt', 'admin')], deletes: [] },
+    });
+    // The retry of the first pass erases nothing on the open root; the admin's own deletion retires it meanwhile.
+    const erase = repository.eraseRetired.bind(repository);
+    repository.eraseRetired = async (orgId, sessionId) => {
+      const erased = await erase(orgId, sessionId);
+      repository.eraseRetired = erase;
+      await repository.retireRoots(ORG, ['s1'], 'u7', 6_000);
+      return erased;
+    };
+    expect(await service.reopenRetired(ORG, 's1', 'u9')).to.deep.equal({
+      manifests: 0,
+      workspaces: 0,
+      writers: 0,
+      reopened: false,
+    });
+    expect(await repository.head(ORG, ROOT)).to.deep.include({
+      revision: 3,
+      retired: true,
+      principal: 'u7',
+    });
+    expect(await repository.manifest(ORG, ROOT, 3)).not.to.equal(null);
+    // The later change's own pass erases what the admin wrote and reopens it to its new owner.
+    expect(await service.reopenRetired(ORG, 's1', 'u7')).to.deep.include({
+      manifests: 2,
+      reopened: true,
+    });
+    expect(await repository.manifest(ORG, ROOT, 3)).to.equal(null);
+  });
+
+  it('a conversation moved before roots were retired is retired, erased and reopened by its pass', async () => {
+    // The conversation moved to u9 by a deletion that kept the workspace as it was: no retirement, no principal.
+    expect(await repository.head(ORG, ROOT)).to.not.have.property('principal');
+    expect(await service.reopenRetired(ORG, 's1', 'u9')).to.deep.include({
+      manifests: 2,
+      workspaces: 1,
+      reopened: true,
+    });
+    expect(await repository.manifest(ORG, ROOT, 1)).to.equal(null);
+    expect(await repository.head(ORG, childForkId('s1', 'c1'))).to.equal(null);
+    expect(await repository.head(ORG, ROOT)).to.deep.include({
+      revision: 2,
+      principal: 'u9',
+    });
+    expect((await service.head(claims(admin), ROOT)).files).to.deep.equal([]);
+    expect(await workspaceCode(service.head(claims(previous), ROOT))).to.equal(
+      'WORKSPACE_FORBIDDEN',
+    );
+    expect(
+      lines.find(([message]) => message === 'workspace.root_retired_late')?.[1],
+    ).to.include({ orgId: ORG, sessionId: 's1', revision: 1 });
+    // Its new owner's files after that are theirs: a later pass leaves them.
+    await service.commit(claims(admin), ROOT, {
+      baseRevision: 2,
+      reason: 'autosave',
+      changes: { upserts: [file('a.txt', 'a')], deletes: [] },
+    });
+    expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(false);
+    expect(await repository.manifest(ORG, ROOT, 3)).not.to.equal(null);
   });
 });

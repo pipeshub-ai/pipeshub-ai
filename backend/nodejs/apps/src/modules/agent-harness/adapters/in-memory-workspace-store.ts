@@ -25,6 +25,8 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
   readonly heads = new Map<string, WorkspaceHeadRecord>();
   readonly manifests = new Map<string, StoredManifest>();
 
+  private retirements = 0;
+
   /** `writers`: the leases `eraseRetired` drops with the workspaces they guard. */
   constructor(private readonly writers?: InMemoryWorkspaceWriterStore) {}
 
@@ -65,9 +67,15 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
     const { orgId, workspaceId, revision } = write.manifest;
     const headKey = key(orgId, workspaceId);
     const current = this.heads.get(headKey);
+    const reopens =
+      write.reopen !== undefined &&
+      current?.retired === true &&
+      current.retirement === write.reopen;
     if (
       (current?.revision ?? 0) !== write.expectedRevision ||
-      (current?.retired === true) !== (write.reopen === true)
+      ((current?.retired === true || write.reopen !== undefined) && !reopens) ||
+      // As the stores: a create from 0 loses to any head already there (a retired root kept at 0 included).
+      (write.expectedRevision === 0 && current !== undefined && !reopens)
     ) {
       throw new WorkspaceError(
         'WORKSPACE_CONFLICT',
@@ -106,6 +114,8 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
     principal: string,
     _at: number,
   ): Promise<number> {
+    this.retirements += 1;
+    const retirement = `retirement-${this.retirements}`;
     for (const sessionId of sessionIds) {
       const workspaceId = sessionWorkspaceId(sessionId);
       const current = this.heads.get(key(orgId, workspaceId));
@@ -119,6 +129,7 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
           lastMerge: null,
         }),
         retired: true,
+        retirement,
         principal,
       });
     }
@@ -128,10 +139,18 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
   async eraseRetired(
     orgId: string,
     sessionId: string,
-  ): Promise<{ manifests: number; heads: number; writers: number }> {
+  ): Promise<{
+    manifests: number;
+    heads: number;
+    writers: number;
+    retirement: string | null;
+  }> {
     const root = sessionWorkspaceId(sessionId);
-    if (this.heads.get(key(orgId, root))?.retired !== true) {
-      return { manifests: 0, heads: 0, writers: 0 };
+    const head = this.heads.get(key(orgId, root));
+    const retirement =
+      head?.retired === true ? (head.retirement ?? null) : null;
+    if (retirement === null) {
+      return { manifests: 0, heads: 0, writers: 0, retirement: null };
     }
     let manifests = 0;
     let heads = 0;
@@ -155,14 +174,7 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
       }
     }
     const writers = this.writers?.eraseRootTree(orgId, sessionId) ?? 0;
-    return { manifests, heads, writers };
-  }
-
-  async reopenUnwritten(orgId: string, sessionId: string): Promise<boolean> {
-    const head = this.heads.get(key(orgId, sessionWorkspaceId(sessionId)));
-    if (head?.retired !== true || head.revision !== 0) return false;
-    delete head.retired;
-    return true;
+    return { manifests, heads, writers, retirement };
   }
 
   async setMergeBase(

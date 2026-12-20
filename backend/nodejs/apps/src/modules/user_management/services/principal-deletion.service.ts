@@ -87,18 +87,19 @@ export class PrincipalDeletionService {
       throw new NoAdminForHandoverError();
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
-    const moved = shared.map((session) => session.sessionId);
+    const sharedIds = shared.map((session) => session.sessionId);
     const erased = owned
       .filter((session) => !session.shared)
       .map((session) => session.sessionId);
-    const transfers: OwnerTransfer[] =
-      admin === null
-        ? []
-        : moved.map((sessionId) => ({ sessionId, to: admin }));
     // One write per kind, not per conversation: a person may own thousands, all in this one transaction.
-    await this.transaction(async (tx) => {
-      if (admin !== null && transfers.length > 0) {
-        await transferConversations(orgId, userId, moved, admin, tx);
+    const transfers = await this.transaction(async (tx) => {
+      // Only what this transaction moved is retired and journaled: a conversation another deletion of the person
+      // moved first is already the admin's, and its workspace may hold what the admin wrote since.
+      const moved =
+        admin !== null && sharedIds.length > 0
+          ? await transferConversations(orgId, userId, sharedIds, admin, tx)
+          : [];
+      if (admin !== null && moved.length > 0) {
         await this.workspaces.retireRoots(orgId, moved, admin, now, tx);
       }
       if (erased.length > 0) {
@@ -113,13 +114,18 @@ export class PrincipalDeletionService {
           tx,
         );
       }
+      const moves: OwnerTransfer[] =
+        admin === null
+          ? []
+          : moved.map((sessionId) => ({ sessionId, to: admin }));
       await this.jobs.requestUser(
-        { orgId, userId, by, requestedAt: now, transfers },
+        { orgId, userId, by, requestedAt: now, transfers: moves },
         tx,
       );
+      return moves;
     });
     return {
-      erased: owned.length - transfers.length,
+      erased: erased.length,
       transferred: transfers.length,
     };
   }

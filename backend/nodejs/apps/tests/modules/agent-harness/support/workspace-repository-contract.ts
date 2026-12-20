@@ -177,20 +177,35 @@ export function describeWorkspaceStoresContract(
           }),
         ),
       ).to.equal('WORKSPACE_CONFLICT');
+      const retirement = (await repository.head(WS_ORG, 'ws:s2'))?.retirement;
+      expect(retirement).to.be.a('string');
+      expect((await repository.head(WS_ORG, 'ws:s1'))?.retirement).to.equal(
+        retirement,
+      );
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s2', 1),
+            expectedRevision: 0,
+            reopen: 'another-retirement',
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
       await repository.append({
         manifest: storedManifest('ws:s2', 1),
         expectedRevision: 0,
-        reopen: true,
+        reopen: retirement!,
       });
       const reopened = await repository.head(WS_ORG, 'ws:s2');
       expect(reopened).to.deep.include({ revision: 1, principal: 'u-admin' });
       expect(reopened?.retired ?? false).to.equal(false);
+      expect(reopened?.retirement).to.equal(undefined);
       expect(
         await workspaceCode(
           repository.append({
             manifest: storedManifest('ws:s2', 2),
             expectedRevision: 1,
-            reopen: true,
+            reopen: retirement!,
           }),
         ),
       ).to.equal('WORKSPACE_CONFLICT');
@@ -205,23 +220,16 @@ export function describeWorkspaceStoresContract(
       expect(await repository.head(WS_OTHER_ORG, 'ws:s1')).to.equal(null);
     });
 
-    it('a retired root never written reopens at 0, and the first commit creates it for its principal', async () => {
+    it('a retired root never written reopens at 1, so a create that read 0 before the handover never lands', async () => {
       const { repository } = stores;
-      await repository.append({
-        manifest: storedManifest('ws:s1', 1),
-        expectedRevision: 0,
-      });
-      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(false);
-      await repository.retireRoots(WS_ORG, ['s1', 's3'], 'u-admin', 5_000);
-      expect(await repository.reopenUnwritten(WS_ORG, 's1')).to.equal(false);
-      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(true);
-      expect(await repository.reopenUnwritten(WS_ORG, 's3')).to.equal(false);
-      const open = await repository.head(WS_ORG, 'ws:s3');
-      expect(open).to.deep.include({ revision: 0, principal: 'u-admin' });
-      expect(open?.retired ?? false).to.equal(false);
+      await repository.retireRoots(WS_ORG, ['s3'], 'u-admin', 5_000);
+      const erased = await repository.eraseRetired(WS_ORG, 's3');
+      expect(erased).to.deep.include({ manifests: 0, heads: 0, writers: 0 });
+      expect(erased.retirement).to.be.a('string');
       await repository.append({
         manifest: storedManifest('ws:s3', 1),
         expectedRevision: 0,
+        reopen: erased.retirement!,
       });
       expect(
         await workspaceCode(
@@ -230,12 +238,44 @@ export function describeWorkspaceStoresContract(
             expectedRevision: 0,
           }),
         ),
+        'a stale create from 0',
       ).to.equal('WORKSPACE_CONFLICT');
+      await repository.append({
+        manifest: storedManifest('ws:s3', 2),
+        expectedRevision: 1,
+      });
       expect(await repository.head(WS_ORG, 'ws:s3')).to.deep.include({
-        revision: 1,
+        revision: 2,
         principal: 'u-admin',
       });
+    });
+
+    it('a later change of owner gives the root a new retirement: a reopen of the erased one moves nothing', async () => {
+      const { repository } = stores;
+      await repository.append({
+        manifest: storedManifest('ws:s1', 1),
+        expectedRevision: 0,
+      });
+      await repository.retireRoots(WS_ORG, ['s1'], 'u-admin', 5_000);
+      const first = await repository.eraseRetired(WS_ORG, 's1');
+      await repository.retireRoots(WS_ORG, ['s1'], 'u-next', 6_000);
+      const head = await repository.head(WS_ORG, 'ws:s1');
+      expect(head).to.deep.include({ retired: true, principal: 'u-next' });
+      expect(head?.retirement).to.be.a('string');
+      expect(head?.retirement).not.to.equal(first.retirement);
+      expect(
+        await workspaceCode(
+          repository.append({
+            manifest: storedManifest('ws:s1', 2),
+            expectedRevision: 1,
+            reopen: first.retirement!,
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
       expect((await repository.head(WS_ORG, 'ws:s1'))?.retired).to.equal(true);
+      expect((await repository.eraseRetired(WS_ORG, 's1')).retirement).to.equal(
+        head?.retirement,
+      );
     });
 
     it('erasing a retired root drops its tree but every participant’s own, and keeps its head', async () => {
@@ -265,17 +305,21 @@ export function describeWorkspaceStoresContract(
         manifests: 0,
         heads: 0,
         writers: 0,
+        retirement: null,
       });
       await repository.retireRoots(WS_ORG, ['s1'], 'u-admin', 5_000);
+      const retirement = (await repository.head(WS_ORG, 'ws:s1'))?.retirement;
       expect(await repository.eraseRetired(WS_ORG, 's1')).to.deep.equal({
         manifests: 3,
         heads: 2,
         writers: 3,
+        retirement,
       });
       expect(await repository.eraseRetired(WS_ORG, 's1')).to.deep.equal({
         manifests: 0,
         heads: 0,
         writers: 0,
+        retirement,
       });
       expect(await repository.head(WS_ORG, 'ws:s1')).to.deep.include({
         revision: 1,
@@ -309,11 +353,12 @@ export function describeWorkspaceStoresContract(
         expectedRevision: 0,
       });
       await repository.retireRoots(WS_ORG, ['s1'], 'u-admin', 5_000);
+      const retirement = (await repository.head(WS_ORG, 'ws:s1'))!.retirement!;
       const reopenAndWrite = async () => {
         await repository.append({
           manifest: storedManifest('ws:s1', 2),
           expectedRevision: 1,
-          reopen: true,
+          reopen: retirement,
         });
         await repository.append({
           manifest: storedManifest('ws:s1', 3),

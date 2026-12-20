@@ -23,6 +23,8 @@ export interface PrincipalErasureDocument {
   cursor: string | null;
   transfers: OwnerTransfer[];
   journaled: number;
+  /** How many deletions asked for it; absent on a job stored before it was kept: 0. */
+  requests?: number;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job; absent or null: none. */
   extension?: Readonly<Record<string, unknown>> | null;

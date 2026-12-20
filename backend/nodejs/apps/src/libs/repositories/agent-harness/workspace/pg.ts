@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   MergeStatus,
   RETIRED_ROOT_HOLDER,
@@ -119,6 +120,9 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
               }
             : null,
           ...(document.retired === true ? { retired: true } : {}),
+          ...(typeof document.retirement === 'string'
+            ? { retirement: document.retirement }
+            : {}),
           ...(typeof document.principal === 'string'
             ? { principal: document.principal }
             : {}),
@@ -188,7 +192,7 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
             expectedRevision: write.expectedRevision,
             revision: manifest.revision,
             runId: manifest.runId,
-            ...(write.reopen === true ? { reopen: true } : {}),
+            ...(write.reopen !== undefined ? { reopen: write.reopen } : {}),
             onCreate:
               write.forkOf === undefined
                 ? undefined
@@ -263,42 +267,40 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
   ): Promise<number> {
     if (sessionIds.length === 0) return Promise.resolve(0);
     const roots = sessionIds.map(sessionWorkspaceId);
+    const retirement = randomUUID();
     // One statement for every session: a person may own thousands, all moved in one transaction.
     return orgOrJobsUnit(tx, orgId, REASON, { write: true }, async (k) => {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.workspace_heads_retire */ INSERT INTO harness.workspace_heads (org_id, workspace_id, doc, region)
          SELECT $1, root, jsonb_build_object('orgId', $1::text, 'workspaceId', root, 'revision', 0, 'runId', $3::text,
-                'updatedAt', $4::bigint, 'retired', true, 'principal', $5::text), $6
+                'updatedAt', $4::bigint, 'retired', true, 'retirement', $7::text, 'principal', $5::text), $6
            FROM unnest($2::text[]) AS root
          ON CONFLICT (org_id, workspace_id) DO UPDATE
-           SET doc = harness.workspace_heads.doc || jsonb_build_object('retired', true, 'principal', $5::text)`,
-        [orgId, roots, RETIRED_ROOT_HOLDER, at, principal, rowRegion()],
+           SET doc = harness.workspace_heads.doc
+             || jsonb_build_object('retired', true, 'retirement', $7::text, 'principal', $5::text)`,
+        [
+          orgId,
+          roots,
+          RETIRED_ROOT_HOLDER,
+          at,
+          principal,
+          rowRegion(),
+          retirement,
+        ],
       );
       return rowCount ?? 0;
     });
   }
 
-  reopenUnwritten(orgId: string, sessionId: string): Promise<boolean> {
-    return orgOrJobsUnit(
-      undefined,
-      orgId,
-      REASON,
-      { write: true },
-      async (k) => {
-        const { rowCount } = await k.query(
-          `/* pipeshub:harness.workspace_heads_reopen_unwritten */ UPDATE harness.workspace_heads SET doc = doc - 'retired'
-            WHERE org_id = $1 AND workspace_id = $2 AND revision = 0 AND (doc->>'retired')::boolean IS TRUE`,
-          [orgId, sessionWorkspaceId(sessionId)],
-        );
-        return rowCount === 1;
-      },
-    );
-  }
-
   eraseRetired(
     orgId: string,
     sessionId: string,
-  ): Promise<{ manifests: number; heads: number; writers: number }> {
+  ): Promise<{
+    manifests: number;
+    heads: number;
+    writers: number;
+    retirement: string | null;
+  }> {
     const root = sessionWorkspaceId(sessionId);
     // The root and every `:`-extension of it but the participants' own (`:p:`); never `ws:{sessionId}0…`.
     const values = [orgId, root, `${root}:`, `${root}:p:`];
@@ -309,13 +311,19 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
       REASON,
       { write: true },
       async (k) => {
-        const { rows } = await k.query<{ retired: boolean | null }>(
-          `/* pipeshub:harness.workspace_heads_retired */ SELECT (doc->>'retired')::boolean AS retired
+        const { rows } = await k.query<{
+          retired: boolean | null;
+          retirement: string | null;
+        }>(
+          `/* pipeshub:harness.workspace_heads_retired */ SELECT (doc->>'retired')::boolean AS retired,
+                  doc->>'retirement' AS retirement
              FROM harness.workspace_heads WHERE org_id = $1 AND workspace_id = $2 FOR UPDATE`,
           [orgId, root],
         );
-        if (rows[0]?.retired !== true) {
-          return { manifests: 0, heads: 0, writers: 0 };
+        const retirement =
+          rows[0]?.retired === true ? (rows[0].retirement ?? null) : null;
+        if (retirement === null) {
+          return { manifests: 0, heads: 0, writers: 0, retirement: null };
         }
         const manifests = await k.query(
           `/* pipeshub:harness.workspace_manifests_erase_retired */ DELETE FROM harness.workspace_manifests
@@ -336,6 +344,7 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
           manifests: manifests.rowCount ?? 0,
           heads: heads.rowCount ?? 0,
           writers: writers.rowCount ?? 0,
+          retirement,
         };
       },
     );

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { ClientSession } from 'mongoose';
 import {
   MergeStatus,
@@ -99,6 +100,9 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
           }
         : null,
       ...(document.retired === true ? { retired: true } : {}),
+      ...(typeof document.retirement === 'string'
+        ? { retirement: document.retirement }
+        : {}),
       ...(typeof document.principal === 'string'
         ? { principal: document.principal }
         : {}),
@@ -162,7 +166,7 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
           expectedRevision: write.expectedRevision,
           revision: manifest.revision,
           runId: manifest.runId,
-          ...(write.reopen === true ? { reopen: true } : {}),
+          ...(write.reopen !== undefined ? { reopen: write.reopen } : {}),
           onCreate:
             write.forkOf === undefined
               ? undefined
@@ -232,6 +236,7 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
   ): Promise<number> {
     if (sessionIds.length === 0) return 0;
     const session = asMongoSession(tx) ?? undefined;
+    const retirement = randomUUID();
     // One write for every session: a person may own thousands, all moved in one transaction.
     const result = await AgentWorkspaceHeadModel.bulkWrite(
       sessionIds.map((sessionId) => ({
@@ -241,7 +246,7 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
             workspaceId: eq(sessionWorkspaceId(sessionId)),
           },
           update: {
-            $set: { retired: true, principal },
+            $set: { retired: true, retirement, principal },
             $setOnInsert: {
               revision: 0,
               runId: RETIRED_ROOT_HOLDER,
@@ -256,24 +261,15 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
     return result.matchedCount + result.upsertedCount;
   }
 
-  async reopenUnwritten(orgId: string, sessionId: string): Promise<boolean> {
-    const result = await AgentWorkspaceHeadModel.updateOne(
-      {
-        orgId: eq(orgId),
-        workspaceId: eq(sessionWorkspaceId(sessionId)),
-        revision: 0,
-        retired: true,
-      },
-      { $unset: { retired: 1 } },
-      MAJORITY_WRITE,
-    );
-    return result.modifiedCount === 1;
-  }
-
   async eraseRetired(
     orgId: string,
     sessionId: string,
-  ): Promise<{ manifests: number; heads: number; writers: number }> {
+  ): Promise<{
+    manifests: number;
+    heads: number;
+    writers: number;
+    retirement: string | null;
+  }> {
     const root = sessionWorkspaceId(sessionId);
     // The root and every `:`-extension of it but the participants' own (`:p:`); never `ws:{sessionId}0…`.
     const tree = idOperator({
@@ -289,19 +285,26 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
       })
         .session(session)
         .lean();
-      if (head?.retired !== true) return { manifests: 0, heads: 0, writers: 0 };
+      const retirement = head?.retired === true ? head.retirement : undefined;
+      if (head === null || typeof retirement !== 'string')
+        return nothingErased();
       const claimed = await AgentWorkspaceHeadModel.updateOne(
         {
           orgId: eq(orgId),
           workspaceId: eq(root),
           retired: true,
+          retirement: eq(retirement),
           updatedAt: head.updatedAt,
         },
         { $set: { updatedAt: head.updatedAt + 1 } },
         { session },
       );
+      // Never read as nothing to erase: the caller would pass over a root still holding the previous owner's files.
       if (claimed.modifiedCount !== 1) {
-        return { manifests: 0, heads: 0, writers: 0 };
+        throw new WorkspaceError(
+          'WORKSPACE_CONFLICT',
+          'The workspace moved while it was erased',
+        );
       }
       const manifests = await AgentWorkspaceManifestModel.deleteMany(
         { orgId: eq(orgId), workspaceId: tree },
@@ -325,10 +328,18 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
         manifests: manifests.deletedCount,
         heads: heads.deletedCount,
         writers: writers.deletedCount,
+        retirement,
       };
     });
   }
 }
+
+const nothingErased = (): {
+  manifests: number;
+  heads: number;
+  writers: number;
+  retirement: null;
+} => ({ manifests: 0, heads: 0, writers: 0, retirement: null });
 
 const mergedForkFields = (
   mergeBase: number,

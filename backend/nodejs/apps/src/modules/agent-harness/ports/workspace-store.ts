@@ -38,6 +38,11 @@ export interface WorkspaceHeadRecord {
    * no run and no person reaches the session's workspace or its forks until `reopenRetired` empties it.
    */
   retired?: boolean;
+  /**
+   * Which retirement holds a retired root: every `retireRoots` gives it a new one, so a reopen binds to the retirement
+   * its erase deleted and never clears a later one.
+   */
+  retirement?: string;
   /** A session root's, set when its owner changed: the only actor whose runs and views reach it. */
   principal?: string | null;
 }
@@ -65,8 +70,11 @@ export interface WorkspaceAppend {
   expectedRevision: number;
   /** Creating a fork: recorded on its head row, with merge base = its first revision. */
   forkOf?: ForkOrigin;
-  /** Reopening a retired root (`reopenRetired`): the head moves only while it is retired, and stops being retired. */
-  reopen?: boolean;
+  /**
+   * Reopening a retired root (`reopenRetired`): the retirement its erase deleted. The head moves only while that
+   * retirement holds it, and stops being retired.
+   */
+  reopen?: string;
   /** A merge: the fork's merge base (and its keyed record) move in the same transaction. */
   mergedFork?: {
     workspaceId: string;
@@ -120,17 +128,18 @@ export interface WorkspaceRepository<Tx = unknown> {
    * Deletes a retired root tree's records: every manifest of the root, and the heads, manifests and write leases
    * of every `ws:{sessionId}:*` workspace (forks, skill bundles) except the participants' own (`ws:{sessionId}:p:*`).
    * The sealed file objects and the session's key are not touched: no manifest names those objects any more. The
-   * root's head stays, retired, until `append` with `reopen` moves it. Nothing on a root that is not retired.
+   * root's head stays, retired, until `append` with `reopen` set to the returned `retirement` moves it. Nothing on a
+   * root that is not retired (`retirement` null).
    */
   eraseRetired(
     orgId: string,
     sessionId: string,
-  ): Promise<{ manifests: number; heads: number; writers: number }>;
-  /**
-   * Reopens a retired root that was never written (its head at 0): it stays at 0, keeps its principal, and the first
-   * commit creates it. false when the root is not retired at 0.
-   */
-  reopenUnwritten(orgId: string, sessionId: string): Promise<boolean>;
+  ): Promise<{
+    manifests: number;
+    heads: number;
+    writers: number;
+    retirement: string | null;
+  }>;
 }
 
 /** One workspace's write lease (P6.4); the holder is a run of its session. */
