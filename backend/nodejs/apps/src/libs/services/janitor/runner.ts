@@ -82,16 +82,26 @@ function isDue(state: TaskState, intervalMs: number, now: number): boolean {
   return state.lastRunAt === null || now - state.lastRunAt >= intervalMs;
 }
 
-/** Rejects when `work` has not settled in `ms`; the work itself is not cancelled. */
-function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+/**
+ * Rejects when `work` has not settled in `ms`, and aborts `signal` then. The work is not cancelled: once the tick
+ * gives up, the lease is released and another replica may take the task, so a task with side effects checks
+ * `ctx.signal` before each one.
+ */
+function withinMs<T>(
+  work: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+): Promise<T> {
+  const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error(`batch took longer than ${String(ms)} ms`));
+      const error = new Error(`batch took longer than ${String(ms)} ms`);
+      controller.abort(error);
+      reject(error);
     }, ms);
     timer.unref();
   });
-  return Promise.race([work, timeout]).finally(() => {
+  return Promise.race([work(controller.signal), timeout]).finally(() => {
     clearTimeout(timer);
   });
 }
@@ -311,14 +321,16 @@ export class JanitorRunner {
       try {
         // A batch that hangs past the lease would let a second replica run the same cursor.
         result = await withinMs(
-          task.runBatch({
-            settings,
-            task: switches,
-            cursor: { ...state.cursor },
-            attempts: ledger,
-            now: new Date(this.clock()),
-            logger: this.opts.logger,
-          }),
+          (signal) =>
+            task.runBatch({
+              settings,
+              task: switches,
+              cursor: { ...state.cursor },
+              attempts: ledger,
+              now: new Date(this.clock()),
+              logger: this.opts.logger,
+              signal,
+            }),
           maxTickMs,
         );
       } catch (error) {

@@ -219,6 +219,8 @@ export function createUserPurgeTask(
     ctx: JanitorContext,
     user: UserDto,
   ): Promise<'deleted' | 'skipped' | 'waiting'> => {
+    // Once the runner gave up on the batch another replica may own the task: no write after that.
+    const stillOurs = (): void => ctx.signal?.throwIfAborted();
     const orgId = user.orgId;
     const userId = user._id;
     const deletedAt = new Date(user.deletedAt as Date);
@@ -226,6 +228,7 @@ export function createUserPurgeTask(
     const result = parseResult(await deps.kv.get<unknown>(key));
     const purge: UserPurgeState = user.purge ?? {};
     const now = ctx.now.getTime();
+    stillOurs();
 
     if (purge.requestedAt === undefined) {
       if (result?.state === 'dryRun') {
@@ -243,6 +246,7 @@ export function createUserPurgeTask(
         ctx.logger.warn('user purge skipped: noHeir', { orgId, userId });
         return 'skipped';
       }
+      stillOurs();
       if (!ctx.task.dryRun) {
         const requested = await deps
           .users()
@@ -253,6 +257,7 @@ export function createUserPurgeTask(
             attempts: (purge.attempts ?? 0) + 1,
           });
         if (!requested) return 'skipped';
+        stillOurs();
       }
       await publish(user, deletedAt, heir, ctx.task.dryRun);
       return 'waiting';
@@ -261,7 +266,9 @@ export function createUserPurgeTask(
     if (result?.state === 'done') {
       if (ctx.task.dryRun) return 'waiting';
       await deps.eraseDocs(user, deletedAt);
+      stillOurs();
       await deps.hooks.deleteCredential(user);
+      stillOurs();
       if (
         await deps.users().hardDeleteIfStillDeleted(orgId, userId, deletedAt)
       ) {
@@ -307,6 +314,7 @@ export function createUserPurgeTask(
     if (result) await deps.kv.delete(key);
     const heir = await deps.heirOf(orgId, userId, purge.heirUserId ?? null);
     if (!heir) return 'skipped';
+    stillOurs();
     const requested = await deps
       .users()
       .setPurgeState(orgId, userId, deletedAt, {
@@ -316,7 +324,8 @@ export function createUserPurgeTask(
         attempts: attempts + 1,
         ...(result?.error ? { lastError: result.error } : {}),
       });
-    if (requested)
+    if (requested) {
+      stillOurs();
       await publish(
         user,
         deletedAt,
@@ -326,6 +335,7 @@ export function createUserPurgeTask(
           ? result.deleting.map(String)
           : undefined,
       );
+    }
     return 'waiting';
   };
 
@@ -373,20 +383,24 @@ export function createUserPurgeTask(
         page.full = due.length >= BATCH;
         page.last = due[due.length - 1];
         for (const user of due) {
+          if (ctx.signal?.aborted) break;
           result.processed += 1;
           const item = `user:${user._id}`;
-          if (
-            !(await deps.hooks.eligible(user)) ||
-            ctx.attempts.blocked(item)
-          ) {
+          if (ctx.attempts.blocked(item)) {
             result.skipped += 1;
             continue;
           }
           try {
+            // A hook that failed to answer is a failure of this person's step, not a "no": counted, and the page goes on.
+            if (!(await deps.hooks.eligible(user))) {
+              result.skipped += 1;
+              continue;
+            }
             const outcome = await advance(ctx, user);
             if (outcome === 'deleted') result.deleted += 1;
             if (outcome === 'skipped') result.skipped += 1;
           } catch (error) {
+            if (ctx.signal?.aborted) break;
             result.failed += 1;
             ctx.attempts.fail(item);
             ctx.logger.error('user purge step failed', {

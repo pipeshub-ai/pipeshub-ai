@@ -423,6 +423,132 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
   });
 });
 
+describe('userPurge: an eligibility hook that fails', () => {
+  const U2 = '65a0000000000000000000a2';
+  const person = (id: string, i: number): UserDto => ({
+    _id: id,
+    orgId: ORG,
+    email: `${id}@test.local`,
+    isDeleted: true,
+    deletedAt: new Date(DELETED.getTime() + i * 1000),
+    purge: { heirUserId: HEIR },
+  });
+
+  function twoPeople(eligible: (user: UserDto) => boolean | Promise<boolean>) {
+    const published: string[] = [];
+    const writes: string[] = [];
+    const asked: string[] = [];
+    const task = createUserPurgeTask(
+      { get: async () => null, delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        publish: async (e) => void published.push((e.payload as { userId: string }).userId),
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          listPurgeDue: async () => [person(U1, 0), person(U2, 1)],
+          setPurgeState: async (_o: string, id: string) => {
+            writes.push(id);
+            return true;
+          },
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+        eraseDocs: async () => undefined,
+        hooks: {
+          eligible: (user) => {
+            asked.push(user._id);
+            return eligible(user);
+          },
+          deleteCredential: async () => undefined,
+          afterPurge: async () => undefined,
+        },
+      },
+    );
+    return { task, published, writes, asked };
+  }
+
+  it('counts a rejected check as that person failing, keeps them, and goes on to the next person', async () => {
+    const w = twoPeople(async (user) => {
+      if (user._id === U1) throw new Error('store down');
+      return true;
+    });
+    const attempts = new AttemptLedger({}, NOW.getTime());
+    const r = await w.task.runBatch(ctx(false, { attempts }));
+    expect(r).to.deep.include({ processed: 2, failed: 1, skipped: 0 });
+    expect(w.published).to.deep.equal([U2]);
+    expect(w.writes).to.deep.equal([U2]);
+    expect(r.cursor).to.deep.equal({ org: ORG });
+    expect(attempts.attempts(`user:${U1}`)).to.equal(1);
+    expect(attempts.attempts(`user:${U2}`)).to.equal(0);
+  });
+
+  it('a synchronous throw is contained the same way', async () => {
+    const w = twoPeople((user) => {
+      if (user._id === U1) throw new Error('bad row');
+      return true;
+    });
+    const r = await w.task.runBatch(ctx());
+    expect(r).to.deep.include({ processed: 2, failed: 1 });
+    expect(w.published).to.deep.equal([U2]);
+  });
+
+  it('a person whose attempts are spent is skipped without asking the hook', async () => {
+    const w = twoPeople(() => true);
+    const attempts = new AttemptLedger({}, NOW.getTime(), { maxAttempts: 1 });
+    attempts.fail(`user:${U1}`);
+    const r = await w.task.runBatch(ctx(false, { attempts }));
+    expect(w.asked).to.deep.equal([U2]);
+    expect(r).to.deep.include({ skipped: 1, failed: 0 });
+    expect(w.published).to.deep.equal([U2]);
+  });
+
+  it('a check that answers after the runner gave up on the batch writes and publishes nothing', async () => {
+    const controller = new AbortController();
+    const w = twoPeople(async () => {
+      controller.abort(new Error('batch took too long'));
+      return true;
+    });
+    await w.task.runBatch(ctx(false, { signal: controller.signal }));
+    expect(w.published).to.deep.equal([]);
+    expect(w.writes).to.deep.equal([]);
+    expect(w.asked).to.deep.equal([U1]);
+  });
+
+  it('a done purge stops before the account goes when the runner gave up during the erase', async () => {
+    const controller = new AbortController();
+    const steps: string[] = [];
+    const task = createUserPurgeTask(
+      { get: async () => JSON.stringify({ state: 'done', counts: {} }), delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        publish: async () => undefined,
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          listPurgeDue: async () => [{ ...person(U1, 0), purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000 } }],
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => {
+            steps.push('hardDelete');
+            return true;
+          },
+        }),
+        eraseDocs: async () => {
+          steps.push('docs');
+          controller.abort(new Error('batch took too long'));
+        },
+        hooks: {
+          eligible: () => true,
+          deleteCredential: async () => void steps.push('credential'),
+          afterPurge: async () => void steps.push('after'),
+        },
+      },
+    );
+    const r = await task.runBatch(ctx(false, { signal: controller.signal }));
+    expect(steps).to.deep.equal(['docs']);
+    expect(r.failed).to.equal(0);
+  });
+});
+
 describe("userPurge: the person's own documents", () => {
   afterEach(() => {
     setConversationRepository();

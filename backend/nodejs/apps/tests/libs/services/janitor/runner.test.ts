@@ -164,6 +164,27 @@ describe('JanitorRunner', () => {
     expect(state()).to.include({ lastOutcome: 'failed', consecutiveFailures: 1 });
   });
 
+  it('tells a batch it gave up on, before it releases the lease, so the batch writes nothing more', async () => {
+    let signal: AbortSignal | undefined;
+    const l = leaseStub();
+    const { task } = fakeTask([], {
+      runBatch: (ctx) => {
+        signal = ctx.signal;
+        return new Promise<JanitorBatchResult>(() => undefined);
+      },
+    });
+    expect(signal).to.equal(undefined);
+    expect(await runner(task, { maxTickMs: 20, lease: l.factory }).tick(task)).to.equal(Outcome.FAILED);
+    expect(signal?.aborted).to.equal(true);
+    expect(l.calls.release).to.equal(1);
+  });
+
+  it('a batch that ends in time is not told to stop', async () => {
+    const { task, seen } = fakeTask([batch()]);
+    expect(await runner(task).tick(task)).to.equal(Outcome.FINISHED);
+    expect(seen[0]!.signal?.aborted).to.equal(false);
+  });
+
   it('lists the variables that override the retention settings', () => {
     expect(retentionEnvOverrides({
       DATA_RETENTION_SOFT_DELETE_GRACE_SECONDS: '60',
