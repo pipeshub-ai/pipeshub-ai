@@ -586,6 +586,59 @@ would need parsing anyway. One batched call has one round trip, a fixed
 input size, and a reply checked against a schema; a candidate that needs
 more reading is still possible, and the agent can `fetch` it.
 
+## Text: what no filter covers
+
+A question is a filter plus the words no field covers. `find_records` takes
+them in its top-level `text`: `about` (a topic or wording, up to 300
+characters) ranks the matches, and `phrases` (up to 5 exact strings the user
+typed) are each counted. `text` inside a condition is refused, with the rule.
+The filter alone decides the total and the groups; nothing in `text` ever
+changes them (`record_query/text_step.py`, run by `ops/record_query.py`
+after the engine, on the first page only).
+
+- **Ranking.** The engine's matches give the virtual records to search.
+  When their points (`count_points` over that filter) are within the vector
+  store's exact-scan cap (`IVectorDBService.exact_search_max_points`:
+  Qdrant 100k, OpenSearch 40k, Redis 20k, pgvector the smaller of four
+  times its exact tier and 100k), the hybrid search runs inside them with
+  `HybridSearchRequest.exact`, which scans every admitted point instead of
+  walking the approximate index (`ranked_within: filter`). Above the cap,
+  when the store has more points than it scans exactly
+  (`ExactSearchRefused` with reason `too_many`), or when the engine's total is
+  approximate, one search over the user's scope keeps the hits among the
+  matches (`top_passages`, depth 300); none kept says to narrow the filter. A
+  store too busy to count or scan in its budget (reason `busy`, or a point
+  count that failed) says nothing about the size: the ranking does not run
+  and nobody is told to narrow. pgvector reuses a count that ran out of time
+  for an exact search only for 5 seconds (`EXACT_ASSUMED_REUSE_S`). A ranking
+  is an order, never a count.
+- **Phrases.** Each phrase's most specific word is looked up in the keyword
+  index, always narrowed to the matches (in parts of at most the store's
+  exact-scan cap of records, whichever path ranks), and every passage returned is checked for
+  the whole phrase on word boundaries (case-insensitive, whitespace
+  collapsed, NFC). A lookup that comes back full is split in halves and
+  retried, dropping records already verified, until none is full or 32
+  lookups are spent (`MAX_PHRASE_LOOKUPS`). Otherwise the count is "at
+  least", with the reason (words too common, lookups spent, a lookup full,
+  partial, failed, or no keyword index). Whether a lookup came back full is
+  decided before the access check, so it is read only from lookups narrowed
+  to the matches: with no filter a phrase count is always "at least" (and
+  counts each text once).
+- **Not searchable.** Matches not yet indexed, or with nothing to index,
+  are reported apart: they are in the total and in no text line.
+- **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
+  search that times out, fails or answers partially leaves the ranking
+  out and says so; the total stands.
+- **Text alone** (no `where`, no sources) ranks the records the user can open and is
+  not a count; grouping, aggregates other than count, `describe` and
+  `cursor` are refused with it.
+
+The total and each phrase count carry their class
+(`record_query/number_class.py`): `exact` (a filter's total), `contains` (a
+phrase's text test), `about` (a judged count), `computed` (arithmetic over
+exact numbers) and `includes_extracted_values`. A word the registry has no
+field for comes back with the hint to pass it as `text.about`.
+
 ## Settings and the request's policy
 
 `KnowledgeGraphPolicy` is decided once per request from `KNOWLEDGE_GRAPH_TOOLS`,

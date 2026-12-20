@@ -261,6 +261,11 @@ class VectorPoint:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
+# Points an exact search scans by default (``IVectorDBService.exact_search_max_points``); a store whose exact scan reaches further
+# or less far says so itself.
+MAX_TEXT_EXACT_POINTS = 40_000
+
+
 @dataclass
 class HybridSearchRequest:
     dense_query: list[float] | None = None
@@ -275,6 +280,9 @@ class HybridSearchRequest:
     with_payload: bool | list[str] = True
     # What one viewer may read (filters.ScopeFilter), ANDed with ``filter``; only a store that translates it accepts a request carrying one.
     scope_filter: Any | None = None
+    # Score every point the filter admits on its stored vector instead of walking the approximate index: the dense order then depends
+    # only on the admitted points and the query. A store that cannot raises ``ExactSearchRefused``; it never answers approximately.
+    exact: bool = False
 
 
 @dataclass

@@ -238,12 +238,17 @@ class OpenSearchUtils:
         return body
 
     @staticmethod
-    def leg_bodies(body: dict[str, Any], size: int, rescore_space: str | None = None) -> list[dict[str, Any]]:
+    def leg_bodies(
+        body: dict[str, Any], size: int, rescore_space: str | None = None, *, exact_space: str | None = None,
+    ) -> list[dict[str, Any]]:
         """``build_hybrid_query``'s body as one search per leg (lexical, then dense), each for its best ``size`` points.
 
         ``rescore_space``: the space type of an index that quantizes its vectors. Lucene quantizes each segment on its own, so the k-NN
         scores of one point differ with how the index was written and merged; the dense leg's points are then scored again on the stored
         vectors (the k-NN plugin's exact ``knn_score``, on the same scale), which every copy of the corpus scores the same.
+
+        ``exact_space``: the index's space type, for ``HybridSearchRequest.exact``. The dense leg is then a ``script_score`` with
+        ``knn_score`` over every document the filter admits (no graph walk, no rescore window), so it reads every admitted vector.
         """
         query = body["query"]
         out = []
@@ -252,6 +257,12 @@ class OpenSearchUtils:
                 out.append({**body, "size": size, "query": leg})
                 continue
             knn = leg["knn"]["dense_embedding"]
+            if exact_space is not None:
+                admitted = {"bool": {"filter": [knn["filter"]]}} if knn.get("filter") else {"match_all": {}}
+                script = {"source": "knn_score", "lang": "knn",
+                          "params": {"field": "dense_embedding", "query_value": knn["vector"], "space_type": exact_space}}
+                out.append({**body, "size": size, "query": {"script_score": {"query": admitted, "script": script}}})
+                continue
             search = {**body, "size": size, "query": {"knn": {"dense_embedding": {**knn, "k": size}}}}
             if rescore_space is not None:
                 exact = {"source": "knn_score", "lang": "knn",

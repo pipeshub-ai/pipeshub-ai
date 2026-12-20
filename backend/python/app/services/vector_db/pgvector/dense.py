@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 
 from app.core.db import ConnectionLost, DbError, DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import spawn_in_request
+from app.services.vector_db.errors import EXACT_BUSY, ExactSearchRefused
 from app.services.vector_db.pgvector.errors import PgVectorError
 from app.telemetry.modules import pgvector_search_metrics as telemetry
 
@@ -97,6 +98,11 @@ def size_band(n: int, n_e0: int) -> str:
     return "le_n_e0" if n <= n_e0 else "le_200k" if n <= 200_000 else "le_1m" if n <= 1_000_000 else "gt_1m"
 
 
+# How long an exact search reuses a count that ran out of time. Remembered as "too many to count" it serves the index tiers for
+# the count's ttl, but an exact search would be refused for that whole minute after the load that caused it had passed.
+EXACT_ASSUMED_REUSE_S = 5.0
+
+
 def count_cap(t: Tuning, sz_leaf: tuple[bool, int] | None = None) -> int:
     """How far to count candidates. A shared leaf: past 4 x n_e0 nothing changes. An org that owns its leaf: the index serves it as
     soon as it has more than ``n_own`` candidates holding ``own_min_share`` of the leaf, or more than ``n_e0``, so counting stops
@@ -106,12 +112,21 @@ def count_cap(t: Tuning, sz_leaf: tuple[bool, int] | None = None) -> int:
     return min(max(t.n_own + 1, -(-int(t.own_min_share * 1000) * sz_leaf[1] // 1000)), t.n_e0 + 1)
 
 
-def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True) -> Plan:
+def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True, exact: bool = False) -> Plan:
     """The tier for ``sz`` (see the module docstring). ``bq_ok=False``: the bit index failed its recall check for this embedding
     space; everything above ``n_e0`` is then served by a bounded path and flagged ``quantization``: exact while there are at most
-    4 x ``n_e0`` candidates, otherwise the index with a rerank window twice the deep one."""
+    4 x ``n_e0`` candidates, otherwise the index with a rerank window twice the deep one. ``exact``: an exact tier wherever the org
+    lives (``e0``, or ``e0x`` up to 4 x ``n_e0``), and :class:`ExactSearchRefused` when the candidates are more or were not counted."""
     band = share_band(sz, t.promotion_share)
     exact_slot = "e0" if sz.n_hat > t.slot_min_candidates else None
+    if exact:
+        if sz.assumed:
+            raise ExactSearchRefused("the candidates could not be counted in time", reason=EXACT_BUSY)
+        if sz.capped or sz.n_hat > 4 * t.n_e0:
+            raise ExactSearchRefused("more candidates than an exact scan reads")
+        if sz.n_hat <= t.n_e0:
+            return Plan(Tier.E0, 0, t.e0_timeout_ms, exact_slot, band)
+        return Plan(Tier.E0X, 0, t.h_timeout_ms(leg), "e0", band)
     if sz.own_leaf and sz.capped:                # counted up to the point where the index is the better answer
         pass
     elif sz.n_hat <= t.n_e0 and not sz.capped:
@@ -313,14 +328,16 @@ class Sizer:
         self._inflight: dict[tuple, asyncio.Future] = {}
         self._connectors_inflight: dict[tuple, asyncio.Future] = {}
 
-    async def of(self, q: Query) -> Sizing:
+    async def of(self, q: Query, *, exact: bool = False) -> Sizing:
         """The sizing of ``q``. When the database cannot answer (timeout, no pooled connection) the last answer is used, however old;
-        with none, the :class:`DbError` goes to the caller, which takes the degraded path."""
+        with none, the :class:`DbError` goes to the caller, which takes the degraded path. ``exact``: the caller scans every candidate
+        or refuses, so a count that ran out of time is reused only for ``EXACT_ASSUMED_REUSE_S``."""
         now = time.monotonic()
         lkey = (q.org, q.collection_id, q.space_id)
         ckey = (*lkey, q.scope.key())
         leaf, count = self._leaves.get(lkey), self._counts.get(ckey)
-        if leaf is None or leaf[0] < now or count is None or count[0] < now:
+        stale_guess = exact and count is not None and count[4] and now >= count[0] - self._t.estimate_ttl_s + EXACT_ASSUMED_REUSE_S
+        if leaf is None or leaf[0] < now or count is None or count[0] < now or stale_guess:
             try:
                 leaf, count = await self._shared_measure(q, lkey, ckey, now)
             except DbError:
@@ -428,25 +445,28 @@ class Sizer:
         return value
 
 
-async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool = True) -> tuple[Leg, Sizing]:
+async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool = True, exact: bool = False) -> tuple[Leg, Sizing]:
     """The dense leg. Never returns a silent shortfall: a leg that could not run in its tier (no slot, a timeout, a sizing that
     could not be read) is answered by the bounded exact path, flagged on the leg (``degraded``) and counted; only when that fails too
-    is it empty, which is counted as well. A database that cannot be reached (``ConnectionLost``) raises."""
+    is it empty, which is counted as well. A database that cannot be reached (``ConnectionLost``) raises. ``exact``: an exact tier
+    or :class:`ExactSearchRefused`, never the bounded path (it reads only the newest candidates)."""
     band = telemetry.leg_band(q.leg)
     started = time.monotonic()
     narrow = False
     try:
-        sz = await sizer.of(q)
+        sz = await (sizer.of(q, exact=True) if exact else sizer.of(q))
     except ConnectionLost:
         raise                   # the database is out, not busy: the search retry answers it as unavailable
-    except DbError:
+    except DbError as exc:
+        if exact:
+            raise ExactSearchRefused("the candidates could not be counted", reason=EXACT_BUSY) from exc
         sz = Sizing(0, False, False, 0, t.tombstone_hash_max + 1)
         plan = Plan(Tier.E0, 0, t.degraded_timeout_ms, None, "unknown")
         telemetry.TIER.inc(plan.tier.value, band)
         leg = await _degrade(db, q, t, plan, sz, "sizing", narrow=False, band=band)
         telemetry.observe_leg("degraded", q.leg, started)
         return leg, sz
-    plan = choose(sz, q.leg, t, bq_ok=bq_ok)
+    plan = choose(sz, q.leg, t, bq_ok=bq_ok, exact=exact)
     q = dataclasses.replace(q, anti=sz.tombstones > t.tombstone_hash_max)
     telemetry.TIER.inc(plan.tier.value, band)
     narrow = sz.n_hat <= t.n_e0 and not sz.capped
@@ -462,11 +482,15 @@ async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool
             return leg, sz
         telemetry.observe_leg(plan.tier.value, q.leg, started)
         return Leg(rows, plan, plan.flag), sz
-    except Rejected:
+    except Rejected as exc:
+        if exact:
+            raise ExactSearchRefused("no exact scan slot was free", reason=EXACT_BUSY) from exc
         reason = "admission"
-    except DbTimeout:
-        reason = "timeout"
+    except DbTimeout as exc:
         telemetry.TIMEOUT.inc("dense", plan.tier.value)
+        if exact:
+            raise ExactSearchRefused("the exact scan ran out of time", reason=EXACT_BUSY) from exc
+        reason = "timeout"
     leg = await _degrade(db, q, t, plan, sz, reason, narrow=narrow, band=band)
     telemetry.observe_leg("degraded", q.leg, started)
     return leg, sz

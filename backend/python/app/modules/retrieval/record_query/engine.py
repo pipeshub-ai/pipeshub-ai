@@ -621,6 +621,7 @@ def _result(
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
+        matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
     )

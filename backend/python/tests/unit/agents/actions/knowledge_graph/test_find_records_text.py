@@ -1,0 +1,240 @@
+"""``find_records`` with ``text``: the filter decides the matches and the exact total; the text ranks them and counts each phrase,
+each line with a fixed label that never makes a ranking or a text test read as an exact count. A word with no field is sent back
+as text; text alone ranks without counting."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.retrieval.record_query.model import (
+    TEXT_NESTED_MSG,
+    PhraseCount,
+    RecordQueryResult,
+)
+from app.modules.retrieval.record_query.paging import NEWEST, encode_cursor
+from app.modules.retrieval.record_query.text_step import (
+    Match,
+    RankedWithin,
+    TextOutcome,
+    TextStep,
+)
+from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
+
+ROWS = [
+    {"_key": "r1", "virtualRecordId": "v1", "recordName": "Checkout slow on mobile", "recordType": "TICKET", "indexingStatus": "COMPLETED"},
+    {"_key": "r2", "virtualRecordId": "v2", "recordName": "Login page typo", "recordType": "TICKET", "indexingStatus": "COMPLETED"},
+    {"_key": "r3", "virtualRecordId": None, "recordName": "Pending upload", "recordType": "FILE", "indexingStatus": "QUEUED"},
+]
+WHERE = [{"field": "record_type", "in": ["TICKET"]}]
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    seen: dict[str, Any] = {"outcome": TextOutcome(ranked=["r1"], ranked_within=RankedWithin.FILTER)}
+    engine = AsyncMock(return_value=RecordQueryResult(total=3, matched_rows=list(ROWS), matched_ids=frozenset({"r1", "r2", "r3"})))
+    monkeypatch.setattr(op, "run_record_query", engine)
+    monkeypatch.setattr(op, "load_entity_access_context",
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    monkeypatch.setattr(op, "remember_record_ids", MagicMock())
+    monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
+    monkeypatch.setattr(op, "describe_attributes", AsyncMock(return_value=[]))
+
+    async def step(text: Any, matches: Any, searcher: Any, **kw: Any) -> TextOutcome:  # noqa: ANN401
+        seen.update(text=text, matches=matches, kw=kw)
+        return seen["outcome"]
+
+    monkeypatch.setattr(op, "run_text_step", step)
+    seen["engine"] = engine
+    return seen
+
+
+def _state_with_search() -> dict[str, Any]:
+    state = _state()
+    retrieval = MagicMock()
+    retrieval.vector_db_service.exact_search_max_points = MagicMock(return_value=40_000)
+    state["retrieval_service"] = retrieval
+    return state
+
+
+async def test_the_exact_total_leads_and_the_ranking_is_labelled_an_order(world: dict[str, Any]) -> None:
+    world["outcome"] = TextOutcome(ranked=["r1"], ranked_within=RankedWithin.FILTER, no_searchable_text=1,
+                                   contains=[PhraseCount(phrase="ERR_502", count=1, complete=True)])
+    ok, text = await op.execute_find_records(_state_with_search(), where=WHERE,
+                                             text={"about": "checkout latency", "phrases": ["ERR_502"]})
+    lines = text.splitlines()
+    assert ok and lines[0] == "Total: 3 matching records you can open (exact)"
+    ranked = lines.index(op.RANKED_IN_FILTER.format(about="checkout latency"))
+    assert '"record_id":"r1"' in lines[ranked + 1] and "Checkout slow" in lines[ranked + 1]
+    assert 'Contains "ERR_502" (contains: a text test over the records\' own text, not a filter): 1 matches' in text
+    assert op.NO_SEARCHABLE_TEXT.format(n=1) in text and op.OWN_TEXT_NOTE in text
+    assert world["matches"] == [Match("r1", "v1", True), Match("r2", "v2", True), Match("r3", None, False)]
+
+
+async def test_a_phrase_count_that_could_not_finish_is_at_least_and_says_why(world: dict[str, Any]) -> None:
+    world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="refund", count=4, complete=False, reason="lookups_spent")])
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
+    assert ": at least 4 matches; too many records hold its words to check them all" in text
+
+
+@pytest.mark.parametrize(("outcome", "line"), [
+    (TextOutcome(TextStep.NARROW_TO_RANK), op.NARROW_TO_RANK.format(about="refunds")),
+    (TextOutcome(TextStep.DID_NOT_RUN, reason="timeout"), op.TEXT_DID_NOT_RUN.format(why="timed out")),
+    (TextOutcome(ranked=["r2"], ranked_within=RankedWithin.TOP_PASSAGES), op.RANKED_IN_TOP_PASSAGES.format(about="refunds")),
+])
+async def test_every_text_outcome_has_its_fixed_line(world: dict[str, Any], outcome: TextOutcome, line: str) -> None:
+    world["outcome"] = outcome
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})
+    assert line in text and text.splitlines()[0].startswith("Total: 3 ")
+
+
+async def test_the_text_never_changes_the_total_or_the_groups(world: dict[str, Any]) -> None:
+    world["outcome"] = TextOutcome(ranked=[], ranked_within=RankedWithin.FILTER,
+                                   contains=[PhraseCount(phrase="zzz", count=0, complete=True)])
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "x", "phrases": ["zzz"]})
+    assert "Total: 3 matching records" in text
+
+
+async def test_a_cursor_page_does_not_rank_again(world: dict[str, Any]) -> None:
+    world.pop("matches", None)
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "x"},
+                                          cursor=encode_cursor(NEWEST, (-5, "r1")))
+    assert "matches" not in world and op.TEXT_ON_FIRST_PAGE in text
+
+
+async def test_without_a_retrieval_service_the_ranking_did_not_run(world: dict[str, Any]) -> None:
+    _, text = await op.execute_find_records(_state(), where=WHERE, text={"about": "x"})
+    assert op.TEXT_DID_NOT_RUN.format(why="the search failed") in text
+
+
+async def test_text_inside_a_condition_is_refused_with_the_rule(world: dict[str, Any]) -> None:
+    ok, text = await op.execute_find_records(_state(), where=[{"any_of": [{"text": {"about": "x"}}]}])
+    assert not ok and TEXT_NESTED_MSG in text
+    world["engine"].assert_not_called()
+
+
+async def test_an_unknown_field_is_sent_back_as_text(world: dict[str, Any]) -> None:
+    ok, text = await op.execute_find_records(_state(), where=[{"field": "topic", "in": ["refunds"]}])
+    assert not ok and text.endswith(op.UNKNOWN_FIELD_HINT)
+
+
+async def test_text_alone_ranks_in_scope_without_a_count(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    world["outcome"] = TextOutcome(ranked=["r9"], ranked_within=RankedWithin.SCOPE)
+    state = _state_with_search()
+    state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[{"_key": "r9", "recordName": "Refund policy"}])
+    ok, text = await op.execute_find_records(state, text={"about": "refund policy"})
+    assert ok and world["matches"] is None
+    world["engine"].assert_not_called()
+    assert "Total:" not in text and op.RANKED_IN_SCOPE.format(about="refund policy") in text and "Refund policy" in text
+
+
+async def test_text_alone_cannot_be_counted_grouped_or_totalled(world: dict[str, Any]) -> None:
+    ok, text = await op.execute_find_records(_state(), text={"about": "x"}, group_by={"field": "priority"})
+    assert not ok and "name a condition" in text
+
+
+async def test_the_text_parameter_is_offered_and_the_definition_stays_small() -> None:
+    from app.agent_loop_lib.core.tokens import count_schema_tokens
+    from tests.unit.agents.actions.knowledge_graph.test_find_records_surface import (
+        FIND_RECORDS,
+        _build,
+    )
+
+    _, _, served = _build(record_query=True)
+    (tool,) = [t for t in served if t.name == FIND_RECORDS]
+    assert "text" in {p.name for p in tool.parameters} and "text.about" in tool.description
+    assert count_schema_tokens([tool.to_schema()]) <= 2_000
+
+
+# ---- the adapter between the text step and the search tool's retrieval calls ----
+
+def _retrieval(answer: dict[str, Any]) -> MagicMock:
+    retrieval = MagicMock()
+    retrieval.search_with_filters = AsyncMock(return_value=answer)
+    retrieval.search_lexical = AsyncMock(return_value="lexical")
+    retrieval.count_record_points = AsyncMock(return_value=7)
+    return retrieval
+
+
+def _searcher(answer: dict[str, Any]) -> op._TextSearcher:
+    state = _state()
+    state["user_id"] = "user-1"
+    state["retrieval_service"] = _retrieval(answer)
+    return op._TextSearcher(state, "org")
+
+
+HIT = {"metadata": {"recordId": "r1", "virtualRecordId": "v1"}}
+
+
+async def test_the_exact_search_is_narrowed_to_the_matches_virtual_records() -> None:
+    searcher = _searcher({"status": "success", "searchResults": [HIT]})
+    hits = await searcher.hybrid("q", ["v1", "v2"], exact=True, limit=5)
+    kwargs = searcher.retrieval.search_with_filters.await_args.kwargs
+    assert (kwargs["virtual_record_ids_from_tool"], kwargs["exact"], kwargs["limit"]) == (["v1", "v2"], True, 5)
+    assert (hits.pairs, hits.state) == ([("r1", "v1")], "ok")
+
+
+@pytest.mark.parametrize("flag", ["searchDegraded", "searchIncomplete", "narrowingIncomplete"])
+async def test_a_search_that_answered_from_part_of_the_index_is_never_a_ranking(flag: str) -> None:
+    searcher = _searcher({"status": "success", "searchResults": [HIT], flag: True})
+    hits = await searcher.hybrid("q", ["v1"], exact=True, limit=5)
+    assert (hits.pairs, hits.state) == ([], "degraded")
+
+
+@pytest.mark.parametrize(("refused", "state"), [("too_many", "refused"), ("busy", "busy"), ("unsupported", "failed")])
+async def test_an_exact_refusal_keeps_its_reason(refused: str, state: str) -> None:
+    searcher = _searcher({"status": "error", "searchResults": [], "exactRefused": refused})
+    assert (await searcher.hybrid("q", ["v1"], exact=True, limit=5)).state == state
+
+
+@pytest.mark.parametrize(("status", "state"), [
+    ("empty_response", "ok"), ("accessible_records_not_found", "ok"), ("selection_empty", "ok"),
+    ("error", "failed"), ("search_timed_out", "failed"), ("search_index_unavailable", "failed"),
+])
+async def test_a_search_that_did_not_answer_is_failed_and_an_empty_scope_is_no_hits(status: str, state: str) -> None:
+    searcher = _searcher({"status": status, "searchResults": []})
+    assert (await searcher.hybrid("q", None, exact=False, limit=5)).state == state
+
+
+async def test_a_phrase_lookup_and_the_point_count_are_narrowed_to_the_matches() -> None:
+    searcher = _searcher({"status": "success"})
+    assert await searcher.lexical("gateway", ["v1", "v2"]) == "lexical"
+    args, kwargs = searcher.retrieval.search_lexical.await_args
+    assert args[0] == ["gateway"] and kwargs["virtual_record_ids"] == ["v1", "v2"]
+    assert await searcher.count_points(["v1"]) == 7
+    assert searcher.retrieval.count_record_points.await_args.args == ("org", "user-1", ["v1"])
+
+
+async def test_text_alone_never_reports_a_phrase_count_as_complete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real text step: with no filter the lookup's fullness counts chunks the user cannot read."""
+    from app.modules.retrieval.lexical_search import LexicalHit, LexicalSearchResult
+
+    state = _state()
+    retrieval = _retrieval({"status": "success", "searchResults": []})
+    retrieval.search_lexical = AsyncMock(return_value=LexicalSearchResult(
+        hits=[[LexicalHit("v1", "ERR_502 seen", 1.0)]], capped=[False], empty_query=[False]))
+    retrieval.vector_db_service.exact_search_max_points = MagicMock(return_value=40_000)
+    state["retrieval_service"] = retrieval
+    monkeypatch.setattr(op, "load_entity_access_context",
+                        AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
+    monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
+    ok, text = await op.execute_find_records(state, text={"phrases": ["ERR_502"]})
+    assert ok and ": at least 1 records you can open; with no filter" in text
+
+
+async def test_sources_with_text_alone_rank_inside_the_sources(world: dict[str, Any]) -> None:
+    _, text = await op.execute_find_records(_state_with_search(), text={"about": "x"}, sources=["kb-1"])
+    world["engine"].assert_awaited()
+    assert world["matches"] is not None
+
+
+def test_about_and_phrases_are_both_normalised_to_one_unicode_form() -> None:
+    from app.modules.retrieval.record_query.model import TextPart
+
+    decomposed = "cafe\u0301  latency"
+    part = TextPart(about=decomposed, phrases=[decomposed])
+    assert part.about == "caf\u00e9 latency" and part.phrases == ["caf\u00e9 latency"]

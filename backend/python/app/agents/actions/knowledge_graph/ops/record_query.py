@@ -30,6 +30,8 @@ from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
+from app.config.constants.arangodb import ProgressStatus
+from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
@@ -71,8 +73,11 @@ from app.modules.retrieval.record_query.model import (
     OrganizationCondition,
     PersonCondition,
     RecordQuery,
+    RecordQueryResult,
     walk_conditions,
 )
+from app.modules.retrieval.record_query.number_class import NumberClass
+from app.modules.retrieval.record_query.number_class import label as number_label
 from app.modules.retrieval.record_query.paging import NEWEST
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -81,16 +86,26 @@ from app.modules.retrieval.record_query.recall import (
     finish_recall,
     start_search,
 )
+from app.modules.retrieval.record_query.text_step import (
+    Hits,
+    Match,
+    RankedWithin,
+    TextOutcome,
+    TextStep,
+    run_text_step,
+)
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
+from app.services.vector_db.errors import EXACT_BUSY, EXACT_TOO_MANY
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
+from app.utils.exact_text_index import INDEX_CANDIDATE_CHUNKS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
-    from app.modules.retrieval.record_query.model import RecordQueryResult
+    from app.modules.retrieval.lexical_search import LexicalSearchResult
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +156,44 @@ _CITED_FACTS = ("type", "item_type", "source", "status", "state_category", "prio
                 "releases", "points", "health", "progress", "target_date", "completed", "amount", "outcome",
                 "close_date")
 LIST_GROUP_NOTE = "a record with several values counts under each"
+# Fixed labels of the text step's lines: what a ranking is over, and that it is never a count.
+RANKED_IN_FILTER = 'Ranked by relevance to "{about}" among every match (an order, not a count):'
+RANKED_IN_TOP_PASSAGES = (
+    'Ranked among the passages most relevant to "{about}" that you can read, matches only (an order over part of the '
+    "matches, not a count; a narrower filter ranks every match):"
+)
+RANKED_IN_SCOPE = (
+    'No filter: ranked by relevance to "{about}" among the records you can open; this is not a count. To count, name a '
+    "condition (source, type, project, date)."
+)
+NARROW_TO_RANK = (
+    'Too many matching passages to rank them all by "{about}"; narrow the filter (project, type, date) to rank them. '
+    "The total above stands."
+)
+TEXT_DID_NOT_RUN = "Text ranking did not run ({why}); the total above stands."
+TEXT_ON_FIRST_PAGE = "Text ranking and phrase counts: on the first page of this query."
+OWN_TEXT_NOTE = (
+    "text is matched against each record's own indexed text only: not its title, comments, attachments or linked records."
+)
+NO_SEARCHABLE_TEXT = "{n} matches have no searchable text yet (not indexed, or nothing to index): in no text line above."
+UNKNOWN_FIELD_HINT = " If this is a topic or wording rather than a field, pass it in text.about."
+_TEXT_DID_NOT_RUN_WHY = {
+    "timeout": "timed out", "degraded": "the search answered partially", "failed": "the search failed",
+    "busy": "the search index was too busy to rank every match; try again",
+}
+_PHRASE_WHY = {
+    "too_common": "its words are too common to look up",
+    "lookups_spent": "too many records hold its words to check them all",
+    "lookup_full": "more passages hold its words than one lookup returns",
+    "lookup_incomplete": "a lookup answered partially",
+    "lookup_failed": "a lookup failed",
+    "no_lexical_index": "there is no keyword index to look it up in",
+    "timeout": "the lookups timed out",
+    "partial_matches": "the count of matches stopped, so only part of them were tested",
+    "no_filter": "with no filter, a lookup cannot be checked to the end; each text is counted once",
+}
+# Ranked rows shown when the page asks for none (limit 0, totals only).
+_RANKED_WHEN_NO_PAGE = 10
 NO_STATE_CATEGORY_NOTE = (
     "the source maps this status to no category, so no category counts them (never guessed); "
     "filter them by source_status."
@@ -205,7 +258,11 @@ def _errors(exc: ValidationError) -> str:
         msg = str(err.get("msg", "")).removeprefix("Value error, ")
         if msg not in seen:
             seen.append(msg)
-    return "Invalid query: " + "; ".join(seen[:5])
+    text = "Invalid query: " + "; ".join(seen[:5])
+    # A word with no field is a topic: the model retries with it as text, never drops it or reaches for a neighbouring field.
+    if any(m.startswith("unknown field") or " has no value " in m for m in seen):
+        text += UNKNOWN_FIELD_HINT
+    return text
 
 
 async def execute_find_records(
@@ -236,6 +293,8 @@ async def execute_find_records(
         return False, NAMED_ENTITIES_DISABLED_MSG
     # The turn's dates hold for this tool as they do for search: never read from the call's arguments.
     query.hold_to_turn_window(state.get(TURN_TIME_RANGE_STATE_KEY))
+    if query.text is not None and not query.where and not sources:
+        return await _text_only(state, query)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     try:
@@ -293,6 +352,7 @@ async def execute_find_records(
     if keys:
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})
         note_retrieved_by(state, "entity", graph_record_refs([{"_key": k} for k in keys]))
+    ranked = await _run_text(state, context, query, result, qid)
     shown = (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
@@ -312,11 +372,147 @@ async def execute_find_records(
         note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in possible]))
     cite_refs = await cite_listed_records(
         state, state["graph_provider"], context.org_id,
-        {r["record_id"]: row_facts(r) for r in [*result.rows, *possible] if r.get("record_id")},
+        {r["record_id"]: row_facts(r) for r in [*result.rows, *ranked, *possible] if r.get("record_id")},
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
                         judged=judged, caller_note=caller_note, attribute_lines=attribute_lines)
+
+
+class _TextSearcher:
+    """The text step's searches: the search tool's retrieval calls, within the turn's scope and the user's permissions."""
+
+    def __init__(self, state: ChatState, org_id: str) -> None:
+        self.retrieval = state.get("retrieval_service")
+        if self.retrieval is None:
+            raise RuntimeError("retrieval service not available")
+        self.org_id, self.user_id = org_id, state.get("user_id") or ""
+        self.groups = _search_groups(state)
+
+    def exact_cap(self) -> int:
+        return self.retrieval.vector_db_service.exact_search_max_points()
+
+    async def count_points(self, virtual_record_ids: list[str]) -> int:
+        return await self.retrieval.count_record_points(self.org_id, self.user_id, virtual_record_ids)
+
+    async def hybrid(self, query: str, virtual_record_ids: list[str] | None, *, exact: bool, limit: int) -> Hits:
+        found = await self.retrieval.search_with_filters(
+            queries=[query], org_id=self.org_id, user_id=self.user_id, limit=limit, filter_groups=dict(self.groups),
+            virtual_record_ids_from_tool=virtual_record_ids, exact=exact,
+        )
+        if not isinstance(found, dict):
+            return Hits([], "failed")
+        if refused := found.get("exactRefused"):
+            # Only "more points than the exact scan reads" says anything about the size; busy or unsupported is no ranking.
+            return Hits([], {EXACT_TOO_MANY: "refused", EXACT_BUSY: "busy"}.get(refused, "failed"))
+        if found.get("status") not in _ANSWERED:
+            return Hits([], "failed")
+        if found.get("searchDegraded") or found.get("searchIncomplete") or found.get("narrowingIncomplete"):
+            return Hits([], "degraded")
+        pairs = []
+        for hit in found.get("searchResults") or []:
+            meta = (hit.get("metadata") or {}) if isinstance(hit, dict) else {}
+            if meta.get("recordId") or meta.get("virtualRecordId"):
+                pairs.append((str(meta.get("recordId") or ""), str(meta.get("virtualRecordId") or "")))
+        return Hits(pairs)
+
+    async def lexical(self, word: str, virtual_record_ids: list[str] | None) -> LexicalSearchResult:
+        return await self.retrieval.search_lexical(
+            [word], self.user_id, self.org_id, filter_groups=dict(self.groups), limit=INDEX_CANDIDATE_CHUNKS,
+            virtual_record_ids=virtual_record_ids,
+        )
+
+
+# A search that ran: hits, or none because nothing in scope matched.
+_ANSWERED = frozenset(s.value for s in (
+    Status.SUCCESS, Status.EMPTY_RESPONSE, Status.ACCESSIBLE_RECORDS_NOT_FOUND, Status.SELECTION_EMPTY))
+
+
+def _search_groups(state: ChatState) -> dict[str, Any]:
+    """The search tool's scope for this turn, as ``search_with_filters`` takes it."""
+    filters = state.get("filters") or {}
+    groups: dict[str, Any] = dict(search_scope(state).to_filter_groups())
+    if filters.get(STRICT_SCOPE_FILTER_KEY):
+        groups[STRICT_SCOPE_FILTER_KEY] = True
+    if filters.get("entityFilters"):
+        groups["entityFilters"] = filters["entityFilters"]
+    return groups
+
+
+def _ranked_limit(query: RecordQuery) -> int:
+    return query.limit or _RANKED_WHEN_NO_PAGE
+
+
+async def _run_text(
+    state: ChatState, context: EntityAccessContext, query: RecordQuery, result: RecordQueryResult, qid: str,
+) -> list[dict[str, Any]]:
+    """The text step over the engine's matches; fills the result's text fields and returns the ranked rows to show. A cursor page
+    continues a query whose first page ran it."""
+    if query.text is None or query.cursor:
+        return []
+    matches = [Match(str(r["_key"]), str(r["virtualRecordId"]) if r.get("virtualRecordId") else None,
+                     r.get("indexingStatus") == ProgressStatus.COMPLETED.value) for r in result.matched_rows]
+    try:
+        searcher = _TextSearcher(state, context.org_id)
+    except RuntimeError:
+        outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
+    else:
+        outcome = await run_text_step(query.text, matches, searcher, approximate=result.approximate,
+                                      limit=_ranked_limit(query), correlation_id=qid)
+    by_id = {str(r["_key"]): r for r in result.matched_rows}
+    rows = [row_view(by_id[i], context.app_names) for i in outcome.ranked if i in by_id]
+    _keep_outcome(result, outcome, rows)
+    if rows:
+        remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
+        note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in rows]))
+    return rows
+
+
+def _keep_outcome(result: RecordQueryResult, outcome: TextOutcome, rows: list[dict[str, Any]]) -> None:
+    result.ranked, result.contains, result.no_searchable_text = rows, outcome.contains, outcome.no_searchable_text
+    result.ranked_within = outcome.ranked_within.value if outcome.ranked_within else None
+    result.text_step, result.text_step_reason = outcome.step.value, outcome.reason
+
+
+async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
+    """No filter: the text ranks the records the user can open and each phrase is looked up among them. Nothing here is a count
+    of matches; a phrase count is "at least" unless its lookup returned every passage holding the phrase's word."""
+    try:
+        context = await load_entity_access_context(state)
+    except EntityAccessError:
+        logger.warning("find_records failed", exc_info=True)
+        return False, LOOKUP_FAILED_MSG
+    qid = uuid.uuid4().hex[:12]
+    result = RecordQueryResult(total=0)
+    try:
+        searcher = _TextSearcher(state, context.org_id)
+    except RuntimeError:
+        outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
+    else:
+        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
+    records = await _records_by_id(state, context, outcome.ranked)
+    rows = [row_view(records[i], context.app_names) for i in outcome.ranked if i in records]
+    _keep_outcome(result, outcome, rows)
+    if rows:
+        remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
+        note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in rows]))
+    cite_refs = await cite_listed_records(
+        state, state["graph_provider"], context.org_id, {r["record_id"]: row_facts(r) for r in rows if r.get("record_id")},
+    )
+    return True, render_text_only(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
+                                  scope_note=limited_scope_note(context))
+
+
+async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
+    """The rows of records search returned (already checked readable by the search), read as the record query reads rows."""
+    if not ids:
+        return {}
+    try:
+        rows = await state["graph_provider"].get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+    except Exception:  # the ranking stands without rows; they are listed by id
+        logger.warning("find_records text rows: read failed", exc_info=True)
+        return {i: {"_key": i} for i in ids}
+    return {str(r["_key"]): r for r in rows}
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -389,15 +585,9 @@ def _search(
         retrieval = state.get("retrieval_service")
         if retrieval is None:
             raise RuntimeError("retrieval service not available")
-        filters = state.get("filters") or {}
-        groups: dict[str, Any] = dict(search_scope(state).to_filter_groups())
-        if filters.get(STRICT_SCOPE_FILTER_KEY):
-            groups[STRICT_SCOPE_FILTER_KEY] = True
-        if filters.get("entityFilters"):
-            groups["entityFilters"] = filters["entityFilters"]
         found = await retrieval.search_with_filters(
             queries=[text], org_id=context.org_id, user_id=state.get("user_id") or "",
-            limit=RECALL_TOP_K, filter_groups=groups, time_range=time_range,
+            limit=RECALL_TOP_K, filter_groups=_search_groups(state), time_range=time_range,
         )
         if not isinstance(found, dict) or found.get("status_code", 200) >= 400:
             raise RuntimeError("search failed")
@@ -659,6 +849,8 @@ def render(
         lines.append(f"Values of {name} among the matches: " + (
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
     lines += attribute_lines or []
+    if query.text is not None:
+        lines += _text_lines(query, result, cite_refs, shortener)
     if result.rows:
         start = result.offset
         order = "" if query.sort == NEWEST else f", {query.sort}"
@@ -682,6 +874,53 @@ def render(
     elif query.cursor:
         lines.append(RECALL_ON_FIRST_PAGE)
     return "\n".join(lines)
+
+
+def _listed(row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any) -> str:  # noqa: ANN401
+    shown = dict(row)
+    if shown.get("record_id") in cite_refs:
+        shown["cite"] = cite_refs[shown["record_id"]]
+    if shortener is not None and shown.get("record_id"):
+        shown["record_id"] = shortener.shorten_record_ids_in_text(shown["record_id"])
+    return "- " + json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
+
+
+def _text_lines(
+    query: RecordQuery, result: RecordQueryResult, cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
+) -> list[str]:
+    """The text step's lines, each with its fixed label: a ranking is an order and never a count; a phrase count is a text test."""
+    text = query.text
+    if text is None:
+        return []
+    if query.cursor:
+        return [TEXT_ON_FIRST_PAGE]
+    lines = [OWN_TEXT_NOTE]
+    about = text.about or ""
+    if result.text_step == TextStep.DID_NOT_RUN.value:
+        lines.append(TEXT_DID_NOT_RUN.format(why=_TEXT_DID_NOT_RUN_WHY.get(result.text_step_reason or "", "error")))
+    elif result.text_step == TextStep.NARROW_TO_RANK.value:
+        lines.append(NARROW_TO_RANK.format(about=about))
+    elif about:
+        header = {RankedWithin.FILTER.value: RANKED_IN_FILTER, RankedWithin.TOP_PASSAGES.value: RANKED_IN_TOP_PASSAGES,
+                  RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
+        lines.append(header.format(about=about) + ("" if result.ranked else " none."))
+        lines += [_listed(row, cite_refs, shortener) for row in result.ranked]
+    scope = "records you can open" if not query.where else "matches"
+    for found in result.contains:
+        count = f"{found.count}" if found.complete else f"at least {found.count}"
+        why = "" if found.complete else f"; {_PHRASE_WHY.get(found.reason or '', 'not every passage was checked')}"
+        lines.append(f'Contains "{found.phrase}" ({number_label(NumberClass.CONTAINS)}): {count} {scope}{why}')
+    if result.no_searchable_text:
+        lines.append(NO_SEARCHABLE_TEXT.format(n=result.no_searchable_text))
+    return lines
+
+
+def render_text_only(
+    query: RecordQuery, result: RecordQueryResult, *, shortener: Any = None,  # noqa: ANN401
+    cite_refs: Mapping[str, str] | None = None, scope_note: str = "",
+) -> str:
+    lines = [scope_note] if scope_note else []
+    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener))
 
 
 def _recall_lines(

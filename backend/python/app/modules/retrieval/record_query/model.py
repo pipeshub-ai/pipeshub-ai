@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import math
+import unicodedata
 from typing import TYPE_CHECKING, Any, Literal, Union
 
 from pydantic import (
@@ -44,6 +45,11 @@ MAX_GROUPS = 20
 MAX_DESCRIBED_VALUES = 20
 # Longest attribute name describe looks up; a lookup names one attribute, not a sentence.
 MAX_ATTRIBUTE_LOOKUP_CHARS = 100
+# ``text``: what the records are about, ranked (as long as one exact-match query); phrases the user typed, tested one by one.
+MAX_TEXT_CHARS = 300
+MAX_PHRASES = 5
+MIN_PHRASE_CHARS, MAX_PHRASE_CHARS = 2, 200
+TEXT_NESTED_MSG = "text applies to the whole query, beside where; ask one query per alternative"
 _RANGE_KINDS = (FieldKind.DATE, FieldKind.NUMBER)
 _LIST_KINDS = (FieldKind.VALUE, FieldKind.TEXT, FieldKind.RECORD)
 _DAY_MS = 86_400_000
@@ -460,6 +466,49 @@ def _top_level_only(cond: object) -> bool:
     return isinstance(cond, (EntityCondition, MentionCondition, ExtensionCondition)) or _is_container(cond)
 
 
+class TextPart(_Strict):
+    """The words no field covers: ``about`` ranks the matches by relevance; each of ``phrases`` (exact text the user typed) is
+    tested on the matches' own text. Neither changes which records match, the total, the groups or an aggregate."""
+
+    about: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+    phrases: list[str] = Field(default_factory=list, max_length=MAX_PHRASES)
+
+    @field_validator("about")
+    @classmethod
+    def _about(cls, about: str | None) -> str | None:
+        if about is None:
+            return None
+        return " ".join(unicodedata.normalize("NFC", about).split()) or None
+
+    @field_validator("phrases")
+    @classmethod
+    def _phrases(cls, phrases: list[str]) -> list[str]:
+        kept: list[str] = []
+        for raw in phrases:
+            phrase = " ".join(unicodedata.normalize("NFC", str(raw)).split())
+            if not MIN_PHRASE_CHARS <= len(phrase) <= MAX_PHRASE_CHARS:
+                raise ValueError(f"a phrase is {MIN_PHRASE_CHARS}-{MAX_PHRASE_CHARS} characters")
+            if phrase.casefold() not in (p.casefold() for p in kept):
+                kept.append(phrase)
+        return kept
+
+    @model_validator(mode="after")
+    def _something(self) -> TextPart:
+        if self.about is None and not self.phrases:
+            raise ValueError('text takes "about" and/or "phrases"')
+        return self
+
+
+def _holds_text(item: object) -> bool:
+    """Whether a raw where item, or one nested in it, is a ``text`` part."""
+    if not isinstance(item, dict):
+        return False
+    if "text" in item:
+        return True
+    nested = [c for key in ("all_of", "any_of") if isinstance(item.get(key), list) for c in item[key]]
+    return any(_holds_text(c) for c in [*nested, item.get("not")])
+
+
 class RecordQuery(_Strict):
     where: list[Condition] = Field(default_factory=list)
     aggregate: Aggregate = Field(default_factory=Aggregate)
@@ -469,6 +518,7 @@ class RecordQuery(_Strict):
     sort: str = NEWEST
     cursor: str | None = None
     describe: list[str] = Field(default_factory=list)
+    text: TextPart | None = None
     # The chat turn's date bounds (``source_*_ms`` keys), set by the tool and never read from a caller's arguments:
     # a private attribute is neither accepted by ``model_validate`` nor part of the tool's schema.
     _turn_window: dict[str, int] | None = PrivateAttr(default=None)
@@ -480,6 +530,22 @@ class RecordQuery(_Strict):
     def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
         """Hold every date this query pushes down inside the turn's bounds."""
         self._turn_window = dict(window) if window else None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _text_on_top(cls, data: object) -> object:
+        if isinstance(data, dict) and any(_holds_text(c) for c in data.get("where") or ()):
+            raise ValueError(TEXT_NESTED_MSG)
+        return data
+
+    @model_validator(mode="after")
+    def _text_alone_ranks(self) -> RecordQuery:
+        if self.text is not None and not self.where and (
+            self.group_by is not None or self.aggregate.op != "count" or self.describe or self.cursor
+        ):
+            raise ValueError("text alone ranks records by relevance; name a condition (source, type, project, date) to count, "
+                             "total, group or describe them")
+        return self
 
     @field_validator("sort")
     @classmethod
@@ -560,6 +626,16 @@ class Group(BaseModel):
     extension_value: Any = None
 
 
+class PhraseCount(BaseModel):
+    """How many matches hold one phrase in their own text: a text test, never a filter. ``complete`` False makes ``count`` a lower
+    bound (``reason`` says why)."""
+
+    phrase: str
+    count: int
+    complete: bool
+    reason: str | None = None
+
+
 class RecordQueryResult(BaseModel):
     total: int
     approximate: bool = False
@@ -590,6 +666,17 @@ class RecordQueryResult(BaseModel):
     # Records shown or left unknown that wait for classification on first use:
     # the fields ``app.modules.pipeline.first_use`` needs to ask for it. Never rendered.
     not_classified: list[dict[str, Any]] = Field(default_factory=list)
+    # The text step (``text_step.py``): matches ranked by relevance to ``text.about`` (record ids, best first), where that ranking
+    # ran (``filter``: inside every match; ``top_passages``: among the passages most relevant in the user's scope; ``scope``: no
+    # filter), one count per phrase, the matches with no searchable text, and what the step did.
+    ranked: list[dict[str, Any]] = Field(default_factory=list)
+    ranked_within: str | None = None
+    contains: list[PhraseCount] = Field(default_factory=list)
+    no_searchable_text: int = 0
+    text_step: str | None = None
+    text_step_reason: str | None = None
+    # Every match as the text step reads it, in the engine's order; only for a query with text. Never rendered.
+    matched_rows: list[dict[str, Any]] = Field(default_factory=list, exclude=True)
     # What the recall check reconciles search against (``recall.py``); never rendered.
     matched_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
@@ -621,8 +708,10 @@ __all__ = [
     "Not",
     "OrganizationCondition",
     "PersonCondition",
+    "PhraseCount",
     "RecordQuery",
     "RecordQueryResult",
+    "TextPart",
     "day_start_ms",
     "walk_conditions",
 ]

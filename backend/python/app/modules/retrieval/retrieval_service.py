@@ -150,6 +150,7 @@ from app.services.vector_db.const.const import (
     ROOT_RECORD_GROUP_IDS_FIELD,
 )
 from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
+from app.services.vector_db.errors import ExactSearchRefused
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
     FusionMethod,
@@ -501,6 +502,8 @@ class _QueryPlan:
     # Under an evidence plan the record-id searches fetch past the page and cut it after the access check, so the
     # page holds that many readable passages however many denied ones ranked above them.
     fill_after_check: bool = False
+    # Every vector request of this search is exact (``HybridSearchRequest.exact``).
+    exact: bool = False
 
     def incomplete_notice(self) -> str | None:
         if self.failed_collections:
@@ -580,6 +583,7 @@ SEARCH_DEGRADED_MESSAGE = (
 )
 # ... or part of it could not run in full for another reason (the word search failed or hit its row cap, the candidates could not be counted, or a reason
 # this service does not know).
+SEARCH_EXACT_REFUSED_MESSAGE = "These records hold more passages than one exact search scans; narrow the filter."
 SEARCH_PARTIAL_MESSAGE = (
     "Part of this search could not run in full, so this search may have missed documents."
 )
@@ -1636,6 +1640,8 @@ class RetrievalService:
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
+        *,
+        exact: bool = False,
     ) -> dict[str, Any]:
         """Perform semantic search on records the given user may access (graph permission checks).
 
@@ -1650,6 +1656,11 @@ class RetrievalService:
         search, so only its record-summary point can match (every other record is searched as before).
         ``"units"`` or None changes nothing. It only narrows: access is decided as it always was.
 
+        ``exact``: every vector request scans the points its filter admits exactly (``HybridSearchRequest.exact``), so the dense order
+        depends only on those points and the query. For a search narrowed to a set of virtual records small enough for the store's exact
+        scan (``IVectorDBService.exact_search_max_points``); a store that cannot scan them exactly answers with an error, never
+        approximately.
+
         ``evidence_for``: the question the results will be evidence for (the chat path). In a Private mode the
         search then returns the first stage's readable passages and, under ``evidencePlan``, how the context
         builder is to rerank and cut them; elsewhere it changes nothing.
@@ -1662,8 +1673,8 @@ class RetrievalService:
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
                 "people_self_user_id": people_self_user_id, "scope_flights": scope_flights,
                 "code_vector_scope": code_vector_scope,
-                # Only when set, so a search without it makes the calls it always made.
-                **({"evidence_for": evidence_for} if evidence_for else {})}
+                # Only when set, so a search without them makes the calls it always made.
+                **({"evidence_for": evidence_for} if evidence_for else {}), **({"exact": True} if exact else {})}
         deadline = started + _NARROWING_REQUEST_SECONDS
         # The first chunk runs inside the same deadline as the others, but only once the narrowing is known to be chunked (the sink says so):
         # a search without chunks keeps its own timing.
@@ -1747,6 +1758,7 @@ class RetrievalService:
         scope_flights: ScopeFlights | None = None,
         code_vector_scope: str | None = None,
         evidence_for: str | None = None,
+        exact: bool = False,
         _narrowing: VectorNarrowing | None = None,
         _chunk_sink: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -1812,7 +1824,7 @@ class RetrievalService:
                 list(scope.narrowed_tool_vrids) if scope.narrowed_tool_vrids is not None else None
             )
             memo_key = scope.memo_key
-            plan = _QueryPlan()
+            plan = _QueryPlan(exact=exact)
             plan.fill_after_check = evidence_plan is not None
             plan.access_apps = notice_apps
             plan.access_notices = access_status.notices(notice_apps)
@@ -2626,6 +2638,10 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except ExactSearchRefused as e:
+            # A caller that asked for an exact search falls back to its own answer: a refusal, not a server fault.
+            self.logger.info("search.exact_refused", extra={"org_id": org_id, "reason": e.reason})
+            return {**self._create_empty_response(SEARCH_EXACT_REFUSED_MESSAGE, Status.ERROR), "exactRefused": e.reason}
         except Exception as e:
             # A refused query embedding lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
@@ -3511,6 +3527,18 @@ class RetrievalService:
             return None
         return sum(counts)
 
+    async def count_record_points(self, org_id: str, user_id: str, virtual_record_ids: Sequence[str]) -> int:
+        """The points of ``virtual_record_ids`` in every collection this org's search reads: what an exact search narrowed to them would
+        scan. The ids are ones the caller already admitted; a store that cannot count raises."""
+        if not virtual_record_ids:
+            return 0
+        collections = await self._resolve_search_collections(org_id, user_id)
+        flt = await self.vector_db_service.filter_collection(
+            must={"orgId": org_id, "virtualRecordId": list(dict.fromkeys(virtual_record_ids))},
+        )
+        counts = await asyncio.gather(*(self.vector_db_service.count_points(name, flt) for name in collections))
+        return sum(counts)
+
     @search_trace.traced_call
     async def search_lexical(
         self,
@@ -4143,6 +4171,7 @@ class RetrievalService:
                 fusion_method=FusionMethod.RRF,
                 scope_filter=_SHADOW_SCOPE_FILTER.get() or (plan.scope_filter if plan is not None else None),
                 with_payload=_SEARCH_PAYLOAD_FIELDS,
+                exact=plan is not None and plan.exact,
             )
             for query, dense_embedding, sparse_embedding in zip(
                 queries, dense_query_embeddings, sparse_query_embeddings
@@ -4288,7 +4317,8 @@ class RetrievalService:
         # the other collections' answer would leave its code units out silently, so the refusal reaches the caller. When every collection fails, the all-failed rule below decides which error is reported.
         if failures and len(failures) < len(collections):
             for failure in failures:
-                if _is_symbol_scope_not_ready(failure):
+                # An exact search answered by the other collections alone would rank part of the admitted points as if it were all.
+                if _is_symbol_scope_not_ready(failure) or isinstance(failure, ExactSearchRefused):
                     raise failure
         if failures and len(failures) == len(collections):
             # A store that timed out everywhere reads differently from a bug;

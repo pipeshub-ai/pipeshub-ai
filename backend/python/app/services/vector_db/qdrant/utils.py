@@ -100,6 +100,11 @@ def default_rescore(quantization: Optional[DenseQuantization]) -> tuple[Optional
     return _DEFAULT_RESCORE.get((kind, encoding), (DEFAULT_OVERSAMPLING, True))
 
 
+# Every admitted point scored on its full-precision vector: ``ignore`` skips the quantized pass, so no oversampling decides which
+# points reach the rescore.
+EXACT_SEARCH_PARAMS = SearchParams(exact=True, quantization=QuantizationSearchParams(ignore=True))
+
+
 def dense_search_params(quantization: Optional[DenseQuantization] = None) -> SearchParams:
     """Query-time knobs for the dense leg, read from the environment on each call.
 
@@ -424,7 +429,7 @@ class QdrantUtils:
                     query=req.dense_query,
                     using="dense",
                     limit=req.limit * 2 + TIE_MARGIN,
-                    params=dense_search_params(quantization),
+                    params=EXACT_SEARCH_PARAMS if req.exact else dense_search_params(quantization),
                     filter=qdrant_filter,
                     with_payload=False,
                 )
