@@ -78,7 +78,8 @@ def mock_data_entities_processor(mock_tx_store):
     proc.withdraw_reported_unusable = AsyncMock()
     proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_record_groups = AsyncMock()
-    proc.on_new_records = AsyncMock()
+    # Saved as sent: the processor returns the records it wrote.
+    proc.on_new_records = AsyncMock(side_effect=lambda batch, **_: [record for record, _ in batch])
     proc.on_new_user_groups = AsyncMock()
     proc.on_external_app_users = AsyncMock()
     proc.reap_external_app_users = AsyncMock()
@@ -689,13 +690,13 @@ class TestDeletedTickets:
         existing = MagicMock()
         existing.id = "rec-16"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [{"id": 16, "subject": "Gone", "status": "deleted"}])
 
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-16"], "zd-conn-1"
+            ["rec-16"], "zd-conn-1", include_trashed_roots=True
         )
         mock_data_entities_processor.on_new_records.assert_not_awaited()
 
@@ -704,7 +705,7 @@ class TestDeletedTickets:
     ) -> None:
         """Never synced, so there is nothing to remove."""
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [{"id": 99, "status": "deleted"}])
 
         await zendesk_connector._sync_tickets()
@@ -721,7 +722,7 @@ class TestDeletedTickets:
                 existing if external_id == "16" else None
             )
         )
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 16, "subject": "Gone", "status": "deleted"},
             {"id": 17, "subject": "Alive", "status": "open", "group_id": 7},
@@ -758,7 +759,7 @@ class TestFilterNarrowing:
         existing = MagicMock()
         existing.id = "rec-99"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 99, "subject": "Excluded group", "group_id": 42, "status": "open"},
@@ -767,7 +768,7 @@ class TestFilterNarrowing:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-99"], "zd-conn-1"
+            ["rec-99"], "zd-conn-1", include_trashed_roots=True
         )
         mock_data_entities_processor.on_new_records.assert_not_awaited()
 
@@ -782,7 +783,7 @@ class TestFilterNarrowing:
         attachment.id = "file-1"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
         mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[attachment])
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 99, "subject": "Excluded group", "group_id": 42, "status": "open"},
@@ -794,14 +795,14 @@ class TestFilterNarrowing:
             "zd-conn-1", "99", record_type=RecordType.FILE.value
         )
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-99", "file-1"], "zd-conn-1"
+            ["rec-99", "file-1"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_ticket_still_in_filter_survives(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._only_group(zendesk_connector, ["7"])
         TestDeletedTickets._page(zendesk_connector, [
             {"id": 7, "subject": "Kept", "group_id": 7, "status": "open"},
@@ -819,7 +820,7 @@ class TestFilterNarrowing:
         existing = MagicMock()
         existing.id = "rec-old"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         date_filter = MagicMock()
         date_filter.get_value.return_value = (1767312000000, None)
         zendesk_connector.sync_filters = {SyncFilterKey.CREATED: date_filter}
@@ -831,7 +832,7 @@ class TestFilterNarrowing:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-old"], "zd-conn-1"
+            ["rec-old"], "zd-conn-1", include_trashed_roots=True
         )
 
     def test_scope_predicate_covers_all_three_reasons(self, zendesk_connector) -> None:
@@ -956,7 +957,7 @@ class TestRestrictedArticleRemoval:
         existing = MagicMock()
         existing.id = "rec-art"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Now internal", "section_id": 31, "user_segment_id": 7},
         ])
@@ -964,7 +965,7 @@ class TestRestrictedArticleRemoval:
         await zendesk_connector._sync_help_center_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-art"], "zd-conn-1"
+            ["rec-art"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_article_unpublished_to_draft_is_removed(
@@ -973,7 +974,7 @@ class TestRestrictedArticleRemoval:
         existing = MagicMock()
         existing.id = "rec-art"
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=existing)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Back to draft", "section_id": 31, "draft": True},
         ])
@@ -981,14 +982,14 @@ class TestRestrictedArticleRemoval:
         await zendesk_connector._sync_help_center_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-art"], "zd-conn-1"
+            ["rec-art"], "zd-conn-1", include_trashed_roots=True
         )
 
     async def test_published_article_is_left_alone(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
         mock_tx_store.get_record_by_external_id = AsyncMock(return_value=None)
-        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock()
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(return_value=_DELETED)
         self._page(zendesk_connector, [
             {"id": 55, "title": "Public", "section_id": 31},
         ])
@@ -2326,6 +2327,9 @@ def _ticket_folder(external_group_id, name="G"):
         connector_id="zd-conn-1",
         group_type=RecordGroupType.PROJECT,
     )
+
+
+_DELETED = {"success": True, "deleted_records": [], "failed_records": []}
 
 
 def _ready(connector):
@@ -4931,7 +4935,11 @@ class TestEndUsersComeFromTheTicketPages:
         self, zendesk_connector, mock_data_entities_processor, clearing
     ) -> None:
         order: list[str] = []
-        mock_data_entities_processor.on_new_records.side_effect = lambda *_a, **_k: order.append("stored")
+        def store(batch, **_):
+            order.append("stored")
+            return [record for record, _ in batch]
+
+        mock_data_entities_processor.on_new_records.side_effect = store
         mock_data_entities_processor.clear_projected_properties.side_effect = lambda ids: order.append("cleared")
         datasource = self._page(zendesk_connector, [self._ticket()])
         datasource.list_comments = AsyncMock(return_value=_make_response(data={"comments": []}))
@@ -5275,7 +5283,7 @@ class TestSetAsideTickets:
         await zendesk_connector._sync_tickets()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-1"], "zd-conn-1"
+            ["rec-1"], "zd-conn-1", include_trashed_roots=True
         )
         assert states[SYNC_POINT_KEY]["pendingTicketIds"] == []
 
@@ -5593,7 +5601,7 @@ class TestNarrowedDateFilter:
 
         assert removed == 1
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-old"], "zd-conn-1"
+            ["rec-old"], "zd-conn-1", include_trashed_roots=True
         )
 
     @pytest.mark.parametrize("answer", [
@@ -5661,9 +5669,30 @@ class TestVanishedArticles:
         await zendesk_connector._remove_vanished_articles()
 
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-55"], "zd-conn-1"
+            ["rec-55"], "zd-conn-1", include_trashed_roots=True
         )
         assert states["zendesk_article_ids"]["articleIds"] == []
+
+    async def test_an_article_whose_delete_failed_is_looked_at_again(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The processor answers a failed delete instead of raising; dropped from the list, the article would never be
+        compared again."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_article = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        mock_tx_store.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-55"))
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+        states = _stateful_sync_points(zendesk_connector, {
+            "zendesk_article_ids": {"articleIds": ["55"]},
+        })
+
+        await zendesk_connector._remove_vanished_articles()
+
+        assert states["zendesk_article_ids"]["articleIds"] == ["55"]
 
     async def test_article_archived_before_full_sync_is_still_removed(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
@@ -5681,7 +5710,7 @@ class TestVanishedArticles:
 
         datasource.show_article.assert_awaited_once()
         mock_data_entities_processor.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-55"], "zd-conn-1"
+            ["rec-55"], "zd-conn-1", include_trashed_roots=True
         )
         assert states["zendesk_article_ids"]["articleIds"] == []
 
@@ -6231,6 +6260,74 @@ class TestRunSyncAdditions:
         assert states[SYNC_POINT_KEY].get("grantModel") == stamped
         assert await zendesk_connector._ticket_grants_outdated() is (stamped is None)
 
+    async def test_a_trashed_ticket_gone_at_the_source_is_removed_not_kept_pending(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """The stored-ticket listing includes records in the trash, and a cascade delete refuses a trashed root unless
+        told the source no longer has it: refused every run, the ticket would stay pending for ever."""
+        datasource = _ready(zendesk_connector)
+        datasource.show_ticket = AsyncMock(
+            return_value=_make_response(success=False, status_code=404, error="Not Found")
+        )
+        mock_tx_store.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="rec-5", external_record_id="5")
+        )
+
+        async def cascade(record_ids, connector_id, *, include_trashed_roots=False, **_):
+            if include_trashed_roots:
+                return {"success": True, "deleted_records": [{"record_id": "rec-5"}], "failed_records": []}
+            return {"success": True, "deleted_records": [], "failed_records": [{"record_id": "rec-5"}]}
+
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(side_effect=cascade)
+
+        assert await zendesk_connector._retry_pending_tickets(["5"]) == set()
+
+    async def test_a_ticket_deleted_at_the_source_whose_delete_failed_is_set_aside(
+        self, zendesk_connector, mock_tx_store, mock_data_entities_processor
+    ) -> None:
+        """Counted as removed, it would keep what the older model stored with no retry."""
+        _ready(zendesk_connector)
+        mock_tx_store.get_record_by_external_id = AsyncMock(
+            return_value=MagicMock(id="rec-16", external_record_id="16")
+        )
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+
+        result = await zendesk_connector._process_ticket_batch([{"id": 16, "subject": "Gone", "status": "deleted"}])
+
+        assert result == (0, 0, ["16"])
+
+    async def test_a_ticket_the_processor_did_not_save_is_neither_counted_nor_cleared(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """A record quarantined after a schema rejection is left out of what the processor saved. Cleared, its
+        projection would be rebuilt from the copy the older model stored."""
+        _ready(zendesk_connector)
+        mock_data_entities_processor.on_new_records = AsyncMock(return_value=[])
+
+        result = await zendesk_connector._process_ticket_batch(
+            [{"id": 7, "subject": "Rejected", "status": "open"}], clear_projections=True
+        )
+
+        assert result == (0, 0, [])
+        mock_data_entities_processor.clear_projected_properties.assert_not_awaited()
+
+    async def test_removed_attachments_whose_delete_failed_fail_the_ticket(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        """Raised to the batch, which sets the ticket aside for a retry by id."""
+        _ready(zendesk_connector)
+        stale = MagicMock(id="file-old")
+        mock_data_entities_processor.get_records_by_parent = AsyncMock(return_value=[stale])
+        mock_data_entities_processor.on_records_deleted_cascade = AsyncMock(
+            return_value={"success": False, "reason": "store down"}
+        )
+        ticket_record = MagicMock(external_record_id="7")
+
+        with pytest.raises(RuntimeError):
+            await zendesk_connector._sync_ticket_attachments(ticket_record, [], comments=[])
+
     async def test_a_retried_ticket_gone_at_the_source_stays_pending_while_its_delete_fails(
         self, zendesk_connector, mock_tx_store, mock_data_entities_processor
     ) -> None:
@@ -6634,12 +6731,13 @@ class _ZendeskGraph:
                 if p.external_id and p.external_id in self.user_groups
             }
 
-        async def on_new_records(batch) -> None:
+        async def on_new_records(batch) -> list:
             for record, permissions in batch:
                 self.records[record.external_record_id] = record
                 store_grants(record, permissions)
                 note(CollectionNames.RECORDS.value, record.id)
                 note(CollectionNames.RECORD_GROUPS.value, record.external_record_group_id)
+            return [record for record, _ in batch]
 
         async def on_updated_record_permissions(record, permissions) -> None:
             store_grants(record, permissions)
@@ -6655,7 +6753,7 @@ class _ZendeskGraph:
                 self.user_groups[group.source_user_group_id] = group
                 note(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-        async def on_records_deleted_cascade(record_ids, _connector_id) -> dict:
+        async def on_records_deleted_cascade(record_ids, _connector_id, **_) -> dict:
             self.records = {
                 external_id: record for external_id, record in self.records.items()
                 if record.id not in record_ids

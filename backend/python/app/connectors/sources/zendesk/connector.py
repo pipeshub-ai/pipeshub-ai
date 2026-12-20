@@ -1161,17 +1161,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         set-aside ticket is not written at all: storing it without its comments would
         leave its attachments on the grants it had before.
         """
-        removed_ids = await self._resolve_removable_record_ids(tickets)
-        if removed_ids:
-            # Cascade, not on_record_deleted: attachments are child records, and only
-            # the cascade path emits the events that purge the vectors from Qdrant.
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        removable = await self._resolve_removable_record_ids(tickets)
+        removed_ids = [record_id for ids in removable.values() for record_id in ids]
+        failed_ids: list[str] = []
+        # Cascade, not on_record_deleted: attachments are child records, and only
+        # the cascade path emits the events that purge the vectors from Qdrant.
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Set aside, they are retried by id, which removes them again.
+            failed_ids.extend(removable)
+            removed_ids = []
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
         public_comments_by_ticket: dict[str, list[dict[str, Any]]] = {}
-        failed_ids: list[str] = []
         external_emails: set[str] = set()
         for ticket_data in tickets:
             ticket_id = ticket_data.get("id")
@@ -1208,16 +1209,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 continue
             if record_tuple:
                 records_with_permissions.append(record_tuple)
+        saved_ids: set[str] = set()
         if records_with_permissions:
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
-                await self.data_entities_processor.on_new_records(
+                saved = await self.data_entities_processor.on_new_records(
                     records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
                 )
+                saved_ids.update(record.id for record in saved or [])
             if self._clear_ticket_projections or clear_projections:
-                # Raised, not set aside: the model is recorded only once every ticket was cleared.
-                await self.data_entities_processor.clear_projected_properties(
-                    [record.id for record, _ in records_with_permissions]
-                )
+                # Only what was written: cleared, a record the processor left out (quarantined
+                # after a schema rejection, or skipped) would be projected again from the copy the
+                # older model stored. Raised, not set aside: the model is recorded only once every
+                # written ticket was cleared.
+                written = [record.id for record, _ in records_with_permissions if record.id in saved_ids]
+                if written:
+                    await self.data_entities_processor.clear_projected_properties(written)
             await self._replace_changed_record_permissions(
                 records_with_permissions, replace_all=replace_grants
             )
@@ -1242,7 +1248,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             await self.data_entities_processor.on_external_app_users(
                 sorted(external_emails), self.connector_id
             )
-        return len(records_with_permissions), len(removed_ids), failed_ids
+        return len(saved_ids), len(removed_ids), failed_ids
 
     async def _retry_pending_tickets(self, ticket_ids: list[str]) -> set[str]:
         """Re-read set-aside tickets by id; returns the ones that still fail."""
@@ -1411,9 +1417,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
     async def _delete_records(self, record_ids: list[str]) -> bool:
         """Cascade-delete records; whether every one went. The processor answers a failed delete
-        instead of raising, so a caller that took it as done would never try again."""
+        instead of raising, so a caller that took it as done would never try again.
+
+        Every caller removes what Zendesk no longer has or the filters no longer admit, so a
+        record already in the trash goes too: refused, it would be retried for ever.
+        """
         result = await self.data_entities_processor.on_records_deleted_cascade(
-            record_ids, self.connector_id
+            record_ids, self.connector_id, include_trashed_roots=True
         )
         return (
             isinstance(result, dict)
@@ -1476,13 +1486,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             self._parse_datetime(ticket_data.get("updated_at")),
         )
 
-    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> list[str]:
+    async def _resolve_removable_record_ids(self, tickets: list[dict[str, Any]]) -> dict[str, list[str]]:
         """Record ids for tickets that must not stay in the graph.
 
         Deleted at source, or no longer admitted by the filters. Skipping them instead
         leaves the records unreachable but still answering queries from the vector store.
         """
-        record_ids: list[str] = []
+        record_ids: dict[str, list[str]] = {}
         removable = [t for t in tickets if t.get("id") and not self._is_ticket_in_scope(t)]
         if not removable:
             return record_ids
@@ -1492,7 +1502,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 external_record_id=str(ticket_data["id"]),
             )
             if existing:
-                record_ids.extend(await self._with_attachment_ids(existing))
+                record_ids[str(ticket_data["id"])] = await self._with_attachment_ids(existing)
         return record_ids
 
     async def _remove_records_outside_date_filters(self, record_type: RecordType) -> int | None:
@@ -1770,11 +1780,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "next run re-reads the missing window", start_time,
             )
             return 0
+        # Articles have no retry list, so a failure holds the checkpoint back instead.
+        article_failed = False
         removed_ids = await self._resolve_removable_article_ids(articles)
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+        if removed_ids and not await self._delete_records(removed_ids):
+            article_failed = True
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments no longer "
                 "published org-wide"
@@ -1784,8 +1795,6 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         await self._resolve_missing_sections(articles)
 
         records_with_permissions: list[tuple[Record, list[Permission]]] = []
-        # Articles have no retry list, so a failure holds the checkpoint back instead.
-        article_failed = False
         for article_data in articles:
             try:
                 record_tuple = await self._article_to_record(
@@ -1829,10 +1838,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             stale_ids = [
                 child.id for child in existing_children if child.id not in current_ids
             ]
-            if stale_ids:
-                await self.data_entities_processor.on_records_deleted_cascade(
-                    stale_ids, self.connector_id
-                )
+            if stale_ids and not await self._delete_records(stale_ids):
+                article_failed = True
 
         if article_failed:
             self._skip("Help Center articles")
@@ -1968,6 +1975,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 if (r.external_record_id or "").startswith("article_")
             }
         removed_ids: list[str] = []
+        removed_article_ids: list[str] = []
         for article_id in sorted(previous - current):
             try:
                 response = await self._call_api_with_retry(
@@ -1997,10 +2005,11 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             if existing:
                 removed_ids.extend(await self._with_attachment_ids(existing))
-        if removed_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                removed_ids, self.connector_id
-            )
+                removed_article_ids.append(article_id)
+        if removed_ids and not await self._delete_records(removed_ids):
+            # Kept in the list, they are confirmed and deleted again next sync.
+            current.update(removed_article_ids)
+        elif removed_ids:
             self.logger.info(
                 f"Zendesk: removed {len(removed_ids)} articles and attachments deleted or "
                 "archived at source"
@@ -2636,10 +2645,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             current_ids.update(child.child_id for child in children)
         stale_ids = [child.id for child in existing_children if child.id not in current_ids]
-        if stale_ids:
-            await self.data_entities_processor.on_records_deleted_cascade(
-                stale_ids, self.connector_id
-            )
+        if stale_ids and not await self._delete_records(stale_ids):
+            # Raised to the caller, which sets the ticket aside for a retry by id.
+            raise RuntimeError("Zendesk: removed attachments of a ticket could not be deleted")
 
     async def _process_ticket_blockgroups_for_streaming(self, record: Record) -> bytes:
         comments = await self._fetch_public_comments(record.external_record_id)
