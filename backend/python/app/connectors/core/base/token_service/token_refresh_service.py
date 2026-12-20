@@ -1421,6 +1421,8 @@ class TokenRefreshService:
             # The save is guarded too, so a graph that cannot answer here does not stop the timer.
             self.logger.debug(f"Could not read connector {connector_id} before scheduling its refresh: {e}")
 
+        # Again after the await: a schedule that ran meanwhile may have armed a timer, which this one replaces.
+        self._cancel_existing_refresh_task(connector_id)
         # Create new refresh task
         self._create_refresh_task(connector_id, connector_type, delay, refresh_time)
 

@@ -977,11 +977,12 @@ function KnowledgeBasePageContent() {
 
   // Shared 403 handler: clears stale table state, notifies user, refreshes the
   // sidebar tree, and navigates away from the now-inaccessible collection.
-  const handleAccessRevoked = useCallback(async () => {
+  // `stillCurrent`: false once the user has moved on while the tree refreshed, so a refusal for a listing they left does not move them.
+  const handleAccessRevoked = useCallback(async (stillCurrent: () => boolean = () => true) => {
     clearTableData();
     toast.error('You no longer have access to this collection');
     await refreshKbTree();
-    router.push('/knowledge-base');
+    if (stillCurrent()) router.push('/knowledge-base');
   }, [clearTableData, refreshKbTree, router]);
 
   // Fetch table data when node is selected
@@ -1125,7 +1126,7 @@ function KnowledgeBasePageContent() {
         const isNotFound =
           status === 404 || (isProcessedError(error) && error.type === ErrorType.NOT_FOUND);
         if (status === 403) {
-          await handleAccessRevoked();
+          await handleAccessRevoked(() => !stale() && (!key || isPreparingCurrent(key)));
         } else if (isNotFound) {
           useKnowledgeBaseStore.getState().purgeDeletedIdsFromSidebarChildrenCaches([nodeId]);
           const td = useKnowledgeBaseStore.getState().tableData;
@@ -1159,8 +1160,9 @@ function KnowledgeBasePageContent() {
             await refreshKbTree();
           }
         } else if (statusOnly && key) {
-          // A failed status refresh keeps the rows on screen and is tried again later.
-          settlePreparing(key, true, () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true));
+          // A failed status refresh keeps the rows on screen and is tried again later, unless the view is refused as too wide (422):
+          // asking again cannot change that, and the user's next request shows why.
+          if (status !== 422) settlePreparing(key, true, () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true));
         } else {
           console.error('Failed to fetch table data:', error);
           setTableDataError('Failed to load items. Please try again.');

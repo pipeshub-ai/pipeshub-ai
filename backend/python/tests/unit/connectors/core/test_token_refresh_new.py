@@ -513,3 +513,21 @@ class TestSelfReschedule:
         new_task = svc._refresh_tasks["c1"]
         assert new_task is not task and not new_task.done()
         new_task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_two_schedules_racing_through_the_graph_read_leave_one_live_timer(self) -> None:
+        async def get_document(*_a: object, **_kw: object) -> dict:
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        gp = MagicMock()
+        gp.get_document = AsyncMock(side_effect=get_document)
+        svc = _make_service(graph_provider=gp)
+        await asyncio.gather(
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600)),
+            svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600)),
+        )
+        await asyncio.sleep(0)
+        live = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__.endswith("_delayed_refresh") and not t.done()]
+        assert live == [svc._refresh_tasks["c1"]]
+        svc._refresh_tasks["c1"].cancel()
