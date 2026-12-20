@@ -26,6 +26,7 @@ import { chatContentColumnStyle } from '@/chat/constants';
 import { useProjectScopeHydration } from '@/chat/hooks/use-project-scope-hydration';
 import { useNewChatComposerScope } from '@/chat/hooks/use-new-chat-composer-scope';
 import { usePendingChatStore } from '@/lib/store/pending-chat-store';
+import { chatSlots } from '@/config';
 import { toast } from '@/lib/store/toast-store';
 import { toastApiFailure } from '@/lib/api/error-toast';
 import { DeleteProjectDialog, EditProjectDialog, LeaveProjectDialog } from '@/chat/sidebar/dialogs';
@@ -438,6 +439,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   }, [projectId, applyServerProject, t]);
 
   // ── Composer: hands the message off to /chat via the pending-chat buffer ──
+  const projectComposer = chatSlots.useProjectComposer(projectId);
   const handleSend = useCallback(
     (message: string, attachments?: AttachmentRef[], nodes?: MentionNode[], extra?: ComposerSendExtra) => {
       if (!message.trim() && (!attachments || attachments.length === 0)) return;
@@ -446,17 +448,18 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         toast.error(t('chat.projects.archivedNoNewChats'));
         return false;
       }
+      const composerExtra = projectComposer.sendExtra();
       usePendingChatStore.getState().setPending({
         message,
         attachments,
-        extra,
+        extra: composerExtra ? { ...extra, ...composerExtra } : extra,
         ...(nodes && nodes.length > 0 ? { mentions: nodes } : {}),
         pageContext: {},
         referrerPage: pathname,
       });
       router.push(buildChatHref({ projectId }));
     },
-    [projectId, pathname, router, isArchived, t],
+    [projectId, pathname, router, isArchived, t, projectComposer],
   );
 
   const handleUploadFile = useCallback(async (file: File, signal: AbortSignal): Promise<AttachmentRef> => {
@@ -727,6 +730,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
               aria-disabled={isArchived || undefined}
               style={isArchived ? { opacity: 0.5, pointerEvents: 'none' } : undefined}
             >
+              {projectComposer.accessories}
               <ChatInput
                 variant="full"
                 startsNewChat

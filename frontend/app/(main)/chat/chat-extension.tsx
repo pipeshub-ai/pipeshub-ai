@@ -466,6 +466,17 @@ export interface ComposerSendExtension {
   afterAppend(): void;
 }
 
+/** What the project workspace's own composer gets besides the box; it starts a new chat in the project. */
+export interface ProjectComposerExtension {
+  /** Rendered above the project workspace's composer. */
+  accessories: ReactNode;
+  /**
+   * Fields the question carries to the chat page with its text (`PendingChatContext.extra`), next to what the composer's
+   * send carried; `send.handoffCustom` reads them back there. `undefined` adds none.
+   */
+  sendExtra(): ComposerSendExtra | undefined;
+}
+
 export interface ComposerInputOptions {
   composerRef: RefObject<ComposerInputHandle | null>;
   message: string;
@@ -748,6 +759,8 @@ export interface ChatSlots {
   /** Above the composer, for as long as the chat is open. It hosts the queue's sending (`useQueuedSends`). */
   ComposerBanners: ComponentType<{ slotId: string | null; hasMessages: boolean }>;
   useComposerSend(opts: ComposerSendOptions): ComposerSendExtension;
+  /** The project workspace's composer; the default adds nothing to it. */
+  useProjectComposer(projectId: string): ProjectComposerExtension;
   useQueueList(opts: { slotId: string | null; pairedSlotId: string | null }): QueueListExtension;
   useComposerInput(opts: ComposerInputOptions): ComposerInputExtension;
   /** The `@` menu's groups besides Sources; the default adds none, so `@` names sources only. */
@@ -813,6 +826,11 @@ const NO_COMPOSER_SEND: ComposerSendExtension = {
   beforeAppend: () => {},
   messageCustom: () => NO_FIELDS,
   afterAppend: () => {},
+};
+
+const NO_PROJECT_COMPOSER: ProjectComposerExtension = {
+  accessories: null,
+  sendExtra: () => undefined,
 };
 
 const PLAIN_QUEUE_LIST: QueueListExtension = {
@@ -945,6 +963,7 @@ export const defaultChatSlots: ChatSlots = {
   useEmptyState: () => null,
   ComposerBanners: QueueBanners,
   useComposerSend: () => NO_COMPOSER_SEND,
+  useProjectComposer: () => NO_PROJECT_COMPOSER,
   useQueueList: () => PLAIN_QUEUE_LIST,
   useComposerInput: () => PLAIN_COMPOSER_INPUT,
   useMentionGroups: () => NO_MENTION_GROUPS,
