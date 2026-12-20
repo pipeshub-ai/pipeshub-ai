@@ -176,6 +176,8 @@ _INTERVAL_REREAD_SECONDS = 60.0
 _MAX_TERMS_RETRY_SECONDS = 60.0
 # A limit that was read is read again after this: an operator can lower it, or point an alias at an index with a lower one.
 _MAX_TERMS_REREAD_SECONDS = 300.0
+# A settings read the index was created or deleted under is not kept and is made again, at most this many times in all.
+_MAX_TERMS_READ_ATTEMPTS = 3
 _INTERVAL_UNITS = {"nanos": 1e-9, "micros": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -685,6 +687,8 @@ class OpenSearchService(IVectorDBService):
                 },
             }
             await self.client.indices.create(index=collection_name, body=index_body)  # type: ignore
+            # Again once it exists: a read made while the create was in flight saw the index this one replaces, or none.
+            self._forget_scope_mapping(collection_name)
             logger.info(
                 f"Created OpenSearch index '{collection_name}' "
                 f"(m={m}, ef_construction={ef_construction}, ef_search={ef_search}, "
@@ -885,6 +889,8 @@ class OpenSearchService(IVectorDBService):
         if await self.client.indices.exists(index=collection_name):  # type: ignore
             await self.client.indices.delete(index=collection_name)  # type: ignore
             logger.info(f"Deleted OpenSearch index '{collection_name}'")
+            # Again once it is gone: a read made while the delete was in flight saw the old index.
+            self._forget_scope_mapping(collection_name)
 
         pipeline_name = f"{collection_name}-rrf-pipeline"
         try:
@@ -1156,36 +1162,43 @@ class OpenSearchService(IVectorDBService):
         """The smallest ``index.max_terms_count`` of the indices ``collection_name`` names (an alias can name several), kept
         for ``_MAX_TERMS_REREAD_SECONDS`` once read. A failed read keeps the limit last read (the default only when none was),
         and an index not created yet gives the default; both are asked again after ``_MAX_TERMS_RETRY_SECONDS``, so a search
-        never pays a failing settings read each time."""
+        never pays a failing settings read each time. A read the index was created or deleted under is read again."""
         limits = self.__dict__.setdefault("_max_terms", {})
         generations = self.__dict__.setdefault("_max_terms_generation", {})
-        cached = limits.get(collection_name)
-        if cached is not None and time.monotonic() < cached[1]:
-            return cached[0]
-        generation = generations.get(collection_name, 0)
-        try:
-            reply = await self.client.indices.get_settings(  # type: ignore
-                index=collection_name, name="index.max_terms_count", include_defaults=True, flat_settings=True,
-            )
-            found = [
-                int(raw) for body in reply.values()
-                if (raw := (body.get("settings") or {}).get("index.max_terms_count")
-                    or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
-            ]
-            entry = (min(found, default=DEFAULT_MAX_TERMS_COUNT), time.monotonic() + _MAX_TERMS_REREAD_SECONDS, True)
-        except NotFoundError:
-            entry = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, False)
-        except Exception as exc:
-            # A lowered limit is smaller than the default: chunks sized by the default would be refused by the index.
-            known = cached is not None and cached[2]
-            limit = cached[0] if known else DEFAULT_MAX_TERMS_COUNT
-            log_failure(
-                logger, "vector_db.opensearch.max_terms_count_unread", exc, level=logging.WARNING,
-                include_error_text=False, collection=collection_name, assumed=limit,
-            )
-            entry = (limit, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, known)
-        if generations.get(collection_name, 0) == generation:
-            limits[collection_name] = entry
+        for _ in range(_MAX_TERMS_READ_ATTEMPTS):
+            cached = limits.get(collection_name)
+            if cached is not None and time.monotonic() < cached[1]:
+                return cached[0]
+            generation = generations.get(collection_name, 0)
+            try:
+                reply = await self.client.indices.get_settings(  # type: ignore
+                    index=collection_name, name="index.max_terms_count", include_defaults=True, flat_settings=True,
+                )
+                found = [
+                    int(raw) for body in reply.values()
+                    if (raw := (body.get("settings") or {}).get("index.max_terms_count")
+                        or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
+                ]
+                entry = (min(found, default=DEFAULT_MAX_TERMS_COUNT), time.monotonic() + _MAX_TERMS_REREAD_SECONDS, True)
+            except NotFoundError:
+                entry = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, False)
+            except Exception as exc:
+                current = limits.get(collection_name)
+                if current is not None and current is not cached and generations.get(collection_name, 0) == generation:
+                    # Another lookup stored an entry while this one was out: it is newer than anything this failure knows.
+                    return current[0]
+                # A lowered limit is smaller than the default: chunks sized by the default would be refused by the index.
+                known = cached is not None and cached[2]
+                limit = cached[0] if known else DEFAULT_MAX_TERMS_COUNT
+                log_failure(
+                    logger, "vector_db.opensearch.max_terms_count_unread", exc, level=logging.WARNING,
+                    include_error_text=False, collection=collection_name, assumed=limit,
+                )
+                entry = (limit, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, known)
+            if generations.get(collection_name, 0) == generation:
+                limits[collection_name] = entry
+                return entry[0]
+        # The index kept changing under every read: answer with the last one without keeping it.
         return entry[0]
 
     async def query_nearest_points(

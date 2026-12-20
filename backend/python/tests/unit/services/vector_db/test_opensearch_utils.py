@@ -793,27 +793,74 @@ class TestIndexMaxTermsCount:
         assert client.indices.get_settings.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_a_read_that_finishes_after_the_index_changed_is_not_kept(self) -> None:
+    async def test_a_read_that_finishes_after_the_index_changed_is_made_again(self) -> None:
         import asyncio
         from unittest.mock import AsyncMock
 
         service, client = self._service({})
         started, release = asyncio.Event(), asyncio.Event()
+        replies = iter([
+            {"idx": {"settings": {"index.max_terms_count": "70000"}}},  # the index that is replaced while this read is out
+            {"idx": {"settings": {"index.max_terms_count": "5000"}}},
+        ])
 
-        async def slow_read(**_: object) -> dict:
-            started.set()
-            await release.wait()
-            return {"idx": {"settings": {"index.max_terms_count": "70000"}}}
+        async def read(**_: object) -> dict:
+            if not started.is_set():
+                started.set()
+                await release.wait()
+            return next(replies)
 
-        client.indices.get_settings = AsyncMock(side_effect=slow_read)
+        client.indices.get_settings = AsyncMock(side_effect=read)
         reading = asyncio.create_task(service._max_terms_count("idx"))
         await started.wait()
         service._forget_scope_mapping("idx")  # the index is deleted and created again while the read is out
         release.set()
-        await reading
+        assert await reading == 5000
+        assert await service._max_terms_count("idx") == 5000
+        assert client.indices.get_settings.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_read_made_while_the_index_is_deleted_is_not_kept(self) -> None:
+        from unittest.mock import AsyncMock
+
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "70000"}}})
+        client.indices.exists = AsyncMock(return_value=True)
+
+        async def delete(**_: object) -> None:
+            await service._max_terms_count("idx")  # a search reads the old index's limit while the delete is out
+
+        client.indices.delete = AsyncMock(side_effect=delete)
+        await service.delete_collection("idx")
         client.indices.get_settings = AsyncMock(return_value={"idx": {"settings": {"index.max_terms_count": "5000"}}})
         assert await service._max_terms_count("idx") == 5000
-        assert client.indices.get_settings.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_failed_reread_does_not_replace_a_newer_limit(self, monkeypatch) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        from app.services.vector_db.opensearch import opensearch as os_module
+
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "70000"}}})
+        assert await service._max_terms_count("idx") == 70000
+        now = os_module.time.monotonic()
+        monkeypatch.setattr(os_module.time, "monotonic", lambda: now + os_module._MAX_TERMS_REREAD_SECONDS + 1)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def read(**_: object) -> dict:
+            if not started.is_set():
+                started.set()
+                await release.wait()
+                raise ConnectionError("down")
+            return {"idx": {"settings": {"index.max_terms_count": "5000"}}}
+
+        client.indices.get_settings = AsyncMock(side_effect=read)
+        failing = asyncio.create_task(service._max_terms_count("idx"))
+        await started.wait()
+        assert await service._max_terms_count("idx") == 5000  # a second lookup reads the lowered limit first
+        release.set()
+        assert await failing == 5000
+        assert await service._max_terms_count("idx") == 5000
 
     @pytest.mark.asyncio
     async def test_a_deleted_index_forgets_its_limit(self) -> None:
