@@ -104,6 +104,11 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.revokeToken(orgId, userId, tokenId, reason)
+      emitPlatformEvent('personal_access_token.revoked', {
+        orgId: String(orgId),
+        userId: String(userId),
+        byAdmin: false,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {
@@ -217,6 +222,11 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.adminRevokeToken(orgId, adminUserId, tokenId, reason)
+      emitPlatformEvent('personal_access_token.revoked', {
+        orgId: String(orgId),
+        userId: String(adminUserId),
+        byAdmin: true,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {

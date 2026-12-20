@@ -176,6 +176,25 @@ describe('PatController', () => {
       await controller.revokeToken(mockReq, mockRes, mockNext)
       expect(mockNext.calledOnce).to.be.true
     })
+
+    it('records a pat_revoked event with ids only, and none when the revoke fails', async () => {
+      eventBuffer.drain()
+      mockReq.user.email = 'dev@example.com'
+      mockReq.params = { tokenId: 'tok-1' }
+      mockPatService.revokeToken.resolves()
+      await controller.revokeToken(mockReq, mockRes, mockNext)
+      mockPatService.adminRevokeToken.resolves()
+      await controller.adminRevokeToken(mockReq, mockRes, mockNext)
+      mockPatService.revokeToken.rejects(new Error('not found'))
+      await controller.revokeToken(mockReq, mockRes, mockNext)
+
+      const events = eventBuffer.drain()
+      expect(events.map((e) => [e.event, e.props])).to.deep.equal([
+        ['pat_revoked', { orgId: 'org-1', userId: 'user-1', by_admin: false }],
+        ['pat_revoked', { orgId: 'org-1', userId: 'user-1', by_admin: true }],
+      ])
+      expect(JSON.stringify(events)).not.to.match(/@|tok-1/)
+    })
   })
 
   describe('updateKnowledgeLimit', () => {
