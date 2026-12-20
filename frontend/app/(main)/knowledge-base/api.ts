@@ -255,15 +255,17 @@ export const KnowledgeHubApi = {
    * `connectorIds` (the open collection or app; every source when omitted). Asked only when the filter is opened or
    * typed into, never with the listing. An empty `q` returns the caller, then the authors of the caller's most recent readable records.
    * With `members`, other members of the org follow, marked `linked: false`: no record the lookup read links them.
+   * `role: 'editor'` looks up last editors instead of authors (the Last modified by filter).
    */
   async searchAuthors(
-    params: { q: string; connectorIds?: string[] },
+    params: { q: string; connectorIds?: string[]; role?: 'author' | 'editor' },
     signal?: AbortSignal,
   ): Promise<KnowledgeHubPerson[]> {
     const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
       params: {
         q: params.q,
         ...(params.connectorIds?.length ? { connectorIds: params.connectorIds.join(',') } : {}),
+        ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
         limit: PEOPLE_LOOKUP_LIMIT,
         members: true,
       },

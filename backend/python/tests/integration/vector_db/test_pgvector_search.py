@@ -253,6 +253,49 @@ async def test_a_narrowing_list_bounds_the_candidate_count_by_its_own_groups(sto
         await admin.close()
 
 
+async def test_a_long_narrowing_list_is_applied_once_by_the_join_not_again_in_every_groups_probe(store) -> None:
+    """A list of 2,100 records (100 of them absent), in the whole org and under arms: each group's probe reads its own group by the join
+    and never tests the whole list again, which is N x N work and runs a long list past the sizing budget (the plan shows which; a wall-clock bound would only add runner noise). The count is the one a plain
+    query gives, the exact tier answers the nearest points of the list, and the vector-index tier answers points of the list only."""
+    from app.services.vector_db.pgvector.visibility import scope_of
+
+    n, absent = 2_000, 100
+    await store.upsert_points("records", [point(A, i, conn=["c0"]) for i in range(1, n + 501)])
+    vrids = [f"r{i}" for i in range(n + 500, 500, -1)] + [f"gone{i}" for i in range(absent)]      # points 501..2500 and ids with no point
+    shoulds = ([], [FieldCondition(key="connectorIds", values=["c0"])])
+
+    def narrowed(should: list[FieldCondition]) -> FilterExpression:
+        return FilterExpression(must=[FieldCondition(key="metadata.orgId", value=A), FieldCondition(key="metadata.virtualRecordId", values=vrids)],
+                                should=should)
+
+    admin = await store.env.admin()
+    try:
+        await admin.execute("ANALYZE retrieval.points")      # as autovacuum would: an unanalysed table is planned on the wrong index
+        space = await admin.fetchval("SELECT space_id FROM retrieval.org_spaces WHERE org_id = $1 AND role = 'active'", A)
+        await admin.execute(f"SET app.org_id = '{A}'")
+        truth = await admin.fetchval("SELECT count(*) FROM retrieval.points WHERE org_id = $1 AND space_id = $2 AND vrid = ANY($3::text[])",
+                                     A, space, vrids)
+        assert truth == n
+        for should in shoulds:
+            q = dense.Query(A, 1, space, 4, "cosine", "[1,0,0,0]", scope_of(narrowed(should)), 16)
+            # The points scan in the lateral loop is reached by the group the join gives (group_key = unnest(...)); a test of the whole
+            # list in that scan (group_key = ANY(list)) is the N x N shape. asyncpg's custom plan prints the array inline, hence its first id.
+            shown = "\n".join(r[0] for r in await admin.fetch("EXPLAIN (COSTS OFF) " + dense.count_sql(q), *q.args(10 * n)))
+            assert "ANY ('{r2500," not in shown and "(unnest('{r2500," in shown, shown
+            assert await admin.fetchval(dense.count_sql(q), *q.args(10 * n)) == n, should
+            [hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed(should), limit=5)])
+            assert [h.id for h in hits] == [pid(A, i) for i in range(501, 506)], should
+    finally:
+        await admin.close()
+    search = dataclasses.replace(store._cfg.search, n_e0=2, n_own=1)                                       # the vector-index tier from here on
+    store._cfg = dataclasses.replace(store._cfg, search=search)
+    store._sizer = dense.Sizer(store._db, search)
+    listed = {pid(A, i) for i in range(501, n + 501)}
+    for should in shoulds:          # an approximate tier: which of the list it returns is its own choice, but never a point outside the list
+        [hits] = await store.query_nearest_points("records", [HybridSearchRequest(dense_query=Q, filter=narrowed(should), limit=5)])
+        assert len(hits) == 5 and {h.id for h in hits} <= listed, ("index tier", should, [h.id for h in hits])
+
+
 async def test_the_quantisation_check_stores_a_verdict_for_the_orgs_space(store) -> None:
     await store.upsert_points("records", [point(A, n) for n in range(1, 61)])
     assert await store.validate_space("records", C) is None                                               # an org with no space has nothing to check

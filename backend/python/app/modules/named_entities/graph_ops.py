@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import (
@@ -18,6 +18,9 @@ from app.modules.named_entities.keys import alias_partition, value_mention_key
 from app.schema.node_validator import NodeSchemaValidator
 from app.services.graph_db.copy_fence import CopyFence, CopyFenceError
 from app.services.graph_db.taxonomy import MAX_MERGE_REDIRECT_HOPS, MERGED_INTO_FIELD
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 _COLLECTION = CollectionNames.NAMED_ENTITIES.value
 _EDGE = CollectionNames.MENTIONS_ENTITY.value
@@ -354,6 +357,8 @@ FOR recordId IN @recordIds
   }}
 """
 
+_RECORD_HITS_AQL_ANCHOR = "  FILTER r != null AND r.isDeleted != true AND r.orgId == @orgId"
+
 RECORD_HITS_CYPHER = f"""
 MATCH (r:{_RECORD_LABEL})
 WHERE r.id IN $recordIds AND r.orgId = $orgId AND coalesce(r.isDeleted, false) = false
@@ -362,6 +367,7 @@ RETURN r.id AS recordId, r.virtualRecordId AS virtualRecordId, r.connectorId AS 
        CASE WHEN coalesce(r.sourceLastModifiedTimestamp, 0) <> 0 THEN r.sourceLastModifiedTimestamp
             ELSE coalesce(r.updatedAtTimestamp, 0) END AS sortTs
 """
+_RECORD_HITS_CYPHER_ANCHOR = "WHERE r.id IN $recordIds AND r.orgId = $orgId AND coalesce(r.isDeleted, false) = false"
 
 # The values of already-checked records that satisfy one value constraint, to
 # show why a record matched: a record's largest few (latest, for dates).
@@ -1108,12 +1114,15 @@ class NamedEntityGraph:
         query: NamedEntityQueryLike | None,
         limit: int,
         within: list[str] | None = None,
+        dated: tuple[str, dict[str, Any]] = ("", {}),
     ) -> dict[str, Any]:
         """Records that satisfy every constraint of the filter. Each constraint is
         matched on its own and the record sets intersected, so "an amount and a date"
         is a record mentioning both, not one entity that is both. A constraint too
         broad to list is checked within the narrowest one that could be listed; only
-        when none can be listed is the filter too broad."""
+        when none can be listed is the filter too broad. ``dated``: the conditions of a
+        time range on record ``r`` (the provider's own date filter text) and their binds;
+        only the matched records inside it come back."""
         cap = min(max(1, limit), _SCAN_CAP)
         if entity_ids:
             # A stored id keeps working after a merge: its survivor's mentions count too.
@@ -1123,7 +1132,7 @@ class NamedEntityGraph:
         if not predicates:
             return {"hits": [], "truncated": False}
         if within is not None:
-            return await self._records_within(org_id, predicates, within, cap)
+            return await self._records_within(org_id, predicates, within, cap, dated)
         found = [await self._match(org_id, parts, cap) for parts in predicates]
         listed = [ids for ids in found if ids is not None]
         if not listed:
@@ -1136,9 +1145,17 @@ class NamedEntityGraph:
             selected &= set(matched)
         if not selected:
             return {"hits": [], "truncated": False}
+        return {"hits": await self._record_hits(org_id, sorted(selected), dated), "truncated": False}
+
+    async def _record_hits(self, org_id: str, record_ids: list[str], dated: tuple[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        conditions, binds = dated
         statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
-        rows = await self._execute(statement, {"orgId": org_id, "recordIds": sorted(selected)}) or []
-        return {"hits": rows, "truncated": False}
+        if conditions:
+            anchor = _RECORD_HITS_AQL_ANCHOR if self._dialect == "arango" else _RECORD_HITS_CYPHER_ANCHOR
+            if statement.count(anchor) != 1:
+                raise AssertionError("the record hits statement no longer holds its live-record filter exactly once")
+            statement = statement.replace(anchor, f"{anchor}\n{conditions}\n")
+        return await self._execute(statement, {**binds, "orgId": org_id, "recordIds": record_ids}) or []
 
     async def date_spans(
         self, org_id: str, record_ids: list[str], start_ms: int, end_ms: int,
@@ -1184,7 +1201,8 @@ class NamedEntityGraph:
         return final
 
     async def _records_within(
-        self, org_id: str, predicates: list[list[_Part]], within: list[str], cap: int
+        self, org_id: str, predicates: list[list[_Part]], within: list[str], cap: int,
+        dated: tuple[str, dict[str, Any]] = ("", {}),
     ) -> dict[str, Any]:
         """The filter evaluated only over ``within`` (the records a caller may read),
         so neither the hits nor "too broad" depend on records outside it."""
@@ -1198,9 +1216,7 @@ class NamedEntityGraph:
                 return {"hits": [], "truncated": False}
         if len(selected) > cap:
             return {"hits": [], "truncated": True}
-        statement = RECORD_HITS_AQL if self._dialect == "arango" else RECORD_HITS_CYPHER
-        rows = await self._execute(statement, {"orgId": org_id, "recordIds": selected}) or []
-        return {"hits": rows, "truncated": False}
+        return {"hits": await self._record_hits(org_id, selected, dated), "truncated": False}
 
     async def _match(self, org_id: str, parts: list[_Part], cap: int) -> list[str] | None:
         """Record ids for one constraint, or None when there are more than ``cap``."""
@@ -1563,8 +1579,19 @@ class NamedEntityGraphMixin:
         query=None,
         limit: int = 5000,
         within: list[str] | None = None,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict:
-        return await self._named_entity_graph().records_for(org_id, entity_ids, query, limit, within)
+        binds: dict[str, Any] = {}
+        conditions = ""
+        if time_range:
+            # The provider's own date rule for a search, on the record ``r`` the hits statement reads.
+            if self._ner_dialect == "arango":
+                conditions = self._append_source_created_time_filters("", dict(time_range), binds, var="r")  # type: ignore[attr-defined]
+            else:
+                conditions = self._build_time_range_conditions(dict(time_range), binds, "r")  # type: ignore[attr-defined]
+        return await self._named_entity_graph().records_for(
+            org_id, entity_ids, query, limit, within, (conditions, binds),
+        )
 
     async def get_named_entities_for_record(self, record_id: str) -> list[dict]:
         return await self._named_entity_graph().entities_for_record(record_id)
