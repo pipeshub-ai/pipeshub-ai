@@ -736,6 +736,7 @@ def _aql_granted_hop(child: str, parent: str, tag: str, *, navigation: bool) -> 
 
 
 # Whether the App opens everything to whoever is gated in; `kh_app` must be in scope.
+_APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
 _AQL_APP_OPENS = 'kh_app.permissionModel == "APP_LEVEL" OR kh_app.type == "KB"'
 
 
@@ -30199,6 +30200,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars["anchorOrgId"] = org_id
         return f"FILTER {var}.userId == @userId FILTER {aql_user_in_org(var, '@anchorOrgId')} LIMIT 1"
 
+    async def _admitted_rows(self, user_key: str | None, org_id: str, rows: list[dict]) -> list[dict]:
+        """Of these rows, those whose ``recordId`` ``check_access`` admits ``user_key`` (a placeholder is not admitted), asked in
+        chunks; the user's grants are read once."""
+        if not rows or not user_key:
+            return []
+        access = await self.get_knowledge_hub_access_v3(user_key, org_id)
+        kept: list[dict] = []
+        for start in range(0, len(rows), _APP_CHECK_CHUNK):
+            chunk = rows[start:start + _APP_CHECK_CHUNK]
+            check = await self.check_access(user_key, org_id, node_ids=[str(r["recordId"]) for r in chunk], access=access)
+            admitted = check.node_ids - check.placeholder_ids
+            kept += [r for r in chunk if str(r["recordId"]) in admitted]
+        return kept
+
     async def _get_virtual_ids_for_connector(
         self,
         user_id: str,
@@ -30219,9 +30234,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         ancestors within the walk's depth: the records the walk down from the seeds reaches, read from the records up.
 
         The records that inherit, at any depth, from a record or record group granted
-        to the user, or from the App when the user passes its gate; every record of an
-        app-level App the user passes the gate of. A prefilter:
+        to the user, or from the App when the user passes its gate. A prefilter:
         ``check_access`` decides every hit, so it must not leave out what that admits.
+        Of an app-level App the user passes the gate of, exactly the records ``check_access``
+        admits: its records of the request's orgId, each decided by the check (it admits one
+        that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
+        a group that declares its scope, and never a placeholder).
 
         Args:
             user_id: The userId field value
@@ -30333,19 +30351,24 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 " AND granted.connectorId == @connectorId"
             )
             bind_vars["appLevel"] = PermissionModel.APP_LEVEL.value
-            kept = f"""FILTER record.connectorId == @connectorId
+
+            def kept_rows(cut: str) -> str:
+                return f"""FILTER record.connectorId == @connectorId
                         FILTER {aql_searchable_record("record")}
                         FILTER {live_record}
                         {metadata_filter_clause}
-                        {row_limit_clause}
+                        {cut}
                         RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}"""
+            kept = kept_rows(row_limit_clause)
+            # Of an app-level app, the candidates are its records of the request's orgId, uncut: check_access decides them below.
+            wide_kept = "FILTER record.orgId == @orgId\n                        " + kept_rows("")
             seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
             if virtual_record_ids is None:
                 # Each arm filters before it reads: a subquery of a ternary is run whichever way it goes.
                 walk = f"""LET allPairs = APPEND((
                 FILTER appWide
                 FOR record IN {CollectionNames.RECORDS.value}
-                    {kept}
+                    {wide_kept}
             ), (
                 FILTER NOT appWide
                 FOR seed IN {seeds}
@@ -30361,7 +30384,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR v IN @vrids
                     FOR record IN {CollectionNames.RECORDS.value}
                         FILTER record.virtualRecordId == v
-                        FILTER appWide OR LENGTH(
+                        FILTER appWide ? record.orgId == @orgId : LENGTH(
                             FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
                                 FILTER ancestor._id IN seedIds
@@ -30432,19 +30455,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Whatever inherits from the App, for a user who passes its gate.
             LET appGrant = @connectorId IN kh_gated_apps ? [CONCAT("{CollectionNames.APPS.value}/", @connectorId)] : []
 
-            // An app-level app opens every record of it to whoever passes its gate (RULE-K01), inherited or only filed under it:
-            // the walk would leave out a record that does not inherit from it.
+            // An app-level app admits records the walk does not reach (RULE-K01, RULE-K02): its candidates, decided by check_access.
             LET appWide = LENGTH(appGrant) > 0 AND DOCUMENT(appGrant[0]).permissionModel == @appLevel
 
             // Domain, "anyone" and link shares grant no access, so no path reads them.
             {walk}
-            FOR pair IN allPairs
-                FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
-                {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
+            RETURN {{appWide, userKey: userDoc._key, rows: (
+                FOR pair IN allPairs
+                    FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
+                    {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
+            )}}
             """
 
             query_start = time.time()
-            results = await self.execute_query(query, bind_vars=bind_vars)
+            answer = (await self.execute_query(query, bind_vars=bind_vars) or [{}])[0] or {}
+            results = answer.get("rows") or []
+            if answer.get("appWide"):
+                # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its candidates are decided by
+                # check_access, so the read is what the check admits.
+                results = await self._admitted_rows(answer.get("userKey"), org_id, results)
+                results = results if limit is None or not with_dates else results[:limit]
             if with_dates:
                 return _dated_rows(results)
             elapsed = time.time() - query_start

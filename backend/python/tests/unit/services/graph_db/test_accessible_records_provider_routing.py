@@ -69,6 +69,8 @@ def _provider(cache=None, apps=None) -> Neo4jProvider:
     provider._get_all_virtual_ids_for_connector = AsyncMock(return_value={})
     provider._get_kb_virtual_ids_for_kb = AsyncMock(return_value={})
     provider._get_accessible_kb_ids = AsyncMock(return_value=[])
+    # What the user may read of an app-level map is decided per request (test_app_level_connector_read.py); here, all of it.
+    provider._admitted_vrids = AsyncMock(side_effect=lambda user_id, org_id, connector_id, found: dict(found))
     return provider
 
 
@@ -114,7 +116,7 @@ class TestPermissionModelRouting:
         await provider.get_accessible_virtual_record_ids(USER, ORG)
 
         assert cache.routes == [("capp", "conn-app")]
-        provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app")
+        provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app", org_id=ORG)
         provider._get_virtual_ids_for_connector.assert_not_called()
 
     async def test_record_level_connector_uses_the_per_user_entry(self) -> None:
@@ -298,7 +300,7 @@ class TestMergeOrder:
         ]
         provider = _provider(cache, apps=apps)
         ids = {"conn-a": "rec-9", "conn-b": "rec-1"}
-        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid: {"vr-1": ids[cid]})
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid, **_: {"vr-1": ids[cid]})
 
         out = await provider.get_accessible_virtual_record_ids(
             USER, ORG, filters={"apps": ["conn-a", "conn-b"]}

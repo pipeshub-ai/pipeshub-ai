@@ -1,9 +1,12 @@
 """The search access list of an app that opens every record (APP_LEVEL) on every read path, on a real Neo4j and ArangoDB.
 
-A record of such an app is admitted to whoever passes the app's gate (RULE-K01, RULE-K02), however it is filed: only BELONGS_TO the app, under a
-group that does not inherit, or down an inheritance chain. The search access list must name each of them whether it is read through the cache, live
-(cache off), with a metadata filter, with a time range, inside a shared timeline walk, as copies or pinned to some virtual record ids: a read
-that walks the inheritance edges alone leaves the first two out, and search then silently returns fewer results. (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
+The list must be exactly what ``check_access`` admits, by the reference model (``oracle.py``): a record of such an app is admitted to whoever
+passes the app's gate when it belongs to the app, sits under it by the hierarchy with no deleted hop, or under a group that declares its
+scope (RULE-K01, RULE-K02, R8, R12), and never when its orgId is not the request's, when it is a placeholder or when nothing places it under
+the app. Every read is checked against that: through the cache, live (cache off), with a metadata filter, with a time range, inside a shared
+timeline walk, as copies, pinned to some virtual record ids (cache on and off) and scoped to the app. A read that walks the inheritance edges
+alone leaves out what is only filed under the app; a read of every record of the app names what the check denies.
+(PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
 
 from __future__ import annotations
@@ -24,66 +27,115 @@ from .graph import Namespace, compile_world
 from .layers import arango_layer, neo4j_layer
 from .model import Gate, Node, Parent, Principal, World
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 CREATED = 1_700_000_000_000
 CATEGORY = "app-level-every-path"
 SINCE = {"source_created_after_ms": CREATED - 1}
+VIEWER = "u"
 
-# name: (filters, time range, in a shared timeline walk, as copies, pinned to the world's virtual record ids)
-READS: dict[str, tuple[dict | None, dict | None, bool, bool, bool]] = {
-    "cache off": (None, None, False, False, False),
-    "metadata filter": ({"categories": [CATEGORY]}, None, False, False, False),
-    "time range": (None, SINCE, False, False, False),
-    "timeline": (None, SINCE, True, False, False),
-    "copies": (None, None, False, True, False),
-    "pinned": (None, None, False, False, True),
+# name: (filters, time range, in a shared timeline walk, as copies, pinned to the world's virtual record ids, scoped to the app)
+READS: dict[str, tuple[dict | None, dict | None, bool, bool, bool, bool]] = {
+    "cache off": (None, None, False, False, False, False),
+    "metadata filter": ({"categories": [CATEGORY]}, None, False, False, False, False),
+    "time range": (None, SINCE, False, False, False, False),
+    "timeline": (None, SINCE, True, False, False, False),
+    "copies": (None, None, False, True, False, False),
+    "pinned": (None, None, False, False, True, False),
+    "scoped": (None, None, False, False, False, True),
 }
+CACHED_READS = ("cache off", "pinned", "scoped")      # read again with the cache on (Neo4j, the one store that reads it)
+
+A, B = Node("A", "app", model="APP_LEVEL"), Node("B", "app")
 
 
-def world() -> World:
-    """u passes A's gate. `alone` only belongs to A, `filed` sits under a group that does not inherit, `walked` inherits from A through a
-    group. B is record-level: its record inherits from nothing, so no one reaches it."""
-    return World(
-        principals=(Principal("u"),),
-        nodes=(
-            Node("A", "app", model="APP_LEVEL"),
+def _world(*nodes: Node) -> World:
+    """u passes the gate of A (app-level) and B (record-level)."""
+    return World(principals=(Principal(VIEWER),), nodes=(A, B, *nodes), gates=(Gate(VIEWER, "A"), Gate(VIEWER, "B")))
+
+
+def worlds() -> dict[str, World]:
+    return {
+        # `alone` only belongs to A, `filed` sits under a group that does not inherit, `walked` inherits from A through a group
+        "filed_and_walked": _world(
             Node("alone", "record", connector="A", rule="RESTRICTED", belongs=("A",)),
             Node("S", "group", connector="A", rule="RESTRICTED", parents=(Parent("A"),), belongs=("A",)),
             Node("filed", "record", connector="A", rule="RESTRICTED", parents=(Parent("S"),), belongs=("S",)),
             Node("T", "group", connector="A", parents=(Parent("A"),), inherits=("A",), belongs=("A",)),
             Node("walked", "record", connector="A", parents=(Parent("T"),), inherits=("T",), belongs=("T",)),
-            Node("B", "app"),
-            Node("other", "record", connector="B", rule="RESTRICTED", belongs=("B",)),
-        ),
-        gates=(Gate("u", "A"), Gate("u", "B")),
-    )
+            Node("other", "record", connector="B", rule="RESTRICTED", belongs=("B",))),
+        # a record of A whose orgId is not the request's
+        "record_with_mismatched_org_id": _world(
+            Node("mismatched", "record", connector="A", belongs=("A",), org="X"),
+            Node("alone", "record", connector="A", belongs=("A",))),
+        # a record of A with no edge to anything
+        "orphan": _world(
+            Node("orph", "record", connector="A", rule="RESTRICTED"),
+            Node("alone", "record", connector="A", rule="RESTRICTED", belongs=("A",))),
+        # a record in a group of A that is not under A
+        "group_orphan": _world(
+            Node("S", "group", connector="A", rule="RESTRICTED"),
+            Node("inS", "record", connector="A", rule="RESTRICTED", parents=(Parent("S"),), belongs=("S",))),
+        # a record under a deleted record of A, not inheriting
+        "deleted_parent": _world(
+            Node("D", "record", connector="A", parents=(Parent("A"),), belongs=("A",), deleted=True),
+            Node("underdel", "record", connector="A", rule="RESTRICTED", parents=(Parent("D"),))),
+        # a record in a group of A that declares its own scope, not granted and not reachable
+        "rgl_orphan": _world(
+            Node("G", "group", connector="A", model="RECORD_GROUP_LEVEL", rule="RESTRICTED"),
+            Node("inG", "record", connector="A", rule="RESTRICTED", parents=(Parent("G"),), belongs=("G",))),
+        # an indexed placeholder that belongs to A
+        "placeholder": _world(Node("ph", "record", connector="A", belongs=("A",), placeholder=True)),
+        # one virtual record id on a record of A and on a restricted record of B the user holds no grant on
+        "shared_vrid": _world(
+            Node("zA", "record", connector="A", belongs=("A",), vrid="dup"),
+            Node("aB", "record", connector="B", rule="RESTRICTED", belongs=("B",), vrid="dup"),
+            Node("onlyB", "record", connector="B", rule="RESTRICTED", belongs=("B",))),
+    }
 
 
-def admitted(w: World, prefix: str) -> set[str]:
-    """The records the access check admits u, by the oracle."""
-    store, ns = oracle.Store(compile_world(w, prefix)), Namespace(prefix)
-    who = oracle.viewer(store, ns.id("u"), ns.org)
-    return {n.id for n in w.nodes if n.kind == "record" and oracle.verdict(store, who, ns.id(n.id)).admitted}
+def _vrids(w: World) -> list[str]:
+    return sorted({n.vrid or f"v-{n.id}" for n in w.nodes if n.kind == "record"})
 
 
-async def listed(provider: Any, ns: Namespace, read: str, org: str | None = None) -> set[str]:  # noqa: ANN401
-    """The records u's search access list names, read the way ``read`` says, inside ``org`` (default the world's)."""
-    filters, time_range, timeline, copies, pin = READS[read]
+def expected(w: World, prefix: str, read: str) -> Any:  # noqa: ANN401
+    """What ``check_access`` admits for ``read``, by the reference model: the smallest admitted indexed record of each virtual record id
+    (only A's for a read scoped to A), or for copies every admitted indexed record."""
+    graph, ns = compile_world(w, prefix), Namespace(prefix)
+    scoped = READS[read][5]
+    if READS[read][3]:
+        store = oracle.Store(graph)
+        who = oracle.viewer(store, ns.id(VIEWER), ns.org)
+        return {n.id for n in w.nodes if n.kind == "record" and not n.placeholder and n.indexing == "COMPLETED"
+                and oracle.verdict(store, who, ns.id(n.id)).admitted}
+    cited = oracle.cited(graph, ns.id(VIEWER), ns.org, [ns.id(v) for v in _vrids(w)], indexed_only=True)
+    out = {ns.local(v): ns.local(r) for v, r in cited.items() if r}
+    return {v: r for v, r in out.items() if not scoped or w.node(r).connector == "A"}
+
+
+async def listed(provider: Any, ns: Namespace, w: World, read: str, org: str | None = None) -> Any:  # noqa: ANN401
+    """What u's search access list names, read the way ``read`` says, inside ``org`` (default the world's): ``{vrid: record}``, or for
+    copies the set of records."""
+    filters, time_range, timeline, copies, pin, scoped = READS[read]
     org = org or ns.org
-    pinned = {"virtual_record_ids": [ns.id(f"v-{r}") for r in ("alone", "filed", "walked", "other")]} if pin else {}
+    kwargs: dict[str, Any] = {"filters": {"apps": [ns.id("A")]} if scoped else filters, "time_range": time_range}
     with for_org(org, job="permission-conformance"):
         if copies:
-            found = await provider.get_accessible_virtual_record_copies(ns.id("u"), org, filters=filters, time_range=time_range)
+            found = await provider.get_accessible_virtual_record_copies(ns.id(VIEWER), org, **kwargs)
             return {ns.local(r) for ids in found.values() for r in ids}
+        if pin:
+            kwargs["virtual_record_ids"] = [ns.id(v) for v in _vrids(w)]
         if timeline:
             with shared_dated_scope(time_range):
-                found = await provider.get_accessible_virtual_record_ids(
-                    ns.id("u"), org, filters=filters, time_range=time_range, raise_on_error=True)
+                found = await provider.get_accessible_virtual_record_ids(ns.id(VIEWER), org, raise_on_error=True, **kwargs)
         else:
-            found = await provider.get_accessible_virtual_record_ids(
-                ns.id("u"), org, filters=filters, time_range=time_range, raise_on_error=True, **pinned)
-    return {ns.local(r) for r in found.values()}
+            found = await provider.get_accessible_virtual_record_ids(ns.id(VIEWER), org, raise_on_error=True, **kwargs)
+    return {ns.local(v): ns.local(r) for v, r in found.items()}
+
+
+def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]:
+    return [f"{name} / {read}: got {got[read]}, check_access admits {want}"
+            for read in got if got[read] != (want := expected(w, prefix, read.removeprefix("cache on, ")))]
 
 
 async def _date_and_file_neo4j(settings: dict, prefix: str) -> None:
@@ -122,38 +174,44 @@ async def _drop_category_arango(provider: Any, prefix: str) -> None:  # noqa: AN
     await provider.execute_query("REMOVE {_key: @cat} IN categories OPTIONS {ignoreErrors: true}", bind_vars={"cat": f"{prefix}-category"})
 
 
-async def test_neo4j_lists_every_record_of_an_app_level_connector_on_every_path(neo4j_provider, neo4j_settings) -> None:
+async def test_neo4j_lists_what_the_access_check_admits_of_an_app_level_connector_on_every_path(neo4j_provider, neo4j_settings) -> None:
     layer = neo4j_layer(neo4j_provider, neo4j_settings)
-    w = world()
+    ws = worlds()
     kept = getattr(neo4j_provider, "accessible_records_cache", None)
+    found: list[str] = []
     try:
-        await layer.preload([w])
-        prefix = layer._prefix[w]
-        ns = Namespace(prefix)
-        await _date_and_file_neo4j(neo4j_settings, prefix)
-        want = admitted(w, prefix)
-        assert want == {"alone", "filed", "walked"}, want
-        neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
-        found = {"cache on": await listed(neo4j_provider, ns, "cache off"), "cache on, pinned": await listed(neo4j_provider, ns, "pinned")}
-        neo4j_provider.accessible_records_cache = None
-        found |= {read: await listed(neo4j_provider, ns, read) for read in READS}
-        assert found == dict.fromkeys(found, want), found
+        await layer.preload(list(ws.values()))
+        for name, w in ws.items():
+            prefix = layer._prefix[w]
+            ns = Namespace(prefix)
+            await _date_and_file_neo4j(neo4j_settings, prefix)
+            neo4j_provider.accessible_records_cache = None
+            got = {read: await listed(neo4j_provider, ns, w, read) for read in READS}
+            neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
+            got |= {f"cache on, {read}": await listed(neo4j_provider, ns, w, read) for read in CACHED_READS}
+            found += findings(name, w, prefix, got)
+        assert expected(ws["filed_and_walked"], layer._prefix[ws["filed_and_walked"]], "cache off") == {
+            "v-alone": "alone", "v-filed": "filed", "v-walked": "walked"}
+        assert not found, "\n".join(found)
     finally:
         neo4j_provider.accessible_records_cache = kept
-        await layer.release([w])
+        await layer.release(list(ws.values()))
 
 
-async def test_arango_lists_every_record_of_an_app_level_connector_on_every_path(arango_provider, arango_settings) -> None:
+async def test_arango_lists_what_the_access_check_admits_of_an_app_level_connector_on_every_path(arango_provider, arango_settings) -> None:
     layer = arango_layer(arango_provider, arango_settings)
-    w = world()
+    ws = worlds()
+    found: list[str] = []
     try:
-        await layer.preload([w])
-        prefix = layer._prefix[w]
-        await _date_and_file_arango(arango_provider, prefix)
-        want = admitted(w, prefix)
-        found = {read: await listed(arango_provider, Namespace(prefix), read) for read in READS}    # ArangoDB reads no cache
-        assert found == dict.fromkeys(found, want), found
+        await layer.preload(list(ws.values()))
+        for name, w in ws.items():
+            prefix = layer._prefix[w]
+            await _date_and_file_arango(arango_provider, prefix)
+            got = {read: await listed(arango_provider, Namespace(prefix), w, read) for read in READS}    # ArangoDB reads no cache
+            found += findings(name, w, prefix, got)
+        assert not found, "\n".join(found)
     finally:
-        if w in layer._prefix:
-            await _drop_category_arango(arango_provider, layer._prefix[w])
-        await layer.release([w])
+        for w in ws.values():
+            if w in layer._prefix:
+                await _drop_category_arango(arango_provider, layer._prefix[w])
+        await layer.release(list(ws.values()))

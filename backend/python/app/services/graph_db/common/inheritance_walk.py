@@ -97,11 +97,12 @@ def _statements(parents: Sequence[str], degrees: dict[str, int], page: int, most
 
 
 async def read_pages(
-    read_page: Callable[[str, int], Awaitable[Read]], page: int, take: Callable[[Read], None], *, most: int | None = None,
+    read_page: Callable[[str, int], Awaitable[Read]], page: int, take: Callable[[Read], Awaitable[None] | None], *,
+    done: Callable[[], bool] | None = None,
 ) -> None:
-    """Every page of one read in ascending node id, each after the last id of the page before, handed to ``take``; a page the store
-    refuses for memory is read again in smaller pages. With ``most``, it stops once that many results were read."""
-    after, results = "", 0
+    """Every page of one read in ascending node id, each after the last id of the page before, handed to ``take`` (awaited when
+    it returns an awaitable); a page the store refuses for memory is read again in smaller pages. Stops early once ``done()``."""
+    after = ""
     while True:
         try:
             got = await read_page(after, page)
@@ -110,9 +111,10 @@ async def read_pages(
                 raise
             page = max(1, page // 2)  # the same rows, in smaller pages
             continue
-        take(got)
-        results += len(got.leaves)
-        if got.count < page or (most is not None and results >= most):
+        taken = take(got)
+        if taken is not None:
+            await taken
+        if got.count < page or (done is not None and done()):
             return
         if got.last <= after:  # a cursor that does not move would read the same page for ever
             raise RuntimeError(f"the page after {after!r} ended at {got.last!r}: the cursor did not advance")
