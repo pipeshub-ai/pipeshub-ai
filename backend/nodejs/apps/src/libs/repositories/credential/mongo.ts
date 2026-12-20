@@ -158,11 +158,10 @@ export class MongoCredentialRepository implements CredentialRepository {
     // updateOne skips the schema's `required` check, which the create used to get from save().
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
-    // One atomic step: written only when the account has no credential row, so a row that exists (an OTP row, or
-    // one a concurrent request wrote) is never written over. There is no unique index on (userId, orgId): two
+    // Written only when the account has no credential row. There is no unique index on (userId, orgId): two
     // simultaneous upserts for the same account could both insert, which a create cannot cause (its account id is
     // new); a unique index is a follow-up.
-    const result = await UserCredentials.updateOne(
+    const inserted = await UserCredentials.updateOne(
       { userId: input.userId, orgId: input.orgId },
       {
         $setOnInsert: {
@@ -175,7 +174,15 @@ export class MongoCredentialRepository implements CredentialRepository {
       },
       { upsert: true },
     );
-    return result.upsertedCount > 0 ? 'created' : 'existing';
+    if (inserted.upsertedCount > 0) return 'created';
+    // A row with no password (a sign-in code anyone can request for the address) takes this one; otherwise a
+    // public code request made just after the account was saved would make its create fail. `null` also matches
+    // a row that has no hashedPassword field.
+    const filled = await UserCredentials.updateOne(
+      { userId: input.userId, orgId: input.orgId, hashedPassword: null },
+      { $set: { hashedPassword: input.hashedPassword } },
+    );
+    return filled.modifiedCount > 0 ? 'created' : 'existing';
   }
 
   async touchOnRefresh(

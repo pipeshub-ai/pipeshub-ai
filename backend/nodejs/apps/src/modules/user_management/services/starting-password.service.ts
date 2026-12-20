@@ -56,8 +56,8 @@ export async function prepareStartingPassword<T extends { email?: string }>(
 }
 
 /**
- * Stores the credential `prepareStartingPassword` hashed, for the account just saved. `'existing'`: the person
- * already had a credential, so nothing was written and the stored one stands; the caller must not roll it back.
+ * Stores the credential `prepareStartingPassword` hashed, for the account just saved. `'existing'`: the account
+ * already had a password, so nothing was written and the stored one stands; the caller must not roll it back.
  */
 export async function saveStartingCredential(
   user: { _id: string; orgId: string },

@@ -207,12 +207,16 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await credentials.find(uid, org))!.hashedPassword).to.equal('first-hash');
     });
 
-    it('createWithPassword leaves an account\'s OTP row alone and says existing (the create then refuses to answer 201)', async () => {
+    it('createWithPassword puts the password on a credential that holds only a sign-in code, keeping the code', async () => {
       const org = await fx.newOrg();
       const uid = await acct(org);
       await credentials.saveOtp(uid, org, { hashedOTP: 'otp-hash', otpValidity: Date.now() + 60_000, ipAddress: '1.1.1.1' });
-      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'hash-value', ipAddress: '1.1.1.1' })).to.equal('existing');
-      expect((await credentials.find(uid, org))!.hashedPassword ?? null).to.equal(null);
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'hash-value', ipAddress: '2.2.2.2' })).to.equal('created');
+      const row = (await credentials.find(uid, org))!;
+      expect(row.hashedPassword).to.equal('hash-value');
+      expect(row.hashedOTP).to.equal('otp-hash');
+      expect(await credentials.createWithPassword({ userId: uid, orgId: org, hashedPassword: 'second-hash', ipAddress: '2.2.2.2' })).to.equal('existing');
+      expect((await credentials.find(uid, org))!.hashedPassword).to.equal('hash-value');
     });
 
     it('touchOnRefresh creates the credential when missing and keeps it when present', async () => {
