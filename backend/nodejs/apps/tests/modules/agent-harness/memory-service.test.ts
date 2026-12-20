@@ -18,6 +18,7 @@ import {
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
+  MAX_MEMORY_LIST,
   MemoryEntry,
   PERSONAL_MEMORY,
   recallCandidates,
@@ -511,6 +512,33 @@ describe('P7.3 memory service (SV)', () => {
       expect(searching().searchable).to.equal(true);
       const failed = await service.searchForRun(ORG, RUN.runId, 'CTO').catch((error: unknown) => error);
       expect(failed).to.be.instanceOf(HarnessUnavailableError);
+    });
+  });
+
+  describe('only memories a run could be given count against the listing limit', () => {
+    const crowd = async (overrides: (i: number) => Partial<MemoryEntry>): Promise<void> => {
+      for (let i = 0; i < MAX_MEMORY_LIST; i += 1) {
+        await seed({ ownerId: 'alice', createdAt: 10_000 + i, ...overrides(i) });
+      }
+    };
+    const recalled = async (sessionId?: string) =>
+      (await service.admission({ orgId: ORG, actorId: 'alice', authorization: 'Bearer alice', ...(sessionId !== undefined ? { sessionId } : {}) }))?.recalled.map(
+        (m) => m.memoryId,
+      ) ?? [];
+
+    it('a memory older than 200 replaced ones is still recalled, searched and listed', async () => {
+      const kept = await seed({ ownerId: 'alice', createdAt: 1_000, content: 'Our fiscal year starts in July.' });
+      await crowd((i) => ({ supersededBy: `mem_fix_${String(i)}`, content: `Old version ${String(i)}` }));
+      expect(await recalled('ses-here')).to.deep.equal([kept.memoryId]);
+      expect((await service.listOwn(viewerOf('alice'))).map((m) => m.memoryId)).to.deep.equal([kept.memoryId]);
+    });
+
+    it('a memory older than 200 of another conversation\'s own memories is still recalled here', async () => {
+      const kept = await seed({ ownerId: 'alice', createdAt: 1_000, scope: 'user' });
+      const here = await seed({ ownerId: 'alice', createdAt: 900, scope: 'session', sessionId: 'ses-here' });
+      await crowd(() => ({ scope: 'session', sessionId: 'ses-elsewhere' }));
+      expect((await recalled('ses-here')).sort()).to.deep.equal([kept.memoryId, here.memoryId].sort());
+      expect(await recalled()).to.deep.equal([kept.memoryId]);
     });
   });
 
