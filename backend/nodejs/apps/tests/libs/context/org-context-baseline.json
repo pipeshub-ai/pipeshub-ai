@@ -13,7 +13,7 @@
   "modules/notification/service/notification.service.ts": 1,
   "modules/storage/controllers/storage.controller.ts": 1,
   "plugins/telemetry/metrics.refresh.service.ts": 1,
-  "plugins/telemetry/telemetry.service.ts": 1
+  "plugins/telemetry-push/telemetry.service.ts": 1
  },
  "direct_org_reads": {
   "libs/types/caller-identity.ts": 1,

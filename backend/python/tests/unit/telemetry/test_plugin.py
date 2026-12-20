@@ -9,13 +9,15 @@ import pytest
 from fastapi import FastAPI
 
 from app import platform_events, plugins
-from app.plugins.telemetry import UsageCollection, listeners, plugin
+from app.plugins.telemetry import USAGE_PUSH, UsageCollection, listeners, plugin
+from app.plugins.telemetry.collection_setting import CollectionSettingWatcher
 from app.plugins.telemetry.middleware import MetricsMiddleware
-from app.plugins.telemetry.pusher import MetricsPusher
 
 
 @pytest.fixture
-def host() -> Iterator[plugins.PluginHost]:
+def host(monkeypatch) -> Iterator[plugins.PluginHost]:
+    # An entry module another test imported loads the whole manifest, push plug-in included, and keeps it loaded.
+    monkeypatch.delitem(plugins._capabilities, USAGE_PUSH, raising=False)
     loaded = plugins.load_plugins("indexing_service", ["app.plugins.telemetry"])
     yield loaded
     loaded.close()
@@ -52,7 +54,7 @@ def test_every_handler_listens_exactly_once_however_many_services_load_the_plugi
         second.close()
 
 
-async def test_start_starts_a_pusher_bound_to_the_service_and_stop_stops_it(host, monkeypatch) -> None:
+async def test_alone_it_starts_a_setting_watcher_bound_to_the_service_and_stop_stops_it(host, monkeypatch) -> None:
     started, stopped = [], []
 
     async def start(self) -> None:
@@ -61,8 +63,8 @@ async def test_start_starts_a_pusher_bound_to_the_service_and_stop_stops_it(host
     async def stop(self) -> None:
         stopped.append(self._service_name)
 
-    monkeypatch.setattr(MetricsPusher, "start", start)
-    monkeypatch.setattr(MetricsPusher, "stop", stop)
+    monkeypatch.setattr(CollectionSettingWatcher, "start", start)
+    monkeypatch.setattr(CollectionSettingWatcher, "stop", stop)
     config_service = MagicMock()
     await host.start(config_service=config_service, logger=logging.getLogger("test"))
     assert started == [("indexing_service", config_service)]
@@ -71,11 +73,11 @@ async def test_start_starts_a_pusher_bound_to_the_service_and_stop_stops_it(host
     assert stopped == ["indexing_service"]
 
 
-async def test_a_pusher_that_cannot_start_is_reported_and_does_not_stop_the_service(host, monkeypatch) -> None:
+async def test_a_watcher_that_cannot_start_is_reported_and_does_not_stop_the_service(host, monkeypatch) -> None:
     async def start(self) -> None:
         raise RuntimeError("no config store")
 
-    monkeypatch.setattr(MetricsPusher, "start", start)
+    monkeypatch.setattr(CollectionSettingWatcher, "start", start)
     await host.start(config_service=MagicMock(), logger=logging.getLogger("test"))
     assert [(f.plugin, f.stage) for f in host.failures] == [("telemetry", "start")]
 
@@ -126,7 +128,7 @@ def test_the_ops_exporter_runs_from_governor_start_to_governor_stop(monkeypatch)
         assert ops_exporter.record_status_metrics()["pipeshub_records_by_indexing_status"] == [[["COMPLETED"], 3.0]]
         platform_events.emit("records.indexing_status.counted", records_by_status=None, fresh_until=None)
         assert ops_exporter.record_status_metrics() == {}
-        asyncio.run(loaded.stop())  # the pusher stops first; the exporter serves until the governor has stopped
+        asyncio.run(loaded.stop())  # the watcher stops first; the exporter serves until the governor has stopped
         assert events == ["start"]
         platform_events.emit("resource_governor.stopped", service="indexing")
         platform_events.emit("resource_governor.stopped", service="indexing")

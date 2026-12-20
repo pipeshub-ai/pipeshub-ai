@@ -19,7 +19,7 @@
  * - every event not in `EVENTS` below (`pat_created`, `pat_access_changed`,
  *   `oauth_token_issued`, `mcp_tool_called`, ...).
  */
-import type { BufferedEvent } from '../event-buffer';
+import type { BufferedEvent } from '../../telemetry/event-buffer';
 
 export type V3MetricType = 'counter' | 'gauge';
 
