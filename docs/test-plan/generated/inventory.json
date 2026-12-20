@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
- "claimedTestFiles": 4611,
- "claimedTests": 50567,
+ "claimedTestFiles": 4615,
+ "claimedTests": 50588,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3831
+  "unit": 3835
  },
  "components": [
   {
@@ -18076,15 +18076,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 979,
-   "tests": 20951,
+   "files": 981,
+   "tests": 20959,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 960
+    "unit": 962
    },
    "testsByLevel": {
     "contract": 93,
@@ -18092,7 +18092,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20770
+    "unit": 20778
    },
    "markers": {
     "ai_agents": 6,
@@ -19266,6 +19266,12 @@
      "tests": 5
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/tools/test_executor_events.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/tools/test_executor_invocation_journal.py",
      "level": "unit",
      "markers": [],
@@ -20266,6 +20272,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/test_agent_tool_query_not_logged.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_atlassian_get_site_url.py",
@@ -24474,7 +24486,7 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
-     "path": "backend/nodejs/apps/tests/libs/services/telemetry/process-metrics.test.ts",
+     "path": "backend/nodejs/apps/tests/libs/services/process-metrics.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -28855,15 +28867,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 399,
-   "tests": 3005,
+   "files": 401,
+   "tests": 3017,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 383
+    "unit": 385
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2949
+    "unit": 2961
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30259,22 +30271,22 @@
      "tests": 2
     },
     {
-     "path": "frontend/app/(main)/workspace/general/__tests__/data-collection.stub.test.tsx",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
-    },
-    {
      "path": "frontend/app/(main)/workspace/general/__tests__/edition-section.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/workspace/general/__tests__/general-page-architecture.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/general/__tests__/general-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/workspace/general/__tests__/logo-url.test.ts",
@@ -30292,7 +30304,7 @@
      "path": "frontend/app/(main)/workspace/general/__tests__/use-org.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/general/components/__tests__/delete-org-section.test.tsx",
@@ -30302,6 +30314,18 @@
     },
     {
      "path": "frontend/app/(main)/workspace/general/components/__tests__/general-settings-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/data-collection/__tests__/general-data-collection.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/data-collection/__tests__/registration.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 1
@@ -31273,7 +31297,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 156,
-   "tests": 584,
+   "tests": 585,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 87,
@@ -31292,7 +31316,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 389
+    "unit": 390
    },
    "markers": {
     "docker": 2,
@@ -32263,7 +32287,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 100
+     "tests": 101
     },
     {
      "path": "scripts/test_workflow_lint.py",

@@ -55,7 +55,7 @@ NODE_CARRIERS: dict[str, str] = {
     "backend/nodejs/apps/src/libs/repositories/agent-harness/budget-ledger/mongo.ts": "the same sum as a Mongo $inc per field (LV-14)",
     "backend/nodejs/apps/src/libs/repositories/agent-harness/budget-ledger/schema/budget-ledger.schema.ts": "the stored usage subdocument",
     f"{_AGENT_HARNESS}transport/schemas.ts": "the bounds of a commit's usage on the wire",
-    f"{_AGENT_HARNESS}adapters/telemetry/chat-path-metrics.ts": (
+    f"{_AGENT_HARNESS}adapters/observability/chat-path-metrics.ts": (
         "counts each committed usage field as its own series (OB-04 cache ratio); the ratio is PromQL's, never Node's"
     ),
     f"{_AGENT_HARNESS}application/execution-service.ts": (
