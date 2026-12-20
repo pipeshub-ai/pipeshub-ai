@@ -131,7 +131,11 @@ def bare_db(cluster, request):
         _drop_roles(admin)
 
 
-def run_migrate(url: str, *args: str, timeout: int = 120, **env) -> subprocess.CompletedProcess:
+# A full migration from an empty database runs every revision; on a loaded host that took over 120 s, and 563 s once at a load average near 45
+MIGRATE_TIMEOUT_S = 900
+
+
+def run_migrate(url: str, *args: str, timeout: int = MIGRATE_TIMEOUT_S, **env) -> subprocess.CompletedProcess:
     e = {**os.environ, "PYTHONPATH": str(BACKEND), "PG_MIGRATE_URL": url, "PG_MIGRATE_RETRY_BASE_S": "0.1", **env}
     return subprocess.run([sys.executable, "-m", "db.migrate", *args], env=e, capture_output=True, text=True, timeout=timeout)
 
