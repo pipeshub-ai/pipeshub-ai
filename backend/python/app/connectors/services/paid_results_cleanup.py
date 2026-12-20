@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.modules.indexing import replay_set
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -58,7 +59,7 @@ async def connector_record_ids(
                 except Exception as exc:
                     # shortcut: the rest of the keys live out their TTL; one failure stops the forgetting so an
                     # outage costs one line, not one per page.
-                    replay_set.REPLAY_SET_ERRORS.inc("forget")
+                    platform_events.emit("indexing.replay_set.failed", operation="forget")
                     logger.warning("replay_set.forget_failed", extra={"connector_id": connector_id, "error_type": type(exc).__name__})
                     await _close(redis)
                     redis = None
@@ -80,7 +81,7 @@ async def _replay_redis(config_service: ConfigurationService, logger: Logger) ->
     try:
         return await redis_from_config_service(config_service)
     except Exception as exc:
-        replay_set.REPLAY_SET_ERRORS.inc("forget")
+        platform_events.emit("indexing.replay_set.failed", operation="forget")
         logger.warning("replay_set.forget_failed", extra={"error_type": type(exc).__name__})
         return None
 

@@ -23,6 +23,7 @@ from app.sources.client.http.address_guard import (
 )
 from app.sources.client.iclient import IClient
 from app.sources.client.s3.s3 import create_aio_session
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import private_addresses_blocked
 from app.utils.web_fetch_proxy import env_proxy_hosts
 
@@ -48,6 +49,7 @@ class _GuardedAIOHTTPSession(AIOHTTPSession):
                     connector = await self._create_connector(proxy_url)
                     self._sessions[proxy_url] = session = await self._exit_stack.enter_async_context(
                         aiohttp.ClientSession(
+                            **aiohttp_tracing("connector_source"),
                             connector=connector,
                             timeout=self._timeout,
                             skip_auto_headers={"CONTENT-TYPE"},
