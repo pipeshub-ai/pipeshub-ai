@@ -2,7 +2,7 @@
 
 An issue and its project link each other both ways, as the Linear connector writes them: the issue to its project, and
 the project to each of its issues. The issue also blocks the project, and links to a second issue. Each neighbour comes
-back once per relation type, and the limit counts distinct rows.
+back once per relation type, with or without a date bound, and the limit counts distinct rows.
 """
 from __future__ import annotations
 
@@ -52,6 +52,11 @@ async def run_scenario(provider: Any, org: str) -> None:  # noqa: ANN401
         got = sorted((r["id"], r["relationshipType"]) for r in rows)
         assert got == [(f"{org}-other", LINKED_TO), (f"{org}-project", BLOCKS), (f"{org}-project", LINKED_TO)], got
         assert {r["name"] for r in rows} == {"other", "project"}, rows
+
+        # A date bound takes the store's dated statement, which must hold the same rule.
+        dated = await provider.get_linked_records(f"{org}-issue", org, "user", relations, limit=10, created_at={"gte": 0})
+        got = sorted((r["id"], r["relationshipType"]) for r in dated)
+        assert got == [(f"{org}-other", LINKED_TO), (f"{org}-project", BLOCKS), (f"{org}-project", LINKED_TO)], got
 
         back = await provider.get_linked_records(f"{org}-project", org, "user", relations, limit=10)
         got = sorted((r["id"], r["relationshipType"]) for r in back)

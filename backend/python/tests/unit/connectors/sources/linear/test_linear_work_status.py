@@ -365,6 +365,64 @@ class TestProjectStubs:
         connector._remover.remove_record.assert_not_awaited()
 
 
+def _projects_world(connector, *, listed: set[str], fail_writes: int = 0) -> list[str]:
+    """A stored project whose stamp matches what Linear lists, so only the pending mark makes the sync re-read it.
+    Returns the ids of the projects written."""
+    written: list[str] = []
+    stored = MagicMock(external_record_id="p-1", external_revision_id="rev:s:g", is_placeholder=False)
+    connector._reconciler.run_projects = AsyncMock(return_value=(0, {pid: {"id": pid} for pid in listed}, {"p-1": stored}))
+    connector._project_children_stamp = lambda _project: "s"
+    connector._project_grants_stamp = lambda _project, _teams: "g"
+    connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[])
+    connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [
+        (MagicMock(external_record_id=project_id, source_created_at=None, source_updated_at=None), [])])
+    failures = [fail_writes]
+
+    async def write(records: list) -> None:
+        if failures[0]:
+            failures[0] -= 1
+            raise RuntimeError("the second slice failed after the project committed")
+        written.extend(r.external_record_id for r, _ in records)
+
+    connector.data_entities_processor.on_new_records = AsyncMock(side_effect=write)
+    return written
+
+
+def _next_sync(connector) -> None:
+    connector._pending_projects = None
+    connector._refreshed_project_ids = set()
+
+
+class TestPartlyWrittenProjects:
+    """The processor commits a project with its revision stamp before its links, documents and files. A write that
+    fails part way must leave the project to be read again, though its stamp says it is current."""
+
+    @pytest.mark.asyncio
+    async def test_a_project_whose_write_failed_part_way_is_read_again_until_it_is_written_whole(self) -> None:
+        connector = _make_connector()
+        written = _projects_world(connector, listed={"p-1"}, fail_writes=1)
+
+        with pytest.raises(RuntimeError):
+            await connector._refresh_projects(["p-1"], {"team-1"})
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-1"]
+
+    @pytest.mark.asyncio
+    async def test_a_pending_project_linear_no_longer_lists_is_forgotten(self) -> None:
+        connector = _make_connector()
+        connector.projects_sync_point.store["projects-pending-write"] = {"ids": ["p-1", "p-gone"]}
+        written = _projects_world(connector, listed={"p-1"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-1"]
+        assert connector.projects_sync_point.store["projects-pending-write"] == {"ids": []}
+
+
 class TestProjectWorkStatus:
     def test_a_completed_project_at_risk_keeps_what_linear_returned(self) -> None:
         project = _make_connector()._transform_to_project_record(_project(), "team-1", None)

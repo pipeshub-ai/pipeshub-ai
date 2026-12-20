@@ -178,6 +178,8 @@ PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
 # Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
 # project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
 TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+# Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
+PENDING_PROJECTS_KEY = "projects-pending-write"
 
 # The comparator each date filter's bounds send to Linear. ``_dates_in_scope`` reads the same table, so a record
 # whose date equals a bound is kept, or left out, by the listing and the in-process check alike.
@@ -545,6 +547,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         self._user_listing: SourceUserListing | None = None
         self._refreshed_issue_ids: set[str] = set()
         self._refreshed_project_ids: set[str] = set()
+        self._pending_projects: set[str] | None = None
         self._team_visibility: dict[str, str] = {}
         self._team_permissions: dict[str, list[Permission]] = {}
         # False once this run skipped something after an error; see full_sync_coverage
@@ -879,6 +882,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self.logger.info(f"📋 Loaded filters - Sync: {self.sync_filters}, Indexing: {self.indexing_filters}")
             self._refreshed_issue_ids = set()
             self._refreshed_project_ids = set()
+            self._pending_projects = None
             self._read_everything = True
             self._issue_parent_ids = set()
 
@@ -2436,7 +2440,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     try:
                         records = await self._project_to_records(project_data.get("id", ""), set(scope))
                         if records:
-                            await self.data_entities_processor.on_new_records(records)
+                            await self._write_project_records(project_data["id"], records)
                             total_projects += 1
                     except Exception as e:
                         if self._stops_the_sync(e):
@@ -2716,10 +2720,32 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             records = await self._project_to_records(project_id, scope)
             # The project comes first; its links, documents and files follow it.
             if not records or not self._in_date_scope(records[0][0]):
+                await self._save_pending_projects(await self._pending_project_ids() - {project_id})
                 continue
-            await self.data_entities_processor.on_new_records(records)
+            await self._write_project_records(project_id, records)
             if known is not None:
                 await self.data_entities_processor.on_record_content_update(records[0][0])
+
+    async def _write_project_records(self, project_id: str, records: list[tuple[Record, list[Permission]]]) -> None:
+        """Store a project with its links, documents and files. The processor commits them in slices, the project
+        first, carrying the revision stamp that says its children are stored; a later slice that fails leaves that
+        stamp in place, and neither the incremental listing nor the stamp check reads the project again. The project
+        stays marked pending until the whole write succeeds, and the deleted-projects step re-reads pending projects."""
+        await self._save_pending_projects(await self._pending_project_ids() | {project_id})
+        await self.data_entities_processor.on_new_records(records)
+        await self._save_pending_projects(await self._pending_project_ids() - {project_id})
+
+    async def _pending_project_ids(self) -> set[str]:
+        if self._pending_projects is None:
+            state = await self.projects_sync_point.read_sync_point(PENDING_PROJECTS_KEY) or {}
+            self._pending_projects = set(state.get("ids") or [])
+        return set(self._pending_projects)
+
+    async def _save_pending_projects(self, ids: set[str]) -> None:
+        if ids == await self._pending_project_ids():
+            return
+        await self.projects_sync_point.update_sync_point(PENDING_PROJECTS_KEY, {"ids": sorted(ids)})
+        self._pending_projects = set(ids)
 
     # ==================== HELPER FUNCTIONS ====================
 
@@ -4396,7 +4422,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                 if project_id not in self._refreshed_project_ids and (stamp is None or not (
                         record.external_revision_id or "").endswith(f":{stamp}:{self._project_grants_stamp(project, team_ids)}")):
                     changed.append(project_id)
-            await self._refresh_projects(sorted(changed), team_ids)
+            pending = await self._pending_project_ids()
+            # A pending project Linear no longer lists was removed above, or is not ours to store.
+            await self._save_pending_projects(pending & listed.keys())
+            await self._refresh_projects(sorted(set(changed) | (pending & listed.keys())), team_ids)
             await self._settle_project_stubs(listed, team_ids)
         except Exception as e:
             if self._stops_the_sync(e):
