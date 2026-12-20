@@ -5553,7 +5553,8 @@ class TestRunSyncIncrementalPaths:
 
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()
@@ -5562,7 +5563,9 @@ class TestRunSyncIncrementalPaths:
             assert any("LastModifiedDate" in q for q in soql_calls), (
                 "Expected at least one incremental SOQL with LastModifiedDate filter"
             )
-            deletions.run.assert_awaited_once()
+            from app.connectors.sources.salesforce.deletions import TRACKED
+            assert [c.args[1] for c in deletions.run_one.await_args_list] == list(TRACKED)
+            deletions.release_held_account_groups.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_run_sync_full_paths_when_no_sync_points(self):
@@ -8879,7 +8882,8 @@ class TestRunSyncDateFilterWrapping:
             connector.records_sync_point.update_sync_point = AsyncMock()
             # Step 11.5 (getDeleted) is covered by the deletions module's own tests.
             deletions = MagicMock()
-            deletions.run = AsyncMock()
+            deletions.run_one = AsyncMock()
+            deletions.release_held_account_groups = AsyncMock()
             connector._deletions = MagicMock(return_value=deletions)
 
             await connector.run_sync()

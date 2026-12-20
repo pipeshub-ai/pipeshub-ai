@@ -77,6 +77,7 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed, salesforce_error
 from app.connectors.sources.salesforce.common.apps import SalesforceApp
+from app.connectors.sources.salesforce.deletions import TRACKED as DELETION_TRACKED
 from app.connectors.sources.salesforce.deletions import SalesforceDeletions
 from app.connectors.sources.salesforce.eligibility import (
     READER_USER_TYPES,
@@ -96,12 +97,13 @@ from app.connectors.sources.salesforce.sync_notices import (
     Notice,
     SyncProblems,
     fields_left_out,
+    fields_needed,
     object_unread,
     stopped_sync_notice,
     stops_the_run,
     unreadable_list,
 )
-from app.connectors.sources.salesforce.soql_fields import readable_select
+from app.connectors.sources.salesforce.soql_fields import DROPPABLE, readable_select
 from app.connectors.sources.salesforce.sync_window import checkpoint_for
 from app.connectors.sources.salesforce.sync_window import soql_datetime as to_soql_datetime
 from app.ee.permission_sync.salesforce import SalesforcePermissionsMixin
@@ -553,6 +555,8 @@ _SFModel = TypeVar("_SFModel", bound=BaseModel)
 
 
 # Sync point keys for incremental sync (time-based)
+# Between syncs, how long the content stream and the reindex check trust an object's describe.
+_DESCRIBE_TTL_MS = 60 * 60 * 1000
 USERS_SYNC_POINT_KEY = "users"
 ROLES_SYNC_POINT_KEY = "roles"
 USER_GROUPS_SYNC_POINT_KEY = "user_groups"
@@ -689,6 +693,24 @@ def _ts_in_bounds(
     if before_ms is not None and ts > before_ms:
         return False
     return True
+
+
+class _StepCheckpoints:
+    """Saves one sync step's checkpoints, unless a step it depends on failed this run."""
+
+    def __init__(self, connector: "SalesforceConnector", what: str, failed_before: list[str]) -> None:
+        self._connector = connector
+        self._what = what
+        self._failed_before = failed_before
+
+    async def save(self, key: str, value: dict[str, Any]) -> None:
+        if self._failed_before:
+            log_event(
+                self._connector.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
+                sobject=self._what, after=",".join(self._failed_before), sync_point=key,
+            )
+            return
+        await self._connector.records_sync_point.update_sync_point(key, value)
 
 
 @ConnectorBuilder("Salesforce")\
@@ -856,8 +878,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self.kept_unread_access = False
         # The object types this sync could not read; the run fails once every other step has run.
         self._failed_steps: list[str] = []
+        self._failed_objects: set[str] = set()
         # Each object's describe answer for this sync (None: unreadable), to select only readable fields.
-        self._describes: dict[str, dict[str, Any] | None] = {}
+        self._describes: dict[str, tuple[int, dict[str, Any] | None]] = {}
         # Set when a paged query ended with "more" but no URL to continue, so what it read is a cut.
         self._soql_cut = False
         # This run's user listing, for the authenticator's link; None until the user sync builds one.
@@ -2109,6 +2132,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         soql_query = (
             f"SELECT Id, Name, Description, ProductCode, Family FROM Product2 WHERE Id = '{safe_product_id}'"
         )
+        soql_query = await self._readable_soql(api_version, "Product2", soql_query)
         product_data = await self._fetch_first_record(
             api_version=api_version, soql=soql_query,
         )
@@ -2169,6 +2193,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         soql_query = (
             f"SELECT Id, Description FROM Opportunity WHERE Id = '{safe_opportunity_id}'"
         )
+        soql_query = await self._readable_soql(api_version, "Opportunity", soql_query)
         opportunity_data = await self._fetch_first_record(
             api_version=api_version, soql=soql_query,
         )
@@ -2247,6 +2272,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         soql_query = (
             f"SELECT Id, Subject, Description FROM Case WHERE Id = '{safe_case_id}'"
         )
+        soql_query = await self._readable_soql(api_version, "Case", soql_query)
         case_data = await self._fetch_first_record(
             api_version=api_version, soql=soql_query,
         )
@@ -2329,6 +2355,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         soql_query = (
             f"SELECT Id, Subject, Description FROM Task WHERE Id = '{safe_task_id}'"
         )
+        soql_query = await self._readable_soql(api_version, "Task", soql_query)
         email_query = (
             f"SELECT Id, Subject, HtmlBody, TextBody, HasAttachment, FromAddress, ToAddress "
             f"FROM EmailMessage WHERE ActivityId = '{safe_task_id}' LIMIT 1"
@@ -2491,6 +2518,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
         self._failed_steps = []
+        self._failed_objects = set()
         self._describes = {}
         try:
             await self._run_sync()
@@ -2539,13 +2567,18 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     @asynccontextmanager
-    async def _object_step(self, what: str) -> AsyncIterator[None]:
+    async def _object_step(self, what: str, after: tuple[str, ...] = ()) -> AsyncIterator["_StepCheckpoints"]:
         """One object type's step: a Salesforce failure of its own is reported and the sync goes
         on, so the steps after it run and the records already written still get their access.
-        The step's checkpoint is saved inside the block, so it stays put when the step fails.
-        A failure every later request would share (``stops_the_run``) still ends the sync."""
+        A failure every later request would share (``stops_the_run``) still ends the sync.
+
+        The step saves its checkpoints through the object it yields, inside the block, so they
+        stay put when the step fails. ``after`` names the steps whose records this one hangs
+        under: when one of them failed this run, a row whose parent is not stored was skipped,
+        so this step's checkpoints stay put too and the next run reads those rows again."""
+        failed_before = sorted(set(after) & self._failed_objects)
         try:
-            yield
+            yield _StepCheckpoints(self, what, failed_before)
         except Exception as e:
             if stops_the_run(e):
                 raise
@@ -2557,14 +2590,21 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 step="salesforce_object", sobject=what, status=status,
                 error_code=answer.error_code if answer else None,
             )
+            self._failed_objects.add(what)
             self._failed_steps.append(f"{what} ({cls}, HTTP {status})" if status else f"{what} ({cls})")
             self._problems.note(object_unread(what, cls, status))
             self._read_everything = False
 
     async def _readable_soql(self, api_version: str, sobject: str, soql: str) -> str:
         """``soql`` without the fields the connected user cannot read on ``sobject`` (soql_fields.py).
-        An object whose describe cannot be read keeps its query: the query then says what is wrong."""
-        if sobject not in self._describes:
+        An object whose describe cannot be read keeps its query: the query then says what is wrong.
+
+        Every query that reads a record's fields comes through here (the sync, the content
+        stream, the reindex freshness check), so a record is never stored under one field list
+        and read back under another. A sync starts with fresh describes; between syncs one is
+        kept for _DESCRIBE_TTL_MS."""
+        cached = self._describes.get(sobject)
+        if cached is None or get_epoch_timestamp_in_ms() - cached[0] > _DESCRIBE_TTL_MS:
             described: dict[str, Any] | None = None
             try:
                 response = await self.data_source.sobject_describe(api_version=api_version, sobject=sobject)
@@ -2580,11 +2620,18 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     self.logger, "salesforce.describe.failed", e, level=logging.WARNING,
                     include_error_text=False, sobject=sobject,
                 )
-            self._describes[sobject] = described
-        described = self._describes[sobject]
+            cached = (get_epoch_timestamp_in_ms(), described)
+            self._describes[sobject] = cached
+        described = cached[1]
         if described is None:
             return soql
-        kept, dropped = readable_select(soql, described)
+        kept, dropped, needed = readable_select(soql, described, DROPPABLE.get(sobject, frozenset()))
+        if needed:
+            log_event(
+                self.logger, "salesforce.fields.unreadable", level=logging.WARNING,
+                sobject=sobject, fields=",".join(needed),
+            )
+            self._problems.note(fields_needed(sobject, needed))
         if dropped:
             log_event(
                 self.logger, "salesforce.fields.left_out", level=logging.WARNING,
@@ -2710,7 +2757,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 # Step 4: Incremental sync for Accounts
                 newly_synced_account_ids: set[str] = set()
-                async with self._object_step("Account"):
+                async with self._object_step("Account") as step:
                     self.logger.info("Syncing Accounts and sales prospect edges (incremental)...")
                     accounts_sync_point = await self.records_sync_point.read_sync_point(ACCOUNTS_SYNC_POINT_KEY)
                     accounts_last_ts_ms = accounts_sync_point.get("lastSyncTimestamp")
@@ -2736,13 +2783,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             SalesforceAccount,
                         )
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         ACCOUNTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
 
                 # Step 5: Incremental sync for Contacts
-                async with self._object_step("Contact"):
+                async with self._object_step("Contact") as step:
                     self.logger.info("Syncing Contacts and sales contact edges (incremental)...")
                     contacts_sync_point = await self.records_sync_point.read_sync_point(CONTACTS_SYNC_POINT_KEY)
                     contacts_last_ts_ms = contacts_sync_point.get("lastSyncTimestamp")
@@ -2761,13 +2808,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_contacts(
                         self._soql_query_paginated(api_version=api_version, q=soql_contacts_query),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         CONTACTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
 
                 # Step 6: Incremental sync for Leads
-                async with self._object_step("Lead"):
+                async with self._object_step("Lead") as step:
                     self.logger.info("Syncing Leads and sales lead edges (incremental)...")
                     leads_sync_point = await self.records_sync_point.read_sync_point(LEADS_SYNC_POINT_KEY)
                     leads_last_ts_ms = leads_sync_point.get("lastSyncTimestamp")
@@ -2787,7 +2834,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_leads(
                         self._soql_query_paginated(api_version=api_version, q=soql_leads_query),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         LEADS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2796,7 +2843,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 # 7.1 Ensure product record group exists (org -> record group BELONGS_TO + org -> record group PERMISSION)
                 # Its readers (the users who may read Product2) are written by the
                 # permission step; None keeps them until then.
-                async with self._object_step("Product2"):
+                async with self._object_step("Product2") as step:
                     await self.data_entities_processor.on_new_record_groups([(self._product_record_group(), None)])
                     self.logger.debug("Product record group ensured.")
 
@@ -2811,14 +2858,14 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_products(
                         self._get_updated_product(api_version, products_last_ts_ms, base_products_soql),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         PRODUCTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
 
                 # Step 8: Incremental sync for Opportunities as deals, record groups per account, dealOf/dealInfo/permission edges
                 newly_synced_opp_ids: set[str] = set()
-                async with self._object_step("Opportunity"):
+                async with self._object_step("Opportunity") as step:
                     self.logger.info("Syncing Opportunities (deals) (incremental)...")
                     opportunities_sync_point = await self.records_sync_point.read_sync_point(DEALS_SYNC_POINT_KEY)
                     opportunities_last_ts_ms = opportunities_sync_point.get("lastSyncTimestamp")
@@ -2847,13 +2894,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             opp_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_opp_ids = await self._sync_opportunities(opp_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
 
                 # Step 8.5: Sync soldIn edges (Product -> Deal) from OpportunityLineItems
-                async with self._object_step("OpportunityLineItem"):
+                async with self._object_step("OpportunityLineItem", after=("Opportunity", "Product2")) as step:
                     self.logger.info("Syncing soldIn edges (Product -> Deal) from OpportunityLineItems...")
                     products_sync_point = await self.records_sync_point.read_sync_point(SOLD_IN_SYNC_POINT_KEY)
                     products_last_ts_ms = products_sync_point.get("lastSyncTimestamp")
@@ -2874,7 +2921,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         ),
                         api_version,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         SOLD_IN_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2882,7 +2929,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 # Step 9: Incremental sync for Cases
                 # 9.1 make a record group for cases with no account id
                 newly_synced_case_ids: set[str] = set()
-                async with self._object_step("Case"):
+                async with self._object_step("Case") as step:
                     org_permission = Permission(
                         entity_type=EntityType.ORG,
                         type=PermissionType.READ,
@@ -2923,7 +2970,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             case_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_case_ids = await self._sync_cases(case_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2949,7 +2996,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
 
                 # Step 10: Sync Tasks
                 # 10.1 make a record group for tasks with no account id
-                async with self._object_step("Task"):
+                async with self._object_step("Task", after=("Account", "Opportunity", "Case")) as step:
                     org_permission = Permission(
                         entity_type=EntityType.ORG,
                         type=PermissionType.READ,
@@ -2984,13 +3031,13 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
 
                 # Step 11: Sync Files
-                async with self._object_step("ContentVersion"):
+                async with self._object_step("ContentVersion", after=("Account", "Opportunity", "Case", "Task")) as step:
                     self.logger.info("Syncing Files (incremental)...")
                     files_sync_point = await self.records_sync_point.read_sync_point(FILES_SYNC_POINT_KEY)
                     files_last_ts_ms = files_sync_point.get("lastSyncTimestamp")
@@ -3012,24 +3059,32 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         FILES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await step.save(
                         FILES_LAYOUT_SYNC_POINT_KEY, {"version": FILES_LAYOUT_VERSION},
                     )
 
                 # Step 11.5: take out what Salesforce deleted since the last sync (getDeleted),
                 # before the permission step asks Salesforce about those records.
-                async with self._object_step("deleted records"):
-                    self.logger.info("Removing records deleted in Salesforce...")
-                    await self._deletions(api_version).run(
-                        api_version, run_started_ms, full_run=self._full_run_parents is not None,
-                    )
-                    if self._full_run_parents is None:
-                        # A full sync unlinks every copy it did not write; an incremental one checks
-                        # that each stored file is still on its record.
+                self.logger.info("Removing records deleted in Salesforce...")
+                deletions = self._deletions(api_version)
+                # A full sync owes only deletions from its start on because its cleanup unlinks
+                # what it did not see. One that did not read everything (an object type or a row
+                # it could not read) unlinks nothing, so a missing deletion checkpoint is
+                # reconciled against Salesforce's live ids instead.
+                covered_full_run = self._full_run_parents is not None and self._read_everything
+                for sobject in DELETION_TRACKED:
+                    async with self._object_step(f"deleted {sobject}"):
+                        await deletions.run_one(api_version, sobject, run_started_ms, full_run=covered_full_run)
+                async with self._object_step("deleted Account groups"):
+                    await deletions.release_held_account_groups()
+                if self._full_run_parents is None:
+                    # A full sync unlinks every copy it did not write; an incremental one checks
+                    # that each stored file is still on its record.
+                    async with self._object_step("file links"):
                         await self._file_links(api_version).run()
 
                 # Step 12: Sync permissions edges
@@ -3899,6 +3954,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"CreatedDate, LastModifiedDate FROM Opportunity "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
+                soql = await self._readable_soql(api_version, "Opportunity", soql)
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
                 if row is None:
                     return None
@@ -3912,6 +3968,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     "CreatedBy.Name, CreatedDate, LastModifiedDate, SystemModstamp, IsClosed FROM Case "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
+                soql = await self._readable_soql(api_version, "Case", soql)
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
                 if row is None:
                     return None
@@ -3926,6 +3983,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     f"CreatedDate, LastModifiedDate, SystemModstamp FROM Task "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
+                soql = await self._readable_soql(api_version, "Task", soql)
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
                 if row is None:
                     return None
@@ -3956,6 +4014,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     "StockKeepingUnit, CreatedDate, LastModifiedDate, SystemModstamp FROM Product2 "
                     f"WHERE Id = '{safe_id}' AND LastModifiedDate >= {soql_datetime}"
                 )
+                soql = await self._readable_soql(api_version, "Product2", soql)
                 row = await self._fetch_first_record(api_version=api_version, soql=soql)
                 if row is None:
                     return None

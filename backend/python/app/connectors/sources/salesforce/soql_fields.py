@@ -5,11 +5,45 @@ field that field-level security hides, or one the org's edition or settings leav
 describe call lists exactly the fields this user can read on an object, so the connector asks
 it once per object and sync, and leaves the rest out of its queries. A record then lacks that
 value instead of the whole object type going unsynced.
+
+Only a field that describes the record may be left out (``DROPPABLE``). A field that places
+the record (its account, its parent, its owner) or links it to people decides which group
+and readers the record gets: without it a task would look unlinked and land in an org-wide
+group. When the user cannot read such a field the query stays as written, Salesforce
+refuses it, and the sync reports that object type as unread.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+# Per object, the selected fields that only describe a record (lower case). Every other field is
+# needed to place the record or to link it, so a query is never sent without it.
+DROPPABLE: dict[str, frozenset[str]] = {
+    "Account": frozenset({
+        "website", "industry", "ownership", "phone", "dunsnumber", "owner.name", "type", "rating",
+    }),
+    "Contact": frozenset({
+        "phone", "account.name", "title", "department", "description", "leadsource",
+    }),
+    "Lead": frozenset({
+        "phone", "company", "title", "status", "rating", "industry", "leadsource", "annualrevenue",
+        "converteddate",
+    }),
+    "Product2": frozenset({"productcode", "family", "stockkeepingunit", "description"}),
+    "Opportunity": frozenset({
+        "account.name", "stagename", "amount", "expectedrevenue", "closedate", "probability", "type",
+        "description", "owner.name", "iswon", "isclosed",
+    }),
+    "Case": frozenset({
+        "subject", "status", "priority", "type", "owner.email", "owner.name", "contact.email",
+        "contact.name", "createdby.email", "createdby.name", "isclosed", "description",
+    }),
+    "Task": frozenset({
+        "subject", "status", "priority", "activitydate", "description", "what.name", "tasksubtype",
+        "owner.name", "owner.email", "createdby.name", "createdby.email",
+    }),
+}
 
 _SELECT = "SELECT "
 _FROM = " FROM "
@@ -46,8 +80,12 @@ def _top_level_from(soql: str) -> int:
     return -1
 
 
-def readable_select(soql: str, describe: dict[str, Any]) -> tuple[str, list[str]]:
-    """``soql`` without the selected fields ``describe`` does not list, and those fields.
+def readable_select(
+    soql: str, describe: dict[str, Any], droppable: frozenset[str],
+) -> tuple[str, list[str], list[str]]:
+    """``soql`` without the selected fields ``describe`` does not list, the fields left out, and
+    the unreadable fields that could not be left out (``droppable`` does not name them: the query
+    is then returned as written).
 
     A plain field is kept when the object lists it. A path through a relationship (``Owner.Email``)
     is kept when the object lists that relationship, or its id field (``OwnerId``); the far
@@ -56,17 +94,17 @@ def readable_select(soql: str, describe: dict[str, Any]) -> tuple[str, list[str]
     """
     fields = describe.get("fields")
     if not isinstance(fields, list) or not soql.upper().startswith(_SELECT):
-        return soql, []
+        return soql, [], []
     names = {str(f.get("name")).lower() for f in fields if isinstance(f, dict) and f.get("name")}
     relationships = {
         str(f.get("relationshipName")).lower()
         for f in fields if isinstance(f, dict) and f.get("relationshipName")
     }
     if not names:
-        return soql, []
+        return soql, [], []
     cut = _top_level_from(soql)
     if cut < 0:
-        return soql, []
+        return soql, [], []
     selected = _split_top_level(soql[len(_SELECT):cut])
     kept: list[str] = []
     dropped: list[str] = []
@@ -81,7 +119,10 @@ def readable_select(soql: str, describe: dict[str, Any]) -> tuple[str, list[str]
             if dot else lowered in names
         )
         (kept if readable else dropped).append(item)
+    needed = [item for item in dropped if item.lower() not in droppable]
+    if needed:
+        return soql, [], needed
     if not dropped or not kept:
         # Nothing to leave out, or nothing left to select: the query stays as it was.
-        return soql, []
-    return f"{_SELECT}{', '.join(kept)}{soql[cut:]}", dropped
+        return soql, [], []
+    return f"{_SELECT}{', '.join(kept)}{soql[cut:]}", dropped, []

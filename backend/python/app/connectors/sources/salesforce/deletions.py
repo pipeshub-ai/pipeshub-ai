@@ -7,8 +7,8 @@ the object's live ids are listed in full instead and whatever PipesHub holds tha
 among them is removed.
 
 Only a definite answer removes anything: a getDeleted response that lists the id, or a
-listing that ran to the end. A failed or partial read raises, so the sync fails, nothing
-is removed and the checkpoint stays where it was.
+listing that ran to the end. A failed or partial read raises, so nothing is removed for that
+object and its checkpoint stays where it was; the sync reports it and goes on.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
 from app.connectors.sources.salesforce.sync_window import checkpoint_for
 from app.models.entities import RecordGroupType, RecordType
 from app.utils.time_conversion import parse_timestamp
@@ -100,12 +101,12 @@ class SalesforceDeletions:
         start on are owed. An incremental run with no checkpoint (an install upgraded from a
         version that did not track deletions) lists every object once instead."""
         for sobject in TRACKED:
-            await self._run_one(api_version, sobject, run_started_ms, full_run=full_run)
-        await self._release_held_account_groups()
+            await self.run_one(api_version, sobject, run_started_ms, full_run=full_run)
+        await self.release_held_account_groups()
 
     # ------------------------------------------------------------------ one object
 
-    async def _run_one(self, api_version: str, sobject: str, run_started_ms: int, *, full_run: bool = False) -> None:
+    async def run_one(self, api_version: str, sobject: str, run_started_ms: int, *, full_run: bool = False) -> None:
         key = f"deleted_{sobject}"
         since = (await self._sync_point.read_sync_point(key) or {}).get("lastSyncTimestamp")
         if not since:
@@ -146,8 +147,10 @@ class SalesforceDeletions:
                 self._logger.warning("getDeleted is not available for %s (%s); listing it instead",
                                      sobject, response.status_code)
                 return DeletedWindow([], None, True)
-            raise DeletionReadError(
-                f"getDeleted for {sobject} failed ({response.status_code}): {response.error}"
+            # Salesforce's own answer stays the cause: the sync tells an outage of this one
+            # read from a refused sign-in or a spent allowance by it (sync_notices.stops_the_run).
+            raise DeletionReadError(f"getDeleted for {sobject} failed ({response.status_code})") from (
+                SalesforceRequestFailed(response.status_code, response.message or response.error)
             )
         data = response.data if isinstance(response.data, dict) else {}
         rows = data.get("deletedRecords")
@@ -216,7 +219,7 @@ class SalesforceDeletions:
         held = sorted(set(point.get("accountIds") or []) | set(account_ids))
         await self._sync_point.update_sync_point(HELD_ACCOUNT_GROUPS_KEY, {"accountIds": held})
 
-    async def _release_held_account_groups(self) -> None:
+    async def release_held_account_groups(self) -> None:
         """Delete the group of a held account once its last live record has gone. An account
         restored since is live again, so it leaves the list and keeps its group."""
         point = await self._sync_point.read_sync_point(HELD_ACCOUNT_GROUPS_KEY) or {}

@@ -90,9 +90,12 @@ def stops_the_run(error: BaseException) -> bool:
 
     Only an answer from Salesforce about one query is that query's own: a refused sign-in,
     a spent API allowance or a missing API permission fails every later request too, and
-    anything that is not a Salesforce answer (the store, a bug) is not the object's fault."""
+    anything that is not a Salesforce answer (the store, a bug, a request that got no answer)
+    is not the object's fault."""
     answer = salesforce_error(error)
-    if answer is None:
+    # No status: the request never got Salesforce's answer (the connection, a token that could
+    # not be renewed, a body that could not be read). Nothing says the object was the cause.
+    if answer is None or answer.status is None:
         return True
     mapped_401 = isinstance(error, HTTPException) and error.status_code == HttpStatusCode.CONFLICT.value
     return (
@@ -115,6 +118,14 @@ def fields_left_out(sobject: str, fields: list[str]) -> str:
     return (
         f"The connected Salesforce user cannot read these {sobject} fields, so they were left out: "
         f"{', '.join(sorted(fields))}. Give the user field-level access to sync them."
+    )
+
+
+def fields_needed(sobject: str, fields: list[str]) -> str:
+    return (
+        f"The connected Salesforce user cannot read these {sobject} fields, which the connector needs "
+        f"to place each {sobject} and decide who can read it: {', '.join(sorted(fields))}. No {sobject} "
+        "was synced; give the user field-level access to them."
     )
 
 
