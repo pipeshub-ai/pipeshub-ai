@@ -462,7 +462,7 @@ class OfflineAndProfilesTest(unittest.TestCase):
                 chart_scan.overlay_required(overlay)
             (overlay / "required-profiles.txt").write_text("# the overlay's own profiles\nairgap\n")
             self.assertEqual(chart_scan.overlay_required(overlay), ("airgap",))
-            self.assertEqual(chart_scan.overlay_required(Path(tmp, "absent")), ())
+            self.assertEqual(chart_scan.overlay_required(Path(tmp, "absent"), Path(tmp, "no-marker")), ())
             base = Path(tmp, "base")
             base.mkdir()
             (base / "a.json").write_text("{}")
@@ -472,7 +472,23 @@ class OfflineAndProfilesTest(unittest.TestCase):
             self.assertEqual(sorted(chart_scan.load_profiles(base, overlay / "chart-profiles", overlay_required=("airgap",))),
                              ["a", "airgap"])
 
+    def test_a_missing_overlay_fails_when_the_marker_says_the_tree_ships_one(self) -> None:
+        # Deleting overlay/ takes its required-profiles.txt with it; the marker outside it still asks for it.
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp, "overlay-required")
+            self.assertEqual(chart_scan.overlay_required(Path(tmp, "overlay"), marker), ())
+            marker.write_text("overlay/ ships with this tree\n")
+            with self.assertRaisesRegex(chart_scan.ScanError, "overlay/ is missing"):
+                chart_scan.overlay_required(Path(tmp, "overlay"), marker)
+
+    def test_deleting_the_marker_or_the_overlay_runs_the_chart_part(self) -> None:
+        for path in ("scripts/security/overlay-required", "scripts/security/overlay/required-profiles.txt"):
+            self.assertTrue(gate.CHART_RE.match(path), path)
+        self.assertFalse(gate.CHART_RE.match("scripts/security/overlay-required.bak"))
+
     def test_this_tree_overlay_requires_every_profile_it_ships(self) -> None:
+        if chart_scan.OVERLAY_MARKER.is_file():
+            self.assertTrue(chart_scan.OVERLAY.is_dir(), "overlay-required is here but overlay/ is gone")
         if not chart_scan.OVERLAY.is_dir():
             self.skipTest("no overlay in this tree")
         self.assertEqual(sorted(chart_scan.overlay_required(chart_scan.OVERLAY)),

@@ -36,6 +36,9 @@ EXCEPTIONS = HERE / "chart-exceptions"
 # exception file (exceptions_for). A change under
 # overlay/ runs the chart part of the gate (gate.py CHART_RE).
 OVERLAY = HERE / "overlay"
+# A tree that ships an overlay says so outside it: with this file present a missing overlay/ fails the scan. The
+# overlay's own required-profiles.txt cannot guard against deleting the directory it lives in.
+OVERLAY_MARKER = HERE / "overlay-required"
 # The committed profiles the scan must render: deleting one of their files must fail the scan, not shrink it. Removing a
 # profile on purpose means editing this line too (a code-owned file).
 REQUIRED_PROFILES = ("default", "dind", "eks", "hardened")
@@ -53,10 +56,13 @@ class ScanError(Exception):
     pass
 
 
-def overlay_required(overlay: Path = OVERLAY) -> tuple[str, ...]:
+def overlay_required(overlay: Path = OVERLAY, marker: Path = OVERLAY_MARKER) -> tuple[str, ...]:
     """The overlay's own profiles that must stay in the scan, from overlay/required-profiles.txt (one name per line). An
-    overlay directory without that file is an error, so deleting an overlay profile cannot shrink the scan unnoticed."""
+    overlay directory without that file is an error, so deleting an overlay profile cannot shrink the scan unnoticed;
+    so is a missing overlay directory while the marker next to it says the tree ships one."""
     if not overlay.is_dir():
+        if marker.is_file():
+            raise ScanError(f"{overlay.name}/ is missing but {marker.name} says this tree ships one")
         return ()
     listing = overlay / "required-profiles.txt"
     if not listing.is_file():

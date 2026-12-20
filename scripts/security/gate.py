@@ -47,7 +47,7 @@ HERE = Path(__file__).resolve().parent
 REPO = Path(os.environ.get("REPO_ROOT", HERE.parents[1]))
 ZERO_SHA = re.compile(r"^0+$")
 CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
-CHART_RE = re.compile(r"^(deployment/(?:[^/]+/)*helm/|scripts/security/(?:chart|tools|overlay/))")
+CHART_RE = re.compile(r"^(deployment/(?:[^/]+/)*helm/|scripts/security/(?:chart|tools|overlay/|overlay-required$))")
 WORKFLOW_RE = re.compile(r"^\.github/(workflows/[^/]+\.ya?ml|actions/.+\.ya?ml)$")
 
 
