@@ -202,16 +202,33 @@ REPLACES: dict[tuple[str, str], str] = {
 }
 
 
+def _fixed_collection(target: str) -> str | None:
+    """The collection a REPLACE target names when it is a constant (``{CollectionNames.X.value}`` or ``{attr_rev.X}``),
+    read from the code itself; None for a bound or computed target, which can be any collection."""
+    from app.config.constants.arangodb import CollectionNames
+    from app.services.graph_db import attr_rev
+
+    named = re.fullmatch(r"\{CollectionNames\.(\w+)\.value\}", target)
+    if named:
+        member = CollectionNames.__members__.get(named.group(1))
+        return member.value if member else None
+    constant = re.fullmatch(r"\{attr_rev\.(\w+)\}", target)
+    value = getattr(attr_rev, constant.group(1), None) if constant else None
+    return value if isinstance(value, str) else None
+
+
 def record_replacers(files: dict[str, str]) -> list[tuple[str, str]]:
     """The (file, function) pairs of ``files`` whose AQL REPLACE or replace-mode insert can replace a record without keeping
-    its attrRev and claims, and are not listed."""
+    its attrRev and claims, and are not listed. A REPLACE into a constant collection other than ``records`` cannot."""
+    from app.config.constants.arangodb import CollectionNames
+
+    records = CollectionNames.RECORDS.value
     out = []
     for rel, source in files.items():
         if not (_AQL_REPLACE.search(source) or _REPLACE_MODE.search(source)):
             continue
         for name, body in _functions(source).items():
-            hits = [t for t in _AQL_REPLACE.findall(body)
-                    if not re.fullmatch(r"\{CollectionNames\.(\w+)\.value\}", t) or "RECORDS" in t]
+            hits = [t for t in _AQL_REPLACE.findall(body) if _fixed_collection(t) in (None, records)]
             risky = (hits and "_aql_replacement(" not in body) or _REPLACE_MODE.search(body)
             if risky and (rel, name) not in REPLACES and (rel, "*") not in REPLACES:
                 out.append((rel, name))
@@ -230,6 +247,9 @@ def test_no_code_path_replaces_a_whole_record_without_its_attr_rev() -> None:
     'f"FOR d IN @@c FILTER d._key == @k REPLACE d WITH @node IN @@c"',
     '"REPLACE @key WITH @doc IN records"',
     '"INSERT @d INTO @@c OPTIONS { overwriteMode: \\"replace\\" }"',
+    'f"UPSERT {{_key: @k}} INSERT @d REPLACE @d IN {CollectionNames.RECORDS.value}"',
+    'f"UPSERT {{_key: @k}} INSERT @d REPLACE @d IN @@c"',
+    'f"REPLACE @k WITH @d IN {attr_rev.NO_SUCH_COLLECTION}"',
 ])
 def test_a_planted_record_replace_is_caught(statement: str) -> None:
     planted = f"async def planted(self):\n    await self.q({statement})\n"
@@ -239,6 +259,13 @@ def test_a_planted_record_replace_is_caught(statement: str) -> None:
 def test_a_replace_that_keeps_the_stored_fields_passes() -> None:
     kept = 'async def keeps(self, c):\n    q = f"REPLACE d WITH {_aql_replacement(c, \'@n\', \'d\')} IN @@c"\n'
     assert record_replacers({"services/x.py": kept}) == []
+
+
+def test_a_replace_into_a_constant_collection_other_than_records_passes() -> None:
+    values = ('async def tombstone(self):\n    await self.q(f"UPSERT {{_key: @k}} INSERT @t REPLACE @t '
+              'IN {attr_rev.RECORD_VALUES}")\n')
+    other = 'async def other(self):\n    await self.q(f"REPLACE @k WITH @d IN {CollectionNames.FILES.value}")\n'
+    assert record_replacers({"services/x.py": values + other}) == []
 
 
 # ---- the fragments themselves -----------------------------------------------------------------------------------------------

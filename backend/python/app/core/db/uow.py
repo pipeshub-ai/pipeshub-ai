@@ -250,8 +250,9 @@ class Tx:
         if not internal:
             if text.refusal:
                 raise UowUsageError(text.refusal)
-            if (hook := self._db.graph_write_hook) is not None and text.graph_dml:
-                hook(self, sql)  # may refuse (strict mode): before the statement runs
+            # the hook may refuse (strict mode): before the statement runs. False: a writer the kg does not project, whose unit is
+            # projected only when the capture trigger marked it (kg.wrote)
+            if (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
                 self.kg_dirty = True
         catalog.record(sql, args)
         site = text.site
@@ -515,7 +516,7 @@ class KernelDB:
         self.capabilities: caps_mod.Capabilities | None = None
         self.profile_epoch: int | None = None
         # set by app.services.graph_db.postgres.kg.flush.install: asked before a statement that writes the graph, and awaited before COMMIT of every write unit
-        self.graph_write_hook: Callable[[Tx, str], None] | None = None
+        self.graph_write_hook: Callable[[Tx, str], bool | None] | None = None
         self.pre_commit_hook: Callable[[Tx], Awaitable[None]] | None = None
 
     # ---- lifecycle ---------------------------------------------------------------------------------------------

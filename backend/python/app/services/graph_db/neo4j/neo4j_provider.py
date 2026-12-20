@@ -1280,6 +1280,27 @@ _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
+# The record index's change feed: a connector's records by the store's write clock, then id, read in the index's own order.
+_CHANGE_FEED_INDEX = "record_org_connector_changed"
+_CHANGE_FEED_HINT = "USING INDEX SEEK r:Record(orgId, connectorId, changedAt, id)"
+# A record's resolved values: the fixed property names written out, never one built from a value (a property key name is
+# database-wide). A unit test holds them equal to attr_rev.RESOLVED_VALUE_PROPERTIES.
+_RESOLVED_VALUES_SET = (
+    "r.rv_kw = row.v.rv_kw, r.rv_nk = row.v.rv_nk, r.rv_nv = row.v.rv_nv, r.rv_dk = row.v.rv_dk, r.rv_dv = row.v.rv_dv, "
+    "r.rv_unknown = row.v.rv_unknown, r.rv_draft = row.v.rv_draft, r.rv_extracted = row.v.rv_extracted, "
+    "r.rv_corrected = row.v.rv_corrected, r.rvFence = row.v.rvFence, r.rvHash = row.v.rvHash"
+)
+_RESOLVED_VALUES_MAP = ".rv_kw, .rv_nk, .rv_nv, .rv_dk, .rv_dv, .rv_unknown, .rv_draft, .rv_extracted, .rv_corrected, .rvFence, .rvHash"
+
+
+def _neo4j_resolved_values(values: dict[str, Any]) -> dict[str, Any]:
+    """``values`` as Neo4j stores them: a list property holds one type, so a number list with a float in it is all floats."""
+    out = dict(values)
+    for name in ("rv_nv", "rv_dv"):
+        numbers = out.get(name)
+        if numbers and any(isinstance(x, float) for x in numbers):
+            out[name] = [float(x) for x in numbers]
+    return out
 
 
 def stale_stage_states_query(hint: str) -> str:
@@ -1451,6 +1472,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    _CHANGE_FEED_INDEX: ("Record", ("orgId", "connectorId", "changedAt", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -2236,6 +2258,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(
             "CREATE INDEX record_org_id_key IF NOT EXISTS "
             "FOR (n:Record) ON (n.orgId, n.id)"
+        )
+
+        # COMPOSITE: the record index's change feed reads a connector's records past its cursor on (changedAt, id); id trails so a
+        # run of records sharing one changedAt is read in the index's order, not sorted.
+        indexes.append(
+            f"CREATE INDEX {_CHANGE_FEED_INDEX} IF NOT EXISTS "
+            "FOR (n:Record) ON (n.orgId, n.connectorId, n.changedAt, n.id)"
         )
 
 
@@ -14801,6 +14830,98 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
+
+    async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,
+                                        after: tuple[int, str] | None, limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_records_changed_since`: a seek of ``record_org_connector_changed`` from the larger of
+        ``since_ms`` and the cursor's time; the rest of the cursor is a filter after the seek, so the read stays one range."""
+        n = attr_rev.feed_page(limit)
+        after_at, after_key = (int(after[0]), str(after[1])) if after is not None else (None, None)
+        since = max(int(since_ms), after_at) if after_at is not None else int(since_ms)
+
+        def feed(using: str) -> str:
+            return f"""
+            MATCH (r:Record)
+            {using  # vocabulary: closed (the change feed's index hint constant, or "" for the unhinted twin)
+            }
+            WHERE r.orgId = $org_id AND r.connectorId = $connector_id AND r.changedAt >= $since
+              AND r.id IS NOT NULL  // a seek of a composite index needs a predicate on each of its properties; the cursor's is inside an OR
+              AND ($after_at IS NULL OR r.changedAt > $after_at OR r.id > $after_key)
+            RETURN r.id AS _key, r.attrRev AS attrRev, r.changedAt AS changedAt
+            ORDER BY r.orgId, r.connectorId, r.changedAt, r.id
+            LIMIT $limit
+            """
+
+        rows = await self._execute_hinted(
+            feed(_CHANGE_FEED_HINT), feed(""),
+            {"org_id": org_id, "connector_id": connector_id, "since": since, "after_at": after_at, "after_key": after_key, "limit": n},
+            None, index=_CHANGE_FEED_INDEX,
+        )
+        return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
+
+    async def get_connector_record_keys(self, org_id: str, connector_id: str, *, after_key: str | None,
+                                        limit: int) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_connector_record_keys`: a seek of ``record_connector_id_key`` in its own order."""
+        n = attr_rev.feed_page(limit)
+
+        def keys(using: str) -> str:
+            return f"""
+            MATCH (r:Record)
+            {using  # vocabulary: closed (the connector key index hint constant, or "" for the unhinted twin)
+            }
+            WHERE r.connectorId = $connector_id AND r.id > $after_key AND r.orgId = $org_id
+            RETURN r.id AS _key, r.attrRev AS attrRev, r.changedAt AS changedAt
+            ORDER BY r.connectorId, r.id
+            LIMIT $limit
+            """
+
+        rows = await self._execute_hinted(
+            keys(_CONNECTOR_KEY_HINT), keys(""),
+            {"org_id": org_id, "connector_id": connector_id, "after_key": after_key or "", "limit": n},
+            None, index=_CONNECTOR_KEY_INDEX,
+        )
+        return [{"_key": r["_key"], "attrRev": r["attrRev"], "changedAt": r["changedAt"]} for r in rows]
+
+    async def write_resolved_values(self, org_id: str, rows: Sequence[attr_rev.ResolvedValuesRow]) -> list[str]:
+        """See :meth:`IGraphDBProvider.write_resolved_values`: the fixed ``rv_*`` properties of the record node, set by a statement
+        without the bump. Each node's write lock is taken first, in id order, so the checks read the newest committed
+        ``attrRev`` and ``rvFence`` (a read takes no lock under read committed)."""
+        ordered = attr_rev.resolved_values_batch(rows)
+        if not ordered:
+            return []
+        payload = [{"k": row.key, "c": row.connector_id, "n": row.attr_rev, "v": _neo4j_resolved_values(row.stored())}
+                   for row in ordered]
+        written = await self.client.execute_query(
+            f"""
+            UNWIND $rows AS row
+            MATCH (r:Record {{id: row.k}})
+            WHERE r.orgId = $org_id AND r.connectorId = row.c
+            SET r.{_MATCH_LOCK} = true
+            REMOVE r.{_MATCH_LOCK}
+            WITH r, row
+            WHERE coalesce(r.attrRev, 0) = row.n AND (r.rvFence IS NULL OR r.rvFence <= row.v.rvFence)
+              AND (r.rvHash IS NULL OR r.rvHash <> row.v.rvHash)
+            SET {_RESOLVED_VALUES_SET}
+            RETURN r.id AS id
+            """,
+            parameters={"org_id": org_id, "rows": payload},
+        )
+        return [r["id"] for r in written or []]
+
+    async def read_resolved_values(self, org_id: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_resolved_values`."""
+        if not keys:
+            return {}
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $keys AS k
+            MATCH (r:Record {{id: k}})
+            WHERE r.orgId = $org_id AND r.rvHash IS NOT NULL
+            RETURN r.id AS id, r.attrRev AS attrRev, r {{{_RESOLVED_VALUES_MAP}}} AS v
+            """,
+            parameters={"org_id": org_id, "keys": sorted(set(keys))},
+        )
+        return {r["id"]: dict(r["v"]) for r in rows or [] if attr_rev.current_values(dict(r["v"]), r["attrRev"])}
 
     async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
                                 after_row: str | None = None) -> list[dict[str, Any]]:

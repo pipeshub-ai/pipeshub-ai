@@ -87,6 +87,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "batch_update_team_member_roles": "team membership relationships",
     "hard_delete_agent": "locks on agent tool nodes, set and removed",
     "update_agent_permission": "agent permission relationships",
+    "write_resolved_values": "the record's resolved values, an output of the record index: a bump would hand the record back to the feed",
 }
 
 

@@ -1,0 +1,682 @@
+"""The record-index projector (``record_index.projector``): feed, full pass, deletes, epochs and the watermark, against the
+in-memory graph of ``tests/support/projection_graph.py`` and the reference writer."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from app.core.org_context import bound_org_id, current_or_system
+from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
+from app.modules.attributes.definition import AttributeDefinition, AttributeType
+from app.modules.record_index import projector as projector_module
+from app.modules.record_index.memory_writer import InMemoryIndexWriter
+from app.modules.record_index.projector import (
+    FEED_OVERLAP_MS,
+    PageNotFinished,
+    RecordIndexProjector,
+    project_all_orgs,
+    start_projector_loop,
+)
+from app.modules.record_index.projector_state import InMemoryProjectorState
+from app.services.graph_db import attr_rev
+from app.services.vector_db.record_index import (
+    MAX_FENCE,
+    FencedWriteOutcome,
+    IndexDocumentV2,
+    StartupCheck,
+    WriterCapabilities,
+    fence_of,
+)
+from tests.support.projection_graph import ProjectionGraph
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+ORG, CONN, STORE = "org-1", "conn-a", "memory"
+
+
+def _def(field_id: str, **kw: Any) -> AttributeDefinition:  # noqa: ANN401
+    return AttributeDefinition(key=f"{CONN}/{field_id}", label=field_id, type=AttributeType.KEYWORD,
+                               connector_name="JIRA", connector_id=CONN, **kw)
+
+
+TEAM = _def("team")
+SEVERITY = _def("severity")
+
+
+class Catalog:
+    def __init__(self, *definitions: AttributeDefinition) -> None:
+        self.definitions = list(definitions)
+        self.loads = 0
+
+    async def load(self, org_id: str) -> list[AttributeDefinition]:
+        self.loads += 1
+        return list(self.definitions)
+
+    def flip(self, key: str, **changes: Any) -> None:  # noqa: ANN401
+        self.definitions = [replace(d, **changes, key_epoch=d.key_epoch + 1) if d.key == key else d
+                            for d in self.definitions]
+
+
+class Coverage:
+    def __init__(self, held: Mapping[str, str] | None = None) -> None:
+        self.held: dict[str, str] = dict(held or {})
+        self.history: list[dict[str, str]] = []
+
+    async def load(self, org_id: str, connector_id: str) -> dict[str, str]:
+        return dict(self.held)
+
+    async def update(self, org_id: str, connector_id: str,
+                     mutate: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, str]:
+        self.held = mutate(dict(self.held))
+        self.history.append(dict(self.held))
+        return dict(self.held)
+
+
+class CountingWriter(InMemoryIndexWriter):
+    """The reference writer, counting what it wrote and refusing to prove ids of ``unproven``."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.written: list[IndexDocumentV2] = []
+        self.unproven: set[str] = set()
+        self.ensured = 0
+        self.purges: list[str | None] = []
+        self.unproven_deletes: set[str] = set()
+        self.reader = True
+        self.startup = StartupCheck(ok=True)
+
+    def capabilities(self) -> WriterCapabilities:
+        return WriterCapabilities(serves_readers=self.reader)
+
+    async def ensure_collection(self) -> StartupCheck:
+        self.ensured += 1
+        return self.startup
+
+    async def delete_fenced(self, org_id: str, connector_id: str, record_ids: Sequence[str], *,
+                            deleted_at_ms: int) -> FencedWriteOutcome:
+        held = [r for r in record_ids if r in self.unproven_deletes]
+        out = await super().delete_fenced(org_id, connector_id, [r for r in record_ids if r not in held],
+                                          deleted_at_ms=deleted_at_ms)
+        out.unproven |= set(held)
+        return out
+
+    async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], **kw: Any) -> FencedWriteOutcome:  # noqa: ANN401
+        held = [d for d in docs if d.record_id in self.unproven]
+        out = await super().upsert_attributes_fenced([d for d in docs if d.record_id not in self.unproven], **kw)
+        out.unproven |= {d.record_id for d in held}
+        self.written.extend(d for d in docs if d.record_id in out.written)
+        return out
+
+    async def purge(self, org_id: str, connector_id: str | None) -> int:
+        self.purges.append(connector_id)
+        return await super().purge(org_id, connector_id)
+
+
+@pytest.fixture(autouse=True)
+def _switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+    monkeypatch.setattr(projector_module, "RECORD_INDEX_V2_WRITE", True)
+
+
+def _rig(*definitions: AttributeDefinition, coverage: Coverage | None = None, steps: Any = None,  # noqa: ANN401
+         page_size: int = 3) -> tuple[ProjectionGraph, CountingWriter, InMemoryProjectorState, Catalog, RecordIndexProjector]:
+    graph, writer, state = ProjectionGraph(ORG), CountingWriter(), InMemoryProjectorState()
+    catalog = Catalog(*(definitions or (TEAM, SEVERITY)))
+    projector = RecordIndexProjector(graph, writer, state, catalog, store=STORE, coverage=coverage, steps=steps,
+                                     page_size=page_size, clock_ms=lambda: graph.now_ms)
+    return graph, writer, state, catalog, projector
+
+
+def _claims(team: str) -> dict[str, Any]:
+    return {"sourceAttributes": {TEAM.key: team}}
+
+
+async def _docs(writer: InMemoryIndexWriter, *keys: str) -> dict[str, dict[str, Any]]:
+    return await writer.read(ORG, list(keys))
+
+
+async def test_a_projected_graph_read_again_writes_nothing() -> None:
+    graph, writer, _, _, projector = _rig()
+    for i in range(7):
+        graph.put(f"r{i}", CONN, **_claims(f"t{i}"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    assert len(writer.written) == 7 and graph.rv_writes == 7
+    report = await projector.run_connector(ORG, CONN)
+    assert (report.written, report.rv_written) == (0, 0) and len(writer.written) == 7 and graph.rv_writes == 7
+    assert report.read > 0, "the overlap window was read again"
+
+
+async def test_records_written_before_the_switch_reach_the_index_through_the_full_pass() -> None:
+    graph, writer, state, _, projector = _rig()
+    for i in range(5):
+        graph.put(f"old{i}", CONN, bump=False, **_claims("x"))
+    assert await graph.get_records_changed_since(ORG, CONN, since_ms=0, after=None, limit=100) == []
+    await projector.run_connector(ORG, CONN)
+    docs = await _docs(writer, *(f"old{i}" for i in range(5)))
+    assert len(docs) == 5 and all(d["fence"] == fence_of(0, 0) for d in docs.values())
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+    graph.put("old0", CONN, **_claims("changed"))
+    await projector.run_connector(ORG, CONN)
+    assert f"{TEAM.key}=changed" in (await _docs(writer, "old0"))["old0"]["attr_kw"]
+
+
+async def test_a_crash_between_the_index_write_and_the_rv_write_moves_no_watermark_and_the_replay_converges() -> None:
+    crash = {"on": True}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "index.written" and crash["on"]:
+            raise RuntimeError("crash")
+
+    graph, writer, state, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    with pytest.raises(RuntimeError):
+        await projector.run_connector(ORG, CONN)
+    assert "r1" in await _docs(writer, "r1") and graph.rv == {}
+    held = await state.load(ORG, CONN, STORE)
+    assert held is None or (held.get("watermark") is None and not (held.get("full") or {}).get("after"))
+    crash["on"] = False
+    await projector.run_connector(ORG, CONN)
+    assert graph.rv["r1"]["rvFence"] == (await _docs(writer, "r1"))["r1"]["fence"]
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+
+
+async def test_after_a_definition_flips_to_row_only_no_page_writes_its_value_and_its_holders_are_reprojected() -> None:
+    coverage = Coverage({TEAM.key: INDEXED, SEVERITY.key: INDEXED})
+    flipped: dict[str, Any] = {}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built" and not flipped:
+            catalog.flip(TEAM.key, row_only=True)
+            flipped["at"] = len(writer.written)
+
+    graph, writer, _, catalog, projector = _rig(coverage=coverage, steps=steps)
+    for i in range(4):
+        graph.put(f"r{i}", CONN, **_claims("secret"))
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    after_flip = writer.written[flipped["at"]:]
+    assert all(TEAM.key not in str(d.attributes) for d in after_flip[len(after_flip) - 4:])
+    for rid, doc in (await _docs(writer, *(f"r{i}" for i in range(4)))).items():
+        assert TEAM.key not in str(doc), rid
+        assert TEAM.key not in str(graph.rv[rid])
+    assert coverage.held[TEAM.key] == INDEXED and STALE in [h.get(TEAM.key) for h in coverage.history]
+
+
+async def test_a_key_epoch_bump_at_rest_reprojects_the_keys_holders_at_an_equal_fence() -> None:
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, writer, _, catalog, projector = _rig(coverage=coverage)
+    graph.put("r1", CONN, **_claims("v"))
+    await projector.run_connector(ORG, CONN)
+    fence = (await _docs(writer, "r1"))["r1"]["fence"]
+    catalog.flip(TEAM.key, row_only=True)
+    await projector.run_connector(ORG, CONN)
+    doc = (await _docs(writer, "r1"))["r1"]
+    assert doc["fence"] == fence and TEAM.key not in str(doc) and TEAM.key not in str(graph.rv["r1"])
+    assert coverage.held[TEAM.key] == INDEXED
+    before = len(writer.written)
+    await projector.run_connector(ORG, CONN)
+    assert len(writer.written) == before, "a handled bump is not redone"
+
+
+async def test_a_hard_delete_tombstones_the_document_and_nothing_brings_it_back() -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.put("r2", CONN, **_claims("b"))
+    await projector.run_connector(ORG, CONN)
+    stale = await graph.get_nodes_by_field_in("records", "_key", ["r1"], raise_on_error=True)
+    graph.delete("r1")
+    await projector.run_deletions(ORG)
+    doc = (await _docs(writer, "r1"))["r1"]
+    assert doc["tombstone"] is True and doc["fence"] == MAX_FENCE
+    graph.records["r1"] = stale[0]
+    await projector.run_connector(ORG, CONN)
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is True
+    assert (await _docs(writer, "r2"))["r2"]["tombstone"] is False
+
+
+async def test_a_soft_deleted_record_is_hidden_and_a_restore_shows_it_again() -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.put("r1", CONN, isDeleted=True)
+    await projector.run_connector(ORG, CONN)
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is True
+    graph.put("r1", CONN, isDeleted=False)
+    await projector.run_connector(ORG, CONN)
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is False
+
+
+async def test_a_connector_purge_is_a_barrier_and_runs_a_second_pass() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.purge_connector(CONN)
+    await projector.run_deletions(ORG)
+    assert writer.purges == [CONN] and await writer.read(ORG, ["r1"]) == {}
+    assert await state.load(ORG, CONN, STORE) is None, "the purged connector starts over"
+    await projector.run_deletions(ORG)
+    assert writer.purges == [CONN], "the second pass waits"
+    graph.now_ms += projector_module.PURGE_SECOND_PASS_S * 1000
+    await projector.run_deletions(ORG)
+    assert writer.purges == [CONN, CONN]
+
+
+async def test_a_purge_waits_for_the_connector_page_in_flight() -> None:
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built":
+            entered.set()
+            await release.wait()
+
+    graph, writer, _, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    run = asyncio.create_task(projector.run_connector(ORG, CONN))
+    await entered.wait()
+    graph.purge_connector(CONN)
+    purge = asyncio.create_task(projector.run_deletions(ORG))
+    await asyncio.sleep(0.05)
+    assert not purge.done(), "the purge waits for the page writer"
+    release.set()
+    await asyncio.gather(run, purge)
+    assert await writer.read(ORG, ["r1"]) == {}
+
+
+async def test_a_node_read_at_another_attr_rev_than_its_cursor_row_is_left_for_the_feed() -> None:
+    graph, writer, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.put("r1", CONN, **_claims("b"))
+    real = graph.get_nodes_by_field_in
+
+    async def torn(*args: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        nodes = await real(*args, **kw)
+        return [n | {"attrRev": n["attrRev"] + 1} for n in nodes]
+
+    graph.get_nodes_by_field_in = torn  # type: ignore[method-assign]
+    report = await projector.run_connector(ORG, CONN)
+    assert report.moved >= 1 and f"{TEAM.key}=a" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+    graph.get_nodes_by_field_in = real  # type: ignore[method-assign]
+    await projector.run_connector(ORG, CONN)
+    assert f"{TEAM.key}=b" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+
+
+async def test_the_watermark_moves_only_over_the_finished_prefix() -> None:
+    graph, writer, state, _, projector = _rig(page_size=2)
+    for i in range(6):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    for i in range(6):
+        graph.put(f"r{i}", CONN, **_claims("b"))
+    writer.unproven = {"r2"}
+    await projector.run_connector(ORG, CONN)
+    mark = (await state.load(ORG, CONN, STORE))["watermark"]
+    assert mark["key"] == "r1", "the page holding r2 did not finish, so nothing past it counts"
+    assert f"{TEAM.key}=b" in (await _docs(writer, "r5"))["r5"]["attr_kw"], "later pages were still written"
+    writer.unproven = set()
+    await projector.run_connector(ORG, CONN)
+    assert (await state.load(ORG, CONN, STORE))["watermark"]["key"] == "r5"
+
+
+async def test_a_projection_epoch_bump_reprojects_the_connector_at_the_new_epoch() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await state.bump_proj_epoch(ORG)
+    await projector.run_connector(ORG, CONN)
+    assert (await _docs(writer, "r1"))["r1"]["fence"] == fence_of(1, 1)
+
+
+async def test_an_emptied_index_starts_the_connector_over() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, bump=False, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    await writer.purge(ORG, None)
+    await projector.run_connector(ORG, CONN)
+    assert "r1" in await _docs(writer, "r1")
+
+
+async def test_the_connectors_keys_are_building_until_its_first_full_pass_ends() -> None:
+    coverage = Coverage({TEAM.key: INDEXED, SEVERITY.key: BUILDING})
+    graph, _, _, _, projector = _rig(coverage=coverage, page_size=1)
+    graph.put("r1", CONN, bump=False, **_claims("a"))
+    graph.put("r2", CONN, bump=False, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    assert coverage.history[0][TEAM.key] == BUILDING
+    assert coverage.held == {TEAM.key: INDEXED, SEVERITY.key: BUILDING}
+
+
+@pytest.mark.parametrize(("attr_rev_on", "v2_on"), [(False, True), (True, False), (False, False)])
+async def test_with_either_switch_off_the_loop_does_not_start_and_nothing_is_created(
+        monkeypatch: pytest.MonkeyPatch, attr_rev_on: bool, v2_on: bool) -> None:
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", attr_rev_on)
+    monkeypatch.setattr(projector_module, "RECORD_INDEX_V2_WRITE", v2_on)
+    graph, writer, state, catalog, _ = _rig()
+    task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=lambda: [ORG],
+                                      connector_ids=lambda org: [CONN])
+    assert task is None and writer.ensured == 0
+
+
+async def test_a_store_no_reader_decides_by_is_not_projected() -> None:
+    graph, _, state, catalog, _ = _rig()
+    writer = InMemoryIndexWriter()
+    task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=lambda: [ORG],
+                                      connector_ids=lambda org: [CONN])
+    assert task is None and await writer.read(ORG, ["r1"]) == {}
+
+
+async def test_with_both_switches_on_the_loop_starts_and_creates_the_collection() -> None:
+    graph, writer, state, catalog, _ = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+
+    async def orgs() -> list[str]:
+        return [ORG]
+
+    async def connectors(org: str) -> list[str]:
+        return [CONN]
+
+    task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=orgs,
+                                      connector_ids=connectors, interval_s=0.01)
+    assert task is not None
+    for _ in range(100):
+        if await writer.read(ORG, ["r1"]):
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    assert writer.ensured == 1 and "r1" in await writer.read(ORG, ["r1"])
+
+
+async def test_a_full_pass_cut_by_its_page_budget_is_not_taken_as_done(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    graph, writer, state, _, projector = _rig(page_size=1)
+    for i in range(5):
+        graph.put(f"r{i}", CONN, bump=False, **_claims("a"))
+    first = await projector.run_connector(ORG, CONN)
+    held = await state.load(ORG, CONN, STORE)
+    assert not first.finished and held.get("watermark") is None and held["full"]["after"] == "r1"
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+    assert len(await writer.read(ORG, [f"r{i}" for i in range(5)])) == 5
+
+
+# ---- org binding, gates -------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _BoundGraph(ProjectionGraph):
+    """Records the org each graph call ran bound to, as a store that keeps each org's rows apart (PostgreSQL) reads it."""
+
+    bound: list[str | None] = field(default_factory=list)
+
+    async def get_connector_record_keys(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.bound.append(bound_org_id())
+        return await super().get_connector_record_keys(*args, **kw)
+
+    async def get_nodes_by_field_in(self, *args: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.bound.append(bound_org_id())
+        return await super().get_nodes_by_field_in(*args, **kw)
+
+    async def write_resolved_values(self, *args: Any, **kw: Any) -> list[str]:  # noqa: ANN401
+        self.bound.append(bound_org_id())
+        return await super().write_resolved_values(*args, **kw)
+
+
+async def test_each_orgs_work_runs_bound_to_that_org_and_the_orgs_are_listed_in_a_system_scope() -> None:
+    graph, writer, state = _BoundGraph(ORG), CountingWriter(), InMemoryProjectorState()
+    graph.put("r1", CONN, **_claims("a"))
+    projector = RecordIndexProjector(graph, writer, state, Catalog(TEAM), store=STORE, clock_ms=lambda: graph.now_ms)
+    listed_in: list[str] = []
+
+    async def orgs() -> list[str]:
+        listed_in.append(current_or_system().kind)
+        return [ORG]
+
+    async def connectors(org: str) -> list[str]:
+        return [CONN]
+
+    # A fresh context, as the service's detached task has: nothing bound before the round binds it.
+    await asyncio.create_task(project_all_orgs(projector, org_ids=orgs, connector_ids=connectors, store=STORE),
+                              context=contextvars.Context())
+    assert listed_in == ["system"]
+    assert graph.bound and set(graph.bound) == {ORG}
+    assert "r1" in await _docs(writer, "r1")
+
+
+async def test_a_store_with_no_reader_is_refused_before_its_collection_is_created() -> None:
+    graph, writer, state, catalog, _ = _rig()
+    writer.reader = False
+    task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=lambda: [ORG],
+                                      connector_ids=lambda org: [CONN])
+    assert task is None and writer.ensured == 0
+
+
+async def test_a_store_that_refuses_its_collection_is_not_projected() -> None:
+    graph, writer, state, catalog, _ = _rig()
+    writer.startup = StartupCheck(ok=False, reason="refused")
+    graph.put("r1", CONN, **_claims("a"))
+    task = await start_projector_loop(graph, writer, state, catalog, store=STORE, org_ids=lambda: [ORG],
+                                      connector_ids=lambda org: [CONN])
+    assert task is None and writer.ensured == 1 and writer.written == []
+
+
+# ---- empty connectors, epochs during a pass ---------------------------------------------------------------------------
+
+
+async def test_a_connector_with_no_records_is_not_reset_each_run_and_its_coverage_holds() -> None:
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, _, state, _, projector = _rig(coverage=coverage)
+    first = await projector.run_connector(ORG, CONN)
+    assert first.mode == "full" and (await state.load(ORG, CONN, STORE))["watermark"] is not None
+    history = len(coverage.history)
+    for _ in range(3):
+        assert (await projector.run_connector(ORG, CONN)).mode == "feed"
+    assert len(coverage.history) == history and coverage.held == {TEAM.key: INDEXED}
+
+
+async def test_a_projection_epoch_bump_during_a_full_pass_restarts_it_at_the_new_epoch(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, writer, state, _, projector = _rig(coverage=coverage, page_size=1)
+    for i in range(5):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    # Far past the records' writes: the feed that follows the pass does not read them again.
+    graph.now_ms += 10 * FEED_OVERLAP_MS
+    await projector.run_connector(ORG, CONN)
+    assert len(writer.written) == 2
+    await state.bump_proj_epoch(ORG)
+    for _ in range(4):
+        await projector.run_connector(ORG, CONN)
+    docs = await _docs(writer, *(f"r{i}" for i in range(5)))
+    assert {d["projEpoch"] for d in docs.values()} == {1}, docs
+    assert coverage.held == {TEAM.key: INDEXED}, "the restarted pass still puts back the states the first start held"
+
+
+async def test_an_epoch_bump_reprojects_records_the_feed_no_longer_reads() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.now_ms += 10 * FEED_OVERLAP_MS
+    await projector.run_connector(ORG, CONN)
+    await state.bump_proj_epoch(ORG)
+    report = await projector.run_connector(ORG, CONN)
+    assert report.mode == "full" and (await _docs(writer, "r1"))["r1"]["fence"] == fence_of(1, 1)
+
+
+async def test_an_unfinished_pass_resumes_where_it_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    graph, _, _, _, projector = _rig(page_size=1)
+    for i in range(5):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    asked: list[str | None] = []
+    real = graph.get_connector_record_keys
+
+    async def keys(*args: Any, after_key: str | None, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        asked.append(after_key)
+        return await real(*args, after_key=after_key, **kw)
+
+    graph.get_connector_record_keys = keys  # type: ignore[method-assign]
+    await projector.run_connector(ORG, CONN)
+    assert asked[0] == "r1"
+
+
+async def test_an_unfinished_repair_pass_is_resumed_after_its_key_left_the_catalog(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    graph, writer, _, catalog, projector = _rig(page_size=1)
+    for i in range(5):
+        graph.put(f"r{i}", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    monkeypatch.setattr(projector_module, "MAX_FULL_PASS_PAGES_PER_RUN", 2)
+    catalog.flip(TEAM.key, row_only=True)
+    assert not (await projector.run_connector(ORG, CONN)).finished
+    catalog.definitions = [d for d in catalog.definitions if d.key != TEAM.key]
+    resumed = await projector.run_connector(ORG, CONN)
+    assert resumed.mode != "feed", "the pass the moved key started is finished, not dropped"
+
+
+# ---- the watermark ----------------------------------------------------------------------------------------------------
+
+
+async def test_a_page_that_raised_blocks_the_cursor_of_the_pages_after_it() -> None:
+    graph, _, state, _, projector = _rig(page_size=1)
+    for i in range(3):
+        graph.put(f"r{i}", CONN, bump=False, **_claims("a"))
+    graph.fail_next["get_nodes_by_field_in"] = RuntimeError("store down")
+    with pytest.raises(RuntimeError):
+        await projector.run_connector(ORG, CONN)
+    held = await state.load(ORG, CONN, STORE)
+    assert held["full"]["after"] is None and held.get("watermark") is None
+
+
+async def test_the_full_pass_hands_the_feed_the_time_it_started_less_the_overlap() -> None:
+    later = {"done": False}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "rv.written" and not later["done"]:
+            later["done"] = True
+            graph.now_ms += 3_600_000
+
+    graph, _, state, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    started = graph.now_ms
+    await projector.run_connector(ORG, CONN)
+    assert (await state.load(ORG, CONN, STORE))["watermark"]["changedAt"] == started - FEED_OVERLAP_MS
+
+
+async def test_the_feed_reads_a_write_that_committed_behind_its_watermark() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.now_ms += 10 * FEED_OVERLAP_MS
+    await projector.run_connector(ORG, CONN)
+    await projector.run_connector(ORG, CONN)
+    mark = (await state.load(ORG, CONN, STORE))["watermark"]["changedAt"]
+    # A transaction that read its clock before the watermark and committed after the run that set it.
+    node = graph.put("r1", CONN, **_claims("late"))
+    node["changedAt"] = mark - 1_000
+    await projector.run_connector(ORG, CONN)
+    assert f"{TEAM.key}=late" in (await _docs(writer, "r1"))["r1"]["attr_kw"]
+
+
+# ---- catalog re-check, read age ---------------------------------------------------------------------------------------
+
+
+async def test_a_definition_that_turns_row_only_while_a_page_is_written_is_out_of_that_run() -> None:
+    flipped: dict[str, bool] = {}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built" and not flipped:
+            flipped["on"] = True
+            catalog.flip(TEAM.key, row_only=True)
+
+    graph, writer, _, catalog, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("secret"))
+    report = await projector.run_connector(ORG, CONN)
+    assert report.rebuilt_pages == 1
+    assert TEAM.key not in str((await _docs(writer, "r1"))["r1"]) and TEAM.key not in str(graph.rv["r1"])
+
+
+async def test_a_page_built_from_reads_too_old_is_not_written_and_is_read_again() -> None:
+    aged = {"done": False}
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.read" and not aged["done"]:
+            aged["done"] = True
+            graph.now_ms += (projector_module.MAX_WRITE_READ_AGE_S + 1) * 1000
+
+    graph, writer, state, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    report = await projector.run_connector(ORG, CONN)
+    assert report.unfinished_pages == 1 and writer.written == []
+    assert (await state.load(ORG, CONN, STORE)).get("watermark") is None
+    await projector.run_connector(ORG, CONN)
+    assert "r1" in await _docs(writer, "r1")
+
+
+# ---- deletes ----------------------------------------------------------------------------------------------------------
+
+
+async def test_an_unproven_tombstone_holds_the_deletion_watermark() -> None:
+    graph, writer, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    await projector.run_connector(ORG, CONN)
+    graph.delete("r1")
+    writer.unproven_deletes = {"r1"}
+    with pytest.raises(PageNotFinished):
+        await projector.run_deletions(ORG)
+    assert not (await state.load_deletions(ORG, STORE) or {}).get("since")
+    writer.unproven_deletes = set()
+    await projector.run_deletions(ORG)
+    assert (await _docs(writer, "r1"))["r1"]["tombstone"] is True
+
+
+async def test_an_org_purge_waits_for_every_page_of_the_org_in_flight() -> None:
+    release, entered = asyncio.Event(), asyncio.Event()
+
+    async def steps(step: str, **_: Any) -> None:  # noqa: ANN401
+        if step == "page.built":
+            entered.set()
+            await release.wait()
+
+    graph, writer, _, _, projector = _rig(steps=steps)
+    graph.put("r1", CONN, **_claims("a"))
+    run = asyncio.create_task(projector.run_connector(ORG, CONN))
+    await entered.wait()
+    graph.records.clear()
+    graph.log.append({"orgId": ORG, "scope": "org", "coll": None, "connectorId": None, "nodeId": None,
+                      "deletedAt": graph._tick(), "rowId": str(len(graph.log) + 1)})
+    purge = asyncio.create_task(projector.run_deletions(ORG))
+    await asyncio.sleep(0.05)
+    assert not purge.done(), "the org purge waits for the page writer"
+    release.set()
+    await asyncio.gather(run, purge)
+    assert await writer.read(ORG, ["r1"]) == {}
+
+
+# ---- rv write conflicts -----------------------------------------------------------------------------------------------
+
+
+async def test_an_rv_write_that_lost_a_write_write_conflict_is_sent_again_in_place() -> None:
+    graph, _, state, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.fail_next["write_resolved_values"] = RuntimeError('{"errorNum": 1200, "errorMessage": "write-write conflict"}')
+    report = await projector.run_connector(ORG, CONN)
+    assert report.finished and report.rv_written == 1 and "r1" in graph.rv
+    assert (await state.load(ORG, CONN, STORE))["watermark"] is not None
+
+
+async def test_an_rv_write_that_failed_otherwise_is_not_sent_again() -> None:
+    graph, _, _, _, projector = _rig()
+    graph.put("r1", CONN, **_claims("a"))
+    graph.fail_next["write_resolved_values"] = RuntimeError("store down")
+    with pytest.raises(RuntimeError):
+        await projector.run_connector(ORG, CONN)
+    assert graph.rv == {}

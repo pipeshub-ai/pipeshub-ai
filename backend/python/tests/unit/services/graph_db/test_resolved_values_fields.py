@@ -13,6 +13,7 @@ from app.services.graph_db import attr_rev
 from app.services.graph_db.arango import arango_http_provider as arango
 from app.services.graph_db.common.utils import INTERNAL_RECORD_FIELDS, api_record
 from app.services.graph_db.neo4j import neo4j_provider as neo4j
+from app.services.vector_db.record_index import fence_of
 
 if TYPE_CHECKING:
     import pytest
@@ -45,9 +46,10 @@ def test_a_neo4j_record_replacement_keeps_each_of_them() -> None:
     assert all(f"{name}: n.{name}" in statement for name in RV)
 
 
-def test_an_arango_delete_of_a_record_removes_its_values_in_the_same_statement(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_arango_delete_of_a_record_replaces_its_values_with_a_tombstone_in_the_same_statement(monkeypatch: pytest.MonkeyPatch) -> None:
+    # a tombstone, not a removal: the delete writes the values' key whether or not values are there, so it conflicts with a write of them
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
-    removed = f"REMOVE rv IN {attr_rev.RECORD_VALUES}"
+    removed = f"REPLACE tombstone IN {attr_rev.RECORD_VALUES}"
     assert removed in arango._aql_log_removed(RECORDS)
     assert removed in arango._aql_remove_record_values(RECORDS)
     for other in (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value, CollectionNames.FILES.value):
@@ -59,3 +61,17 @@ def test_with_the_release_switch_off_an_arango_delete_names_no_values(monkeypatc
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
     assert arango._aql_log_removed(RECORDS) == ""
     assert arango._aql_remove_record_values(RECORDS) == ""
+
+
+def test_values_are_current_only_with_a_fence_of_the_records_revision_and_a_hash() -> None:
+    fence = fence_of(3, 7)
+    whole = {attr_rev.RV_FENCE: fence, attr_rev.RV_HASH: "h"}
+    assert attr_rev.current_values(whole, 7) is True
+    assert attr_rev.current_values({**whole, attr_rev.RV_FENCE: float(fence)}, 7.0) is True   # a JSON store's numbers
+    assert attr_rev.current_values(whole, 8) is False                                          # an earlier revision's
+    # a fence with no hash is no complete write (a tombstone carries neither): never the record's values
+    assert attr_rev.current_values({attr_rev.RV_FENCE: fence}, 7) is False
+    assert attr_rev.current_values({attr_rev.RV_HASH: "h"}, 0) is False
+    assert attr_rev.current_values({"orgId": "o", "connectorId": "c", "goneAt": 1}, 0) is False
+    assert attr_rev.current_values(None, 0) is False
+    assert attr_rev.current_values({attr_rev.RV_FENCE: 5 << 32, attr_rev.RV_HASH: "h"}, None) is True  # absent attrRev is 0

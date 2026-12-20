@@ -92,6 +92,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "update_nodes_if": (PROJECTED, ""),
     "compare_and_set_nodes": (PROJECTED, ""),
     "log_scope_deletion": (NO_PROJECTION, "the deletion log (graph.deletion_log): not a node or edge"),
+    "write_resolved_values": (NO_PROJECTION, "the rv column of a record's row, outside doc: kg projects doc alone"),
     "trim_deletion_log": (NO_PROJECTION, "the deletion log (graph.deletion_log): not a node or edge"),
     "purge_deletion_log": (NO_PROJECTION, "the deletion log (graph.deletion_log): not a node or edge"),
     "delete_org_data_page": (PROJECTED, ""),
