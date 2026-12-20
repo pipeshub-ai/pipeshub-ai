@@ -60,6 +60,7 @@ from app.services.graph_db.common.inheritance_walk import (
     Read,
     StatementTooLarge,
     WalkBounds,
+    read_pages,
     walk_inheritance,
 )
 from app.services.graph_db.common.query_shape import (
@@ -10664,10 +10665,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                                   index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING)
                 return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
             if app_wide:
-                whole_app = f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE {matches} RETURN [{carried}] AS payload"
-                found = [row["payload"] for row in await self.client.execute_query(
-                    whole_app + ("" if limit is None else " LIMIT $rowLimit"),
-                    parameters={**parameters, "rowLimit": limit}, plain=True)]
+                # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
+                async def read_app_page(after: str, page: int) -> Read:
+                    return await read(
+                        f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND {matches} "
+                        "WITH r ORDER BY elementId(r) LIMIT $page "
+                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([{carried}]) AS leaves",
+                        {"after": after, "page": page},
+                    )
+
+                found = []
+                bounds = await self._walk_bounds()
+                await read_pages(read_app_page, bounds.child_page if limit is None else min(bounds.child_page, max(1, int(limit))),
+                                 lambda got: found.extend(got.leaves), most=limit)
             else:
                 found = await walk_inheritance(
                     seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,

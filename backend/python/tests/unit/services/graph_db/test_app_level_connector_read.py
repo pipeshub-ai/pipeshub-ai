@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.inheritance_walk import WalkBounds
 from app.services.graph_db.dated_scope import DatedRow
 from app.services.graph_db.neo4j import neo4j_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -36,14 +37,14 @@ def _neo4j(*answers: object) -> tuple[Neo4jProvider, list[tuple[str, dict]]]:
     provider = Neo4jProvider(MagicMock(), MagicMock(), accessible_records_cache=None)
     provider.client = MagicMock()
     provider.client.execute_query = execute_query
-    provider._walk_bounds = AsyncMock()
+    provider._walk_bounds = AsyncMock(return_value=WalkBounds(child_page=4))
     return provider, seen
 
 
 def _no_walk(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     walked: list[object] = []
 
-    async def walk(seeds, *_: object, **__: object) -> list[tuple]:  # noqa: ANN001
+    async def walk(seeds, *_: object, **__: object) -> list[tuple]:
         walked.append(seeds)
         return [("v-walk", "r-walk")]
 
@@ -57,7 +58,7 @@ WIDE_SEED = [{"seeds": ["app-node"], "appWide": True}]
 @pytest.mark.asyncio
 async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(monkeypatch: pytest.MonkeyPatch) -> None:
     walked = _no_walk(monkeypatch)
-    provider, seen = _neo4j(WIDE_SEED, [{"payload": ["v1", "r1"]}, {"payload": ["v1", "r0"]}, {"payload": ["v2", "r2"]}])
+    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [["v1", "r1"], ["v1", "r0"], ["v2", "r2"]], "count": 3, "last": "e3"}])
 
     found = await provider._get_virtual_ids_for_connector(
         "user-1", "org-1", "conn-app", {"categories": ["Legal"]}, time_range={"source_created_after_ms": 5}, raise_on_error=True)
@@ -66,23 +67,56 @@ async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(m
     assert walked == []
     (seed, _), (query, parameters) = seen
     assert "$appLevel" in seed
-    assert query.startswith("MATCH (r:Record {connectorId: $connectorId}) WHERE")
+    assert query.startswith("MATCH (r:Record {connectorId: $connectorId}) WHERE elementId(r) > $after AND")
     assert "BELONGS_TO_CATEGORY" in query and "sourceCreatedAtTimestamp >= $sourceCreatedAfterMs" in query
     assert parameters["categoryNames"] == ["Legal"] and parameters["sourceCreatedAfterMs"] == 5
-    assert "LIMIT" not in query
+    assert (parameters["after"], parameters["page"]) == ("", 4)      # a page of the walk's size, from the start
 
 
 @pytest.mark.asyncio
 async def test_a_bounded_dated_read_of_an_app_level_app_is_cut_in_the_query(monkeypatch: pytest.MonkeyPatch) -> None:
     _no_walk(monkeypatch)
-    provider, seen = _neo4j(WIDE_SEED, [{"payload": ["v1", "r1", 1, 2, "source"]}])
+    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [["v1", "r1", 1, 2, "source"]], "count": 1, "last": "e1"}])
 
     rows = await provider._get_virtual_ids_for_connector(
-        "user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=7)
+        "user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=3)
 
     assert rows == [DatedRow("v1", "r1", 1, 2, "source")]
     query, parameters = seen[1]
-    assert query.endswith(" LIMIT $rowLimit") and parameters["rowLimit"] == 7 and "r.sourceCreatedAtTimestamp" in query
+    assert "LIMIT $page" in query and parameters["page"] == 3 and "r.sourceCreatedAtTimestamp" in query
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [None, 5])
+async def test_an_app_level_app_refused_for_memory_is_read_again_in_smaller_pages(
+    monkeypatch: pytest.MonkeyPatch, limit: int | None,
+) -> None:
+    """A page the store refuses for memory is read again in halves, resuming after the last record read: the whole app (or the
+    first ``limit`` of it) comes back, and the walk is never asked."""
+    walked = _no_walk(monkeypatch)
+    provider, _ = _neo4j(WIDE_SEED)
+    records = [(f"e{i}", [f"v{i}", f"r{i}"]) for i in range(1, 8)]      # element ids sort as written
+    pages: list[tuple[str, int]] = []
+
+    async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        if "$appLevel" in query:
+            return WIDE_SEED
+        after, page = parameters["after"], parameters["page"]
+        pages.append((after, page))
+        if page > 2:
+            raise RuntimeError("Neo.TransientError.General.MemoryPoolOutOfMemoryError: the transaction needs more memory")
+        rows = [r for e, r in records if e > after][:page]
+        last = max((e for e, _ in records if e > after), default="") if len(rows) < page else [e for e, _ in records if e > after][page - 1]
+        return [{"leaves": rows, "count": len(rows), "last": last}]
+
+    provider.client.execute_query = execute_query
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, limit=limit)
+
+    want = dict(r for _, r in records) if limit is None else dict(r for _, r in records[:6])  # pages of 2 stop at the page that reaches 5
+    assert found == want and walked == []
+    assert pages[:2] == [("", 4), ("", 2)]
+    assert [after for after, page in pages[1:]] == ["", "e2", "e4", "e6"][: len(pages) - 1]
 
 
 @pytest.mark.asyncio
@@ -108,7 +142,7 @@ async def test_a_failed_whole_app_read_raises_when_asked_and_is_never_walked(mon
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("make_error", "error_class", "level"), graph_read_errors.CASES)
 async def test_a_failed_whole_app_read_answers_nothing_and_logs_once_without_driver_text(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, make_error, error_class, level,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, make_error, error_class, level,
 ) -> None:
     walked = _no_walk(monkeypatch)
     provider, _ = _neo4j(WIDE_SEED, make_error())

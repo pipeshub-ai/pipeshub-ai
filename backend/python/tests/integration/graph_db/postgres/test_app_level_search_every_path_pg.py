@@ -7,7 +7,14 @@ import pytest
 
 from app.core.org_context import OrgContext, bind
 from tests.permissions.graph import Graph, Namespace
-from tests.permissions.test_app_level_search_every_path import CATEGORY, CREATED, READS, admitted, listed, world
+from tests.permissions.test_app_level_search_every_path import (
+    CATEGORY,
+    CREATED,
+    READS,
+    admitted,
+    listed,
+    world,
+)
 
 from .test_conformance import PgLayer, _hex
 
