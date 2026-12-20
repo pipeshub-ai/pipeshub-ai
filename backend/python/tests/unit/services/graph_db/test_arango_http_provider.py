@@ -324,7 +324,7 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog"])
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge", "deletionLog", "recordValues"])
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -353,8 +353,8 @@ class TestTransactionManagement:
 
         await connected_provider.begin_transaction([], [logged, "permission"])
 
-        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog"])
-        client.ensure_persistent_index.assert_awaited_once()
+        client.begin_transaction.assert_awaited_once_with([], [logged, "permission", "deletionLog", "recordValues"])
+        assert client.ensure_persistent_index.await_count == 2  # the log's index and the record values' index
 
     @pytest.mark.asyncio
     async def test_begin_transaction_forgets_an_added_collection_that_was_dropped_and_begins_again(self, connected_provider, monkeypatch) -> None:
@@ -378,7 +378,7 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog"])
+        assert client.begin_transaction.await_args.args == ([], ["records", "deletionLog", "recordValues"])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio

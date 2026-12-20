@@ -60,3 +60,58 @@ def test_a_column_added_for_an_upgrade_that_did_not_commit_is_dropped_and_a_comm
     with connect(cluster, name) as c:
         assert _hdepth(c)
         assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 37
+
+
+def _rv(c) -> bool:
+    return c.execute("SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'graph.nodes'::regclass AND attname = 'rv' AND NOT attisdropped)").fetchone()[0]
+
+
+@pytest.mark.postgres
+def test_graph_nodes_rv_is_added_online_so_readers_of_graph_nodes_never_wait_for_the_upgrade(db):
+    """graph_0044 adds graph.nodes.rv with the online column step. Added in the upgrade's transaction, the column's exclusive lock on graph.nodes is held until
+    that transaction commits (its checks take seconds), and every reader of the table waits for it. A reader already in a transaction when the upgrade
+    starts only delays the step, which retries; a reader polling under a 1 s lock_timeout throughout is never refused."""
+    import threading
+    import time
+
+    import psycopg
+
+    from .conftest import start_migrate
+    cluster, name = db
+    url = cluster.url(name, "pipeshub_migrate")
+    assert run_migrate(url).returncode == 0
+    r = run_migrate(url, "downgrade", "graph_0043", PG_MIGRATE_ALLOW_DOWNGRADE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    with connect(cluster, name) as c:
+        assert not _rv(c)
+    holder = psycopg.connect(host="127.0.0.1", port=cluster.port, user="postgres", dbname=name)
+    holder.execute("SELECT count(*) FROM graph.nodes")            # the reader's lock, held until the commit below
+    refused: list[str] = []
+    stop = threading.Event()
+
+    def poll() -> None:
+        with connect(cluster, name) as c:
+            c.execute("SET lock_timeout = '1s'")
+            while not stop.is_set():
+                try:
+                    c.execute("SELECT count(*) FROM graph.nodes").fetchone()
+                except psycopg.errors.LockNotAvailable as exc:
+                    refused.append(str(exc).splitlines()[0])
+                time.sleep(0.05)
+
+    proc = start_migrate(url, PG_MIGRATE_RETRY_BASE_S="0.1")
+    time.sleep(1.5)
+    holder.commit()
+    holder.close()
+    poller = threading.Thread(target=poll)
+    poller.start()
+    try:
+        out, _ = proc.communicate(timeout=300)
+    finally:
+        stop.set()
+        poller.join()
+    assert proc.returncode == 0, out
+    assert "column graph.nodes.rv: added online" in out, out
+    assert refused == [], refused
+    with connect(cluster, name) as c:
+        assert _rv(c)

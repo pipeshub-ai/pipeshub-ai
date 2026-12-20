@@ -94,6 +94,8 @@ def _can_remove_a_logged_document(body: str, allowed: dict[str, str] | None = No
     for target in _REMOVE.findall(body):
         if allowed and target in allowed:
             continue
+        if target == "{attr_rev.RECORD_VALUES}":      # a record's resolved values: removed with their record, never logged
+            continue
         named = re.fullmatch(r"\{CollectionNames\.(\w+)\.value\}", target)
         if named:
             if named.group(1) in _LOGGED:
