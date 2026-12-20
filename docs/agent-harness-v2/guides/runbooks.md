@@ -349,7 +349,9 @@ Make the new key with `openssl rand -hex 32`.
      `docker compose exec -w /app/backend pipeshub-ai sh -c 'node dist/modules/agent-harness/ops/rotate-secret-key-cli.js dry-run --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`,
      then the same with `rotate`, then with `verify`.
    - Helm: `kubectl exec svc/<release>-pipeshub-ai -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/modules/agent-harness/ops/rotate-secret-key-cli.js rotate --mongo-uri "$MONGO_URI" --db "$MONGO_DB_NAME"'`
-     (`dry-run` and `verify` the same way). On `DOC_STORE=postgres` leave out `--mongo-uri` and `--db`.
+     (`dry-run` and `verify` the same way). On `DOC_STORE=postgres` leave out `--mongo-uri` and `--db`. If your
+     role may not read Services, name an app pod by its labels instead of `svc/…`:
+     `kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name`.
 
    `rotate` takes a lock (a second run is refused while the first holds it), rewraps every org data key, reseals the
    egress proxy's state (`python -m app.harness.sandbox.egress_rekey`, run from `/app/python`; `--python` and

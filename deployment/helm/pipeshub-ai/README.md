@@ -223,8 +223,8 @@ carry too. So:
   example their queue depth or request rate).
 - Do not run `kubectl exec deploy/<release fullname>` or `kubectl logs deploy/<release fullname>`: kubectl picks any
   pod the selector matches, which can be a store pod. Use the Service, which selects the app pods only
-  (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or the label (`kubectl get pods -l
-  app.kubernetes.io/component=main`).
+  (`kubectl exec svc/<release fullname> -c pipeshub-ai -- …`), or, when your role may not read Services, the labels
+  (`kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main`).
 
 The Service, the disruption budget and the network policy already select `app.kubernetes.io/component: main`. A
 Deployment's selector cannot be changed in place, so moving it is left to a future major release, as an opt-in step.

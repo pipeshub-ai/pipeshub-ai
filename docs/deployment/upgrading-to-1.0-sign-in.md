@@ -41,6 +41,8 @@ Admins see a notice on **Workspace → Authentication** that names the methods t
 
   # Kubernetes (Helm): use your release's Service name (it selects only the app pods)
   kubectl exec svc/<release>-pipeshub-ai -c pipeshub-ai -- sh -c 'cd /app/backend && node dist/scripts/set-password-link.js person@example.com'
+  # If your role may not read Services, use an app pod named by its labels instead of svc/…
+  kubectl get pods -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=main -o name
   ```
 
   The link works once and expires after the same time as a "Forgot password" email (`PASSWORD_RESET_LINK_EXPIRY`). This is also how an admin who only ever used SAML, and has no license key that covers SSO, gets back in.
