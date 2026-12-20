@@ -1,8 +1,10 @@
+import logging
 import re
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
 from app.utils.chat_helpers import (
@@ -14,6 +16,7 @@ from app.utils.chat_helpers import (
     valid_group_labels,
 )
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_event
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
 from app.web.url import display_domain
 
@@ -352,6 +355,20 @@ def _wrap_bare_refs(text: str) -> str:
     return _BARE_CITATION_NORMALIZE_RE.sub(_replacer, text)
 
 
+# A citation link whose target is a ref written loosely: ``[x](REF1)``, ``[x](ref 1)``, ``[x](#ref1)``, ``[x](ref_1)``,
+# ``[x](ref1.xyz)``, ``[x](Citation ID: ref1)``. No later pass reads these as citations, so
+# the answer showed the link's text and the claim lost its source.
+_LOOSE_REF_LINK_RE = re.compile(
+    rf'\[({_LINK_TEXT})\]\([ \t]*<?(?:citation[ \t]*id[ \t]*(?::[ \t]*)?)?#?ref[ _:#-]?(\d+)'
+    r'(?:\.xyz)?/?>?[ \t]*\)',
+    re.IGNORECASE,
+)
+
+
+def canonicalize_loose_ref_links(text: str) -> str:
+    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2).lower()})', text)
+
+
 def normalize_malformed_citations(text: str) -> str:
     """Coerce malformed LLM citation formats into standard ``[label](refN)`` links.
 
@@ -360,12 +377,14 @@ def normalize_malformed_citations(text: str) -> str:
 
     Handled patterns (non-exhaustive):
 
+    * Loosely written ref        ``[source](REF 3)``        →  ``[source](ref3)``
     * Wrapped ref in a link      ``[source]([ref3])``       →  ``[source](ref3)``
     * Bracketed bare ref         ``[ref3]``                 →  ``[source](ref3)``
     * Multiple refs in one link  ``[source](ref1, ref2)``  →  ``[source](ref1) [source](ref2)``
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
     """
+    text = canonicalize_loose_ref_links(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
@@ -558,8 +577,10 @@ _UNRESOLVED_REF_LINK_RE = re.compile(rf'\[({_LINK_TEXT})\]\(' + _REF_TOKEN + r'\
 # Matched against stripped text, and no two whitespace runs here can reach the same spaces:
 # overlapping runs make a failed match cubic in the length of the text.
 # Also the harness's generic forms (P4.11 CR-2): "src", "cite", "reference" and a footnote-style "[^3]".
+# "Source" in the product's other languages too: a model answering in Italian writes [fonte](ref1).
 _CITATION_LABEL_RE = re.compile(
-    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite)(?:\s*#)?(?:\s*\d+)?'
+    r'(?:(?:sources?|src|refs?|references?|links?|citations?|cite'
+    r'|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?'
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )
@@ -580,8 +601,13 @@ _LINK_TEXT_ECHO_WINDOW = 2000
 _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 
+def is_citation_label(link_text: str) -> bool:
+    """Link words that only say "source" (in any of the product's languages) or give a citation number."""
+    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()))
+
+
 def _is_label_or_id(link_text: str) -> bool:
-    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
+    return bool(is_citation_label(link_text) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
 
 
 def _is_url_text(link_text: str) -> bool:
@@ -925,11 +951,74 @@ def _try_append_web_citation(
             "connector": "REPOSITORY" if repository else "WEB",
             "recordType": "WEBPAGE",
             **({"sourceKind": "web"} if repository else {}),
+            # Cited by its link alone, from no text the run read: the verify gate must not take it as a passage.
+            **({"linkOnly": True} if web_rec.get("linkOnly") else {}),
         },
         "citationType": "web|repository" if repository else "web|url",
     })
     url_to_citation_num[url] = citation_num
     return True, citation_num + 1
+
+
+# A block preview link, as `build_block_web_url` writes it: the fragment says it is the app's own.
+_BLOCK_PREVIEW_RE = re.compile(r"/record/[^/?#]+/preview#blockIndex=\d")
+
+
+def _minted_web_pages(
+    ref_to_url: Mapping[str, str] | None, virtual_record_id_to_result: Mapping[str, Any] | None = None,
+) -> set[str]:
+    """The web pages a tool gave the model a ref for: an http(s) URL that is not a record's page."""
+    urls = [url for url in (ref_to_url or {}).values() if url.startswith(("https://", "http://"))]
+    # A record's page is on the app's origin, the one the turn's record links were built with (a record's
+    # `frontend_url`, a block preview link's): `/record/42` on another site is a web page. With no origin known,
+    # every `/record/` link stays a record's.
+    app_origins = {_origin(url) for url in urls if _BLOCK_PREVIEW_RE.search(url)}
+    app_origins |= {
+        _origin(rec["frontend_url"]) for rec in (virtual_record_id_to_result or {}).values()
+        if isinstance(rec, dict) and isinstance(rec.get("frontend_url"), str) and rec["frontend_url"]
+    }
+    return {
+        url for url in urls
+        if _extract_record_id_from_url(url) is None
+        or (app_origins and _origin(url) not in app_origins and not _BLOCK_PREVIEW_RE.search(url))
+    }
+
+
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """Scheme, host and effective port: `https://a.example` and `https://a.example:443` are one origin."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return scheme, parts.hostname or "", port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _names_a_held_record(
+    url: str, records: list[dict[str, Any]], virtual_record_id_to_result: dict[str, dict[str, Any]] | None,
+) -> bool:
+    """A `/record/{id}` link to a record this turn holds: cited as that record, never as a page of its link."""
+    record_id = _extract_record_id_from_url(url)
+    return record_id is not None and _find_record_by_id(record_id, records or [], virtual_record_id_to_result) is not None
+
+
+def _cite_minted_web_page(
+    url: str,
+    minted_web_pages: set[str],
+    new_citations: list[dict[str, Any]],
+    url_to_citation_num: dict[str, int],
+    citation_num: int,
+) -> int:
+    """A web page cited by its ref that no web record covers gets a citation of its link alone: its record can
+    be missing (an earlier request's result, a sub-agent's, a fetched block with no text) or cut down, and without it
+    the citation was dropped, leaving its text as a placeholder with no link."""
+    if url in url_to_citation_num or url not in minted_web_pages:
+        return citation_num
+    page = _page_of(url)
+    return _try_append_web_citation(
+        url, [{"url": url, "content": page, "linkOnly": True}], {}, new_citations, url_to_citation_num, citation_num,
+    )[1]
 
 
 def _safe_stringify_content(value: Any) -> str:
@@ -1062,6 +1151,26 @@ def detect_hallucinated_citation_urls(
     return hallucinated
 
 
+def cited_ref_ids(text: str) -> int:
+    """How many citation ids ``text`` cites as a finished answer's normalization reads it: the ``[x](refN)`` and
+    ``[x](https://refN.xyz)`` links left after `normalize_malformed_citations` (grouped, wrapped and bare forms
+    included). A caller that removes citations before normalizing counts them with this, so its count is the
+    normalizer's own."""
+    return sum(1 for _ in _UNRESOLVED_REF_LINK_RE.finditer(normalize_malformed_citations(text)))
+
+
+def _log_unresolved_refs(answer_text: str, ref_to_url: dict[str, str] | None, dropped_before: int = 0) -> None:
+    """One warning when a finished answer cites refs (``[x](refN)``, ``[x](https://refN.xyz)``, after
+    `normalize_malformed_citations`) that the turn's ref map does not hold, or the caller already dropped some
+    (``dropped_before``: a Private turn's or an engine's citations of sources the turn did not show or read): those
+    citations are missing from the saved answer. Counts only, no text."""
+    targets = [m.group(0)[m.group(0).index("](") + 2:-1] for m in _UNRESOLVED_REF_LINK_RE.finditer(answer_text)]
+    unresolved = len([t for t in targets if _resolve_ref(t, ref_to_url) == t]) + dropped_before
+    if unresolved:
+        log_event(logger, "citations.unresolved_refs", level=logging.WARNING, cited=len(targets) + dropped_before,
+                  unresolved=unresolved, dropped_before=dropped_before, has_ref_map=ref_to_url is not None)
+
+
 def normalize_citations_and_chunks(
     answer_text: str,
     final_results: list[dict[str, Any]],
@@ -1069,6 +1178,9 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    *,
+    report_unresolved: bool = False,
+    dropped_before: int = 0,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
@@ -1083,6 +1195,9 @@ def normalize_citations_and_chunks(
         virtual_record_id_to_result = {}
 
     answer_text = normalize_malformed_citations(answer_text)
+    if report_unresolved:
+        # Only where an answer is finished: live refreshes normalize the same growing text many times.
+        _log_unresolved_refs(answer_text, ref_to_url, dropped_before)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
@@ -1152,6 +1267,7 @@ def _normalize_markdown_link_citations(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
 
     def _append_citation_from_record(
         record: dict[str, Any],
@@ -1216,7 +1332,13 @@ def _normalize_markdown_link_citations(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:
@@ -1308,6 +1430,9 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    *,
+    report_unresolved: bool = False,
+    dropped_before: int = 0,
 ) -> tuple[str, list[dict[str, Any]]]:
     """
     Normalize citation numbers in answer text to be sequential (1,2,3...)
@@ -1321,6 +1446,9 @@ def normalize_citations_and_chunks_for_agent(
         virtual_record_id_to_result = {}
 
     answer_text = normalize_malformed_citations(answer_text)
+    if report_unresolved:
+        # Only where an answer is finished: live refreshes normalize the same growing text many times.
+        _log_unresolved_refs(answer_text, ref_to_url, dropped_before)
     answer_text = _clean_duplicate_citation_links(answer_text, ref_to_url)
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
@@ -1388,6 +1516,7 @@ def _normalize_markdown_link_citations_for_agent(
     new_citations = []
     new_citation_num = 1
     web_page_index = _build_web_record_page_index(web_records)
+    minted_web_pages = _minted_web_pages(ref_to_url, virtual_record_id_to_result)
     # Links to a record page no citation could be made for: their URLs go from the text.
     uncited: set[str] = set()
 
@@ -1395,7 +1524,13 @@ def _normalize_markdown_link_citations_for_agent(
         handled, new_citation_num = _try_append_web_citation(
             url, web_records, web_page_index, new_citations, url_to_citation_num, new_citation_num,
         )
-        if handled:
+        if url not in url_to_doc_index and not _names_a_held_record(
+            url, records, virtual_record_id_to_result,
+        ):
+            new_citation_num = _cite_minted_web_page(
+                url, minted_web_pages, new_citations, url_to_citation_num, new_citation_num,
+            )
+        if handled or url in url_to_citation_num:
             continue
 
         if url in url_to_doc_index:

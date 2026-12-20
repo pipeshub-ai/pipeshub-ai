@@ -92,7 +92,7 @@ export function AgentBuilderWebSearchSection({
   const groupLabel = t('agentBuilder.webSearch');
   const shownProviders = filterPaletteGroup(search, [groupLabel], visibleProviders, (meta) => [
     meta.label,
-    meta.description,
+    t(meta.descriptionKey),
   ]);
 
   const handleToggle = useCallback(() => toggle('web-search', true), [toggle]);

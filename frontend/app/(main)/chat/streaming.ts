@@ -53,6 +53,7 @@ import {
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
+import { noteDateRefusal } from './utils/date-refusal';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -2191,7 +2192,9 @@ export async function streamMessageForSlot(
         const slotNow = useChatStore.getState().slots[slotId];
         const pendingNow = slotNow?.pendingAskUserQuestion;
         const currentMessages = slotNow?.messages ?? [];
+        const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
+          dateRefusal ??
           refusedTurnText(error as { code?: string }) ??
           chatExtension.stream.refusalText?.(error) ??
           failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
@@ -2306,6 +2309,7 @@ export async function streamMessageForSlot(
     const pendingNow = slotNow?.pendingAskUserQuestion;
     const currentMessages = slotNow?.messages ?? [];
     const errorMessage =
+      noteDateRefusal(slotId, error, request.filters?.dates) ??
       chatExtension.stream.refusalText?.(error) ??
       failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
     useChatStore.getState().updateSlot(slotId, {
@@ -2905,6 +2909,8 @@ export async function streamRegenerateForSlot(
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
         filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
         ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),

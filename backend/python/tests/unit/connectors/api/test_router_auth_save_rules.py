@@ -195,6 +195,39 @@ class TestCreateAppliesTheRule:
         assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
         registry.create_connector_instance_on_configuration.assert_not_awaited()
 
+    async def test_a_new_azure_blob_endpoint_is_checked_for_the_body_auth_type(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The body picks Entra ID: a public connection string under another authType in the auth
+        section must not stand in for the account URL the instance will use."""
+        from app.utils.url_fetcher import PRIVATE_ADDRESS_SWITCH_ENV
+
+        monkeypatch.setenv(PRIVATE_ADDRESS_SWITCH_ENV, "true")
+        registry = AsyncMock()
+        registry.get_connector_metadata = AsyncMock(return_value={
+            "config": {"auth": {"schemas": {}}}, "scope": ["team"], "supportedAuthTypes": ["CONNECTION_STRING", "ENTRA_ID"],
+        })
+        registry._normalize_connector_name = MagicMock(return_value="azureblob")
+        registry._get_beta_connector_names = MagicMock(return_value=set())
+        registry.create_connector_instance_on_configuration = AsyncMock(return_value={"_key": "c1"})
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("test"))
+        request, _ = check_request({
+            "connectorType": "Azure Blob", "instanceName": "Blob", "scope": "team", "authType": "ENTRA_ID",
+            "config": {"auth": {
+                "authType": "CONNECTION_STRING",
+                "azureBlobConnectionString": "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=a2V5;EndpointSuffix=core.windows.net",
+                "accountUrl": "https://10.0.0.5", "tenantId": "t", "clientId": "c", "clientSecret": "s",
+            }},
+        })
+        request.app.container = container
+        request.app.state.connector_registry = registry
+
+        with patch(f"{_ROUTER}.check_beta_connector_access", AsyncMock()), pytest.raises(HTTPException) as refused:
+            await create_connector_instance(request, graph_provider=AsyncMock())
+
+        assert refused.value.status_code == HttpStatusCode.BAD_REQUEST.value
+        assert "10.0.0.5" in refused.value.detail
+        registry.create_connector_instance_on_configuration.assert_not_awaited()
+
     async def test_a_new_jira_with_a_site_that_is_not_atlassian_is_refused_before_it_exists(self) -> None:
         """The auth type is the body's own `authType`, not a field of the auth section."""
         registry = AsyncMock()
