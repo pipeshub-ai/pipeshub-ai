@@ -1037,7 +1037,7 @@ function KnowledgeBasePageContent() {
           nodeType as NodeType,
           nodeId,
           params,
-          { suppressErrorToast: suppressNotFoundToast, signal: controller.signal }
+          { suppressErrorToast: suppressNotFoundToast, background: statusOnly, signal: controller.signal }
         );
         if (controller.signal.aborted || !stillSignedIn() || stale()) return;
 
