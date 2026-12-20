@@ -1560,10 +1560,15 @@ class RedisVectorService(IVectorDBService):
         asked = req.limit
         while True:
             # A candidate set the loop widens past is not the answer: only the returned one's cut is published.
+            decisive_cut: set[str] = set()
             with degraded_notice.held() as noted:
-                found = await self._search_once(idx, collection_name, req, asked)
+                found = await self._search_once(idx, collection_name, req, asked, decisive_cut=decisive_cut)
             kept = self._exact_scope(req, found, count=False)
             if len(kept) >= req.limit or len(found) < asked or asked >= MAX_SCOPE_CANDIDATES:
+                if not kept and decisive_cut:
+                    # The cut deciding leg's hits were all refused by the exact rule: as empty as a cut leg with no hits, which
+                    # _flag_cut raises inside the held block too, so neither publishes this attempt's notices.
+                    raise SearchTimedOut(f"the {next(iter(decisive_cut))} leg of a scoped Redis search ran out of time before it found anything")
                 for reason in noted:
                     degraded_notice.note(reason)
                 if len(kept) != len(found):      # counted once, on the answer that is returned, not on every widening
@@ -1581,8 +1586,13 @@ class RedisVectorService(IVectorDBService):
         collection_name: str,
         req: HybridSearchRequest,
         limit: int,
+        *,
+        decisive_cut: set[str] | None = None,
     ) -> list[SearchResult]:
         """Search for ``limit`` points (a lexical and a KNN ``FT.SEARCH``, fused by RRF) and return SearchResult list.
+
+        ``decisive_cut``, when given, gets the name of the deciding leg if that leg was cut short: hits the caller filters
+        afterwards may all go, and an answer emptied that way is a timeout too (see :meth:`_flag_cut`).
 
         When ``dense_query`` is None the caller expects text-only search
         (e.g. no embedding model configured).  All other errors propagate so
@@ -1616,7 +1626,7 @@ class RedisVectorService(IVectorDBService):
 
         if req.dense_query is None:
             found = await read_leg(lambda size: self._text_only_search(idx, search_query, size, heard=partial(_heard, "text")), limit)
-            return self._flag_cut(found, cut, decisive="text")
+            return self._flag_cut(found, cut, decisive="text", seen=decisive_cut)
 
         # The legs are searched apart and fused here, not by FT.HYBRID: inside a leg Redis ranks equal scores by where it holds the points,
         # and a point's rank in a leg sets its fused score, so two copies of one corpus would answer differently.
@@ -1650,7 +1660,7 @@ class RedisVectorService(IVectorDBService):
         key_score_pairs = rrf([[key for key, _ in answer] for answer in answers], limit, _RRF_CONSTANT)
 
         if not key_score_pairs:
-            return self._flag_cut([], cut, decisive="dense")
+            return self._flag_cut([], cut, decisive="dense", seen=decisive_cut)
 
         if not req.with_payload and req.scope_filter is None:
             return self._flag_cut([
@@ -1659,7 +1669,7 @@ class RedisVectorService(IVectorDBService):
                     score=score,
                 )
                 for key, score in key_score_pairs
-            ], cut, decisive="dense")
+            ], cut, decisive="dense", seen=decisive_cut)
 
         # Pipeline HGETALL for each key to retrieve full document payload.
         # All fields including dynamic metadata_* keys are returned in one shot.
@@ -1675,15 +1685,19 @@ class RedisVectorService(IVectorDBService):
             payload = hash_doc_to_payload(doc)
             results.append(SearchResult(id=point_id, score=score, payload=payload))
 
-        return self._flag_cut(results, cut, decisive="dense")
+        return self._flag_cut(results, cut, decisive="dense", seen=decisive_cut)
 
     @staticmethod
-    def _flag_cut(results: list[SearchResult], cut: dict[str, str], *, decisive: str) -> list[SearchResult]:
+    def _flag_cut(
+        results: list[SearchResult], cut: dict[str, str], *, decisive: str, seen: set[str] | None = None,
+    ) -> list[SearchResult]:
         """The provider contract for a search answered from part of its legs' matches: every leg's reason is noted (so an empty answer is
         flagged too) and the hits carry the first. Empty because the leg that sees every candidate (``decisive``: the KNN leg, or the text
         leg of a search without a vector) was cut short is not "nothing matched": that raises, and the search retry answers it as a timeout."""
         if not cut:
             return results
+        if seen is not None and decisive in cut:
+            seen.add(decisive)
         for reason in sorted(set(cut.values())):
             degraded_notice.note(reason)
         if not results and decisive in cut:

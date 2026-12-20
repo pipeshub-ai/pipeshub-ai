@@ -126,7 +126,7 @@ async def test_a_scoped_search_reports_only_the_cut_of_the_candidates_it_returns
     svc = _bare_service()
     calls: list[int] = []
 
-    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, **_: object) -> list[SearchResult]:
         calls.append(limit)
         if len(calls) == 1:
             return svc._flag_cut([SearchResult(id="refused", score=1.0)], {"dense": "timeout"}, decisive="dense")
@@ -144,7 +144,7 @@ async def test_a_scoped_search_reports_only_the_cut_of_the_candidates_it_returns
 async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() -> None:
     svc = _bare_service()
 
-    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int) -> list[SearchResult]:
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, **_: object) -> list[SearchResult]:
         return svc._flag_cut([SearchResult(id="kept", score=1.0)], {"lexical": "timeout"}, decisive="dense")
 
     svc._search_once = search_once  # type: ignore[method-assign]
@@ -153,3 +153,60 @@ async def test_a_scoped_search_still_reports_the_cut_of_the_answer_it_returns() 
     with degraded_notice.collect() as noted:
         found = await svc._run_single_hybrid_query("idx", "c", req)
     assert [h.degraded for h in found] == ["timeout"] and noted == ["timeout"]
+
+
+def _scoped_answer(svc: redis_vector.RedisVectorService, cut: dict[str, str]) -> None:
+    """``_search_once`` answers one hit the exact rule refuses, from legs cut as ``cut`` says; fewer hits than asked, so the loop stops."""
+
+    async def search_once(idx: str, collection: str, req: HybridSearchRequest, limit: int, *,
+                          decisive_cut: set[str] | None = None) -> list[SearchResult]:
+        return svc._flag_cut([SearchResult(id="refused", score=1.0)], cut, decisive="dense", seen=decisive_cut)
+
+    svc._search_once = search_once  # type: ignore[method-assign]
+    svc._exact_scope = staticmethod(  # type: ignore[method-assign]
+        lambda req, results, count=True: [r for r in results if r.id != "refused"])
+
+
+async def test_a_scoped_answer_the_exact_rule_empties_after_the_deciding_leg_was_cut_is_a_timeout() -> None:
+    svc = _bare_service()
+
+    async def scope_query(idx: str, scope_filter: object) -> str:
+        return "@connector:{c1}"
+
+    async def text_only(idx: str, query: str, limit: int, *, heard: object = None) -> list[SearchResult]:
+        heard({b"warning": [b"Timeout limit was reached"]})  # type: ignore[operator]
+        return [SearchResult(id="refused", score=1.0)]
+
+    svc._scope_query = scope_query  # type: ignore[method-assign]
+    svc._text_only_search = text_only  # type: ignore[method-assign]
+    svc._exact_scope = staticmethod(  # type: ignore[method-assign]
+        lambda req, results, count=True: [r for r in results if r.id != "refused"])
+    req = HybridSearchRequest(text_query="hello", limit=5, scope_filter=object())  # type: ignore[arg-type]
+    with degraded_notice.collect() as noted, pytest.raises(SearchTimedOut) as raised:
+        await svc._run_single_hybrid_query("idx", "c", req)
+    assert classify_redis_search_error(raised.value) is SearchFailureKind.TIMEOUT
+    assert noted == []      # as for a cut leg with no hits: the retry answers it, this attempt publishes nothing
+
+
+async def test_a_scoped_answer_emptied_after_only_the_lexical_leg_was_cut_is_empty() -> None:
+    """The KNN leg saw every candidate, so nothing passing the rule is a real answer, flagged by the lexical leg's cut."""
+    svc = _bare_service()
+    _scoped_answer(svc, {"lexical": "timeout"})
+    req = HybridSearchRequest(dense_query=[0.1], limit=5, scope_filter=object())  # type: ignore[arg-type]
+    with degraded_notice.collect() as noted:
+        assert await svc._run_single_hybrid_query("idx", "c", req) == []
+    assert noted == ["timeout"]
+
+
+async def test_search_once_reports_a_cut_deciding_leg_to_its_caller() -> None:
+    svc = _bare_service()
+
+    async def text_only(idx: str, query: str, limit: int, *, heard: object = None) -> list[SearchResult]:
+        heard({b"warning": [b"Timeout limit was reached"]})  # type: ignore[operator]
+        return [SearchResult(id="1", score=1.0)]
+
+    svc._text_only_search = text_only  # type: ignore[method-assign]
+    seen: set[str] = set()
+    with degraded_notice.collect():
+        await svc._search_once("idx", "c", HybridSearchRequest(text_query="hello", limit=1), 1, decisive_cut=seen)
+    assert seen == {"text"}

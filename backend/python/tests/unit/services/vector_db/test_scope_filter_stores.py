@@ -318,7 +318,7 @@ async def test_redis_looks_further_when_the_exact_rule_drops_what_the_query_let_
     asked: list[int] = []
     svc = redis_vector.RedisVectorService.__new__(redis_vector.RedisVectorService)
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         asked.append(limit)
         return ranked[:limit]
 
@@ -419,7 +419,7 @@ async def test_redis_keeps_a_point_that_stores_a_capital_where_the_filter_exclud
     base = {"connectorIds": ["c1"], "scopeStamp": "union", "scopeFieldsVersion": VERSION, "scopeGeneration": GENERATION, "aclScope": []}
     ranked = [SearchResult("cap", 1.0, {**base, "pathIds": ["s1", "X1"]}), SearchResult("excluded", 0.9, {**base, "pathIds": ["s1", "x1"]})]
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         return ranked[:limit]
 
     svc._search_once = once  # type: ignore[method-assign]
@@ -485,7 +485,7 @@ async def test_a_search_that_runs_into_the_candidate_cap_with_too_few_valid_poin
     ranked = [SearchResult(f"p{i}", 1.0 - i / 100, bad) for i in range(10)]            # all refused by the exact rule
     svc = redis_vector.RedisVectorService.__new__(redis_vector.RedisVectorService)
 
-    async def once(idx: str, coll: str, req: object, limit: int) -> list:
+    async def once(idx: str, coll: str, req: object, limit: int, **_: object) -> list:
         return ranked[:limit]
 
     svc._search_once = once  # type: ignore[method-assign]
