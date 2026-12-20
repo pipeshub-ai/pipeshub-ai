@@ -69,8 +69,8 @@ def _provider(cache=None, apps=None) -> Neo4jProvider:
     provider._get_all_virtual_ids_for_connector = AsyncMock(return_value={})
     provider._get_kb_virtual_ids_for_kb = AsyncMock(return_value={})
     provider._get_accessible_kb_ids = AsyncMock(return_value=[])
-    # What the user may read of an app-level map is decided per request (test_app_level_connector_read.py); here, all of it.
-    provider._admitted_vrids = AsyncMock(side_effect=lambda user_id, org_id, connector_id, found: dict(found))
+    # An app-level map holds members; what the user may read of the rest is read per request (test_app_level_connector_read.py): none here.
+    provider._app_non_members = AsyncMock(side_effect=lambda user_id, org_id, connector_id, found, pinned=None: dict(found))
     return provider
 
 

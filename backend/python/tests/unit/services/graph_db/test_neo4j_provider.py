@@ -3578,7 +3578,7 @@ class TestVirtualAccessAndRecordLookup:
         assert await getattr(neo4j_provider, method)(*args, **kwargs) == {"v1": "r1", "v2": "r2"}
         call = neo4j_provider.client.execute_query.await_args
         assert call.kwargs["plain"] is True
-        assert "RETURN collect([virtualId, recordId]) AS pairs" in call.args[0]
+        assert "AS pairs" in call.args[0]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("rows", [[], [{"pairs": []}], [{"pairs": None}]])

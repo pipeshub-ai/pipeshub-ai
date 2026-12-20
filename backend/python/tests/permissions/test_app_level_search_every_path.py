@@ -20,6 +20,7 @@ from neo4j import AsyncGraphDatabase
 from app.core.org_context import for_org
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.graph_db.dated_scope import shared_dated_scope
+from app.services.graph_db.neo4j import neo4j_provider as neo4j_module
 from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 
 from . import oracle
@@ -133,6 +134,19 @@ async def listed(provider: Any, ns: Namespace, w: World, read: str, org: str | N
     return {ns.local(v): ns.local(r) for v, r in found.items()}
 
 
+def members(w: World, prefix: str) -> dict[str, str]:
+    """The records check_access admits by its open-app-member arm alone (R12), the smallest indexed one of each virtual record id: what
+    the cached map of A holds, the same for every user who passes A's gate."""
+    graph, ns = compile_world(w, prefix), Namespace(prefix)
+    store = oracle.Store(graph)
+    who = oracle.viewer(store, ns.id(VIEWER), ns.org)
+    out: dict[str, str] = {}
+    for n in sorted((n for n in w.nodes if n.kind == "record" and n.connector == "A" and n.indexing == "COMPLETED"), key=lambda n: n.id):
+        if oracle.verdict(store, who, ns.id(n.id)).reason == "R12:open-app-member":
+            out.setdefault(n.vrid or f"v-{n.id}", n.id)
+    return out
+
+
 def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]:
     return [f"{name} / {read}: got {got[read]}, check_access admits {want}"
             for read in got if got[read] != (want := expected(w, prefix, read.removeprefix("cache on, ")))]
@@ -190,6 +204,11 @@ async def test_neo4j_lists_what_the_access_check_admits_of_an_app_level_connecto
             neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
             got |= {f"cache on, {read}": await listed(neo4j_provider, ns, w, read) for read in CACHED_READS}
             found += findings(name, w, prefix, got)
+            # the member arm the read decides itself equals check_access's (the cached map holds it)
+            cached = await neo4j_provider._get_all_virtual_ids_for_connector(ns.id("A"), org_id=ns.org)
+            cached.pop(neo4j_module._APP_OTHERS, None)      # the mark that the app has other candidates, not a record
+            if {ns.local(v): ns.local(r) for v, r in cached.items()} != members(w, prefix):
+                found.append(f"{name} / members: got {cached}, check_access admits {members(w, prefix)} by membership")
         assert expected(ws["filed_and_walked"], layer._prefix[ws["filed_and_walked"]], "cache off") == {
             "v-alone": "alone", "v-filed": "filed", "v-walked": "walked"}
         assert not found, "\n".join(found)

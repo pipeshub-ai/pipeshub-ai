@@ -271,7 +271,8 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         return f"{self._namespaced_prefix()}:kb:{org_id}:{kb_id}"
 
     def _app_connector_key(self, org_id: str, connector_id: str) -> str:
-        return f"{self._namespaced_prefix()}:capp:{org_id}:{connector_id}"
+        # ``m``: the entry holds an app-level connector's members only (``_get_all_virtual_ids_for_connector``), not every record of it.
+        return f"{self._namespaced_prefix()}:capp:m:{org_id}:{connector_id}"
 
     def _user_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:cusr:{org_id}:{connector_id}"
