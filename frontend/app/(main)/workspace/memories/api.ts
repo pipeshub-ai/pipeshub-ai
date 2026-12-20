@@ -66,6 +66,9 @@ const seg = encodeURIComponent;
 /** On unless the server says the person turned it off. */
 const rememberOf = (data: unknown): boolean => !(isObject(data) && data.remember === false);
 
+const shown = (expectedCurrentMemoryId: string | null | undefined) =>
+  expectedCurrentMemoryId === undefined ? {} : { expectedCurrentMemoryId };
+
 const memoriesOf = (data: unknown) => listOf(isObject(data) ? data.memories : null, toMemory);
 const memoryOf = (data: unknown): Memory | null => {
   if (!isObject(data)) return null;
@@ -91,8 +94,15 @@ export const MemoriesApi = {
   get: (memoryId: string) =>
     harnessCall(async () => memoryOf((await apiClient.get(`${OWN}/${seg(memoryId)}`, QUIET)).data)),
 
-  edit: (memoryId: string, content: string) =>
-    harnessCall(async () => memoryOf((await apiClient.patch(`${OWN}/${seg(memoryId)}`, { content }, QUIET)).data), true),
+  /** `expectedCurrentMemoryId`: sent only for a waiting correction, the version its card named. */
+  edit: (memoryId: string, content: string, expectedCurrentMemoryId?: string | null) =>
+    harnessCall(
+      async () =>
+        memoryOf(
+          (await apiClient.patch(`${OWN}/${seg(memoryId)}`, { content, ...shown(expectedCurrentMemoryId) }, QUIET)).data,
+        ),
+      true,
+    ),
 
   remove: (memoryId: string) =>
     harnessCall(async () => {
@@ -105,9 +115,9 @@ export const MemoriesApi = {
   setRemember: (remember: boolean) =>
     harnessCall(async () => rememberOf((await apiClient.put(PREFERENCE, { remember }, QUIET)).data), true),
 
-  review: (memoryId: string, decision: ReviewDecision) =>
+  review: (memoryId: string, decision: ReviewDecision, expectedCurrentMemoryId?: string | null) =>
     harnessCall(async () => {
-      await apiClient.post(`${OWN}/${seg(memoryId)}/review`, { decision }, QUIET);
+      await apiClient.post(`${OWN}/${seg(memoryId)}/review`, { decision, ...shown(expectedCurrentMemoryId) }, QUIET);
     }, true),
 };
 

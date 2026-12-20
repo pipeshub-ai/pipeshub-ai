@@ -654,7 +654,7 @@ describe('P7.3 memory service (SV)', () => {
       const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
       await service.settleRun(RUN, cleanOf());
       await service.settleRun(RUN2, cleanOf());
-      const accepted = await service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted');
+      const accepted = await service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted', july.memoryId);
       expect(accepted?.targetChanged).to.equal(undefined);
       expect((await store.get(ORG, july.memoryId))?.supersededBy).to.equal(june.memoryId);
       expect(await store.get(ORG, june.memoryId)).to.deep.include({ replaces: july.memoryId, settleReason: null });
@@ -668,7 +668,9 @@ describe('P7.3 memory service (SV)', () => {
       await service.settleRun(RUN2, cleanOf());
       const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
       await store.update(ORG, july.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
-      expect(await refusal(service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+      expect(await refusal(service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted', july.memoryId))).to.equal(
+        'MEMORY_CHANGED',
+      );
       expect(await store.get(ORG, june.memoryId)).to.deep.include({
         status: 'proposed',
         settleReason: 'target_changed',
@@ -687,9 +689,64 @@ describe('P7.3 memory service (SV)', () => {
         settleReason: 'target_changed',
         currentHead: null,
       });
-      const accepted = await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted');
+      const accepted = await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted', null);
       expect(accepted?.status).to.equal('accepted');
       expect(await current()).to.deep.equal([july.memoryId]);
+    });
+
+    it('a refused accept undoes what it wrote: the label stays unknown-origin, no reviewer, and the next accept audits it', async () => {
+      policy = { mode: 'user', review: 'always' };
+      const fix = await seed({
+        ownerId: 'alice',
+        status: 'proposed',
+        label: null,
+        replaces: april.memoryId,
+        content: 'Our fiscal year starts in July.',
+      });
+      const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+      await store.update(ORG, april.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+      expect(await refusal(service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+      expect(await store.get(ORG, fix.memoryId)).to.deep.include({
+        status: 'proposed',
+        label: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        settleReason: 'target_changed',
+        currentHead: newest.memoryId,
+      });
+      const waiting = (await service.listOwn(viewerOf('alice'))).find((m) => m.memoryId === fix.memoryId);
+      expect(waiting).to.deep.include({ labelComplete: false, targetChanged: { currentMemoryId: newest.memoryId } });
+      expect(logged.filter((l) => l.event === 'memory.reviewed')).to.deep.equal([]);
+      await service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted', newest.memoryId);
+      expect(logged.filter((l) => l.event === 'memory.reviewed').map((l) => l.meta)[0]).to.include({ declassified: true });
+      expect((await store.get(ORG, newest.memoryId))?.supersededBy).to.equal(fix.memoryId);
+    });
+
+    it('a held correction is decided only from a card naming the version it would replace', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      // A card loaded before the hold names nothing; one from another version names that one.
+      for (const stale of [undefined, april.memoryId, null]) {
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted', stale))).to.equal(
+          'MEMORY_CHANGED',
+        );
+        expect(await refusal(service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', stale))).to.equal(
+          'MEMORY_CHANGED',
+        );
+      }
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({ status: 'proposed', content: 'Our fiscal year starts in June.' });
+      expect(await current()).to.deep.equal([july.memoryId]);
+      // A memory that is not held takes no version.
+      expect(await refusal(service.editOwn(viewerOf('alice'), july.memoryId, 'Starts in July.', july.memoryId))).to.equal(
+        'MEMORY_CHANGED',
+      );
+      expect((await service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', july.memoryId)).content).to.equal(
+        'Starts in June.',
+      );
+      await service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted', july.memoryId);
+      expect(await current()).to.deep.equal([june.memoryId]);
     });
 
     it('an edit that a correction overtook answers MEMORY_CHANGED and writes nothing', async () => {

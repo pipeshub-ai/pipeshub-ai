@@ -138,7 +138,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
         const { rows } = await k.query<{ doc: unknown }>(
           `/* pipeshub:harness.memories_update */ UPDATE harness.memories SET doc = doc || $3::jsonb
           WHERE org_id = $1 AND memory_id = $2 AND ($4::text IS NULL OR status = $4)
-            AND (NOT $5::boolean OR doc->>'supersededBy' IS NULL)
+            AND (NOT $5::boolean OR superseded_by IS NULL)
           RETURNING doc`,
           [orgId, memoryId, docParam(set), status ?? null, current === true],
         );

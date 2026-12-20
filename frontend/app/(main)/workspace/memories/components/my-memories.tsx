@@ -30,7 +30,7 @@ export function MyMemories() {
   const { t } = useTranslation();
   const { ready } = useFeatureFlagGuard(selectAgentHarnessOn);
   const saving = useFeatureFlagsStore(selectAgentHarnessEnabled);
-  const { own, filter, loadOwn, loadRemember, editOwn, reviewOwn, removeOwn } = useMemoriesStore();
+  const { own, quotes, filter, loadOwn, loadRemember, editOwn, reviewOwn, removeOwn } = useMemoriesStore();
 
   useEffect(() => {
     if (!ready) return;
@@ -87,22 +87,23 @@ export function MyMemories() {
                 </Text>
               ) : (
                 <Flex direction="column" gap="3">
-                  {memories.map((memory) => (
-                    <MemoryRow
-                      key={memory.memoryId}
-                      memory={memory}
-                      // shortcut: names the current version only when this list holds it (the "All" filter); a
-                      // server-side name needs a visibility check of its own.
-                      currentVersion={
-                        memories.find((m) => m.memoryId === memory.targetChanged?.currentMemoryId)?.content ?? null
-                      }
-                      actions={{
-                        edit: (content) => editOwn(memory.memoryId, content),
-                        review: (decision) => reviewOwn(memory.memoryId, decision),
-                        remove: () => removeOwn(memory.memoryId),
-                      }}
-                    />
-                  ))}
+                  {memories.map((memory) => {
+                    const head = memory.targetChanged?.currentMemoryId;
+                    return (
+                      <MemoryRow
+                        key={memory.memoryId}
+                        memory={memory}
+                        currentVersion={
+                          head ? (memories.find((m) => m.memoryId === head)?.content ?? quotes[head] ?? null) : null
+                        }
+                        actions={{
+                          edit: (content) => editOwn(memory.memoryId, content, head),
+                          review: (decision) => reviewOwn(memory.memoryId, decision, head),
+                          remove: () => removeOwn(memory.memoryId),
+                        }}
+                      />
+                    );
+                  })}
                 </Flex>
               )
             }

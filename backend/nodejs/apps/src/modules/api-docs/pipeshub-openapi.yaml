@@ -2814,6 +2814,7 @@ components:
       required: [decision]
       properties:
         decision: { type: string, enum: [accepted, rejected] }
+        expectedCurrentMemoryId: { type: string, nullable: true, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
 
     EngineApprovalLevel:
       type: string
@@ -97473,6 +97474,7 @@ paths:
               required: [content]
               properties:
                 content: { type: string, minLength: 1, maxLength: 500 }
+                expectedCurrentMemoryId: { type: string, nullable: true, maxLength: 128, description: "Required on a correction that waits with `targetChanged`, and only there: the `targetChanged.currentMemoryId` its card showed (null when it showed the memory as deleted). A missing or different value answers 409 `HTTP_AGENT_HARNESS_MEMORY_CHANGED`, so a request never replaces a version its sender was not shown." }
       responses:
         '200':
           description: The edited memory
@@ -97484,7 +97486,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`: not the caller's, or not visible to the caller now" }
-        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_CHANGED`: a correction replaced it after it was read; reload to edit the current version" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_CHANGED`: a correction replaced it after it was read, or the request did not name the version a waiting correction's card shows (`expectedCurrentMemoryId`); reload" }
         '503': { description: Memory is not configured on this deployment }
     delete:
       tags: [Agent Harness Memory]
@@ -97534,7 +97536,7 @@ paths:
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_MEMORY_WRITE_NOT_GRANTED` for an OAuth-app token, or the token lacks user:write" }
         '404': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_FOUND`" }
-        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile. `HTTP_AGENT_HARNESS_MEMORY_CHANGED`: accepting a correction whose memory was replaced since the review card was shown; it waits again, naming the version now current" }
+        '409': { description: "`HTTP_AGENT_HARNESS_MEMORY_NOT_REVIEWABLE`: already accepted, or changed meanwhile. `HTTP_AGENT_HARNESS_MEMORY_CHANGED`: accepting a correction whose memory was replaced since the review card was shown, or without naming the version a waiting correction's card shows (`expectedCurrentMemoryId`); it waits, naming the version now current" }
         '503': { description: Memory is not configured on this deployment }
   /agent-harness/internal/runs/{runId}/memories/search:
     get:

@@ -82,6 +82,8 @@ beforeEach(() => {
     const key = `GET ${url}`;
     if (fail[key]) throw fail[key];
     if (url === '/api/v1/agent-harness/memories/preference') return { data: { remember } };
+    const one = /\/memories\/([^/]+)$/.exec(url)?.[1];
+    if (one !== undefined) return { data: own.find((m) => m.memoryId === one) ?? null };
     const status = config?.params?.status;
     return { data: { memories: status ? own.filter((m) => m.status === status) : own } };
   });
@@ -218,6 +220,46 @@ describe('MyMemories', () => {
       'The memory this corrects was changed after it was suggested. Accepting it replaces the current version.',
     );
     expect(within(await rowWith('Fiscal year starts in July')).queryByRole('note')).toBeNull();
+  });
+
+  it('under "Waiting for review" the note quotes the version to be replaced, read on its own', async () => {
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in July' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    renderMine();
+    await rowWith('Fiscal year starts in June');
+    await useMemoriesStore.getState().loadOwn('review');
+    const item = await rowWith('Fiscal year starts in June');
+    expect(screen.queryByText('Fiscal year starts in July')).toBeNull();
+    await waitFor(() => expect(within(item).getByRole('note').textContent).toMatch(/current version: \u201cFiscal year starts in July\u201d/));
+    expect(get).toHaveBeenCalledWith('/api/v1/agent-harness/memories/m8', { suppressErrorToast: true });
+  });
+
+  it('a refused accept reloads the list, so the card names the newest version before the next accept sends it', async () => {
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    renderMine();
+    let item = await rowWith('Fiscal year starts in June');
+    fail['POST /api/v1/agent-harness/memories/m9/review'] = nodeRefusal(409, 'MEMORY_CHANGED');
+    // What the server holds after refusing: the correction waits, naming the version current now.
+    own = [
+      memory({ memoryId: 'm8', status: 'accepted', content: 'Fiscal year starts in May' }),
+      memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June', targetChanged: { currentMemoryId: 'm8' } }),
+    ];
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    item = await rowWith('Fiscal year starts in June');
+    expect((await within(item).findByRole('alert')).textContent).toMatch(/changed meanwhile/);
+    await waitFor(() => expect(within(item).getByRole('note').textContent).toMatch(/\u201cFiscal year starts in May\u201d/));
+
+    delete fail['POST /api/v1/agent-harness/memories/m9/review'];
+    fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
+    await waitFor(() =>
+      expect(post).toHaveBeenLastCalledWith(
+        '/api/v1/agent-harness/memories/m9/review',
+        { decision: 'accepted', expectedCurrentMemoryId: 'm8' },
+        { suppressErrorToast: true },
+      ),
+    );
   });
 
   it('MM-4: edit sends the new content; a refusal shows its sentence; Cancel restores', async () => {

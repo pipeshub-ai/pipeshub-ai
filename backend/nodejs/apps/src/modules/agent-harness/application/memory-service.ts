@@ -48,6 +48,7 @@ import { principalRefFor, PinnedRunSpec } from '../domain/run-spec';
 import type { TurnLabel } from '../domain/turn-labels';
 import { ExecutionStore } from '../ports/execution-store';
 import {
+  MemoryChange,
   MemorySettings,
   MemoryStore,
   PersonalMemoryChoice,
@@ -170,6 +171,22 @@ const memoryChanged = (): HarnessMemoryRefusedError =>
     'MEMORY_CHANGED',
     'This memory changed meanwhile; reload it',
   );
+
+/**
+ * A held correction (`target_changed`) is decided only from a card that named the version it would replace: the
+ * request's `expectedCurrentMemoryId` must be that version (null: it was deleted), and must be absent for any other
+ * memory. A stale card, another tab or an API client that read before the hold gets `MEMORY_CHANGED` and reloads.
+ */
+const requireShownVersion = (
+  entry: MemoryEntry,
+  expected: string | null | undefined,
+): void => {
+  const shown =
+    entry.settleReason === 'target_changed'
+      ? (entry.currentHead ?? null)
+      : undefined;
+  if (expected !== shown) throw memoryChanged();
+};
 
 /** Corrections followed to find a memory's current version; a longer chain answers none. */
 const MAX_VERSION_HOPS = 20;
@@ -827,6 +844,7 @@ export class MemoryService {
   private async holdForChangedTarget(
     correction: MemoryEntry,
     now: number,
+    restore: Pick<MemoryChange, 'label' | 'reviewedBy' | 'reviewedAt'> = {},
   ): Promise<MemoryEntry | null> {
     const currentHead = await this.currentVersionOf(
       correction.orgId,
@@ -840,6 +858,7 @@ export class MemoryService {
         settleReason: 'target_changed',
         currentHead,
         updatedAt: now,
+        ...restore,
       },
       'accepted',
     );
@@ -1078,8 +1097,10 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     content: unknown,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView> {
     const entry = await this.ownVisible(viewer, memoryId);
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const text = memoryContent(content);
     if (text === null) {
       throw new HarnessMemoryRefusedError(
@@ -1268,15 +1289,17 @@ export class MemoryService {
     viewer: MemoryViewer,
     memoryId: string,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     const entry = await this.ownVisible(viewer, memoryId);
-    return this.review(viewer, entry, decision);
+    return this.review(viewer, entry, decision, expectedCurrentMemoryId);
   }
 
   protected async review(
     viewer: MemoryViewer,
     entry: MemoryEntry,
     decision: ReviewDecision,
+    expectedCurrentMemoryId?: string | null,
   ): Promise<MemoryView | null> {
     if (entry.status === 'accepted') {
       throw new HarnessMemoryRefusedError(
@@ -1293,6 +1316,7 @@ export class MemoryService {
       this.logGovernance('memory.reviewed', viewer, entry, { decision });
       return null;
     }
+    requireShownVersion(entry, expectedCurrentMemoryId);
     const now = this.now();
     const updated = await this.store.update(
       viewer.orgId,
@@ -1322,7 +1346,13 @@ export class MemoryService {
       );
     }
     if (!(await this.supersede(updated, now))) {
-      await this.holdForChangedTarget(updated, now);
+      // Undo what this accept wrote: the review did not happen, so the label stays undeclassified (its note, and the
+      // accept that does succeed audits the declassification) and no reviewer is recorded.
+      await this.holdForChangedTarget(updated, now, {
+        label: entry.label,
+        reviewedBy: entry.reviewedBy,
+        reviewedAt: entry.reviewedAt,
+      });
       throw memoryChanged();
     }
     // The person kept it again: a later restatement of it is kept as any other. Never the tombstone a delete of this

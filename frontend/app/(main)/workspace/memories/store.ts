@@ -12,10 +12,19 @@ const failed = (error: unknown) =>
 interface MemoriesState {
   filter: MemoryFilter;
   own: Load<Memory[]>;
+  /** What the version a waiting correction would replace says, by id, when the list does not hold it. */
+  quotes: Record<string, string>;
   loadOwn: (filter?: MemoryFilter, quiet?: boolean) => Promise<void>;
-  /** Rejects with a `HarnessError`; the list it touched is re-read. */
-  editOwn: (memoryId: string, content: string) => Promise<void>;
-  reviewOwn: (memoryId: string, decision: 'accepted' | 'rejected') => Promise<void>;
+  /**
+   * Rejects with a `HarnessError`; the list is re-read either way, so a refused card shows what changed.
+   * `expectedCurrentMemoryId`: a waiting correction's `targetChanged.currentMemoryId`, as its card showed it.
+   */
+  editOwn: (memoryId: string, content: string, expectedCurrentMemoryId?: string | null) => Promise<void>;
+  reviewOwn: (
+    memoryId: string,
+    decision: 'accepted' | 'rejected',
+    expectedCurrentMemoryId?: string | null,
+  ) => Promise<void>;
   removeOwn: (memoryId: string) => Promise<void>;
   /** Whether the person's runs use and keep memories. */
   remember: Load<boolean>;
@@ -28,6 +37,7 @@ interface MemoriesState {
 const initial = {
   filter: 'all' as MemoryFilter,
   own: { status: 'loading' } as Load<Memory[]>,
+  quotes: {} as Record<string, string>,
   remember: { status: 'loading' } as Load<boolean>,
 };
 
@@ -38,21 +48,38 @@ export const useMemoriesStore = create<MemoriesState>()(
 
       loadOwn: async (filter = get().filter, quiet = false) => {
         set({ filter, ...(quiet ? {} : { own: { status: 'loading' } }) });
+        let data: Memory[];
         try {
-          set({ own: { status: 'ready', data: await MemoriesApi.listOwn(filter) } });
+          data = await MemoriesApi.listOwn(filter);
+          set({ own: { status: 'ready', data } });
         } catch (error) {
           set({ own: failed(error) });
+          return;
+        }
+        // "Waiting for review" does not list the accepted version a correction would replace: read it to quote it.
+        const listed = new Set(data.map((m) => m.memoryId));
+        const heads = [
+          ...new Set(data.flatMap((m) => m.targetChanged?.currentMemoryId ?? [])),
+        ].filter((id) => !listed.has(id));
+        // An unreadable version is shown without its words.
+        const read = await Promise.all(heads.map((id) => MemoriesApi.get(id).catch(() => null)));
+        set({ quotes: Object.fromEntries(read.flatMap((m) => (m ? [[m.memoryId, m.content]] : []))) });
+      },
+
+      editOwn: async (memoryId, content, expectedCurrentMemoryId) => {
+        try {
+          await MemoriesApi.edit(memoryId, content, expectedCurrentMemoryId);
+        } finally {
+          await get().loadOwn(undefined, true);
         }
       },
 
-      editOwn: async (memoryId, content) => {
-        await MemoriesApi.edit(memoryId, content);
-        await get().loadOwn(undefined, true);
-      },
-
-      reviewOwn: async (memoryId, decision) => {
-        await MemoriesApi.review(memoryId, decision);
-        await get().loadOwn(undefined, true);
+      reviewOwn: async (memoryId, decision, expectedCurrentMemoryId) => {
+        try {
+          await MemoriesApi.review(memoryId, decision, expectedCurrentMemoryId);
+        } finally {
+          await get().loadOwn(undefined, true);
+        }
       },
 
       removeOwn: async (memoryId) => {
