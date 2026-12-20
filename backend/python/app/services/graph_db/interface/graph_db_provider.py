@@ -3034,6 +3034,17 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def get_nodes_to_compare_and_set(self, collection: str, keys: Sequence[str]) -> list[dict]:
+        """The nodes of ``keys`` (a missing one is left out), each read whole: every field comes from one committed write,
+        so a value computed from the node and checked by :meth:`compare_and_set_nodes` on a field it carries is computed
+        from the version that field names. A store whose single-node read is already one snapshot (an ArangoDB document,
+        a PostgreSQL row) needs nothing more than this default.
+
+        Raises:
+            Exception: on query failure (an outage is not "no such node").
+        """
+        return await self.get_nodes_by_field_in(collection, "_key", list(keys), raise_on_error=True)
+
     async def compare_and_set_nodes(
         self,
         collection: str,
