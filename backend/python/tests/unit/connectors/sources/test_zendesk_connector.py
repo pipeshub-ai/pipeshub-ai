@@ -20,6 +20,9 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    SavedRecords,
+)
 from app.connectors.core.registry.filters import (
     FilterCollection,
     IndexingFilterKey,
@@ -79,7 +82,7 @@ def mock_data_entities_processor(mock_tx_store):
     proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_record_groups = AsyncMock()
     # Saved as sent: the processor returns the records it wrote.
-    proc.on_new_records = AsyncMock(side_effect=lambda batch, **_: [record for record, _ in batch])
+    proc.on_new_records = AsyncMock(side_effect=_saved_as_sent)
     proc.on_new_user_groups = AsyncMock()
     proc.on_external_app_users = AsyncMock()
     proc.reap_external_app_users = AsyncMock()
@@ -2330,6 +2333,14 @@ def _ticket_folder(external_group_id, name="G"):
 
 
 _DELETED = {"success": True, "deleted_records": [], "failed_records": []}
+
+
+def _saved_as_sent(batch, *, report=False, quarantined=(), **_):
+    """What ``on_new_records`` answers when it writes every record but those in ``quarantined``."""
+    saved = [record for record, _ in batch if record.id not in quarantined]
+    if not report:
+        return saved
+    return SavedRecords(saved, [record.id for record, _ in batch if record.id in quarantined])
 
 
 def _ready(connector):
@@ -4935,9 +4946,9 @@ class TestEndUsersComeFromTheTicketPages:
         self, zendesk_connector, mock_data_entities_processor, clearing
     ) -> None:
         order: list[str] = []
-        def store(batch, **_):
+        def store(batch, **kwargs):
             order.append("stored")
-            return [record for record, _ in batch]
+            return _saved_as_sent(batch, **kwargs)
 
         mock_data_entities_processor.on_new_records.side_effect = store
         mock_data_entities_processor.clear_projected_properties.side_effect = lambda ids: order.append("cleared")
@@ -6304,7 +6315,7 @@ class TestRunSyncAdditions:
         """A record quarantined after a schema rejection is left out of what the processor saved. Cleared, its
         projection would be rebuilt from the copy the older model stored."""
         _ready(zendesk_connector)
-        mock_data_entities_processor.on_new_records = AsyncMock(return_value=[])
+        mock_data_entities_processor.on_new_records = AsyncMock(return_value=SavedRecords([], []))
 
         result = await zendesk_connector._process_ticket_batch(
             [{"id": 7, "subject": "Rejected", "status": "open"}], clear_projections=True
@@ -6731,13 +6742,13 @@ class _ZendeskGraph:
                 if p.external_id and p.external_id in self.user_groups
             }
 
-        async def on_new_records(batch) -> list:
+        async def on_new_records(batch, **kwargs):
             for record, permissions in batch:
                 self.records[record.external_record_id] = record
                 store_grants(record, permissions)
                 note(CollectionNames.RECORDS.value, record.id)
                 note(CollectionNames.RECORD_GROUPS.value, record.external_record_group_id)
-            return [record for record, _ in batch]
+            return _saved_as_sent(batch, **kwargs)
 
         async def on_updated_record_permissions(record, permissions) -> None:
             store_grants(record, permissions)
@@ -7459,6 +7470,72 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
         assert "102" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
         assert graph.connector._ticket_sync_complete is False
+
+    @staticmethod
+    def _schema_refuses(graph, external_id: str, *, quarantine: bool = True) -> None:
+        """The processor writes every record but ``external_id``'s: quarantined, or, with ``quarantine`` off,
+        skipped as one in the trash or owned elsewhere is."""
+        processor = graph.connector.data_entities_processor
+        write = processor.on_new_records.side_effect
+
+        async def on_new_records(batch, *, report=False, **kwargs):
+            refused = [record.id for record, _ in batch if record.external_record_id == external_id]
+            kept = [(record, grants) for record, grants in batch if record.external_record_id != external_id]
+            saved = await write(kept, **kwargs) if kept else []
+            if not report:
+                return saved
+            return SavedRecords(saved, refused if quarantine else [])
+
+        processor.on_new_records = AsyncMock(side_effect=on_new_records)
+
+    async def test_a_quarantined_ticket_loses_its_old_copy_and_the_model_is_recorded(self, graph) -> None:
+        """Its stored copy was written by the older model; served, it could show what the current one withholds,
+        and the refusal repeats every run."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101")
+
+        await graph.connector.run_sync()
+
+        assert {"101", "ticket_101_comment_5_attachment_88"}.isdisjoint(graph.records)
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+
+    async def test_a_quarantined_ticket_whose_old_copy_cannot_be_deleted_keeps_the_model_owed(
+        self, graph
+    ) -> None:
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101")
+        processor = graph.connector.data_entities_processor
+        delete = processor.on_records_deleted_cascade.side_effect
+        stored_101 = graph.records["101"].id
+
+        async def refuse_101(record_ids, connector_id, **kwargs):
+            if stored_101 in record_ids:
+                return {"success": False, "reason": "store down"}
+            return await delete(record_ids, connector_id, **kwargs)
+
+        processor.on_records_deleted_cascade = AsyncMock(side_effect=refuse_101)
+
+        await graph.connector.run_sync()
+
+        assert "101" in graph.records
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
+        assert "101" in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
+        assert graph.connector._ticket_sync_complete is False
+
+    async def test_a_ticket_skipped_on_purpose_is_neither_deleted_nor_retried(self, graph) -> None:
+        """In the trash or owned elsewhere: the processor left it out by design, and a retry would skip it again."""
+        await self._seed(graph)
+        graph.states[SYNC_POINT_KEY] = {**graph.states[SYNC_POINT_KEY], "grantModel": 2}
+        self._schema_refuses(graph, "101", quarantine=False)
+
+        await graph.connector.run_sync()
+
+        assert "101" in graph.records
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert "101" not in graph.states[SYNC_POINT_KEY]["pendingTicketIds"]
 
     async def test_a_model_refresh_that_cannot_list_stored_tickets_stays_owed(
         self, graph, mock_tx_store

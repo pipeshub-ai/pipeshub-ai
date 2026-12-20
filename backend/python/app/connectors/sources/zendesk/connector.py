@@ -7,6 +7,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import mimetypes
 import re
 from collections import OrderedDict, defaultdict
@@ -141,6 +142,7 @@ from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.html_markdown import html_to_markdown_async
+from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -378,7 +380,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         self._rebuild_article_edges = False
         self._refresh_ticket_grants = False
         self._clear_ticket_projections = False
-        self._pending_retry_raised = False
+        self._tickets_unsettled = False
         self._role_ticket_access: dict[str, str] = {}
         self._roles_complete = False
         self._custom_status_labels: dict[str, str] = {}
@@ -962,7 +964,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # The export cursor moves past a ticket whose comments failed, so it is kept
         # here and re-read by id every sync until it goes through.
         retried_ids = [str(ticket_id) for ticket_id in saved_state.get("pendingTicketIds") or []]
-        self._pending_retry_raised = False
+        self._tickets_unsettled = False
         pending_ticket_ids = await self._retry_pending_tickets(retried_ids)
         rewritten_ids = set(retried_ids) - pending_ticket_ids
         while True:
@@ -1053,7 +1055,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         "grantModel": (
                             saved_state.get("grantModel")
                             if self._refresh_ticket_grants or rebuild_over_stored
-                            or self._pending_retry_raised
+                            or self._tickets_unsettled
                             else TICKET_GRANT_MODEL
                         ),
                         "updatedAt": get_epoch_timestamp_in_ms(),
@@ -1135,16 +1137,17 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 "lastCursor": None,
                 "resetId": reset_id,
                 "pendingTicketIds": sorted(pending_ticket_ids),
-                # A retried ticket that raised may still hold what the older model stored.
+                # A retried ticket that raised, or a quarantined one whose stored copy could not be
+                # deleted, may still hold what the older model stored.
                 "grantModel": (
-                    saved_state.get("grantModel") if self._pending_retry_raised else TICKET_GRANT_MODEL
+                    saved_state.get("grantModel") if self._tickets_unsettled else TICKET_GRANT_MODEL
                 ),
                 "updatedAt": get_epoch_timestamp_in_ms(),
             },
         )
-        if self._pending_retry_raised:
+        if self._tickets_unsettled:
             self._skip("some tickets")
-        self._ticket_sync_complete = not self._pending_retry_raised
+        self._ticket_sync_complete = not self._tickets_unsettled
         if removed:
             self.logger.info(
                 f"Zendesk: removed {removed} tickets and attachments deleted at source or "
@@ -1211,11 +1214,21 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 records_with_permissions.append(record_tuple)
         saved_ids: set[str] = set()
         if records_with_permissions:
+            quarantined: set[str] = set()
             for start in range(0, len(records_with_permissions), BATCH_PROCESSING_SIZE):
-                saved = await self.data_entities_processor.on_new_records(
-                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE]
+                outcome = await self.data_entities_processor.on_new_records(
+                    records_with_permissions[start:start + BATCH_PROCESSING_SIZE], report=True
                 )
-                saved_ids.update(record.id for record in saved or [])
+                saved_ids.update(record.id for record in outcome.saved)
+                quarantined.update(outcome.quarantined)
+            if quarantined:
+                kept: list[tuple[Record, list[Permission]]] = []
+                for record, permissions in records_with_permissions:
+                    if record.id not in quarantined:
+                        kept.append((record, permissions))
+                    elif not await self._remove_quarantined_copy(record):
+                        failed_ids.append(record.external_record_id)
+                records_with_permissions = kept
             if self._clear_ticket_projections or clear_projections:
                 # Only what was written: cleared, a record the processor left out (quarantined
                 # after a schema rejection, or skipped) would be projected again from the copy the
@@ -1249,6 +1262,32 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 sorted(external_emails), self.connector_id
             )
         return len(saved_ids), len(removed_ids), failed_ids
+
+    async def _remove_quarantined_copy(self, record: Record) -> bool:
+        """Delete the stored copy of a ticket the schema refused to rewrite; whether it is gone.
+
+        That copy was written by an older model, so served it could show what the current one
+        withholds, and the refusal repeats every run: the copy goes, not a retry. Until the delete
+        succeeds the run records no model.
+        """
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=record.external_record_id,
+        )
+        if stored is None:
+            return True
+        if await self._delete_records(await self._with_attachment_ids(stored)):
+            log_event(
+                self.logger, "zendesk.ticket.quarantined_copy_removed", level=logging.WARNING,
+                connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
+            )
+            return True
+        log_event(
+            self.logger, "zendesk.ticket.quarantined_copy_kept", level=logging.ERROR,
+            connector_id=self.connector_id, ticket_id=record.external_record_id, record_id=stored.id,
+            outcome="failure",
+        )
+        self._tickets_unsettled = True
+        return False
 
     async def _retry_pending_tickets(self, ticket_ids: list[str]) -> set[str]:
         """Re-read set-aside tickets by id; returns the ones that still fail."""
@@ -1307,7 +1346,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     self.logger, "zendesk.pending_ticket.retry_failed", e,
                     include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
                 )
-                self._pending_retry_raised = True
+                self._tickets_unsettled = True
                 still_pending.add(ticket_id)
                 continue
             still_pending.update(failed_ids)
