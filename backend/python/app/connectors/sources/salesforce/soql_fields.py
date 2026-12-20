@@ -80,6 +80,14 @@ def _top_level_from(soql: str) -> int:
     return -1
 
 
+def selected_fields(soql: str) -> list[str]:
+    """The items of the outer SELECT of ``soql`` (a subquery is one item), or none if it has none."""
+    cut = _top_level_from(soql)
+    if not soql.upper().startswith(_SELECT) or cut < 0:
+        return []
+    return _split_top_level(soql[len(_SELECT):cut])
+
+
 def readable_select(
     soql: str, describe: dict[str, Any], droppable: frozenset[str],
 ) -> tuple[str, list[str], list[str]]:

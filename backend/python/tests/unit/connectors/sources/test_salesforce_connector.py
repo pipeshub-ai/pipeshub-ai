@@ -1129,8 +1129,11 @@ class TestCaseStateCategory:
         assert record.status == status
 
     def test_the_case_queries_select_is_closed(self) -> None:
-        source = inspect.getsource(SalesforceConnector)
-        assert source.count("SystemModstamp, IsClosed FROM Case") == 2
+        from app.connectors.sources.salesforce.steps import CASE_SOQL
+
+        # The sync's query and the reindex freshness check's.
+        assert CASE_SOQL.endswith("SystemModstamp, IsClosed FROM Case")
+        assert inspect.getsource(SalesforceConnector).count("SystemModstamp, IsClosed FROM Case") == 1
 
 
 # ===========================================================================

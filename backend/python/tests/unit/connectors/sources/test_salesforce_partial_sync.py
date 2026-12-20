@@ -7,6 +7,7 @@ of the query instead of failing it.
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,9 +17,11 @@ from fastapi import HTTPException
 
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
 from app.connectors.core.registry.filters import FilterCollection
-from app.connectors.sources.salesforce import soql_fields
+from app.connectors.sources.salesforce import soql_fields, steps
 from app.connectors.sources.salesforce.connector import (
+    ACCOUNTS_SYNC_POINT_KEY,
     CASES_SYNC_POINT_KEY,
+    CONTACTS_SYNC_POINT_KEY,
     DEALS_SYNC_POINT_KEY,
     FILES_SYNC_POINT_KEY,
     PRODUCTS_SYNC_POINT_KEY,
@@ -26,6 +29,7 @@ from app.connectors.sources.salesforce.connector import (
     TASKS_SYNC_POINT_KEY,
     SalesforceConnector,
 )
+from app.connectors.sources.salesforce.deletions import DeletionStart
 from app.models.entities import RecordType
 from app.services.notification.types import NotificationType
 from app.sources.client.salesforce.salesforce import SalesforceResponse
@@ -106,6 +110,7 @@ class _FakeSalesforce:
 
 def _connector(
     fake: _FakeSalesforce, order: list[str], *, real_deletions: bool = False, incremental: bool = False,
+    deletion_points: bool = True,
 ) -> SalesforceConnector:
     from tests.unit.connectors.sources.test_salesforce_connector import _make_connector
 
@@ -151,12 +156,24 @@ def _connector(
     async def _read_point(key: str) -> dict[str, Any]:
         # Deletion checkpoints an hour old; every record checkpoint set only on an incremental run.
         if key.startswith("deleted_") and key != "deleted_Account_held":
-            return {"lastSyncTimestamp": NOW_MS - 3_600_000}
+            return {"lastSyncTimestamp": NOW_MS - 3_600_000} if deletion_points else {}
         return {"lastSyncTimestamp": NOW_MS - 3_600_000} if incremental else {}
 
     connector.records_sync_point.read_sync_point = AsyncMock(side_effect=_read_point)
     connector.records_sync_point.update_sync_point = AsyncMock()
+    if incremental:
+        connector.data_entities_processor.full_sync_running = MagicMock(return_value=False)
     return connector
+
+
+def _reading(order: list[str], name: str, result: object = None) -> Callable[..., Awaitable[object]]:
+    """A step that reads its pages (so the fake's failure surfaces) and writes nothing."""
+    async def _run(pages: object, *_a: object, **_k: object) -> object:
+        order.append(name)
+        async for _ in pages:
+            pass
+        return result
+    return _run
 
 
 async def _run(connector: SalesforceConnector) -> None:
@@ -202,10 +219,11 @@ async def test_a_5xx_on_one_object_type_does_not_stop_the_others(caplog: pytest.
     with caplog.at_level(logging.DEBUG), pytest.raises(IncompleteSyncError) as raised:
         await _run(connector)
 
-    # Every step after the cases ran, and only the cases' checkpoint stayed where it was.
-    assert order.index("cases") < order.index("tasks") < order.index("files") < order.index("permissions")
+    # The steps that do not hang under a case ran; those that do waited for the next sync.
+    assert order.index("opportunities") < order.index("cases") < order.index("permissions")
+    assert "tasks" not in order and "files" not in order
     saved = _saved_points(connector)
-    assert CASES_SYNC_POINT_KEY not in saved
+    assert not {CASES_SYNC_POINT_KEY, TASKS_SYNC_POINT_KEY, FILES_SYNC_POINT_KEY} & saved
     assert DEALS_SYNC_POINT_KEY in saved
     # A full sync that missed an object type did not see all of Salesforce.
     assert connector.full_sync_coverage().complete is False
@@ -213,11 +231,13 @@ async def test_a_5xx_on_one_object_type_does_not_stop_the_others(caplog: pytest.
     # The failure names the object type, the error class and the status; never the query.
     message = str(raised.value)
     assert "Case" in message and "HTTP 503" in message and "unavailable" in message
+    assert "Task (waits for Case)" in message
     for text in (message, *(n.message for n in _notices(connector)), caplog.text):
         assert "SELECT" not in text and "query " not in text
     [notice] = _notices(connector)
     assert notice.type is NotificationType.CONNECTOR_WARNING
     assert "Case" in notice.message and "HTTP 503" in notice.message
+    assert "Task was not synced this time because Case could not be read" in notice.message
 
 
 @pytest.mark.asyncio
@@ -292,8 +312,8 @@ def test_readable_select_leaves_a_query_it_cannot_read_unchanged() -> None:
 
 
 @pytest.mark.asyncio
-async def test_line_items_keep_their_checkpoint_when_the_deals_could_not_be_read() -> None:
-    # A line item whose deal was not stored is skipped; moving its cursor on would lose it for good.
+async def test_line_items_wait_for_the_next_sync_when_the_deals_could_not_be_read() -> None:
+    # A line item whose deal was not stored would be skipped; moving its cursor on would lose it for good.
     order: list[str] = []
     connector = _connector(_FakeSalesforce(), order, incremental=True)
 
@@ -309,20 +329,21 @@ async def test_line_items_keep_their_checkpoint_when_the_deals_could_not_be_read
     with pytest.raises(IncompleteSyncError):
         await _run(connector)
 
-    assert "sold_in" in order
+    assert "sold_in" not in order
     assert SOLD_IN_SYNC_POINT_KEY not in _saved_points(connector)
     assert PRODUCTS_SYNC_POINT_KEY in _saved_points(connector)
 
 
 @pytest.mark.asyncio
-async def test_tasks_and_files_keep_their_checkpoints_when_the_cases_could_not_be_read() -> None:
+async def test_tasks_and_files_wait_for_the_next_sync_when_the_cases_could_not_be_read() -> None:
     order: list[str] = []
     connector = _connector(_FakeSalesforce(fail=("Case", 500, "UNKNOWN_EXCEPTION")), order, incremental=True)
 
     with pytest.raises(IncompleteSyncError):
         await _run(connector)
 
-    assert order.index("tasks") < order.index("files") < order.index("permissions")
+    # Nothing is written under a parent the sync could not read; the next sync reads them again.
+    assert "tasks" not in order and "files" not in order and order[-1] == "permissions"
     saved = _saved_points(connector)
     assert not {TASKS_SYNC_POINT_KEY, FILES_SYNC_POINT_KEY} & saved
     assert {DEALS_SYNC_POINT_KEY, SOLD_IN_SYNC_POINT_KEY} <= saved
@@ -347,8 +368,9 @@ async def test_a_failed_get_deleted_does_not_stop_the_sync() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_full_sync_that_missed_an_object_reconciles_deletions_instead_of_starting_from_now() -> None:
-    # Its cleanup unlinks nothing, so deletions before its start would otherwise never be found.
+async def test_a_full_sync_that_missed_an_object_leaves_deletion_tracking_to_a_complete_sync() -> None:
+    # Its cleanup unlinks nothing, so it must not start tracking from now (deletions before it
+    # would never be found), nor remove what a listing does not show (see the trash test below).
     order: list[str] = []
     connector = _connector(_FakeSalesforce(fail=("Case", 503, "SERVER_UNAVAILABLE")), order)
 
@@ -356,7 +378,7 @@ async def test_a_full_sync_that_missed_an_object_reconciles_deletions_instead_of
         await _run(connector)
 
     runs = connector._deletions.return_value.run_one.await_args_list
-    assert runs and all(c.kwargs["full_run"] is False for c in runs)
+    assert runs and all(c.kwargs["when_unset"] is DeletionStart.LATER for c in runs)
 
 
 @pytest.mark.asyncio
@@ -367,7 +389,7 @@ async def test_a_complete_full_sync_still_starts_deletion_tracking_from_now() ->
     await _run(connector)
 
     runs = connector._deletions.return_value.run_one.await_args_list
-    assert runs and all(c.kwargs["full_run"] is True for c in runs)
+    assert runs and all(c.kwargs["when_unset"] is DeletionStart.FROM_NOW for c in runs)
 
 
 @pytest.mark.asyncio
@@ -432,3 +454,202 @@ async def test_the_reindex_freshness_check_reads_the_fields_the_sync_read() -> N
     assert found is None
     [q] = [q for q in fake.queries if " FROM Case" in q]
     assert "IsClosed" not in q
+
+
+# --- review round 2: steps wait for their parents; an incomplete sync removes nothing it did not see deleted ---
+
+
+def _stored_deal(connector: SalesforceConnector) -> None:
+    """The graph holds one deal (and so one record of every kind the deletions read)."""
+    node = {"id": "rec-1", "externalRecordId": "006000000000001AAA", "recordType": RecordType.DEAL.value,
+            "connectorId": connector.connector_id}
+    tx_store = MagicMock()
+    tx_store.get_nodes_by_field_in = AsyncMock(return_value=[node])
+    transaction = MagicMock()
+    transaction.__aenter__ = AsyncMock(return_value=tx_store)
+    transaction.__aexit__ = AsyncMock(return_value=False)
+    connector.data_store_provider.transaction = MagicMock(return_value=transaction)
+    connector.data_entities_processor.on_record_deleted = AsyncMock()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incremental", [False, True])
+async def test_an_incomplete_sync_removes_nothing_it_did_not_see_deleted(incremental: bool) -> None:
+    # No deletion checkpoint yet, and the Case step failed. A listing of live ids cannot tell a
+    # deleted record from one the connected user no longer sees: nothing may go to the trash.
+    order: list[str] = []
+    fake = _FakeSalesforce(fail=("Case", 503, "SERVER_UNAVAILABLE"))
+    connector = _connector(fake, order, real_deletions=True, incremental=incremental, deletion_points=False)
+    _stored_deal(connector)
+
+    with pytest.raises(IncompleteSyncError):
+        await _run(connector)
+
+    connector.data_entities_processor.on_record_deleted.assert_not_awaited()
+    assert not [q for q in fake.queries if q.startswith("SELECT Id FROM ")]
+    assert not {p for p in _saved_points(connector) if p.startswith("deleted_")}
+    # The incremental check that each stored file is still on its record removes what it does not find.
+    assert "file_links" not in order
+
+
+@pytest.mark.asyncio
+async def test_a_complete_incremental_sync_still_reconciles_an_untracked_object() -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce()
+    connector = _connector(fake, order, real_deletions=True, incremental=True, deletion_points=False)
+    _stored_deal(connector)
+
+    await _run(connector)
+
+    assert "SELECT Id FROM Opportunity" in fake.queries
+    assert "deleted_Opportunity" in _saved_points(connector)
+    assert "file_links" in order
+
+
+@pytest.mark.asyncio
+async def test_each_object_s_deletions_see_a_failure_of_the_one_before() -> None:
+    # A full sync whose getDeleted for Opportunity failed is no longer complete: Case, with no
+    # checkpoint yet, must not start tracking from now.
+    order: list[str] = []
+    fake = _FakeSalesforce(deleted_fail={"Opportunity": 503})
+    connector = _connector(fake, order, real_deletions=True)
+    points = {"deleted_Opportunity": {"lastSyncTimestamp": NOW_MS - 3_600_000}}
+    connector.records_sync_point.read_sync_point = AsyncMock(side_effect=lambda key: points.get(key, {}))
+    _stored_deal(connector)
+
+    with patch("app.connectors.sources.salesforce.connector.get_epoch_timestamp_in_ms", return_value=NOW_MS), \
+            pytest.raises(IncompleteSyncError):
+        await _run(connector)
+
+    saved = _saved_points(connector)
+    assert not {"deleted_Opportunity", "deleted_Case", "deleted_Task"} & saved
+    connector.data_entities_processor.on_record_deleted.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_contacts_wait_for_the_next_sync_when_the_accounts_could_not_be_read() -> None:
+    # A contact written now would have no membership of its account, and the next sync would
+    # skip it as unchanged: it is not written until its account can be.
+    order: list[str] = []
+    connector = _connector(_FakeSalesforce(fail=("Account", 503, "SERVER_UNAVAILABLE")), order, incremental=True)
+    connector._sync_accounts = _reading(order, "accounts", set())
+
+    with pytest.raises(IncompleteSyncError) as raised:
+        await _run(connector)
+
+    assert "contacts" not in order and "leads" in order and "products" in order
+    assert not {ACCOUNTS_SYNC_POINT_KEY, CONTACTS_SYNC_POINT_KEY} & _saved_points(connector)
+    assert "Contact (waits for Account)" in str(raised.value)
+    assert order[-1] == "permissions"
+
+
+@pytest.mark.asyncio
+async def test_tasks_wait_for_the_next_sync_when_the_products_could_not_be_read() -> None:
+    order: list[str] = []
+    connector = _connector(_FakeSalesforce(fail=("Product2", 500, "UNKNOWN_EXCEPTION")), order, incremental=True)
+    connector._sync_products = _reading(order, "products")
+
+    with pytest.raises(IncompleteSyncError):
+        await _run(connector)
+
+    assert "tasks" not in order and "sold_in" not in order and "opportunities" in order
+    assert not {TASKS_SYNC_POINT_KEY, SOLD_IN_SYNC_POINT_KEY, FILES_SYNC_POINT_KEY} & _saved_points(connector)
+
+
+def test_each_step_s_parents_are_read_from_the_lookups_it_selects() -> None:
+    parents = {name: steps.parents_of(soql) for name, soql in steps.STEPS}
+    assert parents == {
+        "Account": set(),
+        "Contact": {"Account"},
+        "Lead": set(),
+        "Product2": set(),
+        "Opportunity": {"Account"},
+        "OpportunityLineItem": {"Opportunity", "Product2"},
+        "Case": {"Account"},
+        "Task": {"Account", "Opportunity", "Case", "Product2"},
+        "ContentVersion": {"Account", "Opportunity", "Case", "Task"},
+    }
+    # A step runs after every step it hangs under.
+    names = [name for name, _ in steps.STEPS]
+    for name, of in parents.items():
+        assert all(names.index(parent) < names.index(name) for parent in of), name
+
+
+def test_a_query_that_reads_a_new_lookup_must_say_what_it_hangs_under() -> None:
+    with pytest.raises(steps.UnknownLookupError):
+        steps.parents_of("SELECT Id, ParentId FROM Case")
+    with pytest.raises(steps.UnknownLookupError):
+        steps.parents_of("SELECT Id, Campaign.Name FROM Opportunity")
+
+
+@pytest.mark.asyncio
+async def test_the_sync_runs_the_steps_in_order_with_the_queries_their_parents_come_from() -> None:
+    order: list[str] = []
+    connector = _connector(_FakeSalesforce(), order)
+    real_run_step = connector._run_step
+    ran: list[tuple[str, str]] = []
+
+    async def _spy(what: str, soql: str, body: object) -> None:
+        ran.append((what, soql))
+        await real_run_step(what, soql, body)
+
+    connector._run_step = _spy
+    real_readable = connector._readable_soql
+    read: dict[str, str] = {}
+
+    async def _readable(api_version: str, sobject: str, soql: str) -> str:
+        read.setdefault(sobject, soql)
+        return await real_readable(api_version, sobject, soql)
+
+    connector._readable_soql = _readable
+
+    await _run(connector)
+
+    assert ran == list(steps.STEPS)
+    # The query each step sends is the one its parents were read from.
+    for name, soql in steps.STEPS:
+        if name in read:
+            assert read[name] == soql, name
+    assert set(read) == {"Account", "Contact", "Lead", "Product2", "Opportunity", "Case", "Task"}
+
+
+@pytest.mark.asyncio
+async def test_a_describe_that_cannot_be_read_keeps_the_field_list_the_sync_used() -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce(described={"Opportunity": tuple(f for f in OPPORTUNITY_FIELDS if f != "Description")})
+    connector = _connector(fake, order)
+    await _run(connector)
+
+    # Describe now fails; the next sync and the content stream still leave the field out.
+    del fake.described["Opportunity"]
+    fake.queries.clear()
+    await _run(connector)
+    with pytest.raises(HTTPException):
+        await connector._process_deal_record(SimpleNamespace(external_record_id="006000000000001AAA"))
+
+    [stream_query] = [q for q in fake.queries if q.startswith("SELECT Id") and " FROM Opportunity WHERE Id =" in q]
+    assert "Description" not in stream_query
+
+
+@pytest.mark.asyncio
+async def test_a_describe_that_could_not_be_read_is_asked_again() -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce()
+    connector = _connector(fake, order)
+    asked: list[str] = []
+    real_describe = fake.sobject_describe
+
+    async def _describe_once_down(api_version: str, sobject: str) -> SalesforceResponse:
+        asked.append(sobject)
+        if asked.count(sobject) == 1:
+            return SalesforceResponse(success=False, error="HTTP 503", status_code=503)
+        return await real_describe(api_version, sobject)
+
+    fake.sobject_describe = _describe_once_down
+    fake.described["Opportunity"] = tuple(f for f in OPPORTUNITY_FIELDS if f != "Description")
+
+    first = await connector._readable_soql("59.0", "Opportunity", steps.OPPORTUNITY_SOQL)
+    second = await connector._readable_soql("59.0", "Opportunity", steps.OPPORTUNITY_SOQL)
+
+    assert first == steps.OPPORTUNITY_SOQL
+    assert "Description" not in second

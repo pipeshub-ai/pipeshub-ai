@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from app.config.constants.arangodb import CollectionNames
@@ -51,6 +52,14 @@ HELD_ACCOUNT_GROUPS_KEY = "deleted_Account_held"
 
 # getDeleted needs start more than a minute before end (seconds are ignored).
 _MIN_WINDOW_MS = 2 * 60 * 1000
+
+
+class DeletionStart(Enum):
+    """What to do for an object whose deletions have never been tracked (no checkpoint)."""
+
+    FROM_NOW = "from_now"     # a complete full sync just wrote everything: track from its start
+    RECONCILE = "reconcile"   # list the object's live ids once and remove the rest, then track
+    LATER = "later"           # leave it untracked: this sync is not complete enough to decide
 
 
 class DeletionReadError(RuntimeError):
@@ -100,17 +109,23 @@ class SalesforceDeletions:
         """``full_run``: this sync read everything that exists, so only deletions from its
         start on are owed. An incremental run with no checkpoint (an install upgraded from a
         version that did not track deletions) lists every object once instead."""
+        when_unset = DeletionStart.FROM_NOW if full_run else DeletionStart.RECONCILE
         for sobject in TRACKED:
-            await self.run_one(api_version, sobject, run_started_ms, full_run=full_run)
+            await self.run_one(api_version, sobject, run_started_ms, when_unset=when_unset)
         await self.release_held_account_groups()
 
     # ------------------------------------------------------------------ one object
 
-    async def run_one(self, api_version: str, sobject: str, run_started_ms: int, *, full_run: bool = False) -> None:
+    async def run_one(
+        self, api_version: str, sobject: str, run_started_ms: int, *,
+        when_unset: DeletionStart = DeletionStart.RECONCILE,
+    ) -> None:
         key = f"deleted_{sobject}"
         since = (await self._sync_point.read_sync_point(key) or {}).get("lastSyncTimestamp")
         if not since:
-            if not full_run:
+            if when_unset is DeletionStart.LATER:
+                return
+            if when_unset is DeletionStart.RECONCILE:
                 # Upgraded install: whatever went before now was never removed.
                 await self._reconcile(sobject)
             await self._sync_point.update_sync_point(key, {"lastSyncTimestamp": checkpoint_for(run_started_ms)})
@@ -327,4 +342,4 @@ def _ms(value: object) -> Optional[int]:
         return None
 
 
-__all__ = ["SalesforceDeletions", "DeletionReadError", "TRACKED"]
+__all__ = ["SalesforceDeletions", "DeletionReadError", "DeletionStart", "TRACKED"]

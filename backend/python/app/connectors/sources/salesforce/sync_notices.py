@@ -114,6 +114,13 @@ def object_unread(what: str, error_class: str, status: int | None) -> str:
     )
 
 
+def object_waits(what: str, parents: list[str]) -> str:
+    return (
+        f"Salesforce {what} was not synced this time because {', '.join(parents)} could not be read; "
+        "the next sync reads it."
+    )
+
+
 def fields_left_out(sobject: str, fields: list[str]) -> str:
     return (
         f"The connected Salesforce user cannot read these {sobject} fields, so they were left out: "
