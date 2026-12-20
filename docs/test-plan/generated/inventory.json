@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2159,
  "claimedTestFiles": 4615,
- "claimedTests": 50632,
+ "claimedTests": 50636,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -2551,7 +2551,7 @@
    "name": "Admission",
    "status": "built",
    "files": 50,
-   "tests": 404,
+   "tests": 408,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -2562,7 +2562,7 @@
    },
    "testsByLevel": {
     "component": 6,
-    "contract": 28,
+    "contract": 32,
     "fault": 3,
     "integration": 72,
     "perf": 2,
@@ -2823,7 +2823,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 28
+     "tests": 32
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
