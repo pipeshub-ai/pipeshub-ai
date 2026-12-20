@@ -800,8 +800,9 @@ async def _fetch_multiple_records_impl(
             async with semaphore:
                 return await resolver.finish(record_id)
 
-        # Reading what became ready gets a short grace past the budget, so the call stays near it.
-        left = wait_seconds - (asyncio.get_running_loop().time() - started) + _FINISH_GRACE_SECONDS
+        # Reading what became ready gets a short grace past the budget, so the call stays near it. Never less than
+        # the grace: a slow claim release at the end of the wait must not leave no time to read what became ready.
+        left = max(wait_seconds - (asyncio.get_running_loop().time() - started), 0) + _FINISH_GRACE_SECONDS
         try:
             done = await asyncio.wait_for(asyncio.gather(*(_finish(rid) for rid in resolver.waiting)), max(left, 0))
         except TimeoutError:
