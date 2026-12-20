@@ -74,6 +74,25 @@ describe('The stored Data Collection setting, without a push plug-in', () => {
       expect(consent.lastCall.args).to.deep.equal([!METRICS_CONSENT_DEFAULT]);
     });
 
+    it('a read that completes after a newer one does not overwrite it', async () => {
+      const consent = sinon.stub(flagModule, 'setCollectionConsent');
+      const pending: ((value: string) => void)[] = [];
+      const kv = {
+        get: () => new Promise<string>((resolve) => pending.push(resolve)),
+        watchKey: async () => undefined,
+      } as unknown as KeyValueStoreService;
+      timer = watchStoredCollectionSetting(kv, logger(), 1_000);
+      await clock.tickAsync(1_000);
+      expect(pending).to.have.length(2);
+      const stored = (on: boolean) => JSON.stringify({ enableMetricCollection: String(on) });
+      pending[1]!(stored(!METRICS_CONSENT_DEFAULT));
+      await clock.tickAsync(0);
+      pending[0]!(stored(METRICS_CONSENT_DEFAULT));
+      await clock.tickAsync(0);
+      expect(consent.callCount).to.equal(1);
+      expect(consent.lastCall.args).to.deep.equal([!METRICS_CONSENT_DEFAULT]);
+    });
+
     it('warns once per outage, without the error text, and again after a read succeeded', async () => {
       let down = true;
       sinon.stub(flagModule, 'setCollectionConsent');

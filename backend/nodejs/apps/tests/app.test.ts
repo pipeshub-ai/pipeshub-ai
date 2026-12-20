@@ -325,6 +325,8 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
   // A build without the push plug-in reads and watches the stored Data Collection setting.
@@ -741,9 +743,9 @@ describe('Application', () => {
 
       // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.equal(builtPlugins.includes(telemetryPushPlugin));
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,

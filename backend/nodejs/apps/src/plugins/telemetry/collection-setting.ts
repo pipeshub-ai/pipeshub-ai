@@ -51,13 +51,19 @@ function storedSwitch(raw: string | null | undefined): boolean {
   return METRICS_CONSENT_DEFAULT;
 }
 
-/** Reads the stored setting once and applies it. A failed read throws: an outage is not the edition default. */
+/**
+ * Reads the stored setting once and applies it, unless `isCurrent` says a newer read has
+ * started meanwhile. A failed read throws: an outage is not the edition default.
+ */
 export async function applyStoredCollectionSetting(
   kv: KeyValueStoreService,
+  isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const enabled = storedSwitch(
     await kv.get<string>(configPaths.metricsCollection),
   );
+  // Reads can complete out of order (PostgreSQL); the newest one's value is the current one.
+  if (!isCurrent()) return;
   setCollectionConsent(enabled);
   if (!COLLECTION_NEEDS_CONSENT) return;
   if (enabled) {
@@ -81,8 +87,10 @@ export function watchStoredCollectionSetting(
 ): NodeJS.Timeout {
   // One warning per outage, not one per re-read.
   let failing = false;
+  let generation = 0;
   const apply = (): void => {
-    applyStoredCollectionSetting(kv).then(
+    const mine = ++generation;
+    applyStoredCollectionSetting(kv, () => mine === generation).then(
       () => {
         failing = false;
       },
