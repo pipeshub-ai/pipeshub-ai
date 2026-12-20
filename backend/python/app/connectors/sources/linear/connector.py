@@ -167,6 +167,7 @@ from app.sources.client.linear.upload_urls import (
     is_linear_upload_url,
 )
 from app.sources.external.linear.linear import LinearDataSource
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Linear connector
@@ -4216,8 +4217,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     def _project_synced(self, project: dict[str, Any]) -> bool:
         """Whether the project sync stores this project, as an issue's ``project`` names it. Issues sync before
-        projects, so a link to one it leaves out would leave a placeholder PROJECT that no sync fills. The team
-        filter needs no check: an issue's project is open to the issue's team, which is synced."""
+        projects, so a link to one it leaves out would leave a placeholder PROJECT for ``_settle_project_stubs`` to
+        remove. The team filter needs no check: an issue's project is open to the issue's team, which is synced."""
         if project.get("trashed"):
             return False
         created, updated = project.get("createdAt"), project.get("updatedAt")
@@ -4396,10 +4397,32 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                         record.external_revision_id or "").endswith(f":{stamp}:{self._project_grants_stamp(project, team_ids)}")):
                     changed.append(project_id)
             await self._refresh_projects(sorted(changed), team_ids)
+            await self._settle_project_stubs(listed, team_ids)
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
             self.logger.error(f"❌ Error syncing deleted projects: {e}", exc_info=True)
+
+    async def _settle_project_stubs(self, listed: dict[str, dict[str, Any]], team_ids: set[str]) -> None:
+        """An issue links to its project before the project sync stores it, so the link can leave a PROJECT
+        placeholder: the project write failed, or the project left the listing's scope in between. The project
+        listing's checkpoint can move past such a project, so every sync reads the placeholders here: one Linear
+        still lists is stored, and one it does not, or that the date filters leave out, is removed with its links.
+        A failed write raises before anything is removed, and the next sync tries again."""
+        stubs = [s for s in await self.data_entities_processor.get_placeholder_records(self.connector_id)
+                 if s.record_type == RecordType.PROJECT and s.external_record_id]
+        if not stubs:
+            return
+        await self._refresh_projects(sorted({s.external_record_id for s in stubs} & listed.keys()), team_ids)
+        withdrawn = 0
+        for stub in stubs:
+            current = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=stub.external_record_id)
+            if current is not None and getattr(current, "is_placeholder", False) is True:
+                await self._remover.remove_record(current)
+                withdrawn += 1
+        log_event(self.logger, "linear.project_stubs.settled",
+                  connector_id=self.connector_id, stub_count=len(stubs), withdrawn_count=withdrawn)
 
     async def _mark_record_and_children_deleted(
         self,

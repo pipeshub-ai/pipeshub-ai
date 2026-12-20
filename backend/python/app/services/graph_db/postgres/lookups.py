@@ -553,10 +553,11 @@ class LookupsMixin(PgBase):
     async def get_linked_records(self, record_id: str, org_id: str, user_key: str, relation_types: list[str], limit: int = 10,
                                  transaction: str | None = None) -> list[dict[str, Any]]:
         """Cross-reference neighbours of a record the user may access: the first 500 are listed (by id), then filtered by the access check, then cut to
-        ``limit``, as the Neo4j provider does (a record with more than 500 cross-references is read in part)."""
+        ``limit``, as the Neo4j provider does (a record with more than 500 cross-references is read in part). Two records that link each other both
+        ways (an issue and its project) give one row per neighbour and relation type."""
         org = current_org_id()
         try:
-            rows = await self._lrows("""/* pipeshub:graph.get_linked_records */ SELECT v.id, v.doc, x.rt,
+            rows = await self._lrows("""/* pipeshub:graph.get_linked_records */ SELECT DISTINCT ON (v.id, x.rt) v.id, v.doc, x.rt,
                   EXISTS (SELECT 1 FROM graph.edges c WHERE c.org_id = v.org_id AND c.coll = 'nodeRelations' AND c.from_coll = 'records' AND c.from_id = v.id
                           AND c.to_coll = 'records' AND c.doc->>'relationshipType' IN ('PARENT_CHILD', 'ATTACHMENT')) AS has_children
                 FROM graph.nodes s JOIN LATERAL (
@@ -566,7 +567,7 @@ class LookupsMixin(PgBase):
                   SELECT e.from_id, e.doc->>'relationshipType' FROM graph.edges e WHERE e.org_id = s.org_id AND (e.coll = 'recordLinks' OR (e.coll = 'nodeRelations' AND e.ekey <> '')) AND e.to_coll = 'records'
                     AND e.to_id = s.id AND e.from_coll = 'records' AND e.doc->>'relationshipType' = ANY($4::text[])) x ON true
                 JOIN graph.nodes v ON v.org_id = s.org_id AND v.coll = 'records' AND v.id = x.other AND v.doc->>'orgId' = $3 AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
-                WHERE s.org_id = $1 AND s.coll = 'records' AND s.id = $2 AND s.doc->>'orgId' = $3 ORDER BY v.id LIMIT 500""",
+                WHERE s.org_id = $1 AND s.coll = 'records' AND s.id = $2 AND s.doc->>'orgId' = $3 ORDER BY v.id, x.rt LIMIT 500""",
                                     org, record_id, org_id, list(relation_types), transaction=transaction)
             items = []
             for r in rows:

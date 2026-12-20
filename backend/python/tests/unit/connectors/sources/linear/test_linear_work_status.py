@@ -5,7 +5,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -288,6 +288,81 @@ class TestIssueCheckpoint:
         assert (full, failed) == ({"team-1"}, [])
         assert again == set()
         assert since[0] is None and since[1] is not None
+
+
+class _StoredProjects:
+    """The records of one connector as the processor holds them, written and removed through it."""
+
+    def __init__(self, connector, *, listed: set[str], write_failures: int = 0) -> None:
+        self.records: dict[str, MagicMock] = {"p-9": MagicMock(
+            id="node-p-9", record_type=RecordType.PROJECT, external_record_id="p-9", is_placeholder=True)}
+        self._write_failures = write_failures
+        processor = connector.data_entities_processor
+        processor.get_placeholder_records = AsyncMock(
+            side_effect=lambda _cid: [r for r in self.records.values() if r.is_placeholder])
+        processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_record_id: self.records.get(external_record_id))
+        processor.on_new_records = AsyncMock(side_effect=self._write)
+        connector._reconciler.run_projects = AsyncMock(return_value=(0, {pid: {"id": pid} for pid in listed}, {}))
+        connector._remover.remove_record = AsyncMock(
+            side_effect=lambda record: self.records.pop(record.external_record_id))
+        connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [(MagicMock(
+            external_record_id=project_id, is_placeholder=False, source_created_at=_ms("2026-08-01T10:00:00.000Z"),
+            source_updated_at=_ms("2026-10-01T10:00:00.000Z")), [])])
+
+    async def _write(self, records: list) -> None:
+        if self._write_failures:
+            self._write_failures -= 1
+            raise RuntimeError("write failed")
+        for record, _ in records:
+            self.records[record.external_record_id] = record
+
+
+class TestProjectStubs:
+    """An issue links to its project before the project sync stores it. Whatever happens to the project sync,
+    the next sync leaves no PROJECT placeholder behind: it stores the project or removes the placeholder."""
+
+    @pytest.mark.asyncio
+    async def test_a_listed_project_left_as_a_placeholder_is_stored(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed={"p-9"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert world.records["p-9"].is_placeholder is False
+        connector._remover.remove_record.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_placeholder_for_a_project_linear_no_longer_lists_is_removed(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed=set())
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-9" not in world.records
+
+    @pytest.mark.asyncio
+    async def test_a_placeholder_for_a_project_the_date_filters_now_leave_out_is_removed(self) -> None:
+        connector = _make_connector()
+        connector.sync_filters = _created_after("2026-09-01T00:00:00.000Z")
+        world = _StoredProjects(connector, listed={"p-9"})
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-9" not in world.records
+
+    @pytest.mark.asyncio
+    async def test_a_project_whose_write_failed_keeps_its_placeholder_until_a_later_sync_stores_it(self) -> None:
+        connector = _make_connector()
+        world = _StoredProjects(connector, listed={"p-9"}, write_failures=1)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        kept = world.records["p-9"].is_placeholder
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert kept is True
+        assert world.records["p-9"].is_placeholder is False
+        connector._remover.remove_record.assert_not_awaited()
 
 
 class TestProjectWorkStatus:
