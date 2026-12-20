@@ -57,4 +57,64 @@ describe('useBatchAddModels', () => {
       ['gpt-5.6-terra', 'failed', 'interrupted'],
     ]);
   });
+
+  it('sends the extra fields an edition adds with the request', async () => {
+    api.batchAddModels.mockResolvedValue(undefined);
+    const { result } = renderHook(() => useBatchAddModels());
+    await act(async () => {
+      await result.current.run({
+        modelType: 'llm',
+        provider: 'openAI',
+        configuration: { apiKey: 'sk' },
+        models: [picked('gpt-5.6-luna')],
+        extraFields: { extraField: { picked: true } },
+      });
+    });
+    expect(api.batchAddModels.mock.calls[0][0]).toMatchObject({ extraField: { picked: true }, modelType: 'llm' });
+    expect(api.batchAddModels.mock.calls[0][0]).not.toHaveProperty('extraFields');
+  });
+
+  it('sends a retry in the same connection the extra fields its first run was sent with', async () => {
+    api.batchAddModels.mockImplementation(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'done', data: { connectionId: 'conn-1', saved: 1, aborted: false } });
+    });
+    const { result } = renderHook(() => useBatchAddModels());
+    const request = {
+      modelType: 'llm',
+      provider: 'openAI',
+      configuration: { apiKey: 'sk' },
+      models: [picked('gpt-5.6-luna')],
+    };
+    await act(async () => {
+      await result.current.run({ ...request, extraFields: { extraField: 'first' } });
+    });
+    await act(async () => {
+      await result.current.run({ ...request, extraFields: { extraField: 'changed' } }, { merge: true });
+    });
+    expect(api.batchAddModels.mock.calls[1][0]).toMatchObject({ connectionId: 'conn-1', extraField: 'first' });
+  });
+
+  it('says it keeps a saved connection until reset, whatever its rows say later', async () => {
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onEvent({ event: 'progress', data: { model: 'gpt-5.6-luna', status: 'healthy' } });
+      options.onEvent({ event: 'done', data: { connectionId: 'conn-1', saved: 1, aborted: false } });
+    });
+    api.batchAddModels.mockImplementationOnce(async (_body: unknown, options: SSEStreamingOptions) => {
+      options.onError(new Error('network down'));
+    });
+    const { result } = renderHook(() => useBatchAddModels());
+    const request = { modelType: 'llm', provider: 'openAI', configuration: { apiKey: 'sk' }, models: [picked('gpt-5.6-luna')] };
+    expect(result.current.savedConnection).toBe(false);
+    await act(async () => {
+      await result.current.run(request);
+    });
+    expect(result.current.savedConnection).toBe(true);
+    await act(async () => {
+      await result.current.run(request, { merge: true });
+    });
+    expect(result.current.rows.every((row) => row.status === 'failed')).toBe(true);
+    expect(result.current.savedConnection).toBe(true);
+    act(() => result.current.reset());
+    expect(result.current.savedConnection).toBe(false);
+  });
 });

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from docling_core.types.doc.document import DoclingDocument
@@ -46,7 +47,7 @@ from app.services.parsing.interface import (
     ParseResult,
     ParserProvider,
 )
-from app.services.parsing.remote_concurrency import remote_parse_concurrency
+from app.services.parsing.remote_concurrency import note_parsing_service_throttle, remote_parse_concurrency
 from app.services.parsing.wait_reason import note_parsing_capacity_wait
 from app.utils.converters.caption_map import apply_caption_map
 from app.utils.llm import LLMUnavailableError
@@ -155,7 +156,12 @@ class ParsingClient(BaseServiceClient):
             read_timeout=read_timeout,
             max_retries=max_retries,
             retry_delay=retry_delay,
-            backpressure_coordinator=backpressure_coordinator or get_default_backpressure_coordinator(),
+            # With remote places the service's 429 sizes them; the coordinator would also narrow the index pools and
+            # pause every read, which takes capacity from records that never call the service.
+            backpressure_coordinator=(
+                None if remote_parse_concurrency() is not None
+                else backpressure_coordinator or get_default_backpressure_coordinator()
+            ),
             config_service=config_service,
             service_scope=TokenScopes.DOCUMENT_PARSE,
             # One connection per parse the indexing side may have in flight; the default pool
@@ -166,7 +172,11 @@ class ParsingClient(BaseServiceClient):
         # service stateless; this client completes that phase locally on demand.
         self._docling_processor: DoclingProcessor | None = None
         # A wait on the service's 429 shows on the record being parsed (a no-op where no record is bound).
-        self.on_backpressure = lambda _wait: note_parsing_capacity_wait()
+        self.on_backpressure = self._on_service_backpressure
+
+    def _on_service_backpressure(self, _wait: float) -> None:
+        note_parsing_service_throttle()
+        note_parsing_capacity_wait()
 
     def _get_docling_processor(self) -> DoclingProcessor:
         if self._docling_processor is None:
@@ -195,13 +205,16 @@ class ParsingClient(BaseServiceClient):
         the service's stop). The read fails: ``RecordHandBack`` (the delivery is handed back; no drain, no immediate re-parse).
         """
         guard = current_guard()
+        # Names this record's request for the service's memory guard, so a 429 and the retry of it are one request (and a
+        # copy of the same file from another caller is not): the record's id, else a fresh one for this call.
+        request_key = (guard.record_id if guard is not None else None) or uuid.uuid4().hex
         earlier_delivered = False
         while True:
             try:
                 return await self._parse_once(
                     file_content, record_name, mime_type, extension, org_id, provider,
                     skip_table_enrichment=skip_table_enrichment, file_path=file_path,
-                    extra_fields=guard.request_fields() if guard is not None else {},
+                    extra_fields={**(guard.request_fields() if guard is not None else {}), "request_key": request_key},
                     earlier_delivered=earlier_delivered,
                 )
             except ParsingClientError as exc:

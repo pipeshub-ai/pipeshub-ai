@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app import platform_events
 from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
@@ -120,6 +121,7 @@ from app.modules.parsers.file_prep import bound_text, needs_preparing, prepare_f
 from app.modules.parsers.pdf.untrusted_pdf import InspectedPdf, inspect_untrusted_pdf
 from app.modules.parsers.plain_table_layout import is_row_cap_note, row_cap_note
 from app.modules.parsers.push_origin import record_is_push_origin
+from app.modules.parsers.signed_envelope import signed_content
 from app.modules.parsers.text.source_text import (
     is_document_name,
     is_repository_connector,
@@ -133,6 +135,10 @@ from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows
 from app.modules.pipeline.connector_gate import connector_gone
 from app.modules.pipeline.fingerprint import content_revision, content_revision_of_file
 from app.modules.pipeline.ingress import StageIngress
+from app.modules.pipeline.record_indexed import (
+    RECORD_INDEXED_BUDGET_SECONDS,
+    run_record_indexed_hook,
+)
 from app.modules.transformers.pipeline import IndexingPipeline
 from app.modules.transformers.sink_orchestrator import SinkOrchestrator
 from app.modules.transformers.transformer import ENRICHMENT_DEFERRED, ENRICHMENT_FOLLOWS
@@ -207,7 +213,6 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
@@ -227,6 +232,7 @@ from app.utils.user_errors import (
     PDF_PAGE_LIMIT_NOTE,
     RETRY_SCHEDULED,
     binary_text_file,
+    signed_file_without_content,
 )
 
 if TYPE_CHECKING:
@@ -921,6 +927,7 @@ class EventProcessor:
         content_rev: str,
         *,
         spool: SpoolHandle | None = None,
+        md5: str | None = None,
     ) -> None:
         """After a same-bytes skip, put back ``parsingStatus`` and ``md5Checksum`` when the write that sent the update
         reset them: a Collection file replaced with the same bytes is saved again with neither (``NOT_STARTED``, no
@@ -933,7 +940,9 @@ class EventProcessor:
             if record.get("parsingStatus") != ProgressStatus.COMPLETED.value:
                 fields["parsingStatus"] = ProgressStatus.COMPLETED.value
             if content or spool is not None:  # as `_check_duplicate_by_md5`: no bytes, no checksum
-                if spool is not None:
+                if md5:
+                    pass
+                elif spool is not None:
                     md5 = await self._spooled_md5(
                         spool, record.get("recordType"), record.get("mimeType"), record.get("connectorName"),
                     )
@@ -1101,7 +1110,7 @@ class EventProcessor:
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
             if note is not None:
                 # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
-                PARSE_NOTE_WRITE_FAILED.inc("service")
+                platform_events.emit("record.parse_note.write_failed", site="service")
                 self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
@@ -2105,6 +2114,7 @@ class EventProcessor:
         store_only: bool,
         embed_marker: Any,  # noqa: ANN401 - the embed-resume marker of the run, if any
         spool: SpoolHandle | None = None,
+        md5: str | None = None,
     ) -> PageLimitGate:
         """The page limit of one event, the only place the event handler applies it (the first of two checks).
 
@@ -2125,7 +2135,7 @@ class EventProcessor:
         # This frame can outlive the call (a logged traceback keeps its callers' frames): it holds no reference to the
         # event's own buffer, which the handler drops when parsing completes.
         del file_content
-        md5 = await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
+        md5 = md5 or await offload_if_large(self._hash_for_dedup, content, record_type, mime_type)
         long_doc = LongDocument(
             record_id=record_id,
             snapshot=record,
@@ -2354,8 +2364,8 @@ class EventProcessor:
         identity is copied onto the record, which is indexed itself (a shared VRID it already holds is rebuilt, as
         for a twin whose stored content is gone).
 
-        ``md5`` is the hash the caller already took of these bytes (the page-limit check hashes a PDF first); it is
-        used as is instead of hashing again.
+        ``md5`` is the hash the caller already took of these bytes (the page-limit check hashes a PDF first), or of
+        the signed envelope they arrived in; it is used as is instead of hashing again.
 
         ``spool`` is the record's spool file when the content is not in memory: it is hashed in pieces in a thread, to
         the same value as its bytes.
@@ -2764,6 +2774,7 @@ class EventProcessor:
         membership alone, without the virtual record's guard, so one may have
         landed between the VRID write and the sync.
         """
+        org_id = doc.get("orgId")
         target_key = _record_key(doc)
         vrid = twin.get("virtualRecordId")
         prior_identity = {
@@ -2808,7 +2819,7 @@ class EventProcessor:
                 # have written some of the points.
                 sync_attempted = True
                 await self.sync_vector_membership(vrid)
-                if verify_points_in and not await self._vrid_has_points_in(doc.get("orgId") or "", vrid, verify_points_in):
+                if verify_points_in and not await self._vrid_has_points_in(org_id or "", vrid, verify_points_in):
                     raise AttachAborted(
                         f"virtual record {vrid} has no points left after the attach",
                         details={"record_id": target_key, "virtual_record_id": vrid},
@@ -2881,6 +2892,17 @@ class EventProcessor:
             # shutdown's cancel, still goes up.
             if not (committed and isinstance(exc, asyncio.CancelledError) and _cancelled_by_dedup_deadline()):
                 raise
+        if twin.get("indexingStatus") == ProgressStatus.COMPLETED.value:
+            # The attach is committed: the hook gets its own time, as the settle below does.
+            extend_dedup_deadline(RECORD_INDEXED_BUDGET_SECONDS + 1.0)
+            # Searchable now: a slow hook must not hold that back (the skip path notifies again, harmlessly).
+            await notify_record_indexed(
+                connector_name=doc.get("connectorName"),
+                connector_id=doc.get("connectorId"),
+                external_record_group_id=doc.get("externalGroupId"),
+                org_id=org_id,
+            )
+            await run_record_indexed_hook(self.graph_provider, org_id, target_key, vrid)
         await self._settle_owed_inline(doc)
 
     async def _settle_owed_inline(self, doc: dict[str, Any]) -> None:
@@ -3159,6 +3181,37 @@ class EventProcessor:
             )
             self.logger.debug(f"file_content type: {type(file_content)} length: {content_len}")
             record_type = doc.get("recordType")
+            held = None if record_type == RecordTypes.CODE_FILE.value else file_types.inside_envelope(extension, record_name)
+            envelope_md5 = None
+            if held is not None:
+                # A signed envelope (.p7m) is read as the file it holds, under that file's labels. `content_rev` stays
+                # the envelope's: it is what the source sent and what a same-bytes update is compared with.
+                envelope = await asyncio.to_thread(spool.read_bytes) if spool is not None else file_content
+                inner = (
+                    await asyncio.to_thread(signed_content, bytes(envelope))
+                    if isinstance(envelope, (bytes, bytearray)) else None
+                )
+                if inner is None:
+                    await self.processor._mark_record(
+                        record_id, ProgressStatus.FILE_TYPE_NOT_SUPPORTED, reason=signed_file_without_content()
+                    )
+                    yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
+                    return
+                # `md5Checksum` stays the envelope's, like `content_rev`: a source compares it with the checksum of the
+                # file it sent, and the held file's would read there as a change on every sync.
+                envelope_md5 = await offload_if_large(
+                    self._hash_for_dedup, bytes(envelope), record_type, doc.get("mimeType"), doc.get("connectorName"),
+                )
+                del envelope
+                if spool is not None:
+                    # The held file takes the envelope's place in the spool: a large one is still parsed from the
+                    # file, on its reader's own memory estimate, like the same file unsigned.
+                    await asyncio.to_thread(spool.replace_content, inner)
+                else:
+                    file_content = inner
+                content_len, (extension, mime_type) = len(inner), held
+                del inner  # the parse below drops its own reference when it is done; this one would outlive it
             # What this run's parse will be recorded as: the type the event carries now, never the graph's at write time.
             parser_identity.begin_run_identity(None, path_decided=parser_identity.path_decides(
                 mime_type, extension, record_name, record_type, event_data.get("filePath"),
@@ -3175,7 +3228,8 @@ class EventProcessor:
                 dispatch, spool, scans_for_secrets=scans_for_secrets, code_ext=code_ext
             )
             if spool is not None and not self._reads_from_file(dispatch, spool, scans_for_secrets=scans_for_secrets):
-                # A parser that cannot read a file takes bytes: this is the one place a spool file is read whole.
+                # A parser that cannot read a file takes bytes: with the signed envelope above, the only places a spool
+                # file is read whole.
                 file_content = await asyncio.to_thread(spool.read_bytes)
                 spool = None
 
@@ -3206,7 +3260,9 @@ class EventProcessor:
             ):
                 if parser_ok[1]:
                     await self._adopt_parser_identity(record, record_id, parser_ok[1])
-                await self._restore_indexed_fields(record, record_id, file_content, content_rev, spool=spool)
+                await self._restore_indexed_fields(
+                    record, record_id, file_content, content_rev, spool=spool, md5=envelope_md5
+                )
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
                 return
@@ -3270,7 +3326,7 @@ class EventProcessor:
             page_gate = await self._gate_page_limit(
                 record=record, doc=doc, record_id=record_id, org_id=org_id, file_content=file_content,
                 content_rev=content_rev, record_type=record_type, mime_type=mime_type, event_data=event_data,
-                dispatch=dispatch, store_only=store_only, embed_marker=embed_marker, spool=spool,
+                dispatch=dispatch, store_only=store_only, embed_marker=embed_marker, spool=spool, md5=envelope_md5,
             )
             if page_gate.settled:
                 yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -3300,7 +3356,7 @@ class EventProcessor:
             with stage("graph.dedup"):
                 dedup_decision = DedupDecision() if store_only else await within_dedup_budget(self._check_duplicate_by_md5(
                     file_content, doc, before_reusing_status=before_reusing_status,
-                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5,
+                    content_rev=content_rev, scans_for_secrets=scans_for_secrets, md5=early_md5 or envelope_md5,
                     skip_over_limit_twins=skip_over_limit_twins, spool=spool,
                     # A user's Force reindex re-parses and re-embeds: it is never settled by a twin, and a twin's
                     # identity is never copied onto it before the decision is made.

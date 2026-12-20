@@ -123,6 +123,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INVOKED_DIR="$(pwd)"
 cd "$SCRIPT_DIR" || exit 1
 ENV_FILE="${SCRIPT_DIR}/.env"
+# A save of .env that failed and could not be put back leaves its copy (persist_env_var): either file may be the whole
+# one, so nothing reads or writes .env until a person has settled it. Prints what to do and succeeds when the copy is
+# there. args: [what to run afterwards]
+env_copy_left() {
+  local copy="${ENV_FILE}.pipeshub-previous"
+  [[ -e "$copy" || -L "$copy" ]] || return 1
+  printf '%s is left from a save of %s that could not be finished. Compare the two files, keep the whole one as %s, delete %s, then %s.' \
+    "$copy" "$ENV_FILE" "$ENV_FILE" "$copy" "${1:-run again}"
+}
+if _copy_steps="$(env_copy_left)"; then die "$_copy_steps"; fi
 COMPOSE_FILE="${SCRIPT_DIR}/docker-compose.yml"
 # PIPESHUB_IMAGE and PIPESHUB_COMPOSE_OVERRIDES are saved in .env when the
 # installer writes it, so later runs (--stop, --upgrade, ...) keep using them.
@@ -704,16 +714,27 @@ pg_password_ok() {
   [[ "$1" != *[!A-Za-z0-9._~-]* ]]
 }
 
-# The KEY=value assignments of an env file, one per line, an `export ` in front dropped. The lines inside a quoted
-# value that runs over several lines (Compose allows it) are that value's text, not assignments, and are left out.
+# The KEY=value assignments of an env file, one per line, the blanks and an `export ` in front dropped (`. .env` and
+# Compose both read an indented line as an assignment). The lines inside a quoted value that runs over several lines
+# (Compose allows it) are that value's text, not assignments, and are left out.
 # With "lines" as a second argument, "FIRST LAST" for each line outside such a value instead: an assignment whose value
-# runs over several lines spans to the line that closes it. A value that never closes fails that mode. args: file [lines]
+# runs over several lines spans to the line that closes it. A value that never closes fails that mode. Quotes close as
+# `. .env` reads them: inside double quotes a backslash escapes the next character (\" and \\), inside single quotes
+# nothing is escaped. args: file [lines]
 env_assignments() {
   awk -v lines="${2:-}" '
-    q != "" { if (index($0, q)) { q = ""; if (lines != "") print s, NR }; next }
-    { sub(/^export[ \t]+/, "") }
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) { q = ""; if (lines != "") print s, NR }; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
     /^[A-Za-z_][A-Za-z0-9_]*=/ { if (lines == "") print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
-      if ((c == "\047" || c == "\"") && index(substr(v, 2), c) == 0) { q = c; s = NR; next } }
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) { q = c; s = NR; next } }
     lines != "" { print NR, NR }
     END { if (lines != "" && q != "") exit 1 }' "$1"
 }
@@ -1281,8 +1302,10 @@ derive_compose_profiles() {
 # Update KEY=VALUE in .env in place (replacing an existing line or appending),
 # without sed/awk so it works identically on macOS and Linux.
 persist_env_var() {
-  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last
+  local key="$1" val="$2" tmp line found=false n=0 skip=0 spans first last bak="${ENV_FILE}.pipeshub-previous" steps
   local -a ends=()
+  # A copy left by a save that could not be put back may be the only whole .env (an EXIT trap saving after it): kept.
+  if steps="$(env_copy_left)"; then die "$steps"; fi
   [[ -f "$ENV_FILE" ]] || return 0
   # A line inside a quoted value is that value's text (env_assignments), whatever it looks like: never replaced. A
   # replaced assignment goes whole, with the later lines of its value. Checked before anything is written.
@@ -1294,8 +1317,9 @@ persist_env_var() {
     (( n > skip )) || continue
     # Also match the commented placeholder form ("# KEY=hint") so turning a
     # documented knob on replaces its hint instead of leaving both lines.
-    # An `export KEY=` line is the key's assignment too (`. .env` and Compose read it): replaced, not joined by a second.
-    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "${key}="* || "$line" == "# ${key}="* || "$line" =~ ^export[[:space:]]+${key}= ]]; then
+    # An `export KEY=` line, indented or not, is the key's assignment too (`. .env` and Compose read it): replaced, not
+    # left to win over the new value.
+    if [[ -n "${ends[n]:-}" ]] && [[ "$line" == "# ${key}="* || "$line" =~ ^[[:blank:]]*(export[[:blank:]]+)?${key}= ]]; then
       printf '%s=%s\n' "$key" "$val"; found=true; skip="${ends[n]}"
     else
       printf '%s\n' "$line"
@@ -1303,8 +1327,20 @@ persist_env_var() {
   done < "$ENV_FILE" > "$tmp"
   $found || printf '%s=%s\n' "$key" "$val" >> "$tmp"
   # Overwrite contents rather than `mv` so the file keeps its inode, ownership,
-  # chmod 600, and any symlinks pointing at it.
-  cat "$tmp" > "$ENV_FILE" && rm -f "$tmp"
+  # chmod 600, and any symlinks pointing at it. A write cut short would leave .env partial, its secrets gone: a private
+  # copy beside it is made first and put back on a failure, and a copy that cannot be made stops the save untouched.
+  # The copy stays only when it could not be put back, for a person to settle (the check at start-up).
+  if ! (umask 077 && cp "$ENV_FILE" "$bak"); then
+    rm -f "${tmp:?}" "${bak:?}"
+    die "Could not copy ${ENV_FILE} to ${bak} before saving ${key} (is the disk full?). ${ENV_FILE} was not changed."
+  fi
+  if ! cat "$tmp" > "$ENV_FILE"; then
+    rm -f "${tmp:?}"
+    cat "$bak" > "$ENV_FILE" || die "Saving ${key} in ${ENV_FILE} failed partway, and it could not be put back: copy ${bak} over it."
+    rm -f "${bak:?}"
+    die "Saving ${key} in ${ENV_FILE} failed (is the disk full?); ${ENV_FILE} was left unchanged."
+  fi
+  rm -f "${tmp:?}" "${bak:?}"
 }
 
 # Docker Desktop VM memory in MB, or 0 when unknown. Guards against docker info
@@ -2111,9 +2147,14 @@ engines_env_differs() { # args: service key value
 # fails) restarts the app the way .env now says, with coding engines explicitly off, so an app still running as
 # SANDBOX_MODE=docker does not lose code execution. A successful run clears the trap first.
 engines_recover_after_move() {
-  local status=$?
+  local status=$? steps
   trap - EXIT
   (( status == 0 )) && exit 0
+  # After a save that could not be put back, .env may be partial: neither saved over the copy nor started from.
+  if steps="$(env_copy_left "run ./install.sh --upgrade (or --disable-engines) again")"; then
+    error "$steps"
+    exit "$status"
+  fi
   warn "Code execution has moved to the sandbox broker (SANDBOX_MODE=broker in ${ENV_FILE}); restarting the app that way, with coding engines off..."
   # Written and exported: Compose prefers an exported value to .env, and .env may not name the key yet.
   engines_set_env HARNESS_ENGINE_RUNS false
@@ -6189,11 +6230,13 @@ should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"fals
 }
 
 # Version and commit of the checkout, as build args for the image. The running
-# container has no git history, so they are read here, on the host. A value
-# already in the environment wins; a checkout without git leaves them empty.
+# container has no git history, so they are read here, on the host. The version
+# is the release tag on HEAD itself, empty for any other commit (the commit then
+# names the build). A value already in the environment wins; a checkout without
+# git leaves them empty.
 export_build_info() { # args: repo_root
   local repo_root="$1" tag
-  tag="$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  tag="$(git -C "$repo_root" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   export APP_VERSION="${APP_VERSION:-${tag#v}}"
   export GIT_COMMIT="${GIT_COMMIT:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)}"
 }
@@ -6306,13 +6349,14 @@ pin_release_image() { # args: label image_ref mode check(true|false)
 
 # The shell's copy follows: .env was sourced with `set -a`, and Compose and the engine steps (engines_app_image) prefer
 # the exported value to .env's, so a stale one would pull and launch the previous pin.
-env_file_set() { # args: key value; replaces the key's line in .env or appends it, mode 600
-  local key="$1" val="$2" tmp
-  tmp="$(mktemp "${ENV_FILE}.XXXXXX")" || return 1
-  { grep -vE "^${key}=" "$ENV_FILE" 2>/dev/null || true; printf '%s=%s\n' "$key" "$val"; } >"$tmp"
-  chmod 600 "$tmp" && mv -f "$tmp" "$ENV_FILE" || return 1
-  printf -v "$key" '%s' "$val"
-  export "${key?}"
+# persist_env_var writes .env in place, so a symlinked .env stays one and keeps its owner, and it replaces only a real
+# assignment (env_assignments). Created first when absent, as the filter this replaced did.
+env_file_set() { # args: key value; written as persist_env_var writes it, mode 600, and the shell's copy
+  [[ -f "$ENV_FILE" ]] || : >"$ENV_FILE"
+  persist_env_var "$1" "$2"
+  chmod 600 "$ENV_FILE"
+  printf -v "$1" '%s' "$2"
+  export "${1?}"
 }
 
 # Check the pulled images and pin their digests in .env. A run that did not

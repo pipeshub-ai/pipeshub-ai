@@ -103,8 +103,8 @@ export interface Store {
   plain: Pick<Repos, 'activity' | 'conversation' | 'apps' | 'tokens'>;
   raw: Raw;
   newId(): string;
-  /** An organisation record, live unless `deleted`. The first one made is the install's organisation. */
-  newOrg(opts?: { deleted?: boolean }): Promise<string>;
+  /** An organisation record, live unless `deleted` (then deleted at `deletedAt`, if given). The first one made is the install's organisation. */
+  newOrg(opts?: { deleted?: boolean; deletedAt?: Date }): Promise<string>;
   installOrg(): Promise<string>;
 }
 
@@ -135,7 +135,7 @@ async function startMongo(): Promise<void> {
   for (const model of Object.values(mongoose.models)) await model.syncIndexes();
 }
 
-async function mongoOrg(opts: { deleted?: boolean } = {}): Promise<string> {
+async function mongoOrg(opts: { deleted?: boolean; deletedAt?: Date } = {}): Promise<string> {
   const id = newId();
   await Org.collection.insertOne({
     _id: oid(id),
@@ -145,7 +145,7 @@ async function mongoOrg(opts: { deleted?: boolean } = {}): Promise<string> {
     contactEmail: `owner-${uniq()}@example.com`,
     accountType: 'business',
     isDeleted: opts.deleted === true,
-    ...(opts.deleted ? { deletedAt: new Date() } : {}),
+    ...(opts.deleted ? { deletedAt: opts.deletedAt ?? new Date() } : {}),
     createdAt: new Date(),
     updatedAt: new Date(),
   } as never);
@@ -268,6 +268,7 @@ const pgStore: Store = {
   async newOrg(opts = {}) {
     const org = await world.newOrg();
     if (opts.deleted) await sql((c) => c.query('UPDATE identity.orgs SET is_deleted = true WHERE org_id = $1', [org]));
+    if (opts.deleted && opts.deletedAt) await sql((c) => c.query('UPDATE identity.orgs SET deleted_at = $2 WHERE org_id = $1', [org, opts.deletedAt]));
     return org;
   },
   installOrg: async () => pgInstall as string,

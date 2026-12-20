@@ -6,7 +6,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
 import { EmptyBadge } from './empty-badge';
 import { KbPaginationFooter } from './kb-pagination';
-import { ItemActionMenu } from './item-action-menu';
+import { ItemActionMenu, type ItemActionMenuProps } from './item-action-menu';
 import { useKbItemMenuExtras } from '@/config';
 import {
   getKbItemMenuActions,
@@ -14,7 +14,10 @@ import {
   getKbItemStatusLabel,
   isAllRecordDisplayRow,
   ROW_ACTION_BUTTON,
+  type KbListExtraColumns,
 } from './kb-list-view';
+
+type MenuActionList = ItemActionMenuProps['actions'];
 import { rowRevealDelay } from '../utils/row-reveal';
 import { ProgressiveBlur } from '@/app/components/ui/progressive-blur';
 import { useIndexingReasonReader } from '../hooks/use-indexing-reason-reader';
@@ -62,6 +65,8 @@ interface GridCardProps {
   onMove?: (item: TableItem) => void;
   onDelete?: (item: TableItem) => void;
   onDownload?: (item: TableItem) => void;
+  /** Extra entries a build adds to the card's ⋯ menu. */
+  extraActions?: MenuActionList;
   revealIndex?: number;
 }
 
@@ -82,6 +87,7 @@ function GridCard({
   onMove,
   onDelete,
   onDownload,
+  extraActions,
   revealIndex = 0,
 }: GridCardProps) {
   const { t } = useTranslation();
@@ -380,7 +386,7 @@ function GridCard({
             onMove,
             onDelete,
             groupPermissions,
-            extraActions: menuExtras.actions,
+            extraActions: [...(extraActions ?? []), ...menuExtras.actions],
           })}
         />
         {menuExtras.node}
@@ -514,6 +520,8 @@ interface KbGridViewProps {
   onDownload?: (item: TableItem) => void;
   /** False when no collection is open (a search at the Collections root): see `needsCollectionContext`. */
   hasCollectionContext?: boolean;
+  /** A build's extras: its ⋯ menu entries per card, and its host (a panel those entries open). */
+  extraColumns?: KbListExtraColumns | null;
 }
 
 export function KbGridView({
@@ -536,6 +544,7 @@ export function KbGridView({
   onDelete,
   onDownload,
   hasCollectionContext = true,
+  extraColumns = null,
 }: KbGridViewProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
@@ -587,6 +596,7 @@ export function KbGridView({
               onMove={allows(item, 'move') ? onMove : undefined}
               onDelete={allows(item, 'delete') ? onDelete : undefined}
               onDownload={onDownload}
+              extraActions={extraColumns?.menuActions?.(item)}
             />
           ))}
         </Box>
