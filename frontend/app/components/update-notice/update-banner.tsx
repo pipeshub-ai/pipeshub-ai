@@ -18,6 +18,12 @@ export interface UpdateStatus {
   updateAvailable: boolean;
   checkedAt: string | null;
   upgradeTag: string | null;
+  /** The host helper behind "Upgrade now" (backend libs/utils/update-helper.utils.ts). */
+  oneClick?: {
+    available: boolean;
+    requested: boolean;
+    report: { state: 'running' | 'succeeded' | 'failed' | 'refused'; version: string } | null;
+  };
 }
 
 const DISMISSED_KEY = 'pipeshub.update.dismissedVersion';
@@ -29,6 +35,9 @@ export const upgradeCommand = (version: string): string => `./install.sh --upgra
 const fetchStatus = async (): Promise<UpdateStatus> =>
   (await apiClient.get<UpdateStatus>('/api/v1/health/updates', { suppressErrorToast: true })).data;
 
+// While an upgrade is requested or running, ask every 10 s: the page follows it through the restart.
+const busy = (d?: UpdateStatus): boolean => d?.oneClick?.requested === true || d?.oneClick?.report?.state === 'running';
+
 const readDismissed = (): string | null => {
   try {
     return window.localStorage.getItem(DISMISSED_KEY);
@@ -37,14 +46,22 @@ const readDismissed = (): string | null => {
   }
 };
 
-/** A newer release, for admins: what's new, the command that upgrades a Docker Compose install, and the plans. */
+/**
+ * A newer release, for admins: what's new, the command that upgrades a Docker Compose install, the plans, and
+ * "Upgrade now" where the host helper is set up.
+ */
 export function UpdateBanner() {
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin) === true;
-  const { data } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, SWR_POLICY.list30s);
+  const { data, mutate } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, {
+    ...SWR_POLICY.list30s,
+    refreshInterval: (d?: UpdateStatus) => (busy(d) ? 10_000 : 0),
+  });
   const [dismissed, setDismissed] = useState(readDismissed);
   const [showSteps, setShowSteps] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [requestFailed, setRequestFailed] = useState(false);
 
   const latest = data?.updateAvailable ? data.latest : null;
   if (!isAdmin || !latest || dismissed === latest.version) return null;
@@ -58,6 +75,25 @@ export function UpdateBanner() {
     }
     setDismissed(latest.version);
   };
+
+  const upgrade = async () => {
+    setConfirming(false);
+    setRequestFailed(false);
+    try {
+      await apiClient.post('/api/v1/health/updates/upgrade', { version: latest.version }, { suppressErrorToast: true });
+    } catch {
+      setRequestFailed(true);
+    }
+    await mutate();
+  };
+
+  const oneClick = data?.oneClick;
+  const report = oneClick?.report?.version === latest.version ? oneClick.report : null;
+  let progress: string | null = null;
+  if (oneClick?.requested) progress = t('updateNotice.requested', { latest: latest.version });
+  else if (report?.state === 'running') progress = t('updateNotice.upgrading', { latest: latest.version });
+  else if (report?.state === 'failed') progress = t('updateNotice.upgradeFailed', { latest: latest.version });
+  else if (report?.state === 'refused') progress = t('updateNotice.upgradeRefused', { latest: latest.version });
 
   const copy = async () => {
     try {
@@ -91,6 +127,28 @@ export function UpdateBanner() {
               <NextLink href={PLANS_PAGE}>{t('updateNotice.comparePlans')}</NextLink>
             </Link>
           </Text>
+          {oneClick?.available && (
+            <Flex align="center" gap="2" mt="2" wrap="wrap" data-testid="update-one-click">
+              {progress !== null && <Text size="2">{progress}</Text>}
+              {requestFailed && <Text size="2">{t('updateNotice.requestFailed')}</Text>}
+              {!busy(data) && !confirming && (
+                <Button size="1" className="touch-hit" onClick={() => setConfirming(true)}>
+                  {t('updateNotice.upgradeNow')}
+                </Button>
+              )}
+              {!busy(data) && confirming && (
+                <>
+                  <Text size="2">{t('updateNotice.confirmUpgrade')}</Text>
+                  <Button size="1" className="touch-hit" onClick={upgrade}>
+                    {t('updateNotice.confirm', { latest: latest.version })}
+                  </Button>
+                  <Button size="1" variant="soft" color="gray" className="touch-hit" onClick={() => setConfirming(false)}>
+                    {t('updateNotice.cancel')}
+                  </Button>
+                </>
+              )}
+            </Flex>
+          )}
           {showSteps && (
             <Box mt="2">
               <Text size="2" as="div">{t('updateNotice.composeSteps')}</Text>

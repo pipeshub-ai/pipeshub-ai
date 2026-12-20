@@ -12076,6 +12076,15 @@
     "copy": "Copiar",
     "copied": "Copiado",
     "otherInstalls": "¿Lo instalaste de otra forma, por ejemplo con Helm? Sigue los pasos de actualización de las notas de la versión.",
-    "dismiss": "Descartar"
+    "dismiss": "Descartar",
+    "upgradeNow": "Actualizar ahora",
+    "confirmUpgrade": "PipesHub se reinicia durante la actualización y no estará disponible durante unos minutos.",
+    "confirm": "Actualizar a {{latest}}",
+    "cancel": "Cancelar",
+    "requested": "Actualización a {{latest}} solicitada. Esperando al asistente de actualización del servidor…",
+    "upgrading": "Actualizando a {{latest}}. PipesHub se reiniciará en unos minutos y esta página se volverá a conectar sola.",
+    "upgradeFailed": "La actualización a {{latest}} ha fallado y no se ha revertido nada. Consulta .pipeshub-upgrade.log en la carpeta de instalación o vuelve atrás con ./rollback.sh.",
+    "upgradeRefused": "El asistente de actualización del servidor ha rechazado la actualización a {{latest}}.",
+    "requestFailed": "No se ha podido solicitar la actualización. Inténtalo de nuevo o ejecuta el comando de actualización."
   }
 }

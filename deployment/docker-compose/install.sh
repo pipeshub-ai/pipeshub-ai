@@ -82,7 +82,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -328,6 +328,8 @@ Environment overrides (bypass prompts in CI):
   PIPESHUB_ENV_EXTRA     file whose lines are appended to a newly written .env (no keys the
                          installer writes itself; relative paths start in this directory)
   PIPESHUB_PUBLIC_URL    public HTTPS URL (e.g. https://pipeshub.yourdomain.com)
+  PIPESHUB_UPDATE_HELPER off to skip the one-click upgrade helper (Linux with systemd as root, or macOS);
+                         the update notice then shows the upgrade command. UPDATE_CHECK=off also skips it
   PIPESHUB_BIND_ADDRESS  host address the app port is published on (default 127.0.0.1, this machine
                          only; 0.0.0.0 when a public URL is set). Saved in .env as APP_BIND_ADDRESS
   PIPESHUB_GVISOR        auto | install | skip  (gVisor for code sandboxes on a Linux Docker Engine;
@@ -3306,6 +3308,22 @@ if $FLAG_STOP; then
   exit 0
 fi
 
+# The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
+# asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
+# is off, and on --uninstall. Never fails the run: without it the notice shows the upgrade command instead.
+update_helper() { # args: [--remove]
+  local helper="${SCRIPT_DIR}/scripts/pipeshub-updater.sh" mode="${1:---install}" v
+  [[ -f "$helper" ]] || return 0
+  for v in "${PIPESHUB_UPDATE_HELPER:-}" "${UPDATE_CHECK:-$(_unquote "$(_saved_env_val UPDATE_CHECK)")}"; do
+    case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in off|false|0|no|disabled) mode=--remove ;; esac
+  done
+  if [[ "$mode" == --install ]]; then
+    bash "$helper" --install || warn "One-click upgrades could not be set up; the update notice shows the upgrade command instead."
+  else
+    bash "$helper" --remove >/dev/null 2>&1 || true
+  fi
+}
+
 if $FLAG_UNINSTALL; then
   header "Uninstalling PipesHub"
   warn "This will PERMANENTLY DELETE all PipesHub data volumes (database, vectors, files)."
@@ -3317,6 +3335,7 @@ if $FLAG_UNINSTALL; then
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
+  update_helper --remove
   # Enable ALL profiles so down -v includes every profile-gated service's
   # volume (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which
   # profile was active for this deployment.  Without this, volumes from a
@@ -6171,7 +6190,9 @@ prepare_local_model_server() {
   fi
 }
 
-compose_up()        { docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
+# The one-click upgrade folders exist before Compose mounts them, owned by whoever runs this, not created by Docker as root.
+compose_up()        { mkdir -p "${SCRIPT_DIR}/updates/inbox" "${SCRIPT_DIR}/updates/outbox"
+                      docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" up -d "$@"; }
 compose_logs_tail() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" logs --tail 30 2>&1 || true; }
 
 # Start the stack, healing a MongoDB rseq segfault or a damaged Redis log once if
@@ -6867,6 +6888,8 @@ warn_container_outbound_connectivity() {
 if app_service_is_running; then
   warn_container_outbound_connectivity
 fi
+
+if $CONTAINER_HEALTHY; then update_helper; fi
 
 # ==============================================================================
 # 17. FINAL STATUS BANNER
