@@ -2051,7 +2051,11 @@
       "noMatches": "Sin resultados",
       "keysHint": "↑ ↓ para moverte · Intro para elegir · → para abrir una fuente · Esc para cerrar",
       "keysHintTick": "↑ ↓ para moverte · Intro para elegir · Alt+Intro para marcar · → para abrir una fuente · Esc para cerrar",
-      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo."
+      "tooManySources": "Un mensaje puede nombrar hasta {{max}} fuentes. Quita algunas y vuelve a enviarlo.",
+      "projectFiles": "Archivos del proyecto",
+      "notInProject": "No está en este proyecto, así que no se envía: {{names}}",
+      "projectSourcesFailed": "No se pudieron cargar algunas fuentes del proyecto.",
+      "someSourcesNotSearched": "Algunas fuentes no se buscaron. Abre una fuente para buscar dentro de ella."
     },
     "answerFailedTitle": "Esta respuesta ha fallado",
     "answerFailedRetry": "Reintentar",

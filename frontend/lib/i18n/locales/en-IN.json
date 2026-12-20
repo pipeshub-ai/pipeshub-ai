@@ -2023,7 +2023,11 @@
       "noMatches": "No matches",
       "keysHint": "↑ ↓ to move · Enter to pick · → to open a source · Esc to close",
       "keysHintTick": "↑ ↓ to move · Enter to pick · Alt+Enter to tick · → to open a source · Esc to close",
-      "tooManySources": "A message can name up to {{max}} sources. Remove some and send again."
+      "tooManySources": "A message can name up to {{max}} sources. Remove some and send again.",
+      "projectFiles": "Project files",
+      "notInProject": "Not in this project, so not sent: {{names}}",
+      "projectSourcesFailed": "Some project sources couldn't be loaded.",
+      "someSourcesNotSearched": "Some sources weren't searched. Open a source to search inside it."
     },
     "answerFailedTitle": "This answer failed",
     "answerFailedRetry": "Try again",

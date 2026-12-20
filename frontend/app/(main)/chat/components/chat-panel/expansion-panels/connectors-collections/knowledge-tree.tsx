@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Checkbox, Flex, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -17,6 +17,8 @@ import { BELOW_APP_KEYS, bucketFor, checkStateOf, selectedIds, toggleNode } from
 import { useRecordPickLockOf } from '@/chat/utils/record-pick-lock-of';
 import { CollectionLeadingIcon } from './collection-row';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { useAuthStore } from '@/config';
+import { getCurrentUserId } from '@/chat/utils/current-user-id';
 
 const CHILDREN_PAGE_SIZE = 20;
 const INDENT_PER_LEVEL_PX = 16;
@@ -489,13 +491,52 @@ export function KnowledgeTreeRow({
 const MAX_PLACE_LOOKUPS = 20;
 const MAX_PLACE_ATTEMPTS = 3;
 const PLACE_RETRY_MS = 3000;
+// What one hook learns outlives it: the @ menu mounts a new hook each time it opens, and a lookup asked by the last one
+// may still be failing or waiting to be asked again. Keyed per viewer (`askedAs`).
+/** Asked: in flight, or waiting for its next attempt. */
 const placeAsked = new Set<string>();
+/** Asked and not answered yet. */
+const placeInFlight = new Set<string>();
+/** Attempts that failed with a server or network error, until one succeeds or Retry starts again. */
 const placeAttempts = new Map<string, number>();
-// The places are forgotten with the chat store at session end, so the next person must ask again.
-onSessionEnd(() => {
+/** The next attempt of a lookup that failed, while it waits. */
+const placeRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Every mounted hook: a retry timer or a failure may belong to a hook that is gone, so all of them hear of it. */
+const placeListeners = new Set<() => void>();
+const placesChanged = () => placeListeners.forEach((listener) => listener());
+/** Bumped when the session ends or another person signs in: an answer to a lookup asked before then changes nothing. */
+let placeEpoch = 0;
+/**
+ * Forgets every lookup: they were the last person's. A hook still showing sources asks again at once for the next
+ * person, so nothing waits on a request of the last session, which never settles.
+ */
+function forgetPlaces(): void {
+  placeEpoch += 1;
+  placeRetryTimers.forEach((timer) => clearTimeout(timer));
+  placeRetryTimers.clear();
   placeAsked.clear();
+  placeInFlight.clear();
   placeAttempts.clear();
-});
+  // Signed out, nobody is shown sources: the hooks ask when the next person signs in.
+  if (getCurrentUserId() !== null) placesChanged();
+}
+// The places are forgotten with the chat store at session end, so the next person must ask again.
+onSessionEnd(forgetPlaces);
+let placesUserId: string | null | undefined;
+/**
+ * Another person signed in without a session end. Installed by the first hook, not as this module loads: modules that
+ * load with the app's config import this one.
+ */
+function watchPlacesUser(): void {
+  if (placesUserId !== undefined) return;
+  placesUserId = getCurrentUserId();
+  useAuthStore.subscribe(() => {
+    const userId = getCurrentUserId();
+    if (userId === placesUserId) return;
+    placesUserId = userId;
+    forgetPlaces();
+  });
+}
 
 /**
  * Learns where nodes sit in the tree when it was not walked down to them: a
@@ -505,26 +546,73 @@ onSessionEnd(() => {
  *
  * `nodes` give each id the type its lookup needs; a record group looked up as a
  * record is a 400.
+ *
+ * Returns the ids whose lookup has failed (a server or network error, not a
+ * refusal) and that are not placed yet, those among them that failed on every
+ * attempt, and `retry`, which asks for them again. A node this hook meets while
+ * its lookup waits for its next attempt is asked at once, within the same
+ * attempts.
  */
-export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): void {
+export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): NodePlacesState {
   // Asked per viewer: someone else may reach what you cannot.
   const viewer = useKnowledgeHubViewer();
   const askedAs = useCallback((id: string) => `${viewer?.id ?? ''}\u0000${id}`, [viewer]);
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const [retryTick, setRetryTick] = useState(0);
+  // Lookups this hook has running; a settled one makes room for the next batch.
+  const inFlight = useRef(0);
+  // The nodes this hook has met: the first time, one waiting for its next attempt is asked now.
+  const met = useRef(new Set<string>());
+  // What `inFlight` and `met` count belongs to this epoch; after a session end or a change of person they start over.
+  const epoch = useRef(placeEpoch);
+  useEffect(() => {
+    watchPlacesUser();
+    const listener = () => setRetryTick((n) => n + 1);
+    placeListeners.add(listener);
+    return () => {
+      placeListeners.delete(listener);
+    };
+  }, []);
+  // Every node not placed yet. What was already asked is left out in the effect, not here: `placeAsked` changes
+  // outside React, and a key read from it during a render React throws away would never change again.
   const unplaced = nodes
     // Your own refusal (unavailable, no place) does not answer for another viewer.
-    .filter(({ id }) => (!metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable)) && !placeAsked.has(askedAs(id)))
-    .slice(0, MAX_PLACE_LOOKUPS)
+    .filter(({ id }) => !metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable))
     .map(({ id, nodeType }) => `${id}:${nodeType}`)
     .join(',');
 
   useEffect(() => {
-    for (const entry of unplaced ? unplaced.split(',') : []) {
+    if (epoch.current !== placeEpoch) {
+      epoch.current = placeEpoch;
+      inFlight.current = 0;
+      met.current.clear();
+    }
+    const askedIn = placeEpoch;
+    const entries = unplaced ? unplaced.split(',') : [];
+    for (const entry of entries) {
+      const key = askedAs(entry.split(':')[0]);
+      if (met.current.has(key)) continue;
+      met.current.add(key);
+      // Met again (the menu opened anew) while it waits: ask now, still within its attempts.
+      const timer = placeRetryTimers.get(key);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        placeRetryTimers.delete(key);
+        placeAsked.delete(key);
+      }
+    }
+    const batch = entries
+      .filter((entry) => {
+        const id = entry.split(':')[0];
+        return id && !placeAsked.has(askedAs(id));
+      })
+      .slice(0, Math.max(0, MAX_PLACE_LOOKUPS - inFlight.current));
+    for (const entry of batch) {
       const [id, typeHint] = entry.split(':');
-      if (!id || placeAsked.has(askedAs(id))) continue;
       placeAsked.add(askedAs(id));
+      placeInFlight.add(askedAs(id));
+      inFlight.current += 1;
       const cachedType = useChatStore.getState().collectionMetaCache[id]?.nodeType;
       void KnowledgeHubApi.getNodeChildren((typeHint || cachedType || 'record') as NodeType, id, {
         onlyContainers: false,
@@ -535,9 +623,12 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
         ...(viewer ? { viewer } : {}),
       })
         .then((res) => {
+          // Asked for the last person, or in the last session.
+          if (askedIn !== placeEpoch) return;
           const path = res.breadcrumbs ?? [];
           const self = path[path.length - 1];
           if (self?.id !== id) return;
+          placeAttempts.delete(askedAs(id));
           const cache = useChatStore.getState().collectionMetaCache;
           const update: Record<string, CollectionMeta> = {};
           // The nodes above learn their own place from the same path.
@@ -564,6 +655,7 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
           setCollectionMetaCache(update);
         })
         .catch((err: { statusCode?: number }) => {
+          if (askedIn !== placeEpoch) return;
           // Not found or not readable: a pill that says so, never its raw id.
           const status = err?.statusCode ?? 0;
           // A place is the same for everyone, but whether a node can be opened
@@ -571,10 +663,12 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
           // the mark is shared with your own chat.
           if (status >= 400 && status < 500 && viewer) return;
           if (status >= 400 && status < 500) {
+            placeAttempts.delete(askedAs(id));
             const known = useChatStore.getState().collectionMetaCache[id];
             setCollectionMetaCache({
               [id]: {
-                name: known?.name ?? '',
+                // A name seen while it could be opened is not kept: a source you can't open shows no name.
+                name: '',
                 nodeType: known?.nodeType || typeHint || 'record',
                 connector: known?.connector ?? '',
                 ancestorIds: known?.ancestorIds ?? [],
@@ -583,16 +677,68 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
             });
             return;
           }
-          const attempts = (placeAttempts.get(askedAs(id)) ?? 0) + 1;
-          placeAttempts.set(askedAs(id), attempts);
-          if (attempts >= MAX_PLACE_ATTEMPTS) return;
-          setTimeout(() => {
-            placeAsked.delete(askedAs(id));
-            setRetryTick((n) => n + 1);
-          }, PLACE_RETRY_MS * attempts);
+          const key = askedAs(id);
+          const attempts = (placeAttempts.get(key) ?? 0) + 1;
+          placeAttempts.set(key, attempts);
+          if (attempts < MAX_PLACE_ATTEMPTS) {
+            placeRetryTimers.set(
+              key,
+              setTimeout(() => {
+                placeRetryTimers.delete(key);
+                placeAsked.delete(key);
+                placesChanged();
+              }, PLACE_RETRY_MS * attempts)
+            );
+          }
+          // Every hook showing it learns it failed, the one that asked may be gone.
+          placesChanged();
+        })
+        .finally(() => {
+          if (askedIn !== placeEpoch) return;
+          placeInFlight.delete(askedAs(id));
+          inFlight.current -= 1;
+          // A lookup that placed nothing (refused for another viewer, or no path) changes no key: ask the next ones.
+          setRetryTick((n) => n + 1);
         });
     }
   }, [unplaced, retryTick, viewer, askedAs, setCollectionMetaCache]);
+
+  const attemptsOf = (id: string) => (metaCache[id]?.ancestorIds ? 0 : (placeAttempts.get(askedAs(id)) ?? 0));
+  const failingKey = nodes
+    .filter(({ id }) => attemptsOf(id) > 0)
+    .map(({ id }) => id)
+    .join(',');
+  const failedKey = nodes
+    .filter(({ id }) => attemptsOf(id) >= MAX_PLACE_ATTEMPTS)
+    .map(({ id }) => id)
+    .join(',');
+  const retry = useCallback(() => {
+    for (const id of failingKey ? failingKey.split(',') : []) {
+      const key = askedAs(id);
+      // One still being asked keeps its request; the others start again.
+      if (placeInFlight.has(key)) continue;
+      const timer = placeRetryTimers.get(key);
+      if (timer !== undefined) clearTimeout(timer);
+      placeRetryTimers.delete(key);
+      placeAsked.delete(key);
+      placeAttempts.delete(key);
+    }
+    placesChanged();
+  }, [failingKey, askedAs]);
+  const failing = useMemo(() => (failingKey ? failingKey.split(',') : []), [failingKey]);
+  const failed = useMemo(() => (failedKey ? failedKey.split(',') : []), [failedKey]);
+  return { failing, failed, retry };
+}
+
+export interface NodePlacesState {
+  /**
+   * Ids not placed whose lookup failed at least once: shown as not loaded until one attempt succeeds, also while the
+   * next attempt waits or runs, and in every hook that meets them later.
+   */
+  failing: readonly string[];
+  /** Those of `failing` that failed on every attempt: no attempt follows unless `retry` is called. */
+  failed: readonly string[];
+  retry(): void;
 }
 
 export function useSelectionPlaces(filters: ChatKnowledgeFilters): void {

@@ -2023,7 +2023,11 @@
       "noMatches": "Keine Treffer",
       "keysHint": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · → öffnet eine Quelle · Esc zum Schließen",
       "keysHintTick": "↑ ↓ zum Wechseln · Eingabe zum Auswählen · Alt+Eingabe zum Ankreuzen · → öffnet eine Quelle · Esc zum Schließen",
-      "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut."
+      "tooManySources": "Eine Nachricht kann bis zu {{max}} Quellen nennen. Entfernen Sie einige und senden Sie erneut.",
+      "projectFiles": "Projektdateien",
+      "notInProject": "Nicht in diesem Projekt, daher nicht gesendet: {{names}}",
+      "projectSourcesFailed": "Einige Projektquellen konnten nicht geladen werden.",
+      "someSourcesNotSearched": "Einige Quellen wurden nicht durchsucht. Öffnen Sie eine Quelle, um darin zu suchen."
     },
     "answerFailedTitle": "Diese Antwort ist fehlgeschlagen",
     "answerFailedRetry": "Erneut versuchen",

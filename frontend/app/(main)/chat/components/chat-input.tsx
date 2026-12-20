@@ -158,12 +158,14 @@ import {
   DEFAULT_REASONING_EFFORT,
   buildAssistantApiFilters,
 } from '@/chat/types';
-import type { ChatKnowledgeFilters, ChatSlot } from '@/chat/types';
+import type { ChatKnowledgeFilters, ChatSlot, CollectionMeta } from '@/chat/types';
 import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
-import { useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
+import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
+import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
+import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import {
   mentionMeta,
   retainedMentions,
@@ -668,9 +670,9 @@ export function ChatInput({
   const projectCaps = useChatStore((s) =>
     projectCapsKey ? s.scopedAgentCapabilities[projectCapsKey] : undefined
   );
-  // An agent's or project's sources can't be searched in one request, so @ offers nothing there.
-  // Editing or regenerating re-asks with the filters the question was first sent with.
-  const mentionsOff = isAgentChat || isProjectChat || isActionMode;
+  // An agent's sources can't be searched in one request, so @ offers nothing there; a project's menu searches under
+  // each of its sources. Editing or regenerating re-asks with the filters the question was first sent with.
+  const mentionsOff = isAgentChat || isActionMode;
   /**
    * The composer shows the scoped Connectors·Collections·Actions·MCP panel (agent or project
    * allow-list) instead of the org-wide pickers. Web search has no knowledge scope.
@@ -935,9 +937,11 @@ export function ChatInput({
   // Agent and project chats narrow their own sources; there the menu only inserts mentions.
   const mentionSelection = isAgentChat || isProjectChat ? undefined : composerFilters;
   const onMentionSelectionChange = isAgentChat || isProjectChat ? undefined : variant === 'widget' ? setWidgetFilters : setFilters;
-  // An agent's or a project's own sources come first in the @ menu, where their names are known here; a search
-  // still reaches every source.
-  const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : isProjectChat ? projectScope.knowledgeDefaults : null;
+  // An agent's own sources come first in the @ menu, where their names are known here; a search still reaches every
+  // source. A project's menu lists only the project's sources and files (`mentionOnlyUnder`).
+  const mentionScopeDefaults = isAgentChat ? agentKnowledgeDefaults : null;
+  const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
+  const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
   const mentionSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
@@ -953,8 +957,25 @@ export function ChatInput({
           return [{ id, name, nodeType: meta?.nodeType || 'app', connector: meta?.connector ?? '', extension: meta?.extension, mimeType: meta?.mimeType }];
         })
       : null;
-    return { surface: variant === 'widget' ? 'widget' : 'chat', preferredSources, sourcesFirst: variant === 'widget', sourceScope: mentionSourceScope };
-  }, [mentionScopeDefaults, mentionSourceScope, collectionMetaCache, collectionNamesCache, variant]);
+    return {
+      surface: variant === 'widget' ? 'widget' : 'chat',
+      preferredSources,
+      sourcesFirst: variant === 'widget',
+      sourceScope: mentionSourceScope,
+      onlyUnder: mentionOnlyUnder,
+      projectFiles: mentionProjectFiles,
+    };
+  }, [mentionScopeDefaults, mentionSourceScope, mentionOnlyUnder, mentionProjectFiles, collectionMetaCache, collectionNamesCache, variant]);
+  // A chip for a source outside the project (pasted, or written before the chat joined it) is named in the box and
+  // left out of the send: the server would drop it without a word.
+  const projectMentionScope = useMemo(() => (isProjectChat && projectScope ? projectScopeIds(projectScope) : null), [isProjectChat, projectScope]);
+  const chipsInBox = useMemo(() => (projectMentionScope ? retainedMentions(message, mentions) : []), [projectMentionScope, message, mentions]);
+  useNodePlaces(
+    projectMentionScope ? chipsInBox.filter((node) => !projectMentionScope.has(node.id)).map(({ id, nodeType }) => ({ id, nodeType })) : []
+  );
+  const outsideProjectMentions = projectMentionScope
+    ? chipsInBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, collectionMetaCache) === 'outside')
+    : [];
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -1354,12 +1375,7 @@ export function ChatInput({
     const belowAppLevel = BELOW_APP_KEYS.flatMap((bucket) =>
       (source?.[bucket] ?? []).map((id) => {
         const meta = collectionMetaCache[id];
-        const name =
-          collectionNamesCache[id] ||
-          meta?.name ||
-          (meta?.unavailable
-            ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" })
-            : t('chat.sourceLoading', { defaultValue: 'Loading…' }));
+        const name = sourceDisplayName(t, collectionNamesCache[id] || meta?.name, meta);
         return {
           id,
           name: bucket === 'recordsExact' ? t('chat.selectedAlone', { name }) : name,
@@ -1371,13 +1387,16 @@ export function ChatInput({
         };
       })
     );
+    // A source with no name yet (a project's, saved without one) says it is loading, never its id; one that can't be
+    // opened says so, whatever name was known before.
+    const chipName = (id: string, meta: CollectionMeta | undefined) => sourceDisplayName(t, collectionNamesCache[id] || meta?.name, meta, 'Collection');
     return [
       ...hubApps.map((id) => {
         const meta = collectionMetaCache[id];
         const isConnector = meta?.nodeType === 'app';
         return {
           id,
-          name: collectionNamesCache[id] || meta?.name || 'Collection',
+          name: chipName(id, meta),
           kind: (isConnector ? 'connector' : 'collection') as 'connector' | 'collection',
           nodeType: meta?.nodeType || (isConnector ? 'app' : 'kb'),
           connector: meta?.connector,
@@ -1388,7 +1407,7 @@ export function ChatInput({
         const meta = collectionMetaCache[id];
         return {
           id,
-          name: collectionNamesCache[id] || meta?.name || 'Collection',
+          name: chipName(id, meta),
           kind: 'collection' as const,
           nodeType: meta?.nodeType || 'kb',
           connector: meta?.connector,
@@ -1924,7 +1943,10 @@ export function ChatInput({
       const refs = uploadedFiles
         .filter((f) => f.status === 'uploaded' && f.ref)
         .map((f) => f.ref!);
-      const kept = retainedMentions(message, mentions);
+      const inBox = retainedMentions(message, mentions);
+      const kept = projectMentionScope
+        ? inBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, useChatStore.getState().collectionMetaCache) !== 'outside')
+        : inBox;
       if (sourcesOverCap(kept.length) > 0) {
         toast.error(t('chat.atMenu.tooManySources', { max: MENTION_SOURCES_MAX, defaultValue: 'A message can name up to {{max}} sources.' }));
         return;
@@ -1981,7 +2003,7 @@ export function ChatInput({
       // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
       draft.markSent();
-      const text = stripMentionPads(resolved.text, kept);
+      const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
@@ -3445,6 +3467,14 @@ export function ChatInput({
               slashMenuOpen && slashEntries[menuIndex] ? slashOptionId(slashEntries[menuIndex].id) : undefined
             }
           />
+          {outsideProjectMentions.length > 0 && !isActionMode ? (
+            <Text as="div" size="1" role="status" data-testid="mention-outside-project" style={{ color: 'var(--amber-11)', padding: '2px 4px' }}>
+              {t('chat.atMenu.notInProject', {
+                names: outsideProjectMentions.map((node) => node.name).join(', '),
+                defaultValue: 'Not in this project, so not sent: {{names}}',
+              })}
+            </Text>
+          ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (
             <BuiltinCommandBar state={commandState} announcement={menuAnnouncement} reasonValues={repoReasonValues} />
@@ -4177,6 +4207,7 @@ export function ChatInput({
       open={isMobileOptionsOpen}
       onOpenChange={setIsMobileOptionsOpen}
       isAgentChat={isAgentChat}
+      isProjectChat={isProjectChat}
       agentId={agentId}
       selection={composerFilters}
       onSelectionChange={variant === 'widget' ? setWidgetFilters : setFilters}

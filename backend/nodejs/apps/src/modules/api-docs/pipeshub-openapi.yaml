@@ -17074,6 +17074,104 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProjectAppliedFilterNode'
+    ProjectShownAppliedFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        `appliedFilters` as the caller is sent it. A source's name is sent only when the caller can open
+        that source now, by the same access check as search, asked once for every source in the answer
+        (the list, the project, and the answers to an update, archive, unarchive, pin and unpin). This
+        holds for the owner too. The answer to a create repeats the names its caller just sent. A source
+        the caller can't open keeps its `id`, `nodeType` and `connector`, so it still shows and can be
+        removed, with an empty `name` and `unavailable: true`. A caller's answer for a source stands for
+        as long as the access check says it holds (30 s), so a change of access shows within that time.
+        When the access check can't answer (it fails, or takes longer than 3 s), every name it did not
+        answer for is empty and no such source is marked `unavailable`: nothing is known either way.
+      properties:
+        apps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        kb:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        recordGroups:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectShownAppliedFilterNode'
+    ProjectShownAppliedFilterNode:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - nodeType
+        - connector
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          description: The saved name, or empty when the caller can't open the source or the check could not answer.
+        nodeType:
+          type: string
+          minLength: 1
+        connector:
+          type: string
+        unavailable:
+          type: boolean
+          enum: [true]
+          description: Present only when the caller can't open the source (no access, or it is gone).
+    ProjectUpdateAppliedFilters:
+      type: object
+      additionalProperties: false
+      description: |
+        `appliedFilters` on an update. A source sent back with an empty `name` (as a caller who can't
+        open it was sent it) keeps the name already saved for that `id`. A source not saved before needs
+        a name: an empty one is refused with `400`. `unavailable` is the server's to say and is not stored.
+      properties:
+        apps:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        kb:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        recordGroups:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+        records:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProjectUpdateAppliedFilterNode'
+    ProjectUpdateAppliedFilterNode:
+      type: object
+      description: Extra fields (such as `unavailable`) are dropped, not refused.
+      required:
+        - id
+        - name
+        - nodeType
+        - connector
+      properties:
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          description: Empty keeps the name saved for this `id`.
+        nodeType:
+          type: string
+          minLength: 1
+        connector:
+          type: string
     ProjectMember:
       type: object
       additionalProperties: false
@@ -17155,7 +17253,7 @@ components:
         knowledgeScope:
           $ref: '#/components/schemas/ProjectKnowledgeScope'
         appliedFilters:
-          $ref: '#/components/schemas/ProjectAppliedFilters'
+          $ref: '#/components/schemas/ProjectShownAppliedFilters'
         tools:
           type: array
           items:
@@ -17342,7 +17440,7 @@ components:
         knowledgeScope:
           $ref: '#/components/schemas/ProjectKnowledgeScope'
         appliedFilters:
-          $ref: '#/components/schemas/ProjectAppliedFilters'
+          $ref: '#/components/schemas/ProjectUpdateAppliedFilters'
         tools:
           type: array
           items:

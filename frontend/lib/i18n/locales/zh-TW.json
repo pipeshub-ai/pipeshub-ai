@@ -2038,7 +2038,11 @@
       "noMatches": "無相符項目",
       "keysHint": "↑ ↓ 移動 · Enter 選取 · → 開啟來源 · Esc 關閉",
       "keysHintTick": "↑ ↓ 移動 · Enter 選取 · Alt+Enter 勾選 · → 開啟來源 · Esc 關閉",
-      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。"
+      "tooManySources": "一則訊息最多可指定 {{max}} 個來源。請移除一些後再傳送。",
+      "projectFiles": "專案檔案",
+      "notInProject": "不在此專案中，因此不會傳送：{{names}}",
+      "projectSourcesFailed": "部分專案來源無法載入。",
+      "someSourcesNotSearched": "部分來源未被搜尋。開啟某個來源即可在其中搜尋。"
     },
     "answerFailedTitle": "此回答失敗",
     "answerFailedRetry": "重試",

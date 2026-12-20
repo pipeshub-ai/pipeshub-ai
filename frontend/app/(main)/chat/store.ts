@@ -136,6 +136,8 @@ export interface ScopedConnectorRow {
   nodeType?: string;
   /** For a node a source is limited to: the connector it belongs to. */
   source?: ScopedRowSource;
+  /** A project source the server says the person can't open; its label is empty. */
+  unavailable?: boolean;
 }
 
 /** The connector or collection a limited row belongs to; the panel lists such rows under it. */
@@ -153,6 +155,8 @@ export interface ScopedCollectionRow {
   sourceType?: string;
   nodeType?: string;
   source?: ScopedRowSource;
+  /** A project source the server says the person can't open; its name is empty. */
+  unavailable?: boolean;
 }
 
 /** Composer allow-list derived from a project's settings (see `useProjectScopeHydration`). */
@@ -1667,14 +1671,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       const names: Record<string, string> = {};
       const meta: Record<string, CollectionMeta> = {};
-      for (const c of scope.connectors) {
-        names[c.id] = c.label;
-        meta[c.id] = { name: c.label, nodeType: c.nodeType ?? 'app', connector: c.connectorKind };
-      }
+      // Names no project source may show any more: one the server says can't be opened, or sent without a name.
+      const unnamed = new Set<string>();
+      // Hydrated again (the tool catalog arrived, the project was refetched): what a lookup learnt about a source, its
+      // place, its name or that it can't be opened, is kept. The server sends a name only for a source the person can
+      // open: one it says they can't open is marked so at once, whatever name was known before. One sent without a
+      // name keeps only a name its own lookup placed; any other name known for it (another page, an older answer) is
+      // not access that was checked, so it shows as loading until the lookup answers.
+      const seed = (id: string, name: string, nodeType: string, connector: string, unavailable?: boolean) => {
+        const known = state.collectionMetaCache[id];
+        if (unavailable) {
+          unnamed.add(id);
+          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true };
+          return;
+        }
+        if (name) {
+          names[id] = name;
+          meta[id] = { ...known, name, nodeType, connector };
+          return;
+        }
+        const placed = known?.ancestorIds && !known.unavailable ? known.name : '';
+        if (!placed) unnamed.add(id);
+        meta[id] = { ...known, name: placed, nodeType, connector };
+      };
+      for (const c of scope.connectors) seed(c.id, c.label, c.nodeType ?? 'app', c.connectorKind, c.unavailable);
       for (const r of scope.knowledgeCollectionRows) {
-        names[r.id] = r.name;
-        meta[r.id] = { name: r.name, nodeType: r.nodeType ?? 'recordGroup', connector: r.sourceType ?? 'KB' };
+        seed(r.id, r.name, r.nodeType ?? 'recordGroup', r.sourceType ?? 'KB', r.unavailable);
       }
+      const collectionNamesCache = { ...state.collectionNamesCache, ...names };
+      for (const id of unnamed) delete collectionNamesCache[id];
       // Same project re-hydrated (settings saved, catalog arrived, a new chat resolved): keep the
       // user's per-turn narrowing, minus anything no longer in the allow-list. A different project
       // starts clean, unless one of its conversations was just reopened.
@@ -1713,7 +1738,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         projectKnowledgeScope,
         projectKnowledgeScopeRestoredFor: null,
         projectStreamTools,
-        collectionNamesCache: { ...state.collectionNamesCache, ...names },
+        collectionNamesCache,
         collectionMetaCache: { ...state.collectionMetaCache, ...meta },
       };
     }),

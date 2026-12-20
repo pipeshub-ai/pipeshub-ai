@@ -624,6 +624,41 @@ describe('ProjectService', () => {
       expect(project.save.called).to.equal(true);
     });
 
+    // An editor who can't open a source is sent it without a name, and sends it back so.
+    it('keeps the saved name of a source sent back without one, and saves the new source with its own', async () => {
+      const project = makeProjectDoc({
+        appliedFilters: {
+          kb: [{ id: 'kb-board', name: 'Board Only', nodeType: 'app', connector: 'KB' }],
+        },
+      });
+      sinon.stub(Project, 'findOne').resolves(project);
+      const updated = await ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), {
+        appliedFilters: {
+          kb: [
+            { id: 'kb-board', name: '', nodeType: 'app', connector: 'KB', unavailable: true } as any,
+            { id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' },
+          ],
+        },
+      });
+      expect(updated.appliedFilters?.kb).to.deep.equal([
+        { id: 'kb-board', name: 'Board Only', nodeType: 'app', connector: 'KB' },
+        { id: 'kb-notes', name: 'Launch Notes', nodeType: 'app', connector: 'KB' },
+      ]);
+    });
+
+    it('refuses a new source sent without a name, saving nothing', async () => {
+      const project = makeProjectDoc();
+      sinon.stub(Project, 'findOne').resolves(project);
+      await expectRejection(
+        ProjectService.update(ORG_ID, OWNER_ID, project._id.toString(), {
+          appliedFilters: { kb: [{ id: 'kb-new', name: '', nodeType: 'app', connector: 'KB' }] },
+        }),
+        BadRequestError,
+        /needs a name/,
+      );
+      expect(project.save.called).to.equal(false);
+    });
+
     it('throws ForbiddenError when a non-owner editor tries to change visibility', async () => {
       const project = makeProjectDoc({
         members: [
@@ -663,7 +698,7 @@ describe('ProjectService', () => {
         color: '#ff8800',
         instructions: 'Cite sources.',
         knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] },
-        appliedFilters: { departments: ['eng'] },
+        appliedFilters: { apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }] },
         tools: ['web-search'],
       };
 

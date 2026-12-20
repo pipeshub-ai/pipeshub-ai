@@ -27,6 +27,10 @@ import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
 import { resolveCallerTeamIds } from '../utils/team-membership';
 import {
+  withOpenableSourceNames,
+  withOpenableSourceNamesOne,
+} from '../utils/source-names';
+import {
   conversationContextOf,
   listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
@@ -43,6 +47,22 @@ function projectWithRole(
   userId: string,
 ): Omit<IProject, 'pinnedBy'> & { role: ProjectRole } {
   return { ...ProjectService.toCallerView(project, userId), role };
+}
+
+/** `projectWithRole`, naming only the sources the caller can open (`withOpenableSourceNames`). */
+async function shownProject(
+  appConfig: AppConfig,
+  req: AuthenticatedUserRequest,
+  orgId: string,
+  project: ProjectDto,
+  role: ProjectRole,
+): Promise<Omit<IProject, 'pinnedBy'> & { role: ProjectRole }> {
+  return withOpenableSourceNamesOne(
+    appConfig,
+    req,
+    orgId,
+    projectWithRole(project, role, req.user?.userId as string),
+  );
 }
 
 type ProjectRouteHandler = (
@@ -105,7 +125,12 @@ export const listProjects =
         callerTeamIds,
       );
       res.status(200).json({
-        projects,
+        projects: await withOpenableSourceNames(
+          appConfig,
+          req,
+          orgId,
+          projects,
+        ),
         pagination: {
           page,
           limit,
@@ -133,7 +158,9 @@ export const getProjectById =
         'viewer',
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -204,7 +231,9 @@ export const updateProject =
           project,
         );
       }
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -293,7 +322,9 @@ export const archiveProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -320,7 +351,9 @@ export const unarchiveProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -347,7 +380,9 @@ export const pinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }
@@ -374,7 +409,9 @@ export const unpinProject =
         orgId,
         callerTeamIds,
       );
-      res.status(200).json({ project: projectWithRole(project, role, userId) });
+      res.status(200).json({
+        project: await shownProject(appConfig, req, orgId, project, role),
+      });
     } catch (error) {
       next(error);
     }

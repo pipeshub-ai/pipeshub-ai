@@ -2038,7 +2038,11 @@
       "noMatches": "无匹配项",
       "keysHint": "↑ ↓ 移动 · Enter 选择 · → 打开来源 · Esc 关闭",
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
-      "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。"
+      "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
+      "projectFiles": "项目文件",
+      "notInProject": "不在此项目中，因此不会发送：{{names}}",
+      "projectSourcesFailed": "部分项目来源无法加载。",
+      "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
     },
     "answerFailedTitle": "此回答失败",
     "answerFailedRetry": "重试",

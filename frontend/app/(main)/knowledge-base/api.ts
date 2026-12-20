@@ -6,6 +6,7 @@ import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hu
 import { asArray } from '@/lib/utils/safe';
 import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
 import { apiClient, type ProcessedError } from '@/lib/api';
+import { onSessionEnd } from '@/lib/api/session-cache';
 import { streamSSEUpload, type SSEEvent } from '@/lib/api/streaming';
 import type {
   KnowledgeHubApiResponse,
@@ -15,6 +16,7 @@ import type {
   RecordDetailsResponse,
 } from './types';
 import { getOrgIdFromToken, getUserIdFromToken } from '@/lib/utils/jwt';
+import { useAuthStore } from '@/config';
 import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { evictRecordContent } from '@/lib/record-content';
 import { mintGrant, connectorLabel, type Grant } from '@/lib/record-content/grant';
@@ -85,6 +87,9 @@ const pendingGetNodeChildren = new Map<string, Promise<KnowledgeHubApiResponse>>
 export function forgetPendingNodeChildrenRequests(): void {
   pendingGetNodeChildren.clear();
 }
+// Here and not only with the Collections pages: a session that only opened chats asks for node places too, and a
+// request of the ended session never settles.
+onSessionEnd(forgetPendingNodeChildrenRequests);
 
 function getNodeChildrenCacheKey(
   nodeType: NodeType,
@@ -100,13 +105,15 @@ function getNodeChildrenCacheKey(
   }
 ) {
   const viewer = params?.viewer?.id ?? '';
+  // Shared only by callers of the same person and org: a request still out for the last person is never the next one's.
+  const asker = `${getOrgIdFromToken() ?? ''}|${getUserIdFromToken() ?? useAuthStore.getState().user?.id ?? ''}`;
   const cursor = params?.cursor ?? '';
   const limit = params?.limit ?? 50;
   const include = params?.include ?? '';
   const sortBy = params?.sortBy ?? '';
   const sortOrder = params?.sortOrder ?? '';
   const onlyContainers = params?.onlyContainers !== false;
-  return `${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
+  return `${asker}\0${viewer}\0${nodeType}\0${nodeId}\0${cursor}\0${limit}\0${include}\0${onlyContainers ? '1' : '0'}\0${sortBy}\0${sortOrder}`;
 }
 
 function filterSidebarItems(items: KnowledgeHubApiResponse['items']) {
@@ -374,7 +381,11 @@ export const KnowledgeHubApi = {
     viewer?: KnowledgeHubViewer | null;
     /** Only these node types (e.g. 'record'). The server filters before the limit. */
     nodeTypes?: string;
+    /** Without `parent`: only under these apps (connectors and collections), in one request. */
+    connectorIds?: readonly string[];
   }): Promise<KnowledgeHubApiResponse> {
+    // An empty list would search everything the user can reach, not nothing.
+    if (params.connectorIds && params.connectorIds.length === 0) throw new Error('searchNodes: connectorIds is empty');
     const route = knowledgeHubBrowseRoute(params.viewer);
     const path = params.parent
       ? `${route.base}/knowledge-hub/nodes/${params.parent.nodeType}/${params.parent.id}`
@@ -390,6 +401,7 @@ export const KnowledgeHubApi = {
         sortOrder: 'asc',
         ...(params.origins ? { origins: params.origins } : {}),
         ...(params.nodeTypes ? { nodeTypes: params.nodeTypes } : {}),
+        ...(params.connectorIds ? { connectorIds: params.connectorIds.join(',') } : {}),
         ...(params.cursor ? { cursor: params.cursor } : {}),
       },
       signal: params.signal,

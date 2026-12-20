@@ -2073,7 +2073,11 @@
       "noMatches": "Nessuna corrispondenza",
       "keysHint": "↑ ↓ per spostarti · Invio per scegliere · → per aprire una fonte · Esc per chiudere",
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
-      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo."
+      "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
+      "projectFiles": "File del progetto",
+      "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
+      "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
+      "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
     },
     "answerFailedTitle": "Questa risposta non è riuscita",
     "answerFailedRetry": "Riprova",

@@ -345,6 +345,39 @@ describe('project-context', () => {
       })
     })
 
+    // A source named with @ from outside the project (pasted, or written before the chat joined it): the menu cannot
+    // offer it, and the server keeps it out whatever the request carries.
+    it('bounds a source named from outside the project', () => {
+      const payload: Record<string, unknown> = {
+        filters: { apps: ['outside-app'], kb: ['outside-kb'], records: ['outside-record'] },
+      }
+      applyProjectScope(
+        payload,
+        makeProject({ knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] }, linkedKnowledgeBaseId: 'kb-linked' }),
+      )
+      const filters = payload.filters as Record<string, string[]>
+      // The outside record is still the turn's selection, so the bound below decides it.
+      expect(filters.records).to.deep.equal(['outside-record'])
+      expect(filters.apps).to.deep.equal([])
+      expect(filters.kb).to.deep.equal(['kb-linked'])
+      expect(payload.allowedFilters).to.deep.equal({
+        apps: ['app-1', 'kb-1', 'kb-linked'],
+        recordGroups: [],
+        records: [],
+      })
+      expect(payload.strictScope).to.equal(true)
+    })
+
+    it('keeps a project file named in the question', () => {
+      const payload: Record<string, unknown> = { filters: { apps: [], kb: [], records: ['brief'] } }
+      applyProjectScope(
+        payload,
+        makeProject({ knowledgeScope: { apps: ['app-1'] }, linkedKnowledgeBaseId: 'kb-linked' }),
+      )
+      expect(payload.filters).to.deep.equal({ records: ['brief'], apps: [], kb: ['kb-linked'] })
+      expect((payload.allowedFilters as Record<string, string[]>).apps).to.include('kb-linked')
+    })
+
     it('bounds a selection to nothing in a project that lists no source', () => {
       const payload: Record<string, unknown> = { filters: { records: ['picked'] } }
       applyProjectScope(payload, makeProject())

@@ -28,6 +28,7 @@ import {
   ProjectRole,
 } from '../types/project.interfaces';
 import { envFlag } from '../../../libs/utils/env-flags';
+import { keepSavedSourceNames } from '../utils/saved-source-names';
 import {
   ConversationAclExtension,
   conversationExtensions,
@@ -363,8 +364,18 @@ export class ProjectService {
       changes.instructions = patch.instructions;
     if (patch.knowledgeScope !== undefined)
       changes.knowledgeScope = patch.knowledgeScope;
-    if (patch.appliedFilters !== undefined)
-      changes.appliedFilters = patch.appliedFilters;
+    if (patch.appliedFilters !== undefined) {
+      const kept = keepSavedSourceNames(
+        patch.appliedFilters,
+        project.appliedFilters,
+      );
+      if ('missingName' in kept) {
+        throw new BadRequestError(
+          'Each new source needs a name. Pick the source again and save.',
+        );
+      }
+      changes.appliedFilters = kept.appliedFilters;
+    }
     if (patch.tools !== undefined) changes.tools = patch.tools;
     if (patch.visibility !== undefined) changes.visibility = patch.visibility;
     if (patch.chatSharing !== undefined)

@@ -26,6 +26,19 @@ function isCollectionItem(item: KnowledgeBaseForChat): boolean {
 
 const BELOW_APPS = { recordGroups: 'recordGroup', records: 'folder' } as const;
 
+/**
+ * The name a saved source shows here. The server sends a name only for a source the person can open; one it says
+ * they can't open is listed (so an editor can still remove it) under the shared label, never a name or a blank.
+ */
+function useShownName(): (saved: AppliedFilterNode | undefined, id: string) => string {
+  const { t } = useTranslation();
+  return useCallback(
+    (saved, id) =>
+      saved?.name || (saved?.unavailable ? t('chat.sourceUnavailable', { defaultValue: "A source you can't open" }) : id),
+    [t],
+  );
+}
+
 export interface CollectionsCardProps {
   knowledgeScope: ProjectKnowledgeScope | undefined;
   appliedFilters: AppliedFilters | undefined;
@@ -92,6 +105,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
   }, [t]);
 
   const metaCache = useChatStore((s) => s.collectionMetaCache);
+  const shownName = useShownName();
   const catalogById = useMemo(() => new Map(collections.map((c) => [c.id, c])), [collections]);
 
   // Connectors are not picked here; the project's own connectors are kept as they are.
@@ -129,12 +143,22 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
           .filter(({ saved }) => saved?.connector === 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: saved?.name ?? id,
+            name: shownName(saved, id),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: 'KB',
           })),
       ),
-    [knowledgeScope, appliedFilters, metaCache],
+    [knowledgeScope, appliedFilters, metaCache, shownName],
+  );
+
+  /** The project's own collections the person can't open: not in their list, so listed here to be seen and removed. */
+  const closedRoots = useMemo(
+    () =>
+      (knowledgeScope?.kb ?? [])
+        .map((id) => appliedFilters?.kb?.find((node) => node.id === id))
+        .filter((node): node is AppliedFilterNode => Boolean(node?.unavailable) && !catalogById.has(node!.id))
+        .map((node) => ({ id: node.id, name: shownName(node, node.id), nodeType: node.nodeType || 'app', connector: node.connector || 'KB' })),
+    [knowledgeScope, appliedFilters, catalogById, shownName],
   );
 
   const persist = useCallback(
@@ -213,7 +237,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
       </Text>
     );
   }
-  if (collections.length === 0 && savedNodes.length === 0) {
+  if (collections.length === 0 && savedNodes.length === 0 && closedRoots.length === 0) {
     return (
       <Text size="2" style={{ color: 'var(--slate-11)' }}>
         {t('chat.projects.workspace.noCollectionsAvailable', {
@@ -240,6 +264,15 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
           paddingBottom: 'var(--space-1)',
         }}
       >
+        {closedRoots.map((node) => (
+          <KnowledgeTreeRoot
+            key={node.id}
+            node={{ ...node, hasChildren: false, ancestorIds: [], bucket: 'kb' as const }}
+            filters={selection}
+            onSelectionChange={persist}
+            readOnly={!canEdit}
+          />
+        ))}
         {savedNodes.map((node) => (
           <KnowledgeTreeRoot
             key={node.id}
