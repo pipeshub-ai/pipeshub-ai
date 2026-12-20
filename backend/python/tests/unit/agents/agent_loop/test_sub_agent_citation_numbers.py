@@ -115,6 +115,29 @@ def test_a_link_split_across_parts_is_one_citation_and_every_chip_names_its_own_
     assert _chip_pages(answer, citations) == [PAGE_B, PAGE_C]
 
 
+@pytest.mark.parametrize(("earlier", "later"), [("Intro [source\n", "](ref2) Done."), ("Intro [source", "\n](ref2) Done.")])
+def test_a_link_split_by_a_line_break_is_rejoined(earlier: str, later: str) -> None:
+    parts = [{"type": "text", "content": earlier}, {"type": "text", "content": later}]
+    AnswerFinalizer._normalize_all_parts_citations(None, parts, [], [], {"ref2": PAGE_B}, {}, [])
+    for part in parts:
+        assert "](" not in _CHIP.sub("", part["content"]), part["content"]
+    assert parts[0]["content"] == "Intro"
+    assert "Done." in parts[1]["content"] and "https://b.example/two" in parts[1]["content"]
+
+
+def test_a_sub_agents_number_names_its_page_when_a_link_crosses_into_the_answer() -> None:
+    child = {"type": "text", "content": "Child found it [1](ref1). Also [note"}
+    parts = [
+        {"type": "sub_agent", "runId": "run-1", "parts": [child]},
+        {"type": "text", "content": "](ref3) Parent [1](ref2)"},
+    ]
+    answer, citations = AnswerFinalizer._normalize_all_parts_citations(
+        None, parts, [], [], {"ref1": PAGE_A, "ref2": PAGE_B, "ref3": PAGE_C}, {}, [],
+    )
+    assert _chip_pages(child["content"], citations) == [PAGE_A]
+    assert _chip_pages(answer, citations) == [PAGE_C, PAGE_B]
+
+
 def test_parts_numbered_one_by_one_share_one_numbering() -> None:
     refs = {"ref1": PAGE_A, "ref2": PAGE_B}
     child = {"type": "text", "content": "Child [1](ref1)."}

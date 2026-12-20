@@ -810,17 +810,18 @@ class AnswerFinalizer:
 
 # A citation as normalization writes it: ` [3](https://…)`, or a record page's link.
 _CITATION_CHIP = re.compile(r"(?P<space>[ \t]?)\[(?P<num>\d+)\]\((?P<url>[^()\s]+)\)")
-# A link label the model opened at the very end of a part.
-_OPEN_LABEL = re.compile(r"\[[^\[\]\n]*\Z")
+# A link label the model opened at the very end of a part, a line break or spaces after it included.
+_OPEN_LABEL = re.compile(r"\[(?P<label>[^\[\]\n]*?)\s*\Z")
+_CLOSED_LABEL = re.compile(r"\s*\]\(")
 
 
 def _rejoin_split_links(text_entries: list[tuple[dict[str, Any], bool]]) -> None:
     """A link the model began in one part and closed in the next (``[source`` | ``](ref2) …``) moves whole into the
     later part, so no link crosses a part boundary."""
     for (earlier, _), (later, _) in zip(text_entries, text_entries[1:], strict=False):
-        if later["content"].startswith("](") and (label := _OPEN_LABEL.search(earlier["content"])):
+        if _CLOSED_LABEL.match(later["content"]) and (label := _OPEN_LABEL.search(earlier["content"])):
             earlier["content"] = earlier["content"][:label.start()].rstrip()
-            later["content"] = label.group(0) + later["content"]
+            later["content"] = f"[{label['label'].strip()}" + later["content"].lstrip()
 
 
 def _number_each_part(
