@@ -174,6 +174,16 @@ LINEAR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
 # Renamed when projects stopped being shared into their non-lead teams, and again when archived
 # projects joined the listing: a key with no checkpoint re-lists every project once.
 PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
+# Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
+# project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
+TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+
+# The comparator each date filter's bounds send to Linear. ``_dates_in_scope`` reads the same table, so a record
+# whose date equals a bound is kept, or left out, by the listing and the in-process check alike.
+LINEAR_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
+    SyncFilterKey.MODIFIED: ("updatedAt", "gt", "lte"),
+    SyncFilterKey.CREATED: ("createdAt", "gte", "lte"),
+}
 
 # Linear's workflow state types (issues) and project status types, which every
 # workspace shares whatever it names its states.
@@ -295,6 +305,11 @@ def reads_current_content(record: Record, existing: Record | None) -> bool:
         or getattr(existing, "is_placeholder", False) is True
         or record.version != existing.version
     )
+
+
+def _meets_bound(stamp: int, op: str, bound: int) -> bool:
+    """Whether ``stamp`` passes one of Linear's date comparators against ``bound``."""
+    return {"gt": stamp > bound, "gte": stamp >= bound, "lt": stamp < bound, "lte": stamp <= bound}[op]
 
 
 @ConnectorBuilder("Linear")\
@@ -1484,9 +1499,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         return bool(((data.get("issues") or {}).get("nodes") or []))
 
     def _team_issue_checkpoint(self, team_id: str) -> ListingCheckpoint:
-        # v2: listings include archived issues. The new key lists each team once in full, so
-        # issues archived before an older checkpoint are picked up.
-        return self._checkpoint(self.issues_sync_point, f"team_issues_v2_{team_id}")
+        return self._checkpoint(self.issues_sync_point, f"{TEAM_ISSUES_CHECKPOINT_PREFIX}{team_id}")
 
     async def _hold_checkpoint(self, checkpoint: ListingCheckpoint, team_key: str, failures: list[str]) -> bool:
         """Some issues of this run could not be stored. Keep the checkpoint so the next
@@ -4194,7 +4207,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not date_filter or stamp is None:
                 continue
             after, before = date_filter.get_value(default=(None, None))
-            if (after and stamp < after) or (before and stamp > before):
+            _, after_op, before_op = LINEAR_DATE_BOUNDS[key]
+            if after and not _meets_bound(stamp, after_op, after):
+                return False
+            if before and not _meets_bound(stamp, before_op, before):
                 return False
         return True
 
@@ -4270,32 +4286,15 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             self.logger.info(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
 
         # Apply modified date filters
-        if modified_after_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(modified_after_ts)
-            if linear_datetime:
-                linear_filter["updatedAt"] = {"gt": linear_datetime}
-
-        if modified_before_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(modified_before_ts)
-            if linear_datetime:
-                if "updatedAt" in linear_filter:
-                    linear_filter["updatedAt"]["lte"] = linear_datetime
-                else:
-                    linear_filter["updatedAt"] = {"lte": linear_datetime}
-
-        # Apply created date filters
-        if created_after_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(created_after_ts)
-            if linear_datetime:
-                linear_filter["createdAt"] = {"gte": linear_datetime}
-
-        if created_before_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(created_before_ts)
-            if linear_datetime:
-                if "createdAt" in linear_filter:
-                    linear_filter["createdAt"]["lte"] = linear_datetime
-                else:
-                    linear_filter["createdAt"] = {"lte": linear_datetime}
+        for key, after_ts, before_ts in (
+            (SyncFilterKey.MODIFIED, modified_after_ts, modified_before_ts),
+            (SyncFilterKey.CREATED, created_after_ts, created_before_ts),
+        ):
+            field, after_op, before_op = LINEAR_DATE_BOUNDS[key]
+            for op, ts in ((after_op, after_ts), (before_op, before_ts)):
+                linear_datetime = self._linear_datetime_from_timestamp(ts) if ts else ""
+                if linear_datetime:
+                    linear_filter.setdefault(field, {})[op] = linear_datetime
 
     # ==================== DELETION SYNC ====================
 

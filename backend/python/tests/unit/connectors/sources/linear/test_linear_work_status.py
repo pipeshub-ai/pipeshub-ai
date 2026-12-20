@@ -3,8 +3,9 @@ payloads shaped as Linear's GraphQL API returns them for the sync's queries."""
 
 import os
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -17,6 +18,7 @@ from app.models.work_state import StateCategory
 from app.sources.client.linear.graphql_op import LinearGraphQLOperations
 from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
     _make_connector,
+    _team_rg,
 )
 
 
@@ -221,6 +223,71 @@ class TestIssueWorkStatus:
     def test_an_issue_in_no_project_links_to_none(self) -> None:
         ticket = _make_connector()._transform_issue_to_ticket_record(_issue(project=None), "team-1", None)
         assert ticket.related_external_records == []
+
+    def test_a_project_on_the_modified_after_bound_gets_no_link(self) -> None:
+        """The project listing asks for updatedAt strictly after the bound, so it never stores this project; a
+        link to it would leave a placeholder PROJECT that no sync fills."""
+        connector = _make_connector()
+        connector.sync_filters = _dated("modified", start=_PROJECT_REF["updatedAt"])
+
+        ticket = connector._transform_issue_to_ticket_record(_issue(project=_PROJECT_REF), "team-1", None)
+
+        assert ticket.related_external_records == []
+
+
+def _dated(key: str, start: str | None = None, end: str | None = None) -> FilterCollection:
+    return FilterCollection(filters=[Filter(
+        key=key, type="datetime", operator="is_between",
+        value={"start": _ms(start) if start else None, "end": _ms(end) if end else None},
+    )])
+
+
+class TestDateBoundsMatchTheListing:
+    def test_a_date_on_a_bound_is_kept_by_the_check_exactly_when_linear_lists_it(self) -> None:
+        """The in-process check decides what an issue may link to; the listing decides what is stored. A date on a
+        bound must get the same answer from both, for every filter and side."""
+        on_bound = "2026-10-01T10:00:00.000Z"
+        stamp = _ms(on_bound)
+        comparators = {"gt": stamp > stamp, "gte": stamp >= stamp, "lt": stamp < stamp, "lte": stamp <= stamp}
+        disagreements = []
+        for key, field in (("modified", "updatedAt"), ("created", "createdAt")):
+            for side in ("start", "end"):
+                connector = _make_connector()
+                connector.sync_filters = _dated(key, **{side: on_bound})
+                listing: dict = {}
+                connector._apply_date_filters_to_linear_filter(listing)
+                [(comparator, sent)] = listing[field].items()
+                assert sent == on_bound
+                kept = connector._dates_in_scope(
+                    stamp if key == "created" else None, stamp if key == "modified" else None)
+                if kept != comparators[comparator]:
+                    disagreements.append((key, side, comparator, kept))
+
+        assert disagreements == []
+
+
+class TestIssueCheckpoint:
+    @pytest.mark.asyncio
+    async def test_a_team_checkpointed_before_issues_named_their_cycle_is_listed_in_full_once(self) -> None:
+        """Placing an issue in its cycle or linking it to its project does not advance its updatedAt, so issues
+        stored under the old checkpoint get neither until a full listing reads them again."""
+        connector = _make_connector()
+        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1_700_000_000_000}
+        connector._team_has_changes = AsyncMock(return_value=True)
+        since: list = []
+
+        async def listing(**kwargs: object) -> AsyncIterator[list]:
+            since.append(kwargs["last_sync_time"])
+            yield []
+
+        connector._fetch_issues_for_team_batch = listing
+
+        full, failed = await connector._sync_issues_for_teams([(_team_rg(), [])])
+        again, _ = await connector._sync_issues_for_teams([(_team_rg(), [])])
+
+        assert (full, failed) == ({"team-1"}, [])
+        assert again == set()
+        assert since[0] is None and since[1] is not None
 
 
 class TestProjectWorkStatus:
