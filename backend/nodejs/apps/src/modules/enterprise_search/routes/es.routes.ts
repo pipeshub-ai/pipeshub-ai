@@ -315,11 +315,7 @@ export function createConversationalRouter(container: Container): Router {
     remove: (id, req) => deleteConversationArtifacts(appConfig, id, req),
     removeOne: (id, req) => deleteArtifactById(appConfig, id, req),
   };
-  const defaultChatModel = fillDefaultChatModel(
-    container.isBound('KeyValueStoreService')
-      ? container.get<KeyValueStoreService>('KeyValueStoreService')
-      : undefined,
-  );
+  const defaultChatModel = fillDefaultChatModel(container);
   const chatPdfUpload = createMulter({
     storage: multer.memoryStorage(),
     limits: { fileSize: CHAT_ATTACHMENT_UPLOAD_MAX_BYTES, files: 10 },
@@ -1910,11 +1906,7 @@ export function createScheduledTurnPipelines(
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
   const extensions = conversationExtensions().routes;
-  const defaultChatModel = fillDefaultChatModel(
-    container.isBound('KeyValueStoreService')
-      ? container.get<KeyValueStoreService>('KeyValueStoreService')
-      : undefined,
-  );
+  const defaultChatModel = fillDefaultChatModel(container);
   return {
     assistant: [
       authMiddleware.authenticate,
