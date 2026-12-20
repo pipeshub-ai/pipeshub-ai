@@ -10,6 +10,8 @@ from app.api.routes.agent import _resolve_turn_filters
 from app.modules.agents.chat_extension import ChatExtension
 
 KNOWLEDGE = [{"connectorId": "app-1", "filters": {"recordGroups": []}}]
+# A KB-typed source, so a strict scope that put back only `apps` would leave this one in `kb`.
+KNOWLEDGE_WITH_KB = [*KNOWLEDGE, {"connectorId": "kb-1", "type": "KB", "filters": {"recordGroups": []}}]
 
 
 class _Recording(ChatExtension):
@@ -21,12 +23,12 @@ class _Recording(ChatExtension):
         return {**filters, "added": ["x"]}
 
 
-async def _resolve(agent_id: str, *, requested=None, **kwargs) -> object:
+async def _resolve(agent_id: str, *, requested=None, knowledge=KNOWLEDGE, **kwargs) -> object:
     graph = AsyncMock()
     prepare = AsyncMock(side_effect=lambda g, u, o, f, **kw: dict(f))
     with patch("app.api.routes.agent.prepare_turn_scope", prepare):
         return await _resolve_turn_filters(
-            agent_id=agent_id, agent_knowledge=KNOWLEDGE, requested_filters=requested or {"apps": ["app-1"]},
+            agent_id=agent_id, agent_knowledge=knowledge, requested_filters=requested or {"apps": ["app-1"]},
             graph_provider=graph, caller_user_id="user-1", org_id="org-1", logger=logging.getLogger("test"), **kwargs,
         )
 
@@ -117,3 +119,35 @@ async def test_a_bound_widened_in_place_on_the_given_filters_is_still_kept() -> 
     resolved = await _resolve_bounded(_InPlace())
     assert resolved["allowedApps"] == ["app-1"]
     assert resolved["connectionApps"] == ["app-1", "app-2"]
+
+
+
+class _DropsEmptyLists(ChatExtension):
+    """A hook that narrows by a value of its own and drops the source lists the request left empty."""
+
+    async def prepare_requested_filters(self, requested_filters, **_: object) -> object:
+        return {k: v for k, v in (requested_filters or {}).items() if v != []}
+
+
+class _DropsEmptyListsInPlace(ChatExtension):
+    async def prepare_requested_filters(self, requested_filters, **_: object) -> object:
+        for key in [k for k, v in requested_filters.items() if v == []]:
+            del requested_filters[key]
+        return requested_filters
+
+
+class _DropsEmptyListsInPlaceAndReturnsNone(_DropsEmptyListsInPlace):
+    async def prepare_requested_filters(self, requested_filters, **kwargs: object) -> object:
+        await super().prepare_requested_filters(requested_filters, **kwargs)
+
+
+@pytest.mark.parametrize("hook", [_DropsEmptyLists, _DropsEmptyListsInPlace, _DropsEmptyListsInPlaceAndReturnsNone])
+@pytest.mark.parametrize("agent_id", ["agentIdPlaceholder", "custom-agent-1"])
+async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str, hook: type) -> None:
+    """A project with no sources sends empty lists: dropped, the agent's sources fill them and the chat reads all."""
+    with patch("app.api.routes.agent.get_chat_extension", return_value=hook()):
+        strict = await _resolve(agent_id, requested={"apps": [], "kb": []}, knowledge=KNOWLEDGE_WITH_KB, strict=True)
+        loose = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=False)
+    assert strict["apps"] == []
+    assert strict["kb"] == []
+    assert loose["apps"] == ["app-1"]
