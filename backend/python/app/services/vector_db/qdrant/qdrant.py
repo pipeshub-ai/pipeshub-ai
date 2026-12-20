@@ -825,7 +825,12 @@ class QdrantService(IVectorDBService):
         with self._clients_lock:
             client = self._clients.get(loop)
             if client is None:
-                client = AsyncQdrantClient(**self._client_kwargs)  # type: ignore[arg-type]
+                kwargs = dict(self._client_kwargs)  # type: ignore[arg-type]
+                if "grpc_options" in kwargs:
+                    # The client writes its user agent into this dict; on the saved one, that write would make the
+                    # next connect() see changed settings and replace every working client.
+                    kwargs["grpc_options"] = dict(kwargs["grpc_options"])
+                client = AsyncQdrantClient(**kwargs)
                 self._clients[loop] = client
                 if len(self._clients) > 1:
                     logger.info(

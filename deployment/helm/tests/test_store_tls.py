@@ -13,11 +13,14 @@ TLS to the data stores (storeTls, redis.builtin.tls, mongodb.builtin.tls, neo4j.
   plaintext HTTP connector is off; Qdrant serves REST and gRPC over TLS, its peers talk TLS by https:// names, its
   liveness probe speaks HTTPS and its readiness probe asks over TLS.
 - ST-6: the app reaches Neo4j by bolt:// with NEO4J_TLS_* naming the CA and verification on, and Qdrant with
-  QDRANT_TLS_* naming the CA; a certificate or CA missing, or extraEnv overriding those settings, is refused.
+  QDRANT_TLS_* naming the CA; a certificate or CA missing, or extraEnv overriding those settings, is refused, and so
+  is a neo4j.env or qdrant.env key that would replace the server's TLS listener settings.
+- ST-7: the certificate names values.yaml documents are the Service names the clients dial.
 
 The checks render the chart (skipped when helm is not on PATH).
 """
 
+import re
 import shutil
 import subprocess
 import unittest
@@ -215,6 +218,40 @@ class HelmStoreTls(unittest.TestCase):
             result = helm(*args, check=False)
             self.assertNotEqual(result.returncode, 0, needle)
             self.assertIn(needle, result.stderr)
+
+    def test_st6_a_server_env_map_that_overrides_tls_is_refused(self) -> None:
+        # The env maps render after the chart's TLS settings, and the last value of a repeated name wins.
+        cases = {
+            "neo4j.env sets NEO4J_server_bolt_tls__level": ["--set", "neo4j.env.NEO4J_server_bolt_tls__level=OPTIONAL"],
+            "neo4j.env sets NEO4J_server_http_enabled": ["--set-string", "neo4j.env.NEO4J_server_http_enabled=true"],
+            "neo4j.env sets NEO4J_dbms_ssl_policy_bolt_client__auth": [
+                "--set", "neo4j.env.NEO4J_dbms_ssl_policy_bolt_client__auth=OPTIONAL"],
+            "qdrant.env sets QDRANT__SERVICE__ENABLE_TLS": ["--set-string", "qdrant.env.QDRANT__SERVICE__ENABLE_TLS=false"],
+            "qdrant.env sets QDRANT__TLS__CA_CERT": ["--set", "qdrant.env.QDRANT__TLS__CA_CERT=/tmp/other.crt"],
+            "qdrant.env sets QDRANT__CLUSTER__P2P__ENABLE_TLS": [
+                "--set-string", "qdrant.env.QDRANT__CLUSTER__P2P__ENABLE_TLS=false"],
+        }
+        for needle, args in cases.items():
+            result = helm(*TLS, *args, check=False)
+            self.assertNotEqual(result.returncode, 0, needle)
+            self.assertIn(needle, result.stderr)
+        # With TLS off the same keys are the operator's to set.
+        helm("--set", "neo4j.env.NEO4J_server_bolt_tls__level=OPTIONAL",
+             "--set-string", "qdrant.env.QDRANT__SERVICE__ENABLE_TLS=false")
+
+    def test_st7_documented_certificate_names_are_the_rendered_service_names(self) -> None:
+        # values.yaml lists the DNS SANs each server certificate needs; a name the clients do not dial fails
+        # hostname verification.
+        services = {d["metadata"]["name"] for d in self.on if d["kind"] == "Service"}
+        text = (CHART / "values.yaml").read_text()
+        # Each list follows "as DNS SANs:", one comment line each, indented further than the comment.
+        lists = re.findall(r"as DNS SANs:\n((?:\s*#   .*\n)+)", text)
+        names = {n for block in lists for n in re.findall(r"(?:\*\.)?(<(?:release|fullname)>-[a-z0-9-]+)", block)}
+        self.assertEqual(len(lists), 4, "the Redis, MongoDB, Qdrant and Neo4j certificate lists")
+        self.assertGreaterEqual(len(names), 6, names)
+        for name in names:
+            rendered = name.replace("<release>", "ci").replace("<fullname>", "ci-pipeshub-ai")
+            self.assertIn(rendered, services, name)
 
     def test_st6_neo4j_and_qdrant_off_change_nothing(self) -> None:
         values = env(container(workload(self.off, "Deployment", "ci-pipeshub-ai"), "pipeshub-ai"))

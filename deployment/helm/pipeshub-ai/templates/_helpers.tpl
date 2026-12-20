@@ -947,6 +947,14 @@ storeTlsCaPath in every pod that connects to a store; a store with TLS on verifi
 {{- if not (include "pipeshub-ai.storeTlsCaSet" $) }}
 {{- fail (printf "%s.tls.enabled needs storeTls.ca (secretName or configMapName): the CA the clients verify the server against" $store) }}
 {{- end }}
+{{- $serverKeys := eq $store "neo4j" | ternary (list "NEO4J_server_bolt_tls__level" "NEO4J_dbms_ssl_policy_bolt_" "NEO4J_server_http_enabled") (list "QDRANT__SERVICE__ENABLE_TLS" "QDRANT__SERVICE__VERIFY_HTTPS_CLIENT_CERTIFICATE" "QDRANT__TLS__" "QDRANT__CLUSTER__P2P__ENABLE_TLS") }}
+{{- range $key, $_ := ((index $.Values $store).env | default dict) }}
+{{- range $serverKeys }}
+{{- if hasPrefix (lower .) (lower $key) }}
+{{- fail (printf "%s.env sets %s with %s.tls on: the chart sets the server's TLS listener, and a value here would replace it" $store $key $store) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $prefix := printf "%s_TLS_" (upper $store) }}
 {{- range $.Values.extraEnv }}
 {{- if and (kindIs "map" .) (hasPrefix $prefix (toString (.name | default ""))) }}

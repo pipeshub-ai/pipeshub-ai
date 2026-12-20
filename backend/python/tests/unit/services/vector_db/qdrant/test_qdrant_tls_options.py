@@ -102,3 +102,23 @@ async def test_without_tls_the_client_is_unchanged(client_cls: MagicMock, monkey
     assert kwargs["https"] is False
     assert "verify" not in kwargs and "check_compatibility" not in kwargs
     assert "root_certificates" not in kwargs["grpc_options"]
+
+
+@pytest.mark.parametrize("prefer_grpc", [False, True])
+async def test_a_reconnect_with_the_same_settings_keeps_the_real_client(
+    prefer_grpc: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The real client writes its user agent into the grpc_options it is given; that write must not reach the saved
+    # settings, or the next connect() sees a change and replaces a working client.
+    ca = _ca_file(tmp_path)
+    monkeypatch.setenv("QDRANT_TLS_ENABLED", "true")
+    monkeypatch.setenv("QDRANT_TLS_CA_PATH", str(ca))
+    service = QdrantService(QdrantConfig(host="qdrant", port=6333, api_key="k", prefer_grpc=prefer_grpc))
+
+    await service.connect()
+    first = service.client
+    await service.connect()
+
+    assert service.client is first
+    assert "grpc.primary_user_agent" not in service._client_kwargs["grpc_options"]
+    await service.disconnect()
