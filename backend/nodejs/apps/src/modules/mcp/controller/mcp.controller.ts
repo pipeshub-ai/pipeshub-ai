@@ -66,6 +66,7 @@ import {
   inRepoToolWrites,
   McpToolCatalog,
   registeredTools,
+  withPackageTools,
 } from '../tool-catalog';
 import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
@@ -343,47 +344,49 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         },
       );
 
-      const { server: mcpServer } = createMCPServer({
-        logger: {
-          level: getLogLevel(),
-          info: logger.info.bind(logger),
-          debug: logger.debug.bind(logger),
-          warning: logger.warn.bind(logger),
-          error: logger.error.bind(logger),
-        },
-        dynamic: false,
-        allowedTools: [...PUBLIC_MCP_TOOLS],
-        // Always offer the citations card. This server is built per request, so it never
-        // sees the client's `initialize` and the package would guess from the last one
-        // made with this token. Claude's tool loader and its chat share a token and
-        // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
-        // sources as text from the same call.
-        apps: true,
-        // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
-        scopes: policy.allowWriteTools ? undefined : ['read'],
-        // Tools are listed only when the token holds every scope they need.
-        grantedOAuthScopes: held,
-        // Chat runs the person's connected actions only for a token allowed to run agents.
-        allowChatActions:
-          policy.allowWriteTools &&
-          (held === undefined || held.includes(OAuthScopeNames.AGENT_EXECUTE)),
-        // Without chat the package also cuts the instructions and descriptions that point at it.
-        ...(policy.disabledTools.includes('pipeshub_chat')
-          ? { chat: false }
-          : {}),
-        onToolCall: (call) => {
-          auditToolCall(req, call);
-        },
-        serverURL,
-        getSDK: () =>
-          new PipeshubCore({
-            security: { bearerAuth: token },
-            serverURL: links.serverURL,
-            httpClient,
-          }),
-      });
+      const { server: mcpServer, fromPackage } = withPackageTools(
+        createMCPServer({
+          logger: {
+            level: getLogLevel(),
+            info: logger.info.bind(logger),
+            debug: logger.debug.bind(logger),
+            warning: logger.warn.bind(logger),
+            error: logger.error.bind(logger),
+          },
+          dynamic: false,
+          allowedTools: [...PUBLIC_MCP_TOOLS],
+          // Always offer the citations card. This server is built per request, so it never
+          // sees the client's `initialize` and the package would guess from the last one
+          // made with this token. Claude's tool loader and its chat share a token and
+          // disagree, so the guess flips mid-chat. A client without MCP Apps gets the
+          // sources as text from the same call.
+          apps: true,
+          // Which write tools show is decided by the scopes the token holds (below), not by a guess from the kb scopes.
+          scopes: policy.allowWriteTools ? undefined : ['read'],
+          // Tools are listed only when the token holds every scope they need.
+          grantedOAuthScopes: held,
+          // Chat runs the person's connected actions only for a token allowed to run agents.
+          allowChatActions:
+            policy.allowWriteTools &&
+            (held === undefined ||
+              held.includes(OAuthScopeNames.AGENT_EXECUTE)),
+          // Without chat the package also cuts the instructions and descriptions that point at it.
+          ...(policy.disabledTools.includes('pipeshub_chat')
+            ? { chat: false }
+            : {}),
+          onToolCall: (call) => {
+            auditToolCall(req, call);
+          },
+          serverURL,
+          getSDK: () =>
+            new PipeshubCore({
+              security: { bearerAuth: token },
+              serverURL: links.serverURL,
+              httpClient,
+            }),
+        }),
+      );
 
-      const fromPackage = new Set(Object.keys(registeredTools(mcpServer)));
       const codeDeps = {
         aiBackend: appConfig.aiBackend,
         authorization: req.headers.authorization ?? '',

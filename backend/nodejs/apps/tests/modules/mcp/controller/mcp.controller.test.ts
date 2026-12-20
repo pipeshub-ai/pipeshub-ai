@@ -1798,6 +1798,8 @@ describe('MCP Controller — handleMCPRequest', () => {
         return ['pipeshub_entity_merge', 'pipeshub_entity_peek']
       })
       const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      // Not in the catalog (a mount someone forgot to add there): the listing filter still hides it.
+      expect((await McpToolCatalog.isWriteTool())('pipeshub_entity_merge'), 'unknown to the catalog').to.equal(false)
       await handleMCPRequest(appConfig)(createMockRequest({ user: { userId: 'w-off', orgId: 'o1' }, body: list }), policyRes({ allowWriteTools: false }), createMockNext())
       expect(removed).to.deep.equal(['pipeshub_entity_merge'])
       expect(Object.keys(tools)).to.include('pipeshub_entity_peek').and.not.include('pipeshub_entity_merge')

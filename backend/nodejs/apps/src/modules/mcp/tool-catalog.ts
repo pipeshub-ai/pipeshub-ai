@@ -76,6 +76,19 @@ export function registeredTools(server: unknown): RegisteredTools {
 const noop = (): void => undefined;
 
 /**
+ * The package's server with the names of the tools it registered, taken as it is built: before this app registers
+ * any, whatever order the registrars are later called in. A name in neither set is this app's (`inRepoToolWrites`).
+ */
+export function withPackageTools<T extends { server: unknown }>(
+  created: T,
+): T & { fromPackage: ReadonlySet<string> } {
+  return {
+    ...created,
+    fromPackage: new Set(Object.keys(registeredTools(created.server))),
+  };
+}
+
+/**
  * Whether a tool this app registers (not the package) writes. It writes unless it declares
  * `readOnlyHint: true`, so a new one is hidden while write tools are off until it says otherwise.
  */
@@ -166,27 +179,28 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
     await import('@pipeshub-ai/mcp/esm/mcp-server/oauth-scopes.js');
   const mount = (
     scopes?: Array<'read'>,
-  ): { tools: RegisteredTools; fromPackage: Set<string> } => {
-    const { server } = createMCPServer({
-      logger: {
-        level: 'error',
-        info: noop,
-        debug: noop,
-        warning: noop,
-        error: noop,
-      },
-      dynamic: false,
-      // The catalog lists what a request's server can mount, so it applies the same allowlist.
-      allowedTools: [...PUBLIC_MCP_TOOLS],
-      // Lists the citation tools, which a per-request server shows only to clients with views.
-      apps: true,
-      scopes,
-      serverURL: 'http://127.0.0.1/api/v1',
-      getSDK: () => {
-        throw new Error('The tool catalog never calls a tool.');
-      },
-    });
-    const fromPackage = new Set(Object.keys(registeredTools(server)));
+  ): { tools: RegisteredTools; fromPackage: ReadonlySet<string> } => {
+    const { server, fromPackage } = withPackageTools(
+      createMCPServer({
+        logger: {
+          level: 'error',
+          info: noop,
+          debug: noop,
+          warning: noop,
+          error: noop,
+        },
+        dynamic: false,
+        // The catalog lists what a request's server can mount, so it applies the same allowlist.
+        allowedTools: [...PUBLIC_MCP_TOOLS],
+        // Lists the citation tools, which a per-request server shows only to clients with views.
+        apps: true,
+        scopes,
+        serverURL: 'http://127.0.0.1/api/v1',
+        getSDK: () => {
+          throw new Error('The tool catalog never calls a tool.');
+        },
+      }),
+    );
     registerCodeGraphTools(server, {
       aiBackend: '',
       authorization: '',
