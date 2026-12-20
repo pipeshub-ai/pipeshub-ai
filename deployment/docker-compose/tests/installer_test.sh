@@ -627,12 +627,13 @@ stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_
 check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
 uninstall_profiles_block="$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
 check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
-# The list is every profile a Compose file the installer runs names (build files are for development only).
+# The list is every profile a Compose file the installer runs names (build files are for development only), and otel,
+# the edge collector's profile, whose overlay Compose file is not in this repository.
 _all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
-_compose_profiles="$(for f in "$COMPOSE_DIR"/docker-compose*.yml; do
+_compose_profiles="$({ for f in "$COMPOSE_DIR"/docker-compose*.yml; do
     [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
     sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
-  done | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
+  done; echo otel; } | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
 check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
@@ -722,6 +723,8 @@ dp() { DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-
 check "arango + kafka + redis kv" "$(dp arangodb redis kafka)" "graph-arango,broker-kafka,sandbox"
 check "neo4j + redis + redis (slim)" "$(dp neo4j redis redis)" "graph-neo4j,sandbox"
 check "eval omits sandbox" "$(DEPLOY_TYPE=eval dp neo4j redis redis '')" "graph-neo4j"
+check "the edge collector runs on OTEL_COLLECTOR_ENABLED=1 alone" "$(OTEL_COLLECTOR_ENABLED=1 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker,otel"
+check_exact "and not on 0" "$(OTEL_COLLECTOR_ENABLED=0 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker"
 check "neo4j + etcd + kafka (full custom)" "$(dp neo4j etcd kafka)" "graph-neo4j,kv-etcd,broker-kafka,sandbox"
 [[ -z "$(DEPLOY_TYPE=eval dp '' '' '' '')" ]] && pass "eval all-unset derives empty" || fail "eval all-unset derives empty"
 check "all-unset still includes sandbox" "$(dp '' '' '')" "sandbox"

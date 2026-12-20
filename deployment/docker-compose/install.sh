@@ -72,7 +72,7 @@ if [[ $EUID -ne 0 ]] && \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
-              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
+              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE OTEL_COLLECTOR_ENABLED \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
@@ -1008,6 +1008,8 @@ opt_in_profiles() {
   done
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
   if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
+  # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
+  if [[ "${OTEL_COLLECTOR_ENABLED:-$(_unquote "$(_saved_env_val OTEL_COLLECTOR_ENABLED)")}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
@@ -3278,7 +3280,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
 
 if $FLAG_STOP; then
   header "Stopping PipesHub"
