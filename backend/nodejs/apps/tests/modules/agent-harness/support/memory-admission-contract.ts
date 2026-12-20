@@ -114,6 +114,8 @@ export function describeMemoryAdmissionContract(
     let orgId: string;
     let alice: string;
     let bob: string;
+    /** People who turned their own memory off (the Memories page switch). */
+    let memoryOff: Set<string>;
 
     const setPolicy = async (policy: MemoryPolicy): Promise<MemoryPolicy> => {
       current = policy;
@@ -230,11 +232,19 @@ export function describeMemoryAdmissionContract(
       store = await createMemoryStore();
       current = MEMORY_OFF;
       records = new InMemoryRecordReadAccess();
+      memoryOff = new Set();
       memories = new MemoryService({
         store,
         settings: { read: async () => current },
         access: new SharedCitationService(records),
         runs: backend.executionStore,
+        choices: {
+          memoryOff: async (_org, userId) => memoryOff.has(userId),
+          writeMemoryOff: async (_org, userId, off) => {
+            if (off) memoryOff.add(userId);
+            else memoryOff.delete(userId);
+          },
+        },
       });
       settling = [];
       labelled = [];
@@ -737,6 +747,91 @@ export function describeMemoryAdmissionContract(
       expect(ending?.label).to.deep.equal(labelOf('r1'));
       expect(await backend.executionStore.readEnding(orgId, 'no-such-run')).to.equal(null);
       expect(await backend.executionStore.readEnding(newId(), run.runId)).to.equal(null);
+    });
+
+    /**
+     * The product-path recall suite, v0 (scripted, every pull request; MongoDB and PostgreSQL through the store itests): a
+     * one-off fact the person says in conversation A is what conversation B's run is given. The scripted part is
+     * the model: the fact is proposed exactly as the after-turn pass does when its model extracts it (ADR-MEM-02),
+     * then the run's real ending settles it and B's real admission and the worker's fetch serve it. The non-English
+     * and paraphrase cases pin today's recall, which reaches them only by padding (the tokeniser makes one token of
+     * an unspaced run, and a paraphrase shares no word): a later change to matching or padding must keep them.
+     */
+    describe('product path v0: a fact said in one conversation is given to the next', () => {
+      const CASES = [
+        { name: 'English', fact: 'My passport expires on 14 March 2027.', ask: 'When does my passport expire?' },
+        {
+          name: 'English paraphrase, no word shared',
+          fact: 'My passport expires on 14 March 2027.',
+          ask: 'Until which date can I still travel abroad with my current travel papers?',
+        },
+        { name: 'Chinese (no word spacing)', fact: '我的护照在2027年3月14日到期。', ask: '我的护照什么时候到期？' },
+        {
+          name: 'Hindi (Devanagari, vowel signs)',
+          fact: 'मेरा पासपोर्ट 14 मार्च 2027 को समाप्त होता है।',
+          ask: 'मेरा पासपोर्ट कब समाप्त होगा?',
+        },
+      ];
+
+      /** Conversation A: the person says it, the scripted pass proposes it (or not), the run ends. */
+      const sayInA = async (fact: string, propose = true) => {
+        const a = await send(alice, { input: { query: fact, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
+        const claimed = await h.claim(a.run, 'worker-a');
+        if (propose) await memories.propose(orgId, a.run.runId, { content: fact, kind: 'fact', scope: 'user' });
+        await finish(claimed, cleanOf());
+        return a;
+      };
+      /** Conversation B: a new chat asks; what the worker is given for its first model call. */
+      const askInB = async (ask: string): Promise<string[]> => {
+        const b = await send(alice, { input: { query: ask, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } } });
+        await h.claim(b.run, 'worker-a');
+        return (await memories.recallForRun(orgId, b.run.runId)).map((m) => m.content);
+      };
+
+      beforeEach(async () => {
+        await setPolicy({ mode: 'user', review: 'auto' });
+      });
+
+      for (const { name, fact, ask } of CASES) {
+        it(`${name}: conversation B is given what was said in conversation A`, async () => {
+          await sayInA(fact);
+          // Another memory B could be given instead: the fact must still be among what B gets.
+          await seed({ ownerId: alice, content: 'Prefers short answers.', kind: 'preference' });
+          expect(await askInB(ask)).to.include(fact);
+        });
+      }
+
+      it('control, writer off: nothing proposed in A, nothing given in B', async () => {
+        await sayInA(CASES[0]!.fact, false);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+
+      it('control, A erased: once conversation A is deleted, B is given nothing it said', async () => {
+        const a = await sayInA(CASES[0]!.fact);
+        const steps = createErasureSteps({
+          runs: { runsOf: async () => [] },
+          executions: {} as never,
+          workspaceKeys: {} as never,
+          liveBus: null,
+          memories: store,
+          artifacts: {} as never,
+          stores: {} as never,
+          conversations: {} as never,
+          journal: {} as never,
+        });
+        await steps.find((s) => s.step === 'memories')!.erase({ orgId, sessionId: a.sessionId } as ErasureJob, {} as never);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
+
+      it('control, memory off in A: the person switched it off before A ended, so nothing is kept', async () => {
+        const a = await send(alice);
+        const claimed = await h.claim(a.run, 'worker-a');
+        await memories.propose(orgId, a.run.runId, { content: CASES[0]!.fact, kind: 'fact', scope: 'user' });
+        memoryOff.add(alice);
+        await finish(claimed, cleanOf());
+        memoryOff.delete(alice);
+        expect(await askInB(CASES[0]!.ask)).to.deep.equal([]);
+      });
     });
 
     it('ER-1, ER-3: the session\'s erasure step removes its memories; later runs recall none of them', async () => {
