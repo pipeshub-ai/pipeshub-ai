@@ -869,6 +869,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         # out (the stored graph still links it until the run ends). None on incremental runs.
         self._full_run_parents: Optional[set[str]] = None
         self._moved_parents: set[str] = set()
+        # Per sync: whether each child step had a checkpoint when the sync started (_owe_children).
+        self._children_tracked: dict[str, bool] = {}
         # What this sync could not do (reported when it ends), and whether it read everything
         # it was asked to (a full sync that skipped a record must not unlink it).
         self._problems = SyncProblems()
@@ -1063,12 +1065,15 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         if self._full_run_parents is not None:
             self._full_run_parents.update(r.external_record_id for r in records if r.external_record_id)
 
-    def _note_moves(self, stored_by_ext: dict[str, dict[str, Any]], records: list[Record]) -> None:
+    def _note_moves(self, stored_by_ext: dict[str, dict[str, Any]], records: list[Record]) -> set[str]:
         """Remember the records whose group changed: their files are filed under them."""
-        for record in records:
-            stored = stored_by_ext.get(record.external_record_id)
-            if stored and stored.get("externalGroupId") != record.external_record_group_id:
-                self._moved_parents.add(record.external_record_id)
+        moved = {
+            record.external_record_id for record in records
+            if (stored := stored_by_ext.get(record.external_record_id))
+            and stored.get("externalGroupId") != record.external_record_group_id
+        }
+        self._moved_parents |= moved
+        return moved
 
     def _unchanged(self, stored: Optional[dict[str, Any]], record: Record) -> bool:
         """A record re-read inside the checkpoint overlap that Salesforce did not change.
@@ -2518,6 +2523,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         await self.drop_authenticator_link_if_listed()
         self._failed_steps = []
         self._failed_objects = set()
+        self._children_tracked = {}
         # Read every describe again, keeping the last one for a describe that cannot be read.
         self._describes = {sobject: (0, described) for sobject, (_, described) in self._describes.items()}
         try:
@@ -2567,9 +2573,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
     full_sync_deletes_unseen = True
 
     async def _run_step(self, what: str, soql: str, body: Callable[[], Awaitable[None]]) -> bool:
-        """One record step (steps.py); whether it ran to the end. It is not run when a step its
-        records hang under failed or was not run in this sync: nothing of it is written under a
-        parent the sync could not read, its checkpoint stays put, and the next sync reads it again."""
+        """One record step (steps.py); whether it ran to the end and wrote every row it read.
+        It is not run when a step its records hang under failed or was not run in this sync:
+        nothing of it is written under a parent the sync could not read, its checkpoint stays
+        put, and the next sync reads it again."""
         waiting_on = sorted(parents_of(soql) & self._failed_objects)
         if waiting_on:
             log_event(
@@ -2581,17 +2588,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._problems.note(object_waits(what, waiting_on))
             self._read_everything = False
             return False
+        skipped_before = self._problems.skipped_records
         async with self._object_step(what):
             await body()
-            return True
+            return self._problems.skipped_records == skipped_before
         return False  # the step failed: _object_step reported it
 
     async def _owe_children(self, *, tasks: set[str] | None = None, files: set[str] | None = None) -> None:
-        """Record, before a parent step moves its checkpoint, the parents whose older children
-        the task and file steps must read (a parent newly in scope, a record that moved group).
-        Those children predate the child checkpoints and are found only through these ids; a
-        child step that does not run in this sync reads them in a later one. A child step with
-        no checkpoint reads everything anyway, so it is owed nothing."""
+        """Record the parents whose older children the task and file steps must read (a parent
+        newly in scope, a record that moved group). The writers call this for each page before
+        writing it (accounts right after, as an account is new only once written), so a step
+        that fails on a later page, or a sync that stops, still leaves them owed. Those children
+        predate the child checkpoints and are found only through these ids. They stay owed until
+        the child step runs to the end with every row written (_run_step, _settle_owed). A
+        child step with no checkpoint reads everything anyway, so it is owed nothing."""
         wanted = {"Task": set(tasks or ()), "ContentVersion": set(files or ())}
         if not any(wanted.values()):
             return
@@ -2600,8 +2610,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         for child, ids in wanted.items():
             if not ids:
                 continue
-            child_point = await self.records_sync_point.read_sync_point(_CHILD_CHECKPOINTS[child]) or {}
-            if not child_point.get("lastSyncTimestamp"):
+            if child not in self._children_tracked:
+                child_point = await self.records_sync_point.read_sync_point(_CHILD_CHECKPOINTS[child]) or {}
+                self._children_tracked[child] = bool(child_point.get("lastSyncTimestamp"))
+            if not self._children_tracked[child]:
                 continue
             owed = set(point.get(child) or [])
             if not ids <= owed:
@@ -2615,7 +2627,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         return set(point.get(child) or [])
 
     async def _settle_owed(self, child: str) -> None:
-        """A child step that ran to the end read every parent it was owed."""
+        """A child step that ran to the end with every row written read every parent it was owed."""
         point = dict(await self.records_sync_point.read_sync_point(OWED_BACKFILL_SYNC_POINT_KEY) or {})
         if point.get(child):
             point[child] = []
@@ -2844,7 +2856,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             SalesforceAccount,
                         )
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
-                    await self._owe_children(tasks=newly_synced_account_ids, files=newly_synced_account_ids)
                     await self.records_sync_point.update_sync_point(
                         ACCOUNTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -2943,9 +2954,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             opp_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_opp_ids = await self._sync_opportunities(opp_pages)
-                    await self._owe_children(
-                        tasks=newly_synced_opp_ids, files=newly_synced_opp_ids | self._moved_parents,
-                    )
                     await self.records_sync_point.update_sync_point(
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -3017,9 +3025,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             case_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_case_ids = await self._sync_cases(case_pages)
-                    await self._owe_children(
-                        tasks=newly_synced_case_ids, files=newly_synced_case_ids | self._moved_parents,
-                    )
                     await self.records_sync_point.update_sync_point(
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -3078,7 +3083,6 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
-                    await self._owe_children(files=self._moved_parents)
                     await self.records_sync_point.update_sync_point(
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
@@ -3500,6 +3504,20 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             ):
                 self.logger.warning("Chatter posts cannot be listed by the connected user: %s", answer)
                 self._problems.note(CHATTER_NEEDS_VIEW_ALL)
+                return
+            raise
+
+    async def _email_pages(self, api_version: str, q: str) -> SalesforceRawPageStream:
+        """Pages of an EmailMessage query. An org without Enhanced Email, or a connected user
+        who cannot read EmailMessage, answers INVALID_TYPE: there are no email-linked files to
+        find, and the read is done. Any other failure raises, so the step reads again."""
+        try:
+            async for page in self._soql_query_paginated(api_version=api_version, q=q):
+                yield page
+        except Exception as e:
+            answer = salesforce_error(e)
+            if answer is not None and answer.error_code == "INVALID_TYPE":
+                log_event(self.logger, "salesforce.object.absent", sobject="EmailMessage")
                 return
             raise
 
@@ -4658,7 +4676,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             )
             task_ids_buffer.clear()
             for q in step1b_email_queries:
-                async for em_page in self._soql_query_paginated(api_version=api_version, q=q):
+                async for em_page in self._email_pages(api_version, q):
                     for row in em_page:
                         em_id = row.get("Id")
                         if em_id:
@@ -4785,6 +4803,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         total_record_groups = 0
 
         async for page in account_records_pages:
+            new_before_page = set(newly_synced_account_ids)
             orgs_with_edges: List[Tuple[Org, RecordGroup, Dict, Optional[Dict]]] = []
             record_groups_with_perms: list[tuple[RecordGroup, Optional[list[Permission]]]] = []
 
@@ -4971,6 +4990,10 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     )
 
             await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges)
+            # An account is new only once its org is written, so its children are owed here,
+            # before the next page, which may fail.
+            page_new = newly_synced_account_ids - new_before_page
+            await self._owe_children(tasks=page_new, files=page_new)
 
             total_orgs += len(orgs_with_edges)
 
@@ -5491,7 +5514,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if r.external_record_id in opp_stored and not self._unchanged(opp_stored[r.external_record_id], r)
             ]
             self._note_written(records)
-            self._note_moves(opp_stored, records)
+            moved = self._note_moves(opp_stored, records)
+            new_ids = {r.external_record_id for r in new_opp_records if r.external_record_id}
+            await self._owe_children(tasks=new_ids, files=new_ids | moved)
 
             if new_opp_records:
                 await self.data_entities_processor.on_new_records(
@@ -5817,7 +5842,9 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 if r.external_record_id in case_stored and not self._unchanged(case_stored[r.external_record_id], r)
             ]
             self._note_written(records)
-            self._note_moves(case_stored, records)
+            moved = self._note_moves(case_stored, records)
+            new_ids = {r.external_record_id for r in new_case_records if r.external_record_id}
+            await self._owe_children(tasks=new_ids, files=new_ids | moved)
             if new_case_records:
                 await self.data_entities_processor.on_new_records(
                     [(r, []) for r in new_case_records],
@@ -6025,7 +6052,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 and not self._unchanged(task_existing_by_ext_id[r.external_record_id], r)
             ]
             self._note_written(records)
-            self._note_moves(task_existing_by_ext_id, records)
+            await self._owe_children(files=self._note_moves(task_existing_by_ext_id, records))
 
             if new_task_records:
                 await self.data_entities_processor.on_new_records(

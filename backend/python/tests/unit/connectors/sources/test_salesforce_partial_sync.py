@@ -28,7 +28,9 @@ from app.connectors.sources.salesforce.connector import (
     PRODUCTS_SYNC_POINT_KEY,
     SOLD_IN_SYNC_POINT_KEY,
     TASKS_SYNC_POINT_KEY,
+    SalesforceCase,
     SalesforceConnector,
+    SalesforceOpportunity,
 )
 from app.connectors.sources.salesforce.deletions import TRACKED, DeletionStart
 from app.models.entities import RecordType
@@ -803,45 +805,216 @@ def _stored_points(connector: SalesforceConnector, points: dict[str, dict[str, A
     connector.records_sync_point.update_sync_point = AsyncMock(side_effect=_update)
 
 
+# --- review round 4: a parent's older children stay owed until every child step under it has read them ---
+
+_DEAL_A = "006000000000011AAA"
+_CASE_C = "500000000000011AAA"
+_CHECKPOINTED = (
+    "accounts", "contacts", "leads", "products", "deals", "sold_in", "cases", "tasks", "files",
+    *(f"deleted_{s}" for s in TRACKED),
+)
+
+
+def _failing(status: int, code: str) -> Exception:
+    from app.connectors.sources.salesforce.api_errors import SalesforceRequestFailed
+    body = json.dumps([{"errorCode": code, "message": "x"}])
+    error = RuntimeError("query failed")
+    error.__cause__ = SalesforceRequestFailed(status, body)
+    return error
+
+
+class _Org(_FakeSalesforce):
+    """Answers the file backfill's walk: the deal has one task; EmailMessage may not exist."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.email_absent = False
+
+    def _answer(self, q: str) -> SalesforceResponse:
+        if q.startswith("SELECT Id FROM Task WHERE WhatId IN"):
+            self.queries.append(q)
+            return SalesforceResponse(success=True, status_code=200, data={
+                "records": [{"Id": "00T000000000011AAA"}], "done": True, "totalSize": 1})
+        if " FROM EmailMessage " in q and self.email_absent:
+            self.queries.append(q)
+            body = [{"errorCode": "INVALID_TYPE", "message": "sObject type 'EmailMessage' is not supported."}]
+            return SalesforceResponse(success=False, error="HTTP 400", message=json.dumps(body), status_code=400)
+        return super()._answer(q)
+
+
+class _World:
+    """One connector over a stored graph and persisted checkpoints, synced several times. The
+    deal and case writers are the connector's own; the parent pages of each sync are scripted."""
+
+    def __init__(self) -> None:
+        self.fake = _Org()
+        self.order: list[str] = []
+        self.connector = _connector(self.fake, self.order, incremental=True)
+        c = self.connector
+        self.points: dict[str, dict[str, Any]] = {k: {"lastSyncTimestamp": NOW_MS - 3_600_000} for k in _CHECKPOINTED}
+        self.points["files_layout"] = {"version": 99}
+        _stored_points(c, self.points)
+        self.graph: dict[str, dict[str, Any]] = {}
+
+        async def _nodes(*, collection: str, field: str, values: list[str]) -> list[dict[str, Any]]:
+            return [n for n in self.graph.values() if n.get(field) in values]
+
+        tx_store = MagicMock()
+        tx_store.get_nodes_by_field_in = AsyncMock(side_effect=_nodes)
+        transaction = MagicMock()
+        transaction.__aenter__ = AsyncMock(return_value=tx_store)
+        transaction.__aexit__ = AsyncMock(return_value=False)
+        c.data_store_provider.transaction = MagicMock(return_value=transaction)
+        c.data_store_provider.execute_in_transaction = AsyncMock()
+
+        async def _new(pairs: list[tuple[Any, Any]]) -> None:
+            for record, _ in pairs:
+                self.graph[record.external_record_id] = {
+                    "externalRecordId": record.external_record_id, "connectorId": c.connector_id,
+                    "externalGroupId": record.external_record_group_id,
+                }
+
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=_new)
+        c.data_entities_processor.on_record_content_update = AsyncMock()
+        c.data_entities_processor.on_new_record_groups = AsyncMock()
+        c._sync_opportunities = SalesforceConnector._sync_opportunities.__get__(c)
+        c._sync_cases = SalesforceConnector._sync_cases.__get__(c)
+        self.deal_pages: list[Any] = []
+        self.case_pages: list[Any] = []
+        c._get_updated_deal = lambda *_a, **_k: self._pages(self.deal_pages, SalesforceOpportunity)
+        c._get_updated_case = lambda *_a, **_k: self._pages(self.case_pages, SalesforceCase)
+
+        # What each child step was asked to backfill, and whether the step wrote every row.
+        self.asked: dict[str, list[set[str]]] = {"Task": [], "ContentVersion": []}
+        self.clean: dict[str, list[bool]] = {"Task": [], "ContentVersion": []}
+        self.skip_task = False
+        real_file = SalesforceConnector._get_updated_file.__get__(c)
+
+        def _task_pages(*_a: object, newly_synced_parent_ids: set[str], **_k: object) -> AsyncIterator[list[Any]]:
+            self.asked["Task"][-1] = set(newly_synced_parent_ids)
+            return _empty()
+
+        def _file_pages(api_version: str, since: object, newly_synced_parent_ids: set[str]) -> AsyncIterator[list[Any]]:
+            self.asked["ContentVersion"][-1] = set(newly_synced_parent_ids)
+            return real_file(api_version, since, newly_synced_parent_ids=newly_synced_parent_ids)
+
+        async def _tasks(pages: AsyncIterator[list[Any]], **_k: object) -> None:
+            async for _ in pages:
+                pass
+            if self.skip_task:
+                c._skip_record("task", "00T000000000011AAA", ValueError("unbuildable"))
+
+        async def _files(*, file_records_pages: AsyncIterator[list[Any]], **_k: object) -> None:
+            async for _ in file_records_pages:
+                pass
+
+        c._get_updated_task = _task_pages
+        c._get_updated_file = _file_pages
+        c._sync_tasks = _tasks
+        c._sync_files = _files
+        real_run_step = c._run_step
+
+        async def _run_step(what: str, soql: str, body: Callable[[], Awaitable[None]]) -> bool:
+            if what in self.asked:
+                self.asked[what].append(set())
+                skipped = c._problems.skipped_records
+                failed = set(c._failed_objects)
+                result = await real_run_step(what, soql, body)
+                # Judged here, not by the connector: the step ran and wrote every row it read.
+                self.clean[what].append(what not in c._failed_objects - failed
+                                        and c._problems.skipped_records == skipped)
+                return result
+            return await real_run_step(what, soql, body)
+
+        c._run_step = _run_step
+
+    @staticmethod
+    async def _pages(script: list[Any], model: type) -> AsyncIterator[list[Any]]:
+        for page in script:
+            if isinstance(page, Exception):
+                raise page
+            yield [model(**row) for row in page]
+
+    async def sync(self) -> None:
+        mark = {child: len(v) for child, v in self.asked.items()}
+        with patch("app.connectors.sources.salesforce.connector.get_epoch_timestamp_in_ms", return_value=NOW_MS), \
+                contextlib.suppress(Exception):
+            await _run(self.connector)
+        for child, n in mark.items():
+            if len(self.asked[child]) == n:  # the sync stopped before this step
+                self.asked[child].append(set())
+                self.clean[child].append(False)
+
+
+async def _empty() -> AsyncIterator[list[Any]]:
+    return
+    yield
+
+
+_SHAPES = {
+    # A parent step saves a page, then fails on the next one.
+    "deal page then failure": {"deals": [[{"Id": _DEAL_A, "Name": "A"}], _failing(503, "SERVER_UNAVAILABLE")]},
+    "case page then failure": {"cases": [[{"Id": _CASE_C, "CaseNumber": "1"}], _failing(500, "UNKNOWN_EXCEPTION")]},
+    # Another parent fails, so the children wait.
+    "other parent fails": {"deals": [[{"Id": _DEAL_A, "Name": "A"}]], "fail": "Product2"},
+    # A failure every later request would share stops the sync after the deal was written.
+    "sync stops": {"deals": [[{"Id": _DEAL_A, "Name": "A"}]], "cases": [_failing(401, "INVALID_SESSION_ID")]},
+    # A child step reads everything but cannot write one of its rows.
+    "task row skipped": {"deals": [[{"Id": _DEAL_A, "Name": "A"}]], "skip_task": True},
+    # The file backfill's walk reaches an object this org does not have.
+    "no EmailMessage in the org": {"deals": [[{"Id": _DEAL_A, "Name": "A"}]], "email_absent": True},
+}
+
+
 @pytest.mark.asyncio
-async def test_a_deal_new_in_a_sync_whose_tasks_and_files_wait_still_gets_its_older_children_read() -> None:
-    # The deal is stored and its checkpoint moves on; its older tasks and files predate the child
-    # checkpoints and are found only by its id, which the next sync no longer sees as new.
-    order: list[str] = []
-    fake = _FakeSalesforce(fail=("Case", 503, "SERVER_UNAVAILABLE"))
-    connector = _connector(fake, order, incremental=True)
-    an_hour_ago = {"lastSyncTimestamp": NOW_MS - 3_600_000}
-    points = {key: dict(an_hour_ago) for key in (
-        "accounts", "contacts", "leads", "products", "deals", "sold_in", "cases", "tasks", "files",
-        *(f"deleted_{s}" for s in TRACKED),
-    )}
-    points["files_layout"] = {"version": 99}
-    _stored_points(connector, points)
-    asked: dict[str, list[set[str]]] = {"tasks": [], "files": []}
+@pytest.mark.parametrize("shape", list(_SHAPES))
+async def test_a_parent_s_older_children_stay_owed_until_each_child_step_has_read_them(shape: str) -> None:
+    script = _SHAPES[shape]
+    world = _World()
+    world.deal_pages = list(script.get("deals", []))
+    world.case_pages = list(script.get("cases", []))
+    world.skip_task = bool(script.get("skip_task"))
+    world.fake.email_absent = bool(script.get("email_absent"))
+    if "fail" in script:
+        _incomplete(world.connector, world.fake, f"failed:{script['fail']}")
+    await world.sync()
+    written = {_DEAL_A, _CASE_C} & set(world.graph)
+    assert written, shape
 
-    async def _no_pages() -> AsyncIterator[list[Any]]:
-        return
-        yield
+    # Later syncs read everything and find the parents already stored, so not new.
+    world.deal_pages, world.case_pages, world.skip_task = [], [], False
+    if "fail" in script:
+        world.connector._sync_products = AsyncMock()
+    for _ in range(2):
+        await world.sync()
 
-    def _children(kind: str) -> Callable[..., AsyncIterator[list[Any]]]:
-        def _pages(*_a: object, newly_synced_parent_ids: set[str], **_k: object) -> AsyncIterator[list[Any]]:
-            asked[kind].append(set(newly_synced_parent_ids))
-            return _no_pages()
-        return _pages
+    for child in ("Task", "ContentVersion"):
+        first_clean = world.clean[child].index(True)
+        assert written <= world.asked[child][first_clean], (shape, child, world.asked[child], world.clean[child])
+        assert world.asked[child][-1] == set(), (shape, child, world.asked[child])
+    assert world.points.get("owed_parent_backfill", {}).get("Task", []) == []
+    assert world.points.get("owed_parent_backfill", {}).get("ContentVersion", []) == []
 
-    connector._get_updated_task = _children("tasks")
-    connector._get_updated_file = _children("files")
 
-    with pytest.raises(IncompleteSyncError):
-        await _run(connector)
-    assert "tasks" not in order and asked == {"tasks": [], "files": []}
+@pytest.mark.asyncio
+async def test_the_file_backfill_finishes_when_the_org_has_no_email_message() -> None:
+    fake = _Org()
+    fake.email_absent = True
+    connector = _connector(fake, [])
 
-    # The next sync reads the cases, and the deal is no longer new.
-    fake.fail = None
-    connector._sync_opportunities = AsyncMock(return_value=set())
-    await _run(connector)
+    pages = [p async for p in connector._get_updated_file("59.0", NOW_MS - 3_600_000, newly_synced_parent_ids={_DEAL_A})]
 
-    assert asked["tasks"] == [{"006A"}] and asked["files"] == [{"006A"}]
-    # Read once: the sync after that owes them nothing.
-    await _run(connector)
-    assert asked["tasks"][-1] == set() and asked["files"][-1] == set()
+    assert pages == [] or all(isinstance(p, list) for p in pages)
+    assert any(" FROM EmailMessage " in q for q in fake.queries)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_email_message_read_still_fails_the_file_backfill() -> None:
+    fake = _Org()
+    fake.fail = ("EmailMessage", 503, "SERVER_UNAVAILABLE")
+    connector = _connector(fake, [])
+
+    with pytest.raises(Exception) as raised:
+        [p async for p in connector._get_updated_file("59.0", NOW_MS - 3_600_000, newly_synced_parent_ids={_DEAL_A})]
+
+    assert "503" in repr(raised.value) or "503" in repr(raised.value.__cause__)

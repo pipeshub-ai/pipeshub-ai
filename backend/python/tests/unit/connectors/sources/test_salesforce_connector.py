@@ -128,6 +128,10 @@ def _make_connector() -> SalesforceConnector:
         connector_id="conn-sf-1",
     )
     connector.salesforce_instance_url = "https://myinstance.salesforce.com"
+    # No checkpoints stored: the writers' owed-backfill bookkeeping reads them.
+    connector.records_sync_point = MagicMock(
+        read_sync_point=AsyncMock(return_value={}), update_sync_point=AsyncMock(),
+    )
     return connector
 
 
