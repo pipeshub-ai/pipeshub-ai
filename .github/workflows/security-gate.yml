@@ -39,7 +39,9 @@ jobs:
           python-version: '3.12'
       - name: Run the gate
         env:
-          BEFORE_SHA: ${{ github.event.before }}
+          # A push is measured from the commit before it. A pull request is measured from its merge commit's first
+          # parent (gate.py resolve_base): its `before` is the previous head of the pull request, not the base branch.
+          BEFORE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
           RESULT_FILE: ${{ runner.temp }}/security-gate-result.json
         run: python3 -I scripts/security/gate.py run --base "$BEFORE_SHA" --result "$RESULT_FILE"
       - name: Verdict (a run that did not finish is a failure)

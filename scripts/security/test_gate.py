@@ -256,6 +256,46 @@ class SummaryAndBaseTest(unittest.TestCase):
             self.assertIsNone(gate.resolve_base(repo, "0" * 40))
             self.assertIsNone(gate.resolve_base(repo, "deadbeef" * 5, pull_request=False))
 
+    def test_a_pull_request_is_measured_from_the_base_branch_not_from_its_previous_head(self) -> None:
+        # On a `synchronize` the event's `before` is the previous head of the pull request. A finding its first commit
+        # added is already there, so measuring from it would let a later, unrelated commit pass the gate.
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*a: str) -> str:
+                return subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "main")
+            (repo / "a").write_text("1")
+            git("add", "-A")
+            git("commit", "-q", "-m", "one")
+            main_tip = git("rev-parse", "HEAD")
+            git("checkout", "-q", "-b", "topic")
+            (repo / "planted").write_text("finding")
+            git("add", "-A")
+            git("commit", "-q", "-m", "plants a finding")
+            previous_head = git("rev-parse", "HEAD")
+            (repo / "other").write_text("unrelated")
+            git("add", "-A")
+            git("commit", "-q", "-m", "unrelated")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+            base = gate.resolve_base(repo, previous_head, pull_request=True)
+            self.assertEqual(base, main_tip)
+            ctx = gate.Ctx(repo=repo, base=base)
+            self.assertIn("planted", ctx.changed())
+            # A pull request checkout that is not a merge commit has no base branch to measure from: the run fails.
+            git("checkout", "-q", "topic")
+            self.assertIsNone(gate.resolve_base(repo, main_tip, pull_request=True))
+
+    def test_the_workflow_hands_the_before_commit_to_pushes_only(self) -> None:
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/security-gate.yml").read_text(encoding="utf-8")
+        line = next(x.strip() for x in workflow.splitlines() if x.strip().startswith("BEFORE_SHA:"))
+        self.assertEqual(line, "BEFORE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}")
+
 
 class RelevanceTest(unittest.TestCase):
     def ctx(self, changed: list[str]) -> gate.Ctx:

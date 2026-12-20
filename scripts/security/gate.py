@@ -384,18 +384,20 @@ def execute(ctx: Ctx, parts: list[str]) -> list[Result]:
 # ---------------------------------------------------------------- run / summary
 
 def resolve_base(repo: Path, base: str | None, pull_request: bool = False) -> str | None:
-    """The commit the change is measured from: --base when it exists here; else, on a pull request event only, the first
-    parent of the merge commit GitHub checks out (the base branch). A push gets no fallback: HEAD's parent would hide its
-    earlier commits, so the run fails for want of a base."""
+    """The commit the change is measured from. On a pull request it is the first parent of the merge commit GitHub
+    checks out (the base branch), whatever --base says: the event's `before` there is the previous head of the pull
+    request, so measuring from it would hide a finding added by an earlier commit of the same pull request. On a push
+    it is --base when that exists here, with no fallback: HEAD's parent would hide the push's earlier commits."""
+    if pull_request:
+        parents = subprocess.run(["git", "-C", str(repo), "rev-list", "--parents", "-n", "1", "HEAD"],
+                                 capture_output=True, text=True).stdout.split()
+        return parents[1] if len(parents) >= 3 else None  # HEAD, first parent, second parent
+
     def exists(ref: str) -> bool:
         return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{ref}^{{commit}}"], capture_output=True).returncode == 0
 
     if base and not ZERO_SHA.match(base) and exists(base):
         return subprocess.run(["git", "-C", str(repo), "rev-parse", base], capture_output=True, text=True).stdout.strip()
-    parents = subprocess.run(["git", "-C", str(repo), "rev-list", "--parents", "-n", "1", "HEAD"],
-                             capture_output=True, text=True).stdout.split()
-    if pull_request and len(parents) >= 3:  # HEAD, first parent, second parent
-        return parents[1]
     return None
 
 
