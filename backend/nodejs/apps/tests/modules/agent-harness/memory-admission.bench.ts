@@ -2,11 +2,13 @@
  * The admission memory step's latency baseline (not a test; not part of `npm test`). Times
  * `MemoryService.admission`, the step a durable run's admission runs before it is pinned, on each document store, at
  * 200 and 1,000 kept memories and at 1,000 kept plus 1,000 replaced by corrections, with 1 and 16 concurrent
- * clients, cold (the first call on a fresh org) and warm. Labels are source-free, so the step's own cost is measured,
- * not a records service's. Prints one JSON line per case.
+ * clients, first call on a fresh org (one sample, mostly warm-up) and warm. Labels are source-free, so the step's own
+ * cost is measured, not a records service's; one more case gives 20 memories labels of 2,000 sources each, granted,
+ * so the label check is timed at large labels. The worker's pre-run fetch (`recallForRun`) is timed on the pin each
+ * admission made. Every case checks what it was given before it is timed: a kept-only scale that recalls nothing, or
+ * recalls a memory that was replaced, fails. Prints one JSON line per case.
  *
- *   TS_NODE_PROJECT=tsconfig.test.json npx mocha --no-config --require reflect-metadata --require ts-node/register \
- *     --exit --timeout 1800000 tests/modules/agent-harness/memory-admission.bench.ts
+ *   npm run bench:memory
  *
  * Add MONGO_IT_URI (a replica set, as the *.mongo.itest.ts) for MongoDB and the PG_TEST_* variables (as the
  * *.pg.itest.ts) for PostgreSQL; a store whose variables are missing is left out.
@@ -22,16 +24,20 @@ import { MemoryStore } from '../../../src/modules/agent-harness/ports/memory-sto
 import { MongoMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/mongo';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 import { AgentMemoryModel } from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
+import { MAX_RECALLED_MEMORIES, MemoryEntry } from '../../../src/modules/agent-harness/domain/memory';
+import { TurnLabel } from '../../../src/modules/agent-harness/domain/turn-labels';
 import { memoryFixture } from './support/memory-store-contract';
 import { connectHarnessMongo, disconnectHarnessMongo, registerHarnessModels } from './support/harness-mongo';
 import { PgStack, hexOrg, pgBins, pgSuite, resetHarnessPg, scopedStore, startHarnessPg } from './support/harness-pg';
 
 registerHarnessModels([AgentMemoryModel] as unknown as Array<Model<never>>);
 
+const LABEL_SOURCES = 2_000;
 const SCALES = [
-  { name: '200', kept: 200, replaced: 0 },
-  { name: '1000', kept: 1_000, replaced: 0 },
-  { name: '1000+1000 replaced', kept: 1_000, replaced: 1_000 },
+  { name: '200', kept: 200, replaced: 0, sources: 0 },
+  { name: '1000', kept: 1_000, replaced: 0, sources: 0 },
+  { name: '1000+1000 replaced', kept: 1_000, replaced: 1_000, sources: 0 },
+  { name: `20 x ${String(LABEL_SOURCES)}-source labels`, kept: 20, replaced: 0, sources: LABEL_SOURCES },
 ];
 const CLIENTS = [1, 16];
 const WARM_CALLS = 200;
@@ -44,8 +50,15 @@ const percentile = (values: number[], p: number): number => {
 
 const WORDS = ['billing', 'travel', 'passport', 'invoice', 'office', 'lisbon', 'report', 'tables', 'budget', 'team'];
 
-async function seed(store: MemoryStore, orgId: string, kept: number, replaced: number): Promise<void> {
-  const label = { complete: true, sources: [] };
+const sourcesOf = (i: number, count: number): TurnLabel['sources'] =>
+  Array.from({ length: count }, (_, s) => ({ kind: 'indexed' as const, recordId: `rec_${String(i)}_${String(s)}` }));
+
+async function seed(
+  store: MemoryStore,
+  records: InMemoryRecordReadAccess,
+  orgId: string,
+  { kept, replaced, sources }: (typeof SCALES)[number],
+): Promise<Set<string>> {
   // Proposals go in batches, so seeding is not what the run's time is spent on.
   const all = Array.from({ length: kept + replaced }, (_, i) =>
     memoryFixture({
@@ -54,7 +67,7 @@ async function seed(store: MemoryStore, orgId: string, kept: number, replaced: n
       ownerId: 'alice',
       kind: i % 5 === 0 ? 'preference' : 'fact',
       content: `Note ${String(i)} about ${WORDS[i % WORDS.length]!} and ${WORDS[(i * 7) % WORDS.length]!}.`,
-      label,
+      label: { complete: true, sources: sourcesOf(i, sources) },
       createdAt: 1_000 + i,
       updatedAt: 1_000 + i,
       // The newest are the replaced ones: today they use up the listing limit first.
@@ -64,50 +77,88 @@ async function seed(store: MemoryStore, orgId: string, kept: number, replaced: n
   for (let i = 0; i < all.length; i += 50) {
     await Promise.all(all.slice(i, i + 50).map((entry) => store.propose(entry)));
   }
+  for (const entry of all) {
+    records.grant('Bearer alice', ...(entry.label?.sources ?? []).map((source) => (source as { recordId: string }).recordId));
+  }
+  return new Set(all.filter((entry: MemoryEntry) => entry.supersededBy === null).map((entry) => entry.memoryId));
 }
+
+const timed = async <T>(work: () => Promise<T>): Promise<{ ms: number; value: T }> => {
+  const started = performance.now();
+  const value = await work();
+  return { ms: performance.now() - started, value };
+};
 
 async function measure(storeName: string, make: () => Promise<MemoryStore>): Promise<void> {
   for (const scale of SCALES) {
     const store = await make();
     const orgId = hexOrg();
-    await seed(store, orgId, scale.kept, scale.replaced);
+    const records = new InMemoryRecordReadAccess();
+    const kept = await seed(store, records, orgId, scale);
+    let subject: unknown = null;
     const service = new MemoryService({
       store,
       settings: { read: async () => ({ mode: 'user', review: 'auto' }) },
-      access: new SharedCitationService(new InMemoryRecordReadAccess()),
-      runs: { readClaimSubject: async () => null, readEnding: async () => null },
+      access: new SharedCitationService(records),
+      runs: { readClaimSubject: async () => subject as never, readEnding: async () => null },
     });
-    const call = async (): Promise<number> => {
-      const started = performance.now();
-      await service.admission({
-        orgId,
-        actorId: 'alice',
-        authorization: 'Bearer alice',
-        sessionId: 'ses-bench',
-        query: 'What do you know about my travel and billing?',
-      });
-      return performance.now() - started;
-    };
-    const cold = await call();
-    for (const clients of CLIENTS) {
-      const times: number[] = [];
-      const rounds = Math.ceil(WARM_CALLS / clients);
-      for (let r = 0; r < rounds; r += 1) {
-        times.push(...(await Promise.all(Array.from({ length: clients }, call))));
-      }
-      console.log(
-        JSON.stringify({
-          bench: 'memory.admission',
-          store: storeName,
-          scale: scale.name,
-          clients,
-          calls: times.length,
-          coldMs: Number(cold.toFixed(2)),
-          p50Ms: percentile(times, 50),
-          p95Ms: percentile(times, 95),
-          p99Ms: percentile(times, 99),
+    const admit = () =>
+      timed(() =>
+        service.admission({
+          orgId,
+          actorId: 'alice',
+          authorization: 'Bearer alice',
+          sessionId: 'ses-bench',
+          query: 'What do you know about my travel and billing?',
         }),
       );
+    const first = await admit();
+    const recalled = first.value?.recalled.map((m) => m.memoryId) ?? [];
+    // The pin a run admitted now holds, as the worker's fetch reads it.
+    const pinned = recalled.slice(0, MAX_RECALLED_MEMORIES);
+    subject = {
+      run: { orgId, runId: 'run-bench', actorId: 'alice', sessionId: 'ses-bench' },
+      agentDefinition: null,
+      via: 'session',
+      pinned: { spec: { extensions: { 'x.pipeshub': { memory: { recalled: pinned, writeScopes: ['user'] } } } } },
+    };
+    const fetchedNow = (await service.recallForRun(orgId, 'run-bench')).length;
+    const checked = { recalled: recalled.length, pinned: pinned.length, fetched: fetchedNow };
+    // Only the replaced scale may come back empty: on `main` its read holds only replaced rows (the bug it measures).
+    if (
+      scale.replaced === 0 &&
+      (pinned.length < Math.min(MAX_RECALLED_MEMORIES, scale.kept) || fetchedNow !== pinned.length)
+    ) {
+      throw new Error(`${storeName} ${scale.name}: admission gave the wrong memories ${JSON.stringify(checked)}`);
+    }
+    if (!recalled.every((id) => kept.has(id))) {
+      throw new Error(`${storeName} ${scale.name}: a replaced memory was recalled`);
+    }
+    for (const [bench, work, firstMs] of [
+      ['memory.admission', async () => (await admit()).ms, first.ms],
+      ['memory.recall_for_run', async () => (await timed(() => service.recallForRun(orgId, 'run-bench'))).ms, null],
+    ] as const) {
+      for (const clients of CLIENTS) {
+        const times: number[] = [];
+        const rounds = Math.ceil(WARM_CALLS / clients);
+        for (let r = 0; r < rounds; r += 1) {
+          times.push(...(await Promise.all(Array.from({ length: clients }, work))));
+        }
+        console.log(
+          JSON.stringify({
+            bench,
+            store: storeName,
+            scale: scale.name,
+            clients,
+            calls: times.length,
+            ...checked,
+            ...(firstMs !== null ? { firstCallMs: Number(firstMs.toFixed(2)) } : {}),
+            p50Ms: percentile(times, 50),
+            p95Ms: percentile(times, 95),
+            p99Ms: percentile(times, 99),
+          }),
+        );
+      }
     }
   }
 }
