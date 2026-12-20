@@ -35,6 +35,7 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.url_fetcher import (
     FetchError,
     IPAddress,
@@ -352,6 +353,7 @@ def create_guarded_session(
 ) -> aiohttp.ClientSession:
     """An aiohttp session built with ``guarded_session_kwargs``."""
     return aiohttp.ClientSession(
+        **aiohttp_tracing("public_web"),
         **guarded_session_kwargs(allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts),
         **kwargs,  # type: ignore[arg-type]
     )

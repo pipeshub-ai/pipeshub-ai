@@ -1858,7 +1858,8 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked == self.REALLY_GONE
+        # Libraries chosen under In leave out the site's pages, which are in neither.
+        assert unlinked == self.REALLY_GONE | {"records/pg1", "records/pg2"}
         assert OPS_DRIVE in db.kept_record_groups
 
     async def test_an_unlisted_library_answering_403_is_kept(self, seeded, api, db, checkpoints) -> None:

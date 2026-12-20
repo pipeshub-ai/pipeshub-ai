@@ -444,13 +444,13 @@ export default function WebSearchPage() {
           >
             <Box>
               <Text size="3" weight="medium" style={{ color: 'var(--slate-12)', display: 'block' }}>
-                Web Search Providers
+                {t('workspace.webSearch.providersHeading')}
               </Text>
               <Text
                 size="1"
                 style={{ color: 'var(--slate-11)', display: 'block', marginTop: 2, fontWeight: 300 }}
               >
-                Configure any providers you want, then pick one as the default
+                {t('workspace.webSearch.providersSubtitle')}
               </Text>
             </Box>
           </Flex>
@@ -461,7 +461,7 @@ export default function WebSearchPage() {
           {isLoading ? (
             <Flex align="center" justify="center" style={{ padding: '40px 0' }}>
               <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                Loading web search settings…
+                {t('workspace.webSearch.loading')}
               </Text>
             </Flex>
           ) : loadFailed ? (
