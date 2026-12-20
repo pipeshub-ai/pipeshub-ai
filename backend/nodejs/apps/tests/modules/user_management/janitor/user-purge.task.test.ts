@@ -518,7 +518,7 @@ describe('userPurge: an eligibility hook that fails', () => {
     const controller = new AbortController();
     const steps: string[] = [];
     const task = createUserPurgeTask(
-      { get: async () => JSON.stringify({ state: 'done', counts: {} }), delete: async () => undefined },
+      { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
         orgs: async () => [ORG],
         publish: async () => undefined,
