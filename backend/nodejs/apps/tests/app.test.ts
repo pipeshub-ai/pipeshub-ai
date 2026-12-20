@@ -326,11 +326,11 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
+  sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
   // A build without the push plug-in reads and watches the stored Data Collection setting.
-  sandbox.stub(KeyValueStoreService, 'getInstance').returns({
-    get: async () => null,
-    watchKey: async () => undefined,
-  } as any);
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
