@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4619,
- "claimedTests": 50662,
+ "claimedTestFiles": 4620,
+ "claimedTests": 50671,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3839
+  "unit": 3840
  },
  "components": [
   {
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 983,
-   "tests": 21015,
+   "tests": 21016,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20834
+    "unit": 20835
    },
    "markers": {
     "ai_agents": 6,
@@ -22085,7 +22085,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_history.py",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_mode.py",
@@ -24695,15 +24695,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 694,
-   "tests": 6768,
+   "files": 695,
+   "tests": 6776,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 613
+    "unit": 614
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6413
+    "unit": 6421
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27096,6 +27096,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row.test.tsx",
