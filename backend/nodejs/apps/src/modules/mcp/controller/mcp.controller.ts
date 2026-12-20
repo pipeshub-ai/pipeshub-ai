@@ -62,7 +62,11 @@ import {
   toolTurnedOff,
   toolTurnedOffMessage,
 } from '../access-policy';
-import { McpToolCatalog, registeredTools } from '../tool-catalog';
+import {
+  inRepoToolWrites,
+  McpToolCatalog,
+  registeredTools,
+} from '../tool-catalog';
 import { extendMcpServer } from '../../../edition';
 import { mcpLinkRouting } from '../public-links';
 
@@ -379,6 +383,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
           }),
       });
 
+      const fromPackage = new Set(Object.keys(registeredTools(mcpServer)));
       const codeDeps = {
         aiBackend: appConfig.aiBackend,
         authorization: req.headers.authorization ?? '',
@@ -458,6 +463,12 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         if (!served.has(name)) mounted[name]?.remove();
       }
       for (const name of policy.disabledTools) mounted[name]?.remove();
+      // The package hides its own write tools under the `read` scope; this app's tools are hidden here.
+      if (!policy.allowWriteTools) {
+        for (const [name, tool] of Object.entries(mounted)) {
+          if (!fromPackage.has(name) && inRepoToolWrites(tool)) tool.remove();
+        }
+      }
 
       // A client that hangs up cancels the call: closing aborts the running handlers' signals.
       res.on('close', () => {

@@ -75,6 +75,16 @@ export function registeredTools(server: unknown): RegisteredTools {
 
 const noop = (): void => undefined;
 
+/**
+ * Whether a tool this app registers (not the package) writes. It writes unless it declares
+ * `readOnlyHint: true`, so a new one is hidden while write tools are off until it says otherwise.
+ */
+export function inRepoToolWrites(
+  tool: Pick<RegisteredTool, 'annotations'>,
+): boolean {
+  return tool.annotations?.readOnlyHint !== true;
+}
+
 interface JsonSchema {
   type?: string | string[];
   enum?: unknown[];
@@ -154,7 +164,9 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
     await import('@pipeshub-ai/mcp/esm/mcp-server/server.js');
   const { requiredOAuthScopes } =
     await import('@pipeshub-ai/mcp/esm/mcp-server/oauth-scopes.js');
-  const mount = (scopes?: Array<'read'>): RegisteredTools => {
+  const mount = (
+    scopes?: Array<'read'>,
+  ): { tools: RegisteredTools; fromPackage: Set<string> } => {
     const { server } = createMCPServer({
       logger: {
         level: 'error',
@@ -174,6 +186,7 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
         throw new Error('The tool catalog never calls a tool.');
       },
     });
+    const fromPackage = new Set(Object.keys(registeredTools(server)));
     registerCodeGraphTools(server, {
       aiBackend: '',
       authorization: '',
@@ -183,15 +196,17 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
       { aiBackend: '', authorization: '' },
       ALL_ENTITY_CAPABILITIES,
     );
-    return registeredTools(server);
+    return { tools: registeredTools(server), fromPackage };
   };
-  const all = mount();
+  const { tools: all, fromPackage } = mount();
   // The package's `read` scope is what it serves when writing is not allowed.
-  const readOnly = mount(['read']);
+  const { tools: readOnly } = mount(['read']);
   return Object.entries(all).map(([name, tool]) => ({
     name,
     title: tool.title ?? tool.annotations?.title ?? name,
-    writes: !(name in readOnly),
+    writes: fromPackage.has(name)
+      ? !(name in readOnly)
+      : inRepoToolWrites(tool),
     description: tool.description ?? '',
     arguments: toolArguments(tool.inputSchema),
     hints: {
