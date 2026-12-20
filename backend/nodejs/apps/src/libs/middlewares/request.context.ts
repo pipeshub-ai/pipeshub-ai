@@ -47,14 +47,15 @@ declare global {
 }
 
 const resolveRequestId = (raw: string | undefined): string => {
-  const sanitized = sanitizeRootId(raw);
+  // The legacy rewrite runs before the length cap, which would otherwise cut a hashed id's random part.
+  const sanitized = sanitizeRootId(raw ? withoutUserId(raw) : raw);
   if (raw && sanitized !== raw) {
     Logger.getInstance().debug('Sanitized client-supplied x-request-id', {
       rawLength: raw.length,
       sanitized: sanitized ?? '(empty, regenerated)',
     });
   }
-  return sanitized ? withoutUserId(sanitized) : newAnonRoot();
+  return sanitized ?? newAnonRoot();
 };
 
 /**

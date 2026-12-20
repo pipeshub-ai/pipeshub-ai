@@ -1696,6 +1696,8 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
+      requestContextMiddleware,
       createSlackEventsRateLimiter(
         this.logger,
         slackEventsRateLimitPerMinute(),
