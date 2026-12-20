@@ -6,7 +6,7 @@ renders no pointers reads None."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -15,7 +15,6 @@ from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal, ToolCall
 from app.agent_loop_lib.hooks.events import HookEvent
-from app.agent_loop_lib.hooks.middleware.context import ModelCallContext
 from app.agent_loop_lib.hooks.middleware.builtin.tool_preloading import (
     RENDERED_POINTERS,
     tool_preloading,
@@ -30,6 +29,9 @@ from tests.unit.agent_loop_lib.hooks.middleware.builtin.test_tool_preloading imp
     _SimpleTool,
 )
 from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
+
+if TYPE_CHECKING:
+    from app.agent_loop_lib.hooks.middleware.context import ModelCallContext
 
 pytestmark = pytest.mark.asyncio
 
@@ -76,7 +78,7 @@ class World:
             self.runtime.hooks.on(HookEvent.PRE_AGENT).use(tool_preloading(preload_threshold=0.99, mention_threshold=0.1))
         self.runtime.hooks.on(HookEvent.PRE_MODEL).use(self._read)
 
-    async def _read(self, ctx: ModelCallContext, next_fn) -> None:  # noqa: ANN001
+    async def _read(self, ctx: ModelCallContext, next_fn) -> None:
         """A model-call interceptor: what it reads is the value of the run that makes this call."""
         assert ctx.scope is not None
         self.transports[ctx.scope.run.spec.name].seen.append(ctx.scope.run.get(RENDERED_POINTERS))
