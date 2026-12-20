@@ -159,6 +159,32 @@ describe('the results page filter row extension point', () => {
     expect(useChatStore.getState().searchQuery).toBe('');
   });
 
+  it('a Source kept through a refinement still searches everything in every instance it stood for', async () => {
+    rowExtras.hook = (searchAgain) => ({
+      controls: <button type="button" onClick={searchAgain}>Extra filter</button>,
+      active: true,
+      clear: vi.fn(),
+    });
+    const other = { ...hit(2), metadata: { ...hit(2).metadata, connectorId: 'sp-2' } } as SearchResultItem;
+    useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [], kb: [] } } }));
+    setResults([hit(1), other]);
+    renderView();
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: /sharepoint/i }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    // The refined answer shows only one of the two SharePoint instances.
+    search.mockResolvedValueOnce({ searchId: 's-2', searchResponse: { searchResults: [hit(3)] } });
+    await act(async () => {
+      fireEvent.click(within(filterRow() as HTMLElement).getByRole('button', { name: 'Extra filter' }));
+    });
+    search.mockResolvedValueOnce({ searchResponse: { searchResults: [] } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Search everything with these filters' }));
+    });
+    expect(search).toHaveBeenCalledTimes(2);
+    expect([...search.mock.calls[1][0].filters.apps].sort()).toEqual(['sp-1', 'sp-2']);
+  });
+
   it('Clear all counts and clears an extra filter with the row\'s own', async () => {
     const clear = vi.fn();
     rowExtras.hook = () => ({ controls: <span>Extra filter</span>, active: true, clear });

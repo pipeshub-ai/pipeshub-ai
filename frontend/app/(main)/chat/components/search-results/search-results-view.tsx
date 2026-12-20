@@ -188,9 +188,13 @@ export function SearchResultsView() {
   const setMode = useChatStore((s) => s.setMode);
   const { onPreview } = useCitationActions();
 
+  // Every result of this search and its refinements: a Source kept through a refinement still knows all the sources it
+  // stood for when searching everything, even those the refined answer no longer shows.
+  const resultsSinceSearch = useRef<SearchResultItem[]>(searchResults);
   useEffect(() => {
     widenAbort.current?.abort();
     widenAbort.current = null;
+    resultsSinceSearch.current = latestSearchRefines() ? [...resultsSinceSearch.current, ...searchResults] : searchResults;
     // Asking the same search again with a build's filter keeps the person's own; a new search starts unfiltered.
     if (!latestSearchRefines()) setNarrowing(EMPTY_NARROWING);
     setVisibleCount(SEARCH_PAGE_SIZE);
@@ -247,7 +251,7 @@ export function SearchResultsView() {
         ? state.projectScope
         : { connectors: [], knowledgeCollectionRows: [], knowledgeDefaults: { apps: [], kb: [] } }
       : undefined;
-    const request = narrowingToSearchFields(scope.filters, asked, searchResults, project);
+    const request = narrowingToSearchFields(scope.filters, asked, resultsSinceSearch.current, project);
     // The picked sources are all outside what this search may read: nothing can match, so nothing is asked.
     if (request === null) {
       widenAbort.current = null;
