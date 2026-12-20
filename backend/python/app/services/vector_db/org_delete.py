@@ -122,6 +122,9 @@ async def delete_org_vectors(
         if not outcome.completed:
             raise RuntimeError(f"record index delete for org {org_id} not completed ({outcome.status})")
         logger.info("Deleted record index documents for org %s", org_id)
+    # The record index's document v2 collection, which the projector writes, is apart from the one above.
+    if (writer := vector_db.record_index_writer()) is not None:
+        await writer.purge(org_id, None)
     # Entity collections are outside the manifest the deletes above walk. Every entity point of the org goes, also one
     # whose connector is not one of the org's apps, which no connector delete reaches.
     if entity_store is not None:

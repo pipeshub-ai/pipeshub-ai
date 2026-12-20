@@ -8,13 +8,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from app.modules.record_index.memory_writer import InMemoryIndexWriter
 from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.org_delete import count_org_vectors, delete_org_vectors
-from app.services.vector_db.record_index import WriteOutcome
+from app.services.vector_db.record_index import WriteOutcome, stale_marker_scope
 from app.services.vector_db.strategy import (
     CollectionStrategy,
     IncompleteCollectionContext,
 )
+from tests.unit.modules.record_index.conformance import doc
 
 pytestmark = pytest.mark.asyncio
 
@@ -54,6 +56,9 @@ class Vectors:
         return name in self.points
 
     def record_index(self) -> _RecordIndex | None:
+        return None
+
+    def record_index_writer(self) -> InMemoryIndexWriter | None:
         return None
 
     async def scroll(self, name: str, flt: dict, limit: int, **_: object) -> SimpleNamespace:
@@ -186,3 +191,14 @@ async def test_a_record_index_delete_still_applying_fails_the_erase() -> None:
     with pytest.raises(RuntimeError, match="record index"):
         await delete_org_vectors(MagicMock(), A, registry, vectors, None)
     assert await count_org_vectors(A, registry, vectors, None) == 7
+
+
+async def test_the_orgs_projected_documents_are_purged_and_another_orgs_stay() -> None:
+    vectors, registry = Vectors(), _registry("shared", ["shared"])
+    writer = InMemoryIndexWriter()
+    await writer.upsert_attributes_fenced([doc(A, "r1", rev=1), doc(A, "r2", rev=1), doc(B, "r3", rev=1)], insert_scope=stale_marker_scope,
+                                          repair=False)
+    vectors.record_index_writer = lambda: writer  # type: ignore[method-assign]
+    await delete_org_vectors(MagicMock(), A, registry, vectors, None)
+    assert await writer.read(A, ["r1", "r2"]) == {}
+    assert set(await writer.read(B, ["r3"])) == {"r3"}

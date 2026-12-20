@@ -46,6 +46,7 @@ def doc(org: str, rid: str, *, rev: int, epoch: int = 0, kw: Sequence[str] = (),
 
 
 def _org() -> str:
+    # 24 hex characters, the shape of a real org id: a store that keys its rows by org (pgvector) checks it.
     return uuid.uuid4().hex[:24]
 
 

@@ -5,7 +5,7 @@ import pytest
 
 from db import migrate
 
-from .conftest import run_migrate
+from .conftest import MIGRATE_TIMEOUT_S, run_migrate
 from .test_integration import connect
 
 
@@ -67,10 +67,12 @@ def _rv(c) -> bool:
 
 
 @pytest.mark.postgres
-def test_graph_nodes_rv_is_added_online_so_readers_of_graph_nodes_never_wait_for_the_upgrade(db):
-    """graph_0044 adds graph.nodes.rv with the online column step. Added in the upgrade's transaction, the column's exclusive lock on graph.nodes is held until
-    that transaction commits (its checks take seconds), and every reader of the table waits for it. A reader already in a transaction when the upgrade
-    starts only delays the step, which retries; a reader polling under a 1 s lock_timeout throughout is never refused."""
+def test_graph_nodes_rv_is_added_online_outside_the_upgrade_transaction(db):
+    """graph_0044 adds graph.nodes.rv with the online column step. Added in the upgrade's transaction, the column's exclusive lock on graph.nodes would be
+    held until that transaction commits (its checks take seconds), and every reader of the table would queue behind it. Online, readers still queue behind
+    each attempt of the step, up to its 2 s lock_timeout, and a reader that holds the table past the step's retries (about 7.5 s) fails the upgrade, which a
+    later run completes. The reader here commits before the step can reach it, so the test pins only that the transaction holds no lock a reader waits for:
+    a reader polling under a 1 s lock_timeout while the rest of the upgrade runs is never refused."""
     import threading
     import time
 
@@ -106,7 +108,7 @@ def test_graph_nodes_rv_is_added_online_so_readers_of_graph_nodes_never_wait_for
     poller = threading.Thread(target=poll)
     poller.start()
     try:
-        out, _ = proc.communicate(timeout=300)
+        out, _ = proc.communicate(timeout=MIGRATE_TIMEOUT_S)
     finally:
         stop.set()
         poller.join()

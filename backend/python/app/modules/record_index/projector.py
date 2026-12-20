@@ -1,0 +1,623 @@
+"""The record-index projector: copies each record's resolved attributes into the record index (document v2) and back
+onto the record in the graph (``rv``), and keeps both current as records change and go.
+
+Per connector, each run either walks every record by key (the full pass) or reads the records changed since its
+watermark (the feed):
+
+- the full pass runs for a connector with no watermark (first run, upgrade, an emptied index), after a projection epoch
+  bump, after a key's epoch moved (re-projected with ``repair``), and to finish a pass a run left unfinished. A record
+  written before the store bumped ``attrRev`` has no ``changedAt``, so only this pass ever finds it;
+- the feed reads by ``(changedAt, key)`` from ``FEED_OVERLAP_MS`` before the watermark: a write whose transaction
+  committed after a later one is read on the next run.
+
+A page is read, built from one resolution per key, written to the index (fenced), then ``rv`` is written (guarded by
+``attrRev``); the watermark moves over the contiguous prefix of pages that finished both writes, so a crash between
+the two leaves the page to be read again, and the replay writes only what is missing.
+
+Deletes come from the graph's deletion log, per org: a record's row becomes a tombstone, a connector or org row a purge,
+run again ``PURGE_SECOND_PASS_S`` later for a page that was in flight elsewhere.
+
+Ships off (``RECORD_INDEX_V2_WRITE``): it runs only once the stores bump ``attrRev`` on every record write and log every
+delete (``attr_rev.ATTR_REV_WRITE``), or the feed would miss changes for good.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Protocol
+
+from app.core.org_context import for_org, spawn_detached, spawn_in_request, system
+from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
+from app.modules.attributes.governance import NoGovernanceStore
+from app.modules.record_index.projection import core_row, project_record, type_row_of
+from app.services.graph_db import attr_rev
+from app.services.graph_db.deletion_log import (
+    SCOPE_CONNECTOR,
+    SCOPE_NODE,
+    SCOPE_ORG,
+    TOMBSTONE_TTL_S,
+)
+from app.services.graph_db.errors import is_write_conflict
+from app.services.vector_db.record_index import stale_marker_scope
+from app.utils.error_class import log_failure
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+
+    from app.modules.attributes.definition import AttributeDefinition
+    from app.modules.attributes.governance import GovernanceStore
+    from app.modules.record_index.projector_state import ProjectorState
+    from app.services.vector_db.record_index import IndexWriterV2, InsertScope
+
+logger = logging.getLogger(__name__)
+
+#: Release switch. On only in a release after the one that turned ``attr_rev.ATTR_REV_WRITE`` on: a process of the
+#: release before writes records without the bump, and the feed would never see those writes.
+RECORD_INDEX_V2_WRITE = False
+#: Page writers per index store, shared by every connector the process projects.
+PROJECTOR_WRITE_CONCURRENCY = 16
+PAGE_SIZE = 100
+FEED_OVERLAP_MS = 120_000
+#: Pages one run of a connector's full pass writes before it gives the next connector a turn.
+MAX_FULL_PASS_PAGES_PER_RUN = 50
+PURGE_SECOND_PASS_S = 1_200
+#: A page built from graph reads older than this is read again before it is written.
+MAX_WRITE_READ_AGE_S = 600
+#: A page whose catalog moved while it was written is rebuilt at most this many times in the run.
+MAX_PAGE_REBUILDS = 3
+PROJECTOR_INTERVAL_S = 5.0
+TOMBSTONE_COLLECT_LIMIT = 5_000
+#: The share of the event loop the full pass may hold beside indexing, and its longest pause.
+FULL_PASS_LOOP_SHARE = 0.25
+FULL_PASS_MAX_PAUSE_S = 2.0
+#: Tries of one page's ``rv`` write when the store reports a write-write conflict (a concurrent write to the same
+#: record): the write is guarded and idempotent, so it is sent again rather than stopping the connector's run.
+RV_WRITE_ATTEMPTS = 3
+RV_WRITE_RETRY_BASE_S = 0.05
+JOB = "record_index_projector"
+
+
+class StartRefusal(Enum):
+    """Why the projector did not start for an index store."""
+
+    NO_READER = "no_reader"
+    COLLECTION_REFUSED = "collection_refused"
+
+
+def switched_on() -> bool:
+    return attr_rev.ATTR_REV_WRITE and RECORD_INDEX_V2_WRITE
+
+
+class CatalogReader(Protocol):
+    async def load(self, org_id: str) -> list[AttributeDefinition]: ...
+
+
+class Coverage(Protocol):
+    async def update(self, org_id: str, connector_id: str,
+                     mutate: Callable[[dict[str, str]], dict[str, str]]) -> dict[str, str]: ...
+
+
+class Steps(Protocol):
+    """A test's hold point between named steps of a page: ``page.read``, ``page.built``, ``index.written``,
+    ``rv.written``, ``watermark``."""
+
+    async def __call__(self, step: str, **ids: Any) -> None: ...  # noqa: ANN401
+
+
+class Pacer(Protocol):
+    def begin(self) -> None: ...
+
+    async def pause(self) -> float: ...
+
+
+class PageNotFinished(RuntimeError):
+    """A page's writes could not all be proven; it is read again later and nothing past it counts as done."""
+
+
+@dataclass
+class ProjectReport:
+    connector_id: str
+    mode: str = "feed"
+    pages: int = 0
+    read: int = 0
+    written: int = 0
+    inserted: int = 0
+    superseded: int = 0
+    rv_written: int = 0
+    #: Records written after the cursor read them: left for the feed, which returns them with their newer ``changedAt``.
+    moved: int = 0
+    unfinished_pages: int = 0
+    rebuilt_pages: int = 0
+    finished: bool = True
+
+
+@dataclass
+class _Catalog:
+    definitions: dict[str, AttributeDefinition]
+    epochs: dict[str, int]
+
+
+def _connector_epochs(definitions: Iterable[AttributeDefinition], connector_id: str) -> dict[str, int]:
+    return {d.key: d.key_epoch for d in definitions if d.connector_id == connector_id}
+
+
+def _rev(raw: object) -> int:
+    return int(raw) if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+
+class RecordIndexProjector:
+    def __init__(
+        self,
+        graph: Any,  # noqa: ANN401 - IGraphDBProvider, or a test's in-memory graph
+        writer: IndexWriterV2,
+        state: ProjectorState,
+        catalog: CatalogReader,
+        *,
+        store: str,
+        verdicts: GovernanceStore | None = None,
+        insert_scope: InsertScope = stale_marker_scope,
+        coverage: Coverage | None = None,
+        steps: Steps | None = None,
+        pacer: Pacer | None = None,
+        page_size: int = PAGE_SIZE,
+        concurrency: asyncio.Semaphore | None = None,
+        clock_ms: Callable[[], int] | None = None,
+    ) -> None:
+        self._graph = graph
+        self._writer = writer
+        self._state = state
+        self._catalog = catalog
+        self._store = store
+        self._verdicts = verdicts if verdicts is not None else NoGovernanceStore()
+        self._insert_scope = insert_scope
+        self._coverage = coverage
+        self._steps = steps
+        self._pacer = pacer
+        self._page_size = page_size
+        self._slots = concurrency if concurrency is not None else asyncio.Semaphore(PROJECTOR_WRITE_CONCURRENCY)
+        self._clock_ms = clock_ms if clock_ms is not None else (lambda: int(time.time() * 1000))
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+    async def _step(self, step: str, **ids: Any) -> None:  # noqa: ANN401
+        if self._steps is not None:
+            await self._steps(step, **ids)
+
+    def _lock(self, org_id: str, connector_id: str) -> asyncio.Lock:
+        return self._locks.setdefault((org_id, connector_id), asyncio.Lock())
+
+    async def _load_catalog(self, org_id: str, connector_id: str) -> _Catalog:
+        definitions = await self._catalog.load(org_id)
+        return _Catalog({d.key: d for d in definitions}, _connector_epochs(definitions, connector_id))
+
+    # one connector -------------------------------------------------------------------------------------------------
+
+    async def run_connector(self, org_id: str, connector_id: str) -> ProjectReport:
+        """One run of the connector: a slice of its full pass when one is due, else the feed up to now."""
+        async with self._lock(org_id, connector_id):
+            return await self._run_connector(org_id, connector_id)
+
+    async def _run_connector(self, org_id: str, connector_id: str) -> ProjectReport:
+        cid = uuid.uuid4().hex[:12]
+        # The epochs are read before the data: a page built from data read after an epoch moved is built at that epoch
+        # or a later one, never at the one before.
+        epoch = await self._state.proj_epoch(org_id)
+        catalog = await self._load_catalog(org_id, connector_id)
+        held = await self._state.load(org_id, connector_id, self._store) or {}
+        if (held.get("watermark") is not None and not await self._writer.holds_any(org_id, connector_id)
+                and await self._graph.get_connector_record_keys(org_id, connector_id, after_key=None, limit=1)):
+            # An emptied index. A connector with no records holds no document either: that is not a reset.
+            log_event(logger, "record_index.project.reset", correlation_id=cid, connector_id=connector_id,
+                      store=self._store)
+            held = {}
+        moved_keys = sorted(k for k, e in catalog.epochs.items()
+                            if held.get("key_epochs") is not None and e != held["key_epochs"].get(k, e))
+        full = held.get("full")
+        needs_full = (held.get("watermark") is None or held.get("epoch") != epoch or bool(moved_keys)
+                      or (full is not None and not full.get("done")))
+        if needs_full:
+            report = await self._full_pass(org_id, connector_id, epoch, catalog, held, moved_keys, cid)
+        else:
+            report = await self._feed(org_id, connector_id, epoch, catalog, held, cid)
+        await self._collect_tombstones(org_id, connector_id)
+        quiet = report.written == 0 and report.rv_written == 0 and report.finished
+        log_event(logger, "record_index.project.run", level=logging.DEBUG if quiet else logging.INFO, correlation_id=cid, connector_id=connector_id, store=self._store,
+                  mode=report.mode, pages=report.pages, read=report.read, written=report.written,
+                  superseded=report.superseded, rv_written=report.rv_written, moved=report.moved,
+                  unfinished_pages=report.unfinished_pages, finished=report.finished)
+        return report
+
+    async def _full_pass(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, held: dict[str, Any],
+                         moved_keys: Sequence[str], cid: str) -> ProjectReport:
+        report = ProjectReport(connector_id, mode="repair" if moved_keys else "full")
+        full = held.get("full")
+        if full is None or full.get("done") or full.get("epoch") != epoch:
+            # A pass started at another projection epoch starts again: its earlier pages were written at that epoch.
+            unfinished = full if full is not None and not full.get("done") else None
+            full = {"after": None, "done": False, "epoch": epoch,
+                    "repair": bool(moved_keys) or bool((unfinished or {}).get("repair")),
+                    "feed_from_ms": self._clock_ms(), "prior": {}, "key_epochs": catalog.epochs}
+            if self._coverage is not None:
+                held_now = await self._hold_coverage(org_id, connector_id, catalog, moved_keys,
+                                                     first=held.get("watermark") is None)
+                # A restarted pass still owes the states its first start replaced; those are the ones to put back.
+                full["prior"] = held_now | dict((unfinished or {}).get("prior") or {})
+            held = held | {"full": full}
+            await self._state.save(org_id, connector_id, self._store, held)
+
+        ran_out = False
+
+        async def pages() -> Any:  # noqa: ANN401
+            nonlocal ran_out
+            after = full.get("after")
+            for _ in range(MAX_FULL_PASS_PAGES_PER_RUN):
+                if self._pacer is not None:
+                    await self._pacer.pause()
+                rows = await self._graph.get_connector_record_keys(org_id, connector_id, after_key=after,
+                                                                   limit=self._page_size)
+                if not rows:
+                    ran_out = True
+                    return
+                after = str(rows[-1]["_key"])
+                yield rows, {"after": after}
+                if len(rows) < self._page_size:
+                    ran_out = True
+                    return
+
+        def save_cursor(cursor: Mapping[str, Any]) -> Awaitable[None]:
+            full["after"] = cursor["after"]
+            return self._state.save(org_id, connector_id, self._store, held)
+
+        exhausted = await self._run_pages(org_id, connector_id, epoch, catalog, pages(), save_cursor, report,
+                                          repair=bool(full.get("repair")), cid=cid)
+        if not (exhausted and ran_out) or report.unfinished_pages:
+            report.finished = False
+            return report
+        # Done: the feed takes over from the time the pass started (minus the overlap), so a record the pass read
+        # before a later write is read again by the feed. The key epochs saved are those read when the pass started:
+        # a key whose epoch moved during the pass has its holders re-projected by the next run.
+        watermark = held.get("watermark") or {"changedAt": int(full["feed_from_ms"]) - FEED_OVERLAP_MS, "key": None}
+        if self._coverage is not None:
+            await self._release_coverage(org_id, connector_id, full.get("prior") or {})
+        await self._state.save(org_id, connector_id, self._store,
+                               {"watermark": watermark, "epoch": epoch, "key_epochs": full["key_epochs"], "full": None})
+        return report
+
+    async def _feed(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, held: dict[str, Any],
+                    cid: str) -> ProjectReport:
+        report = ProjectReport(connector_id)
+        mark = held["watermark"]
+        since = int(mark["changedAt"]) - FEED_OVERLAP_MS
+
+        async def pages() -> Any:  # noqa: ANN401
+            after: tuple[int, str] | None = None
+            while True:
+                rows = await self._graph.get_records_changed_since(org_id, connector_id, since_ms=since, after=after,
+                                                                   limit=self._page_size)
+                if not rows:
+                    return
+                last = rows[-1]
+                after = (int(last["changedAt"]), str(last["_key"]))
+                yield rows, {"changedAt": after[0], "key": after[1]}
+                if len(rows) < self._page_size:
+                    return
+
+        def save_cursor(cursor: Mapping[str, Any]) -> Awaitable[None]:
+            # Never backwards: the overlap re-reads rows below the stored watermark.
+            current = held["watermark"]
+            if (cursor["changedAt"], cursor["key"]) > (current["changedAt"], current["key"] or ""):
+                held["watermark"] = dict(cursor)
+            return self._state.save(org_id, connector_id, self._store, held)
+
+        await self._run_pages(org_id, connector_id, epoch, catalog, pages(), save_cursor, report, repair=False, cid=cid)
+        report.finished = not report.unfinished_pages
+        return report
+
+    async def _run_pages(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, pages: Any,  # noqa: ANN401
+                         save_cursor: Callable[[Mapping[str, Any]], Awaitable[None]], report: ProjectReport, *,
+                         repair: bool, cid: str) -> bool:
+        """Write ``pages`` with up to the store's page writers at once; the cursor moves over the finished prefix only.
+        True when the pages ran out (rather than stopping at a page that failed)."""
+        pending: deque[tuple[Mapping[str, Any], asyncio.Task[None]]] = deque()
+        blocked = False
+        failure: BaseException | None = None
+
+        async def drain(*, wait_all: bool) -> None:
+            nonlocal blocked, failure
+            while pending and (wait_all or pending[0][1].done() or len(pending) >= PROJECTOR_WRITE_CONCURRENCY):
+                cursor, task = pending.popleft()
+                try:
+                    await task
+                except PageNotFinished:
+                    report.unfinished_pages += 1
+                    blocked = True
+                    continue
+                except Exception as exc:
+                    blocked = True
+                    failure = failure or exc
+                    continue
+                if not blocked:
+                    await save_cursor(cursor)
+                    await self._step("watermark", connector_id=connector_id)
+
+        exhausted = True
+        async for rows, cursor in pages:
+            report.pages += 1
+            report.read += len(rows)
+            # Each page runs in a copy of the run's context, so it keeps the org the run is bound to.
+            pending.append((cursor, spawn_in_request(
+                self._page(org_id, connector_id, epoch, catalog, rows, report, repair=repair, cid=cid))))
+            await drain(wait_all=False)
+            if failure is not None:
+                exhausted = False
+                break
+        await drain(wait_all=True)
+        if failure is not None:
+            raise failure
+        return exhausted and not blocked
+
+    async def _page(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog, rows: Sequence[Mapping[str, Any]],
+                    report: ProjectReport, *, repair: bool, cid: str) -> None:
+        async with self._slots:
+            snapshot = catalog
+            for attempt in range(MAX_PAGE_REBUILDS + 1):
+                await self._write_page(org_id, connector_id, epoch, snapshot, rows, report,
+                                       repair=repair or attempt > 0, cid=cid)
+                fresh = await self._load_catalog(org_id, connector_id)
+                if fresh.epochs == snapshot.epochs:
+                    return
+                # A definition changed while the page was built: what it wrote may hold a value the key no longer
+                # admits (a key made row-only). Written again at the same fence with the new definitions.
+                report.rebuilt_pages += 1
+                snapshot = fresh
+                catalog.definitions, catalog.epochs = fresh.definitions, fresh.epochs
+            raise PageNotFinished("the catalog kept changing while the page was written")
+
+    async def _write_page(self, org_id: str, connector_id: str, epoch: int, catalog: _Catalog,
+                          rows: Sequence[Mapping[str, Any]], report: ProjectReport, *, repair: bool, cid: str) -> None:
+        read_at = self._clock_ms()
+        cursor_rev = {str(r["_key"]): _rev(r.get("attrRev")) for r in rows}
+        keys = list(cursor_rev)
+        nodes = await self._graph.get_nodes_by_field_in("records", "_key", keys, raise_on_error=True)
+        same = [n for n in nodes if _rev(n.get(attr_rev.ATTR_REV)) == cursor_rev.get(str(n.get("_key")))]
+        report.moved += len(nodes) - len(same)
+        if not same:
+            return
+        live_keys = [str(n["_key"]) for n in same]
+        query_rows = await self._core_rows(same)
+        verdicts = await self._verdicts.verdicts(org_id, live_keys)
+        await self._step("page.read", connector_id=connector_id)
+        projections = [project_record(n, query_rows.get(str(n["_key"])), org_id=org_id, connector_id=connector_id,
+                                      proj_epoch=epoch, definitions=catalog.definitions,
+                                      verdicts=verdicts.get(str(n["_key"]), ()))
+                       for n in same]
+        await self._step("page.built", connector_id=connector_id)
+        if self._clock_ms() - read_at > MAX_WRITE_READ_AGE_S * 1000:
+            raise PageNotFinished("the page's graph reads are too old to write")
+        outcome = await self._writer.upsert_attributes_fenced([p.document for p in projections],
+                                                              insert_scope=self._insert_scope, repair=repair)
+        report.written += len(outcome.written)
+        report.inserted += len(outcome.inserted)
+        report.superseded += len(outcome.superseded)
+        await self._step("index.written", connector_id=connector_id)
+        if outcome.unproven:
+            log_event(logger, "record_index.project.unproven", level=logging.WARNING, correlation_id=cid,
+                      connector_id=connector_id, store=self._store, unproven=len(outcome.unproven))
+            raise PageNotFinished("the index did not prove every write of the page")
+        rv_rows = [p.rv for p in projections if p.rv is not None]
+        if rv_rows:
+            report.rv_written += len(await self._write_resolved_values(org_id, rv_rows))
+        await self._step("rv.written", connector_id=connector_id)
+        log_event(logger, "record_index.project.page", level=logging.DEBUG, correlation_id=cid,
+                  connector_id=connector_id, store=self._store, read=len(rows), written=len(outcome.written),
+                  superseded=len(outcome.superseded), rv_rows=len(rv_rows), repair=repair)
+
+    async def _core_rows(self, nodes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Each live node's core row, from the node and its type node read by key (the type node shares the record's
+        key): reads every graph store serves, and only the fields the projection writes."""
+        by_coll: dict[str, list[str]] = {}
+        for node in nodes:
+            if (kind := type_row_of(node.get("recordType"))) is not None:
+                by_coll.setdefault(kind[0], []).append(str(node["_key"]))
+        type_nodes: dict[tuple[str, str], Mapping[str, Any]] = {}
+        for coll, keys in by_coll.items():
+            for doc in await self._graph.get_nodes_by_field_in(coll, "_key", keys, raise_on_error=True):
+                type_nodes[(coll, str(doc.get("_key") or doc.get("id")))] = doc
+        rows: dict[str, dict[str, Any]] = {}
+        for node in nodes:
+            key, kind = str(node["_key"]), type_row_of(node.get("recordType"))
+            row = core_row(node, type_nodes.get((kind[0], key)) if kind is not None else None)
+            if row is not None:
+                rows[key] = row
+        return rows
+
+    async def _write_resolved_values(self, org_id: str, rows: Sequence[Any]) -> list[str]:
+        for attempt in range(1, RV_WRITE_ATTEMPTS + 1):
+            try:
+                return await self._graph.write_resolved_values(org_id, rows)
+            except Exception as exc:
+                if attempt == RV_WRITE_ATTEMPTS or not is_write_conflict(exc):
+                    raise
+                await asyncio.sleep(RV_WRITE_RETRY_BASE_S * attempt)
+        raise AssertionError("unreachable")
+
+    # coverage ------------------------------------------------------------------------------------------------------
+
+    async def _hold_coverage(self, org_id: str, connector_id: str, catalog: _Catalog, moved_keys: Sequence[str], *,
+                             first: bool) -> dict[str, str]:
+        """Before a pass: keys whose epoch moved are ``stale``, and on a connector's first pass its ``indexed`` keys are
+        ``building``. Returns the states replaced, which the pass puts back when it ends."""
+        prior: dict[str, str] = {}
+        moved = set(moved_keys)
+
+        def mutate(current: dict[str, str]) -> dict[str, str]:
+            prior.clear()
+            out = dict(current)
+            for key in catalog.epochs:
+                if key in moved and current.get(key) != STALE:
+                    prior[key] = current.get(key, INDEXED)
+                    out[key] = STALE
+                elif first and current.get(key) == INDEXED:
+                    prior[key] = INDEXED
+                    out[key] = BUILDING
+            return out
+
+        await self._coverage.update(org_id, connector_id, mutate)  # type: ignore[union-attr]
+        return dict(prior)
+
+    async def _release_coverage(self, org_id: str, connector_id: str, prior: Mapping[str, str]) -> None:
+        def mutate(current: dict[str, str]) -> dict[str, str]:
+            return current | {key: before for key, before in prior.items() if current.get(key) in (STALE, BUILDING)}
+
+        await self._coverage.update(org_id, connector_id, mutate)  # type: ignore[union-attr]
+
+    # deletes -------------------------------------------------------------------------------------------------------
+
+    async def run_deletions(self, org_id: str) -> int:
+        """Apply the org's deletion log since its watermark, then any purge whose second pass is due. Returns the rows
+        applied."""
+        held = await self._state.load_deletions(org_id, self._store) or {"since": 0, "after": None, "second": []}
+        applied = 0
+        while True:
+            rows = await self._graph.read_deletion_log(org_id, since_ms=int(held["since"]), limit=self._page_size,
+                                                       after_row=held.get("after"))
+            if not rows:
+                break
+            await self._apply_deletions(org_id, rows, held)
+            applied += len(rows)
+            held["since"], held["after"] = int(rows[-1]["deletedAt"]), str(rows[-1]["rowId"])
+            await self._state.save_deletions(org_id, self._store, held)
+            if len(rows) < self._page_size:
+                break
+        now = self._clock_ms()
+        due = [p for p in held.get("second", []) if int(p["due_ms"]) <= now]
+        for purge in due:
+            await self._purge(org_id, purge.get("connector"))
+        if due:
+            held["second"] = [p for p in held.get("second", []) if p not in due]
+            await self._state.save_deletions(org_id, self._store, held)
+        if applied or due:
+            log_event(logger, "record_index.project.deletions", store=self._store, rows=applied, second_passes=len(due))
+        return applied
+
+    async def _apply_deletions(self, org_id: str, rows: Sequence[Mapping[str, Any]], held: dict[str, Any]) -> None:
+        by_connector: dict[str, list[str]] = {}
+        deleted_at: dict[str, int] = {}
+        for row in rows:
+            if row.get("scope") == SCOPE_NODE and row.get("coll") == "records":
+                connector = str(row.get("connectorId") or "")
+                by_connector.setdefault(connector, []).append(str(row["nodeId"]))
+                deleted_at[connector] = max(deleted_at.get(connector, 0), int(row["deletedAt"]))
+            elif row.get("scope") in (SCOPE_CONNECTOR, SCOPE_ORG):
+                await self._flush_deletes(org_id, by_connector, deleted_at)
+                connector = row.get("connectorId") if row.get("scope") == SCOPE_CONNECTOR else None
+                await self._purge(org_id, connector)
+                held.setdefault("second", []).append(
+                    {"connector": connector, "due_ms": self._clock_ms() + PURGE_SECOND_PASS_S * 1000})
+        await self._flush_deletes(org_id, by_connector, deleted_at)
+
+    async def _flush_deletes(self, org_id: str, by_connector: dict[str, list[str]], deleted_at: dict[str, int]) -> None:
+        for connector, ids in by_connector.items():
+            outcome = await self._writer.delete_fenced(org_id, connector, ids, deleted_at_ms=deleted_at[connector])
+            if outcome.unproven:
+                raise PageNotFinished("the index did not prove every delete of the page")
+        by_connector.clear()
+
+    async def _purge(self, org_id: str, connector_id: str | None) -> None:
+        # The barrier: no page of the connector (of any connector of the org) is in flight in this process while the
+        # purge runs; a page in flight in another process is caught by the second pass.
+        locks = ([self._lock(org_id, connector_id)] if connector_id is not None
+                 else [lock for (org, _), lock in sorted(self._locks.items()) if org == org_id])
+        async with contextlib.AsyncExitStack() as stack:
+            for lock in locks:
+                await stack.enter_async_context(lock)
+            removed = await self._writer.purge(org_id, connector_id)
+            if connector_id is not None:
+                await self._state.clear(org_id, connector_id, self._store)
+        log_event(logger, "record_index.project.purge", store=self._store, connector_id=connector_id or "",
+                  removed=removed)
+
+    async def _collect_tombstones(self, org_id: str, connector_id: str) -> None:
+        held = await self._state.load_deletions(org_id, self._store)
+        if not held or not held.get("since"):
+            return
+        await self._writer.collect_tombstones(org_id, connector_id,
+                                              deleted_before_ms=int(held["since"]) - TOMBSTONE_TTL_S * 1000,
+                                              limit=TOMBSTONE_COLLECT_LIMIT)
+
+    # the loop ------------------------------------------------------------------------------------------------------
+
+    async def run_org(self, org_id: str, connector_ids: Sequence[str]) -> None:
+        await self.run_deletions(org_id)
+        results = await asyncio.gather(*(self.run_connector(org_id, c) for c in connector_ids), return_exceptions=True)
+        for connector_id, result in zip(connector_ids, results):
+            if isinstance(result, BaseException) and not isinstance(result, Exception):
+                raise result
+            if isinstance(result, Exception):
+                log_failure(logger, "record_index.project.failed", result, include_error_text=False,
+                            connector_id=connector_id, store=self._store)
+
+
+async def start_projector_loop(
+    graph: Any,  # noqa: ANN401
+    writer: IndexWriterV2,
+    state: ProjectorState,
+    catalog: CatalogReader,
+    *,
+    store: str,
+    org_ids: Callable[[], Awaitable[list[str]]],
+    connector_ids: Callable[[str], Awaitable[list[str]]],
+    interval_s: float = PROJECTOR_INTERVAL_S,
+    **projector_kw: Any,  # noqa: ANN401
+) -> asyncio.Task[None] | None:
+    """Start the projector for one index store; None, with nothing created or read, while either switch is off, the
+    store serves no reader, or it refused to start."""
+    if not switched_on():
+        return None
+    if not writer.capabilities().serves_readers:
+        log_event(logger, "record_index.project.refused", store=store, reason=StartRefusal.NO_READER.value)
+        return None
+    with system(JOB):  # the collection is the store's, not an org's
+        check = await writer.ensure_collection()
+    if not check.ok:
+        log_event(logger, "record_index.project.refused", level=logging.WARNING, store=store,
+                  reason=StartRefusal.COLLECTION_REFUSED.value)
+        return None
+    projector = RecordIndexProjector(graph, writer, state, catalog, store=store, **projector_kw)
+
+    async def loop() -> None:
+        while True:
+            await project_all_orgs(projector, org_ids=org_ids, connector_ids=connector_ids, store=store)
+            await asyncio.sleep(interval_s)
+
+    return spawn_detached(loop(), name=JOB)
+
+
+async def project_all_orgs(
+    projector: RecordIndexProjector,
+    *,
+    org_ids: Callable[[], Awaitable[list[str]]],
+    connector_ids: Callable[[str], Awaitable[list[str]]],
+    store: str,
+) -> None:
+    """One round over every org: the orgs are listed in a system scope, and each org's work runs bound to that org, so
+    a store that keeps each org's rows apart (PostgreSQL) reads and writes only that org's."""
+    try:
+        with system(JOB):
+            orgs = await org_ids()
+    except Exception as exc:
+        log_failure(logger, "record_index.project.failed", exc, include_error_text=False, store=store)
+        return
+    for org_id in orgs:
+        try:
+            with for_org(org_id, job=JOB):
+                await projector.run_org(org_id, await connector_ids(org_id))
+        except Exception as exc:
+            log_failure(logger, "record_index.project.failed", exc, include_error_text=False, store=store)

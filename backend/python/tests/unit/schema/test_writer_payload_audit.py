@@ -699,6 +699,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # get_nodes_to_compare_and_set: only the matchLock flag, set and removed in the statement that reads, so the read waits out a commit
     # in flight; no caller payload, nothing kept
     'get_nodes_to_compare_and_set',
+    # write_resolved_values: the fixed rv_* properties (attr_rev.RESOLVED_VALUE_PROPERTIES), from rows ResolvedValuesRow checks for names and
+    # types, plus the matchLock flag set and removed; the record schema lists every one of them
+    'write_resolved_values',
     # reap_stale_external_app_relations: sets each flagged user-app edge's isExternalUser to the value it already holds (true), only to take
     # the edge's write lock before the grants are read, then deletes the stale edges and the people they stranded; no caller payload
     'reap_stale_external_app_relations',

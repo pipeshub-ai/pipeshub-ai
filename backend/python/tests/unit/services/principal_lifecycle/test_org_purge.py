@@ -659,6 +659,9 @@ class _RecordIndexOnly:
     def record_index(self) -> _RecordIndexOnly:
         return self
 
+    def record_index_writer(self) -> None:
+        return None
+
     async def collection_exists(self, name: str) -> bool:
         return False
 
