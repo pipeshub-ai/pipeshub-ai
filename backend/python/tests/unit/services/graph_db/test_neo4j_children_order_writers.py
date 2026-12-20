@@ -68,6 +68,7 @@ UNTOUCHED = {
     "settle_owed_copy": "a record's extraction outcome and owed-enrichment markers",
     "stage_state_followers_cas": "a stage state's follower progress",
     "compare_and_set_indexing_status": "a record's indexing status and run fields",
+    "get_nodes_to_compare_and_set": "a lock flag on the nodes it reads, set and removed",
     "create_organization_if_absent": "Organization nodes",
     "create_taxonomy_node_if_absent": "taxonomy nodes",
     "delete_node_if_match": "deletes a node: its edges and their index entries go with it",
