@@ -89,15 +89,21 @@ def leader_owner_identity() -> str:
 _UNREADABLE_REPLICAS = 2
 
 
-def app_max_replicas() -> int:
-    """How many app replicas the deployment may run at once (``PIPESHUB_APP_MAX_REPLICAS``, set by the Helm chart). Unset
-    is one (Compose, the desktop app); a value that is not a whole number counts as more than one."""
-    raw = (os.getenv("PIPESHUB_APP_MAX_REPLICAS") or "").strip()
+def _replica_count(name: str) -> int:
+    raw = (os.getenv(name) or "").strip()
     if not raw:
         return 1
     if not (raw.isascii() and raw.isdigit()):
         return _UNREADABLE_REPLICAS
     return max(int(raw), 1)
+
+
+def app_max_replicas() -> int:
+    """How many app replicas may run at once, set by the Helm chart: ``PIPESHUB_APP_MAX_REPLICAS`` (the most the release
+    runs) or ``PIPESHUB_APP_MAX_PODS`` (that plus a rollout's surge pods), whichever is larger. The surge counts: a pod that
+    starts while the old one still syncs must not take that sync for one a crash left behind. Unset is one (Compose, the
+    desktop app); a value that is not a whole number counts as more than one."""
+    return max(_replica_count("PIPESHUB_APP_MAX_REPLICAS"), _replica_count("PIPESHUB_APP_MAX_PODS"))
 
 
 def connector_processes(workers: int) -> int:

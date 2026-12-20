@@ -178,7 +178,7 @@ class AppRollout(unittest.TestCase):
         self.assertEqual(strategy(CHART, *set_args(*NO_DISK, *claim, *given)), {"maxSurge": 0, "maxUnavailable": 1})
 
     def test_a_signed_zero_is_zero(self) -> None:
-        for value in ("-0", "-0.0", "-0%"):
+        for value in ("-0", "-0.0", "-0%", "+0", "+0%", "+0.0"):
             with self.subTest(value):
                 self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "replicaCount=2"), "--set-string",
                                           f"rollingUpdate.maxSurge={value}"), {"maxSurge": 1, "maxUnavailable": 0})
@@ -187,6 +187,29 @@ class AppRollout(unittest.TestCase):
             signed.write_text("rollingUpdate:\n  maxSurge: -0.0\n  maxUnavailable: 1\n")
             self.assertEqual(strategy(CHART, *set_args(*NO_DISK, "replicaCount=2"), "-f", str(signed)),
                              {"maxSurge": 1, "maxUnavailable": 0})
+
+    def test_the_app_is_told_how_many_pods_a_rollout_can_run_at_once(self) -> None:
+        # The connectors service's start-up sweep takes a sync no live pod holds for one a crash left behind: during a surge
+        # the old pod still runs, so the count includes the surge pods (a percentage of the most pods, rounded up).
+        def app_env(*args: str) -> dict[str, str]:
+            app = next(d for d in docs(CHART, *args) if d["kind"] == "Deployment" and d["metadata"]["name"] == APP)
+            return {e["name"]: e.get("value") for e in app["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+        for name, args, replicas, pods in (
+            ("old eks override, 1 pod", CASES["old eks override, 1 pod"], "1", "2"),
+            ("default surge, 1 pod", set_args(*NO_DISK, "replicaCount=1"), "1", "2"),
+            ("surge 2, 3 pods", set_args(*NO_DISK, "replicaCount=3", "rollingUpdate.maxSurge=2"), "3", "5"),
+            ("surge 25%, 3 pods", set_args(*NO_DISK, "replicaCount=3", "rollingUpdate.maxSurge=25%"), "3", "4"),
+            ("range up to 5, surge 50%", set_args(*NO_DISK, "replicaRange.min=1", "replicaRange.max=5",
+                                                  "rollingUpdate.maxSurge=50%"), "5", "8"),
+            ("stop-first kept for a disk", set_args(*RWO, "rollingUpdate.maxSurge=0", "rollingUpdate.maxUnavailable=1"),
+             "1", "1"),
+        ):
+            with self.subTest(name):
+                env = app_env(*args)
+                # The local blob storage guard reads only the release's own count, never the surge.
+                self.assertEqual(env["PIPESHUB_APP_MAX_REPLICAS"], replicas)
+                self.assertEqual(env["PIPESHUB_APP_MAX_PODS"], pods)
 
     def test_a_readwriteonce_volume_keeps_the_values_as_given(self) -> None:
         # A surge pod on another node cannot attach the disk the old pod holds: forcing surge would stall the rollout.

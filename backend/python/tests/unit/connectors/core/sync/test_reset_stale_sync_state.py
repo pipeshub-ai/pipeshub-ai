@@ -403,6 +403,40 @@ class TestAnotherAppReplicaMaySyncIt:
         assert stale_sync_after_ms() == 1_800_000
 
 
+class TestARolloutSurgePodMaySyncIt:
+    """One app pod rolled surge-first: the new pod starts while the old one still syncs. The chart counts that pod in
+    PIPESHUB_APP_MAX_PODS, so the new pod's start-up sweep leaves a sync with a recent heartbeat running."""
+
+    @pytest.fixture(autouse=True)
+    def _one_replica_and_a_surge_pod(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", "2")
+        monkeypatch.setenv("CONNECTOR_SYNC_STALE_AFTER_SEC", "1800")
+
+    @pytest.mark.asyncio
+    async def test_the_old_pods_running_sync_is_left_running(self) -> None:
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=60_000)
+        gp = TestAnotherAppReplicaMaySyncIt._graph_over(apps)
+        await _sweep(gp, _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == "SYNCING"
+        gp.batch_upsert_nodes.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_sync_with_no_heartbeat_for_the_stale_window_is_still_marked_failed(self) -> None:
+        apps = TestAnotherAppReplicaMaySyncIt._apps(c1=31 * 60_000)
+        await _sweep(TestAnotherAppReplicaMaySyncIt._graph_over(apps), _manager(reports_liveness=False), workers=1)
+        assert apps["c1"]["status"] == AppStatus.IDLE.value
+
+
+@pytest.mark.parametrize(("replicas", "pods", "count"), [("1", "", 1), ("1", "2", 2), ("3", "2", 3), ("", "4", 4), ("1", "two", 2)])
+def test_the_count_includes_a_rollouts_surge_pods(replicas: str, pods: str, count: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.connectors.core.sync.sync_coordinator import app_max_replicas
+
+    monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
+    monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", pods)
+    assert app_max_replicas() == count
+
+
 @pytest.mark.parametrize(("raw", "replicas"), [("", 1), ("1", 1), ("3", 3), ("two", 2), ("\u00b2", 2), ("-1", 2)])
 def test_an_unreadable_replica_count_counts_as_more_than_one(raw: str, replicas: int, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail closed: a count that is not a whole number must not let a sweep assume it is the only process."""

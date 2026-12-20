@@ -479,7 +479,7 @@ kubectl rollout restart statefulset/pipeshub-ai-qdrant deployment/pipeshub-ai -n
 ## Rolling updates of the app
 
 An upgrade that changes the app pod template starts the new pod first and removes the old one only when the new one is Ready:
-`maxUnavailable` is always 0 and `maxSurge` at least 1 (`rollingUpdate.maxSurge`, default 1; 0, 0.0, -0.0 and `0%` become 1, and
+`maxUnavailable` is always 0 and `maxSurge` at least 1 (`rollingUpdate.maxSurge`, default 1; 0, 0.0, -0.0, +0 and `0%` become 1, and
 `rollingUpdate.maxUnavailable` is not used). With a surge of 0 and `maxUnavailable: 1`, an app that runs one pod loses its only
 Ready pod first, and its address answers 503 until the new pod has started (about 3 minutes on a node that must pull the image).
 
@@ -487,6 +487,10 @@ The cost is room for one more app pod while the rollout runs: an app pod request
 node group must be able to add a node. Without room the new pod stays Pending and the rollout waits while the old pods keep
 serving. A pod count held by an autoscaler (`replicaRange`) is unaffected: the autoscaler adds pods to the Deployment, and the
 surge pod is on top of its count.
+
+While the old and the new pod both run, a sync may still be running in the old one. The chart sets `PIPESHUB_APP_MAX_PODS` (the
+most app pods plus the surge pods) so the new pod's start-up check leaves alone a sync whose progress is still moving, and marks
+failed only one with no progress for the stale window (`CONNECTOR_SYNC_STALE_AFTER_SEC`, 30 minutes), as it does with several pods.
 
 When the app pod mounts a disk of its own, the values are used as given: a ReadWriteOnce app volume (`persistence.enabled` without
 `ReadWriteMany` in `persistence.accessModes`), `sandbox.dind.storage.existingClaim` while the DinD sidecar runs in the app pod

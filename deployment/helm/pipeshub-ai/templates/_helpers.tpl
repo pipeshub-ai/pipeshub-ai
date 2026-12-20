@@ -1450,16 +1450,16 @@ app pod keeps a data volume (persistence on, even ReadWriteMany): that is how a 
 allows only while one pod serves (PIPESHUB_APP_MAX_REPLICAS); a forced surge would have two pods serve the same files at once.
 The values are then used as given (empty ones take the defaults 1 and 0); maxSurge 0 with maxUnavailable 1 releases the disk (or
 the files) first, at the cost of the app being down until the new pod is Ready.
-A value is zero when it is a number or a percentage of only zeros, signed or not (0, 0.0, -0.0, "0", "00%", empty): Helm can load
-0.0 as the text "0.0" and -0.0 as "-0".
+A value is zero when it is a number or a percentage of only zeros, signed or not (0, 0.0, -0.0, "+0", "00%", empty): Helm can load
+0.0 as the text "0.0" and -0.0 as "-0", and Kubernetes reads "+0" and "+0%" as zero.
 */}}
 {{- define "pipeshub-ai.appRollout" -}}
 {{- $given := .Values.rollingUpdate | default dict -}}
 {{- $surge := ternary $given.maxSurge 1 (hasKey $given "maxSurge") -}}
-{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^-?0*(\\.0*)?%?$" (toString $surge)) -}}
+{{- $surgeIsZero := or (kindIs "invalid" $surge) (regexMatch "^[-+]?0*(\\.0*)?%?$" (toString $surge)) -}}
 {{- $unavailable := ternary $given.maxUnavailable 0 (hasKey $given "maxUnavailable") -}}
 {{- $unavailableText := toString $unavailable -}}
-{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^-?0*(\\.0*)?%?$" $unavailableText) -}}
+{{- $unavailableIsZero := or (eq $unavailableText "<nil>") (regexMatch "^[-+]?0*(\\.0*)?%?$" $unavailableText) -}}
 {{- $onePodKeepsFiles := and .Values.persistence.enabled (le (include "pipeshub-ai.maxReplicas" . | int) 1) -}}
 {{- $holdsADisk := or (include "pipeshub-ai.appHoldsADisk" .) $onePodKeepsFiles -}}
 {{- $out := dict "givenSurge" (ternary "empty" (toString $surge) (or (kindIs "invalid" $surge) (eq (toString $surge) ""))) "givenUnavailable" $unavailableText -}}
@@ -1475,6 +1475,23 @@ A value is zero when it is a number or a percentage of only zeros, signed or not
 {{- $_ := set $out "unavailableZeroed" (not $unavailableIsZero) -}}
 {{- end -}}
 {{- $out | toJson -}}
+{{- end -}}
+
+{{/*
+Most app pods that can run at once, a rollout included: maxReplicas plus the surge pods the Deployment may add (a percentage
+of maxReplicas, rounded up as Kubernetes does). PIPESHUB_APP_MAX_PODS tells the connectors service so: while an old pod
+still runs a sync, the new pod's start-up sweep must not take that sync for one a crash left behind.
+*/}}
+{{- define "pipeshub-ai.appMaxPods" -}}
+{{- $max := include "pipeshub-ai.maxReplicas" . | int -}}
+{{- $surge := toString (include "pipeshub-ai.appRollout" . | fromJson).maxSurge | trimPrefix "+" -}}
+{{- $extra := 1 -}}
+{{- if regexMatch "^[0-9]+$" $surge -}}
+{{- $extra = atoi $surge -}}
+{{- else if regexMatch "^[0-9]+%$" $surge -}}
+{{- $extra = div (add (mul (atoi (trimSuffix "%" $surge)) $max) 99) 100 -}}
+{{- end -}}
+{{- add $max $extra -}}
 {{- end -}}
 
 {{/* Fewest app pods this release runs: replicaRange.min when set, otherwise replicaCount. */}}
@@ -2221,6 +2238,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             # storage above one (each pod would keep its own files).
             - name: PIPESHUB_APP_MAX_REPLICAS
               value: {{ include "pipeshub-ai.maxReplicas" . | quote }}
+            - name: PIPESHUB_APP_MAX_PODS
+              value: {{ include "pipeshub-ai.appMaxPods" . | quote }}
             - name: NODEJS_PORT
               value: {{ .Values.config.backendPort | quote }}
             - name: NODE_ENV
