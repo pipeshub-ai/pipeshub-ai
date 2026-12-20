@@ -326,6 +326,34 @@ describe("a moved conversation's workspace is reopened to its new owner, or retr
     expect(w.stored()).to.equal(null);
   });
 
+  it("names each conversation's current owner, so a job of an earlier move never takes a later move's owner's workspace", async () => {
+    // s-1 moved to admin-1 with this job, then on to admin-2 with another; s-2 has been deleted since.
+    const w = fullWorld(userJob());
+    const deps = (w.runner as unknown as { deps: { conversationOwners: unknown } }).deps;
+    deps.conversationOwners = {
+      ownerOf: async (_orgId: string, sessionId: string) => (sessionId === 's-1' ? 'admin-2' : null),
+    };
+    await w.runner.tick(NOW);
+    expect(w.named('reopenRetired').map((call) => call.args)).to.deep.equal([
+      ['org-1', 's-1', 'admin-2'],
+      ['org-1', 's-2', 'admin-1'],
+    ]);
+    expect(w.stored()).to.equal(null);
+  });
+
+  it("a failed read of a conversation's owner is retried, never read as no owner", async () => {
+    const w = fullWorld(userJob());
+    const deps = (w.runner as unknown as { deps: { conversationOwners: unknown } }).deps;
+    deps.conversationOwners = {
+      ownerOf: async () => {
+        throw new Error('store down');
+      },
+    };
+    expect(await w.runner.tick(NOW)).to.equal(0);
+    expect(w.named('reopenRetired')).to.have.length(0);
+    expect(w.stored()).to.deep.include({ step: 'owner_workspaces', failures: 1 });
+  });
+
   it('a retry after a partial pass resumes at the next conversation and keeps what the earlier pass counted', async () => {
     const w = fullWorld(userJob());
     const seen: string[] = [];

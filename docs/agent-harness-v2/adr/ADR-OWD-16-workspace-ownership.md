@@ -40,12 +40,16 @@ workspace kept. It reopens the workspace empty to the admin (`WorkspaceService.r
 a write to the root's head that read it before the handover never lands, and only for the retirement its erase
 deleted, so a later change of owner is never reopened unerased. That guarantee is for writes to the root's head: a
 fork created after the reopen from a source its run read before the handover is not fenced by it. A root whose owner
-changed before roots were retired (no principal on its head) is retired by that step first, and only while its head
-still names no principal, so a later change of owner that named its own is never overwritten. A failure is retried
-and, until then, the files stay out of reach. Only the new owner reaches the root tree afterwards: a previous owner's
-run still at work is refused there, and keeps only a participant's own workspace. A deletion asked again (the person
-restored, then deleted) re-arms the job from its first step, or creates it again once it was removed, each time with
-a new `incarnation`, so a pass that read it before writes and removes nothing.
+changed before roots were retired (no principal on its head) is retired by that step first, to the conversation's
+owner as the job reads it then (not the job's own recipient, which a later move may have replaced), and only while
+its head still names no principal, so a later change of owner that named its own is never overwritten. A failure is
+retried and, until then, the files stay out of reach. Only the new owner passes the access check on the root tree
+afterwards: a previous owner's run still at work is refused at its next check there, and keeps only a participant's
+own workspace. A read that passed its check before the retirement is not withdrawn and may still return what the
+manifests held until the step deletes them. A deletion asked again (the person restored, then deleted) re-arms the
+job from its first step, or creates it again once it was removed, each time with a new `incarnation`. That fences
+the job's own record: a pass that read it before neither writes its progress nor removes it. It does not fence the
+workspace work such a pass already started; that work is bound to the retirement its erase deleted, as above.
 
 This is not a complete erasure. The sealed file objects stay in the blob store, and the session's data key stays,
 because the key is one per session and the participants' own workspaces still use it. No manifest names those objects

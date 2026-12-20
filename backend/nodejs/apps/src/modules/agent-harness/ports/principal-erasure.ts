@@ -109,6 +109,12 @@ export interface OrgRedisEraser {
   eraseOrg(orgId: string): Promise<number>;
 }
 
+/** Who owns a conversation now. */
+export interface ConversationOwners {
+  /** The conversation's current owner; null when it is gone (deleted, or never there). A failed read throws. */
+  ownerOf(orgId: string, sessionId: string): Promise<string | null>;
+}
+
 /** Records a conversation's move to another owner in its journal (and so the audit chain). */
 export interface SessionOwnerRecorder<Tx> {
   ownerChanged(

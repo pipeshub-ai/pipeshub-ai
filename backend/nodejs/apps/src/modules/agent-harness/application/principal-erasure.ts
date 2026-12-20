@@ -17,6 +17,7 @@ import {
   erasureBackoffMs,
 } from '../domain/session-erasure';
 import {
+  ConversationOwners,
   OrgDataStore,
   OrgDeletedAnnouncer,
   OrgQueryServiceEraser,
@@ -98,6 +99,8 @@ export interface PrincipalErasureDependencies<Tx> {
   costs?: Pick<CostEraser, 'eraseUser'> | null;
   /** The moved conversations' workspaces, reopened to their new owner; absent: no workspaces here. */
   ownerWorkspaces?: Pick<WorkspaceService, 'reopenRetired'> | null;
+  /** The moved conversations' current owners; absent: each transfer's recipient stands for it. */
+  conversationOwners?: ConversationOwners | null;
   /** The person's default-chat coding engine (ENGPICK); absent: no coding engines here. */
   engineChoices?: Pick<CodingEnginePreferences, 'eraseUser'> | null;
   transaction: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
@@ -387,10 +390,18 @@ export class PrincipalErasureRunner<Tx> {
     ) {
       const transfer = current.transfers[index];
       if (transfer === undefined) break;
+      // A root moved before roots were retired is retired here to the principal given. Two such moves of one
+      // conversation leave two jobs, and the older one may run first: naming its own recipient would lock out the
+      // owner the later move made. A conversation that is gone has no owner left to lock out.
+      const owner =
+        (await this.deps.conversationOwners?.ownerOf(
+          job.orgId,
+          transfer.sessionId,
+        )) ?? transfer.to;
       const reopened = await workspaces.reopenRetired(
         job.orgId,
         transfer.sessionId,
-        transfer.to,
+        owner,
       );
       const counts = {
         workspacesReopened: reopened.reopened ? 1 : 0,

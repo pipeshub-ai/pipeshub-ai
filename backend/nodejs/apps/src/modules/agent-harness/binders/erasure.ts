@@ -90,6 +90,7 @@ import { ImmediateOrgErasureSteps } from '../application/org-erasure-steps';
 import { silentHarnessLogger } from '../application/harness-log';
 import { engineSignInEraser } from '../application/engine-signin-service';
 import { createEngineSignIns } from '../../../libs/repositories/agent-harness/engine-signin';
+import { conversationOwners } from '../../../libs/repositories/agent-harness/principal-erasure/conversation-owners';
 import type { EngineSignInRelay } from '../ports/engine-signins';
 import type { ModelAccountEraser } from '../ports/model-accounts';
 import {
@@ -298,6 +299,7 @@ function principalErasureRunner(
       container,
       AGENT_HARNESS_WORKSPACES,
     ),
+    conversationOwners,
     costs: costEraserOf(container),
     engineChoices,
     transaction: inDurableTransaction,

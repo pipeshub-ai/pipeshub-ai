@@ -416,6 +416,23 @@ describe("a conversation's workspace when its owner changes", () => {
     });
   });
 
+  it("a previous owner's writer lease taken after the root was erased is given back, so the new owner is not kept waiting", async () => {
+    // The previous owner's run passes its access check; the conversation moves and its root is erased and reopened
+    // before the lease is taken.
+    const acquire = writers.acquire.bind(writers);
+    writers.acquire = async (...args) => {
+      writers.acquire = acquire;
+      await handOver();
+      expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);
+      return acquire(...args);
+    };
+    expect(
+      await workspaceCode(service.acquireWriter(claims(previous), ROOT, { ttlMs: 600_000 })),
+    ).to.equal('WORKSPACE_FORBIDDEN');
+    const taken = await service.acquireWriter(claims(admin), ROOT, { ttlMs: 60_000 });
+    expect(taken).to.include({ acquired: true, holder: admin.runId });
+  });
+
   it('a pass that finds the root already open never reopens a later change of owner it did not erase', async () => {
     await handOver();
     expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);

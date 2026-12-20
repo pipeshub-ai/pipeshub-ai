@@ -693,6 +693,16 @@ export class WorkspaceService {
       return { workspaceId, acquired: false, holder: answer.holder };
     }
     if (!answer.renewed) {
+      // The access check above ran before the lease was taken: a change of owner that retired and erased the root in
+      // between (its erase deleting every lease it found) would leave the next owner waiting on this lease until it
+      // expired. A new lease is checked again and given back if the run lost the workspace meanwhile. A renewal needs
+      // no check: the erase deleted the lease it renews, so taking it again is a new lease.
+      try {
+        await this.bind(attempt, 'write', workspaceId);
+      } catch (error) {
+        await this.writers.release(orgId, workspaceId, runId);
+        throw error;
+      }
       this.logger.info(
         'workspace.writer_acquired',
         harnessLogMeta('workspace.writer_acquired', {

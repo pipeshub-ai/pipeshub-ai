@@ -14527,6 +14527,7 @@
      "deps": {
       "class": "Object",
       "controlPlane": "ControlPlaneUserEraser",
+      "conversationOwners": "Object",
       "costs": "Object",
       "engineChoices": "fake:codingEnginePreferences",
       "jobs": "MongoPrincipalErasureJobs",

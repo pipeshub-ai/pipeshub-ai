@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2161,
  "claimedTestFiles": 4621,
- "claimedTests": 50701,
+ "claimedTests": 50706,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1073,
+   "tests": 1075,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2899,7 +2899,7 @@
    },
    "testsByLevel": {
     "cohesion": 10,
-    "component": 26,
+    "component": 28,
     "contract": 184,
     "fault": 1,
     "integration": 215,
@@ -3224,7 +3224,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-child-refusals.http.test.ts",
      "level": "component",
      "markers": [],
-     "tests": 9
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-controller.test.ts",
@@ -13409,7 +13409,7 @@
    "name": "Workspace store, snapshots and warm pool",
    "status": "built (warm pool and snapshots off by default)",
    "files": 69,
-   "tests": 644,
+   "tests": 645,
    "filesByLevel": {
     "cohesion": 2,
     "component": 1,
@@ -13426,7 +13426,7 @@
     "gate-slow": 2,
     "integration": 8,
     "integration-docker": 62,
-    "unit": 440
+    "unit": 441
    },
    "markers": {
     "docker": 4,
@@ -13453,7 +13453,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/owner-change-workspace.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts",
@@ -17022,7 +17022,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 429,
+   "tests": 431,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17035,7 +17035,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 255
+    "unit": 257
    },
    "markers": {
     "docker": 2
@@ -17209,7 +17209,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/principal-erasure.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qa21-schedule-erasure-races.mongo.itest.ts",
