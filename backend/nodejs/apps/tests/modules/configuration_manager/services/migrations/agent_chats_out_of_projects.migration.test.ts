@@ -6,6 +6,8 @@ import type { AgentSessionInProject, ConversationRepository } from '../../../../
 import { useConversationExtensions } from '../../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { testAcl } from '../../../enterprise_search/helpers/test-extensions'
 import { createMockLogger } from '../../../../helpers/mock-logger'
+import { NotificationContainer } from '../../../../../src/modules/notification/container/notification.container'
+import { CHAT_SECTION_CHANGED_EVENT, useChatReaders } from '../../../../../src/modules/enterprise_search/utils/chat-section-change'
 
 const hex = (n: number): string => n.toString(16).padStart(24, '0')
 
@@ -178,5 +180,69 @@ describe('AgentChatsOutOfProjectsMigration', () => {
     const result = await new AgentChatsOutOfProjectsMigration(createMockLogger() as never, repo).run()
     expect(result).to.deep.equal({ found: 0, projectReadable: 0, withMembers: 0, moved: 0, skipped: 0, errored: 0 })
     expect(moves).to.deep.equal([])
+  })
+
+  describe('tells people the chat left the project sidebar, as an unlink does', () => {
+    let emitted: Array<{ room: string; event: string; data: unknown }>
+    beforeEach(() => {
+      emitted = []
+      sinon.stub(NotificationContainer, 'getNotificationService').returns({
+        emitToRoom: (room: string, event: string, data: unknown) => {
+          emitted.push({ room, event, data })
+          return true
+        },
+      } as never)
+    })
+    afterEach(() => useChatReaders(undefined))
+
+    it('the owner and the named people who can still read it, in the project it left; nobody else', async () => {
+      const owner = hex(2000)
+      const kept = hex(2001)
+      const dropped = hex(2002)
+      const { repo } = fakeRepo([chat(1, { hasMembers: true }), chat(2)])
+      const found: string[] = []
+      ;(repo as unknown as { findById: (id: string) => Promise<unknown> }).findById = async (id: string) => {
+        found.push(id)
+        return { _id: id, sharedWith: [{ userId: kept, accessLevel: 'write' }, { userId: dropped, accessLevel: 'read' }] }
+      }
+      const asked: Array<{ chat: unknown; ids: readonly string[] }> = []
+      useChatReaders(async (c, ids) => {
+        asked.push({ chat: c, ids })
+        return ids.filter((id) => id !== dropped)
+      })
+
+      await new AgentChatsOutOfProjectsMigration(createMockLogger() as never, repo, 10).run()
+
+      // Only the chat with people is read again for its rows.
+      expect(found).to.deep.equal([hex(1)])
+      expect(asked).to.deep.equal([
+        { chat: { orgId: hex(1000), conversationId: hex(1), agentKey: 'agent-1' }, ids: [owner, kept, dropped] },
+        { chat: { orgId: hex(1000), conversationId: hex(2), agentKey: 'agent-1' }, ids: [owner] },
+      ])
+      const project = hex(3000)
+      expect(emitted).to.deep.equal([
+        { room: owner, event: CHAT_SECTION_CHANGED_EVENT, data: { conversationId: hex(1), projectId: project } },
+        { room: kept, event: CHAT_SECTION_CHANGED_EVENT, data: { conversationId: hex(1), projectId: project } },
+        { room: owner, event: CHAT_SECTION_CHANGED_EVENT, data: { conversationId: hex(2), projectId: project } },
+      ])
+    })
+
+    it('a failed read of its people still leaves the chat moved, tells nobody and logs ids only', async () => {
+      const { repo, moves } = fakeRepo([chat(1, { hasMembers: true })])
+      ;(repo as unknown as { findById: () => Promise<unknown> }).findById = async () => {
+        throw new Error('store down: secret text')
+      }
+      const logger = createMockLogger()
+
+      const result = await new AgentChatsOutOfProjectsMigration(logger as never, repo, 10).run()
+
+      expect(result.moved).to.equal(1)
+      expect(moves.map((m) => m.id)).to.deep.equal([hex(1)])
+      expect(emitted).to.deep.equal([])
+      const warned = (logger.warn as sinon.SinonStub).getCalls().map((c) => c.args)
+      expect(warned).to.deep.equal([
+        ['project.agent_chat_move_out_announce_failed', { conversation_id: hex(1), org_id: hex(1000), error_type: 'Error' }],
+      ])
+    })
   })
 })

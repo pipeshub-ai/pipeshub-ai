@@ -177,7 +177,8 @@ vi.mock('@/app/(main)/workspace/users/api', () => ({
 
 const getProject = vi.fn();
 vi.mock('@/chat/project-api', () => ({
-  ProjectApi: { get: (...args: unknown[]) => getProject(...args) },
+  // As the real call, always a promise, also where a test sets no answer.
+  ProjectApi: { get: (...args: unknown[]) => Promise.resolve(getProject(...args)) },
   projectDetailKey: (id: string) => ['projects/detail', id] as const,
 }));
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));

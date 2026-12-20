@@ -8,7 +8,7 @@
  *   - every user's read through the real default read guard is the reference's (an over-admit is counted);
  *   - the list filter every chat list uses agrees;
  *   - share rows are unchanged.
- * A move into a project the mover cannot open is refused and changes nothing. Runs with the default access policy and
+ * A move into a project the mover cannot open, or of an agent's chat into any project, is refused and changes nothing. Runs with the default access policy and
  * with one that keeps access versions. Needs MONGO_IT_URI (rs0); `test:itest` exits without it. MOVE_WALK_SEED replays
  * one seed.
  */
@@ -23,6 +23,7 @@ import { ProjectService } from '../../../../src/modules/projects/services/projec
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { accessFilter } from '../../../../src/libs/repositories/conversation/list/mongo'
+import { AGENT_CHAT_NOT_IN_PROJECT_MESSAGE } from '../../../../src/modules/enterprise_search/utils/project-context'
 import { behind, behindGuard, realGuards } from '../helpers/guarded-chat'
 import { testAcl } from '../helpers/test-extensions'
 
@@ -205,6 +206,15 @@ interface WalkChat {
               if (!('err' in out) || !unchanged) {
                 tally.badRefusals++
                 note(`step ${step}: a move into a project the mover cannot open was not refused cleanly`)
+              }
+              continue
+            }
+            if (c.agentKey && target !== null) {
+              // An agent's chat is never put in a project; it can only leave one.
+              const unchanged = JSON.stringify({ ...after, aclVersion: 0 }) === JSON.stringify({ ...before, aclVersion: 0 })
+              if (!('err' in out) || (out.err as Error | undefined)?.message !== AGENT_CHAT_NOT_IN_PROJECT_MESSAGE || !unchanged) {
+                tally.badRefusals++
+                note(`step ${step}: a move of an agent's chat into a project was not refused cleanly`)
               }
               continue
             }

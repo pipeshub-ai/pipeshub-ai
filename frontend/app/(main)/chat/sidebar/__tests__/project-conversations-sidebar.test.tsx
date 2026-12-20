@@ -27,10 +27,11 @@ vi.mock('@/app/components/sidebar', () => ({
   ELEMENT_HEIGHT: 32,
 }));
 vi.mock('@/config', async () => {
-  const { defaultChatSlots } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>(
-    '@/app/(main)/chat/chat-extension',
-  );
-  return { ChatSidebarFooter: () => null, chatSlots: defaultChatSlots };
+  const { defaultChatExtension, defaultChatSlots } = await vi.importActual<
+    typeof import('@/app/(main)/chat/chat-extension')
+  >('@/app/(main)/chat/chat-extension');
+  const { useAuthStore } = await vi.importActual<typeof import('@/lib/store/auth-store')>('@/lib/store/auth-store');
+  return { ChatSidebarFooter: () => null, chatExtension: defaultChatExtension, chatSlots: defaultChatSlots, useAuthStore };
 });
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBelowDesktop: () => false }));
 vi.mock('@/lib/navigation', () => ({
@@ -43,10 +44,15 @@ vi.mock('../chat-section-element', () => ({
   ChatItemSkeleton: () => null,
   GeneratingTitleItem: () => null,
 }));
-vi.mock('@/chat/project-api', async (importActual) => ({
-  ...(await importActual<typeof import('@/chat/project-api')>()),
-  ProjectApi: { get: h.get, listConversations: h.listConversations },
-}));
+// Not built on the real module: loading it inside this mock evaluates the modules that import it before the mock is
+// in place, and they keep the real `ProjectApi`.
+vi.mock('@/chat/project-api', async () => {
+  const { SWR_NS } = await vi.importActual<typeof import('@/lib/api/swr-cache')>('@/lib/api/swr-cache');
+  return {
+    ProjectApi: { get: h.get, listConversations: h.listConversations },
+    projectDetailKey: (projectId: string) => [SWR_NS.projectDetails, projectId] as const,
+  };
+});
 
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { writeSwrKey } from '@/lib/api/swr-cache';

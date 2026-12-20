@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => '/projects',
+  useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/project-api')>()),

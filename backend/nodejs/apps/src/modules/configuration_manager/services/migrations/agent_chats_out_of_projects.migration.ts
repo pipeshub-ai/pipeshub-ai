@@ -5,6 +5,9 @@ import {
   getConversationRepository,
 } from '../../../../libs/repositories/conversation';
 import { conversationExtensions } from '../../../enterprise_search/services/conversation/conversation-extensions';
+import { announceProjectMove } from '../../../enterprise_search/utils/chat-section-change';
+import { asOrg } from '../../../../libs/repositories/pg-util';
+import { NotificationContainer } from '../../../notification/container/notification.container';
 
 const BATCH_SIZE = 200;
 
@@ -71,6 +74,7 @@ export class AgentChatsOutOfProjectsMigration {
           }
           result.moved++;
           const { moved } = outcome;
+          await this.announce(moved);
           // Its named people keep what their rows give them, now outside the project: listed for a manual look.
           if (moved.hasMembers) {
             this.logger.info('project.agent_chat_with_members_moved_out', {
@@ -102,6 +106,40 @@ export class AgentChatsOutOfProjectsMigration {
       errored: result.errored,
     });
     return result;
+  }
+
+  /**
+   * After the move is saved, as an unlink does: its owner and named people who can still read it are told it left the
+   * project's sidebar (`announceProjectMove`). Its named people are read only when it has any. A failed read or check
+   * tells nobody; the chat stays moved and their lists show it on their next read. Boot runs this after the server
+   * starts (`index.ts`: `start`, then `runMigration`), so tabs that reconnected by then are told.
+   */
+  private async announce(moved: AgentSessionInProject): Promise<void> {
+    // No socket service, no open tab to tell: the reads would be wasted.
+    if (NotificationContainer.getNotificationService() === null) return;
+    try {
+      await asOrg(moved.orgId, async () => {
+        const now = moved.hasMembers
+          ? await this.repo.findById(moved.id)
+          : null;
+        await announceProjectMove({
+          chat: {
+            orgId: moved.orgId,
+            conversationId: moved.id,
+            ...(moved.agentKey !== undefined && { agentKey: moved.agentKey }),
+          },
+          ownerId: moved.userId,
+          before: { projectId: moved.projectId },
+          after: { projectId: null, sharedWith: now?.sharedWith ?? [] },
+        });
+      });
+    } catch (error) {
+      this.logger.warn('project.agent_chat_move_out_announce_failed', {
+        conversation_id: moved.id,
+        org_id: moved.orgId,
+        error_type: error instanceof Error ? error.name : typeof error,
+      });
+    }
   }
 
   /**

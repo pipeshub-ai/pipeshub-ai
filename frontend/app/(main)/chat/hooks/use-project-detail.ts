@@ -135,8 +135,11 @@ function askedIn(seq: number, projectId: string): boolean {
  * (`settle`). A project deleted or left in this tab (`null` in the shared entry) is never asked for again. The shared
  * entry is the one the project's own screens write: its latest copy is shown once this open was told yes, and a
  * refresh of it is a new read in this open.
+ *
+ * `ask: false` only reads what this open was told, for a screen that shows the project of the chat on screen but is
+ * not the one that decides whether to ask (a header can still name the last chat's project as the address changes).
  */
-export function useOpenProjectDetail(projectId: string | null): ProjectDetailState {
+export function useOpenProjectDetail(projectId: string | null, { ask = true }: { ask?: boolean } = {}): ProjectDetailState {
   const open = useChatOpen();
   useSyncExternalStore(subscribeReads, () => readsVersion, () => 0);
   // Never read on mount: this open asks for itself (below). A refresh or revalidation of the entry reads again.
@@ -151,7 +154,7 @@ export function useOpenProjectDetail(projectId: string | null): ProjectDetailSta
     },
   );
   const goneHere = Boolean(projectId) && entry.data === null;
-  const asking = projectId !== null && !goneHere && open.seq > 0;
+  const asking = ask && projectId !== null && !goneHere && open.seq > 0;
   useEffect(() => {
     if (!asking || !projectId || currentOpenSeq() !== open.seq) return;
     if (answerIn(open.seq, projectId) || askedIn(open.seq, projectId)) return;
