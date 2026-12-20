@@ -6,17 +6,20 @@ import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.s
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
 import telemetryPlugin from '../../../src/plugins/telemetry';
 import { eventBuffer } from '../../../src/plugins/telemetry/event-buffer';
+import * as flag from '../../../src/plugins/telemetry/flag';
 import * as refresh from '../../../src/plugins/telemetry/metrics.refresh.service';
 
 describe('telemetry plug-in lifecycle', () => {
   let host: PluginHost;
+  let kv: { get: sinon.SinonStub; watchKey: sinon.SinonStub };
   const saved = process.env.TELEMETRY_COLLECTION_FLAG;
 
   beforeEach(() => {
     host = new PluginHost();
     eventBuffer.drain();
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({} as never);
-    sinon.stub(KeyValueStoreService, 'getInstance').returns({ kv: true } as never);
+    kv = { get: sinon.stub().resolves(null), watchKey: sinon.stub().resolves() };
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(kv as never);
   });
   afterEach(() => {
     host.reset();
@@ -46,7 +49,21 @@ describe('telemetry plug-in lifecycle', () => {
     expect(await host.start()).to.deep.equal([]);
     expect(startRefresh.calledOnce).to.equal(true);
     expect(startInstall.calledOnce).to.equal(true);
-    expect(startInstall.firstCall.args[0]).to.deep.equal({ kv: true });
+    expect(startInstall.firstCall.args[0]).to.equal(kv);
+  });
+
+  it('without a push plug-in, applies the stored Data Collection setting on start and watches it', async () => {
+    sinon.stub(refresh, 'startOrgMetricsRefresh');
+    sinon.stub(refresh, 'startInstallMetricsRefresh');
+    // The process-wide consent is not this test's to change.
+    const consent = sinon.stub(flag, 'setCollectionConsent');
+    await host.load([telemetryPlugin]);
+    expect(kv.get.called).to.equal(false);
+    expect(await host.start()).to.deep.equal([]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(consent.calledOnce).to.equal(true);
+    expect(kv.get.calledOnceWith('/services/metricsCollection')).to.equal(true);
+    expect(kv.watchKey.calledOnceWith('/services/metricsCollection')).to.equal(true);
   });
 
   it('stops both refreshes on shutdown', async () => {

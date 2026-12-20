@@ -15,6 +15,8 @@ import { startTelemetry, TelemetryService } from './telemetry.service';
 const telemetryPushPlugin: PlatformPlugin = {
   name: 'telemetry-push',
   register(ctx) {
+    // The telemetry plug-in then leaves the stored setting to this one's loop.
+    ctx.provideCapability('usage-push', { appliesStoredSetting: true });
     if (!isTelemetryEnabled()) return;
 
     // Heard after the telemetry plug-in has set the gauge and the consent.
