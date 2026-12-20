@@ -12,7 +12,9 @@ StatefulSets and PVCs would be recreated empty under new names.
   Deployment alone, by any one store StatefulSet alone, by the arango or etcd Deployment alone, and by any one of the
   chart's own volume claims alone (every workload gone, the data left); `allowRename`, a fresh install, another
   release's objects and a subchart's claim pass; a release named like a store (`mongodb-qdrant`) is not refused. Each
-  guard has a test that fails if it is removed.
+  guard has a test that fails if it is removed. Complete by construction: every claim of every chart variant, the
+  StatefulSets' claims as the controller labels them included, is refused on a rename when its name follows the
+  fullname and never refused when it does not; the subchart list in `_rename.tpl` is Chart.yaml's.
 - RR-5: `allowRename=true` is called out in NOTES (it persists under `--reuse-values`), and the values comments say so and
   that `mongodb.fullnameOverride` is unsupported.
 - RR-3: the real chart wires the check into its always-rendered Deployment, and renders (a no-op, as lookup returns
@@ -20,6 +22,7 @@ StatefulSets and PVCs would be recreated empty under new names.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -108,7 +111,35 @@ def installed(release: str, namespace: str = "ns", *args: str) -> tuple[list, li
         obj["metadata"]["annotations"] = {**(obj["metadata"].get("annotations") or {}),
                                           "meta.helm.sh/release-name": release, "meta.helm.sh/release-namespace": namespace}
         found[obj["kind"]].append(obj)
+        found["PersistentVolumeClaim"].extend(statefulset_claims(obj))
     return found["Deployment"], found["StatefulSet"], found["PersistentVolumeClaim"]
+
+
+def statefulset_claims(obj: dict) -> list[dict]:
+    """The claims the StatefulSet controller creates for ordinal 0: named <template>-<set>-0, labelled with the
+    template's labels and then the set's selector labels, with no Helm annotation."""
+    if obj["kind"] != "StatefulSet":
+        return []
+    selector = obj["spec"]["selector"].get("matchLabels", {})
+    return [{"kind": "PersistentVolumeClaim",
+             "metadata": {"name": f'{t["metadata"]["name"]}-{obj["metadata"]["name"]}-0',
+                          "labels": {**(t["metadata"].get("labels") or {}), **selector}}}
+            for t in obj["spec"].get("volumeClaimTemplates", [])]
+
+
+def rendered_claims(release: str, *args: str) -> list[dict]:
+    """Every claim a render leads to: the chart's own PVCs (annotated as Helm annotates them) and the StatefulSets'."""
+    out = subprocess.run(["helm", "template", release, ".", "-n", "ns", *BASE, *args], cwd=CHART,
+                         capture_output=True, text=True, timeout=120, check=True).stdout
+    claims = []
+    for obj in yaml.safe_load_all(out):
+        if obj and obj["kind"] == "PersistentVolumeClaim":
+            obj["metadata"]["annotations"] = {**(obj["metadata"].get("annotations") or {}),
+                                              "meta.helm.sh/release-name": release}
+            claims.append(obj)
+        elif obj:
+            claims.extend(statefulset_claims(obj))
+    return claims
 
 
 def component(obj: dict) -> str:
@@ -215,12 +246,17 @@ class RenameFilter(unittest.TestCase):
 
     def test_rr_4_a_claim_alone_refuses_once_every_workload_is_gone(self) -> None:
         # The claims hold the data and outlive their workloads; with only them left, a rename still orphans them.
-        pvcs = self.kv[2]
+        pvcs = [p for p in self.kv[2] if "meta.helm.sh/release-name" in p["metadata"].get("annotations", {})
+                and not p["metadata"].get("labels", {}).get("helm.sh/chart", "").startswith(("mongodb-", "redis-"))]
         self.assertEqual({component(p) for p in pvcs}, {"", "arango", "etcd"})
         for pvc in pvcs:
             with self.subTest(pvc=pvc["metadata"]["name"]):
                 self.assertRefused(self.upgrade("ph", [], [], [pvc], "--set", "fullnameOverride=renamed"))
                 self.assertEqual(self.upgrade("ph", [], [], [pvc]).returncode, 0)
+                # Made by a chart of another name: a rename of the chart itself must not hide the claim.
+                older = json.loads(json.dumps(pvc))
+                older["metadata"]["labels"]["helm.sh/chart"] = "pipeshub-0.1.0"
+                self.assertRefused(self.upgrade("ph", [], [], [older], "--set", "fullnameOverride=renamed"))
 
     def test_rr_4_the_arango_and_etcd_deployments_alone_refuse(self) -> None:
         for role in ("arango", "etcd"):
@@ -242,6 +278,40 @@ class RenameFilter(unittest.TestCase):
 
     def test_rr_4_another_releases_claims_do_not_trip_this_release(self) -> None:
         self.assertEqual(self.upgrade("ph", [], [], self.other[2]).returncode, 0)
+
+    def test_rr_4_the_subchart_list_is_chart_yamls(self) -> None:
+        tpl = (CHART / "templates" / "_rename.tpl").read_text(encoding="utf-8")
+        (listed,) = re.findall(r'\$subcharts := list ((?:"[a-z0-9-]+" ?)+)', tpl)
+        dependencies = yaml.safe_load((CHART / "Chart.yaml").read_text(encoding="utf-8"))["dependencies"]
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', listed)), sorted(d["name"] for d in dependencies))
+
+    def test_rr_4_every_claim_the_chart_can_create_is_recognised(self) -> None:
+        # Complete by construction: every claim of every variant whose name follows the fullname is guarded on its
+        # own, and every claim whose name does not (subcharts, the release-named stores) never refuses. A store or a
+        # claim template the guard does not know fails here until it is covered.
+        from test_operator_settings import VARIANTS
+
+        variants = {**VARIANTS, "local": ["-f", "values-local.yaml"],
+                    "mongodb-standalone": ["-f", "values-local.yaml", "--set", "mongodb.architecture=standalone"],
+                    "kafka": ["-f", "values-local.yaml", "--set", "messageBroker.type=kafka"]}
+        guarded, components = 0, set()
+        for variant, args in variants.items():
+            claims = rendered_claims("ph", *args)
+            renamed = {c["metadata"]["name"] for c in rendered_claims("ph", *args, "--set", "fullnameOverride=zz-renamed")}
+            for claim in claims:
+                name = claim["metadata"]["name"]
+                with self.subTest(variant=variant, claim=name):
+                    self.assertEqual(self.upgrade("ph", [], [], [claim]).returncode, 0, "an unchanged upgrade was refused")
+                    out = self.upgrade("ph", [], [], [claim], "--set", "fullnameOverride=zz-renamed")
+                    if name in renamed:
+                        self.assertEqual(out.returncode, 0, "a claim whose name a rename keeps was taken for a rename")
+                    else:
+                        self.assertNotEqual(out.returncode, 0, "the rename was let through")
+                        self.assertIn('"ph-pipeshub-ai"', out.stderr)
+                        guarded += 1
+                        components.add(claim["metadata"].get("labels", {}).get("app.kubernetes.io/component", ""))
+        self.assertTrue({"", "arango", "etcd", "neo4j", "qdrant", "kafka", "zookeeper"} <= components, components)
+        self.assertGreater(guarded, 7)
 
     def test_rr_4_a_release_named_like_a_store_is_not_refused(self) -> None:
         # The Mongo StatefulSet of release "mongodb-qdrant" is named "mongodb-qdrant"; the role is the label.

@@ -26,12 +26,15 @@ or a GitOps controller that renders without the cluster, so there the check is a
 guards `helm upgrade` against a live cluster (client dry-runs are not checked; `--dry-run=server` is). It reads the app
 Deployment (its pod template carries app.kubernetes.io/component=main; the Deployment's own labels carry no component and
 its selector is immutable, so the pod template is the label to match), the arango and etcd Deployments, the chart's own
-store StatefulSets (component kafka, zookeeper, neo4j or qdrant), and the volume claims this chart itself creates (the
-app's, arango's and etcd's). The claims hold the data, and they outlive their workloads: a release whose Deployments and
-StatefulSets are gone but whose claims remain is still refused. Each object is matched by the release's own annotation,
-so another release in the namespace is never mistaken for this one, and a claim also by this chart's helm.sh/chart
-label, so a subchart's claim (Bitnami MongoDB's standalone `<release>-mongodb`) is not read as the app's. Roles come
-from labels, not name suffixes, so a release whose name ends in a store name is not misread.
+store StatefulSets (component kafka, zookeeper, neo4j or qdrant), and the volume claims of all of them. The claims hold
+the data and outlive their workloads: a release whose Deployments and StatefulSets are gone but whose claims remain is
+still refused. Workloads and the claims the chart creates itself (the app's, arango's, etcd's) are matched by the
+release's own annotation, so another release in the namespace is never mistaken for this one. A StatefulSet's claims
+carry no annotation: the StatefulSet controller copies its selector labels onto them, so they are matched by the
+release's instance label and a store component. Neither test reads the chart's name, which a rename may change; a
+subchart's claim (Bitnami MongoDB's `<release>-mongodb`, which carries this release's annotation and instance label) is
+left out by its chart and name labels. Roles come from labels, not name suffixes, so a
+release whose name ends in a store name is not misread.
 */}}
 {{- define "pipeshub-ai.renameCheck" -}}
 {{- if and .Release.IsUpgrade (not (.Values.allowRename | default false)) -}}
@@ -48,14 +51,28 @@ from labels, not name suffixes, so a release whose name ends in a store name is 
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- $chartLabel := printf "%s-" .Chart.Name -}}
+{{- /* Chart.yaml's dependencies, every one, enabled or not: .Chart.Dependencies drops the disabled ones, whose claims
+an earlier install may have left. A test pins this list to Chart.yaml. */ -}}
+{{- $subcharts := list "mongodb" "redis" -}}
 {{- range (lookup "v1" "PersistentVolumeClaim" .Release.Namespace "").items | default list -}}
-{{- $component := dig "metadata" "labels" "app.kubernetes.io/component" "" . -}}
-{{- if and (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" .) $.Release.Name) (hasPrefix $chartLabel (dig "metadata" "labels" "helm.sh/chart" "" .)) -}}
+{{- $claim := . -}}
+{{- $labels := dig "metadata" "labels" dict $claim -}}
+{{- $component := get $labels "app.kubernetes.io/component" -}}
+{{- $fromSubchart := false -}}
+{{- range $subcharts -}}
+{{- if or (hasPrefix (printf "%s-" .) (get $labels "helm.sh/chart")) (eq . (get $labels "app.kubernetes.io/name")) -}}{{- $fromSubchart = true -}}{{- end -}}
+{{- end -}}
+{{- if not $fromSubchart -}}
+{{- if eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name -}}
 {{- if not $component -}}
-{{- $found = append $found (dict "name" .metadata.name "role" "app") -}}
+{{- $found = append $found (dict "name" $claim.metadata.name "role" "app") -}}
 {{- else if has $component $deploymentRoles -}}
-{{- $found = append $found (dict "name" .metadata.name "role" $component) -}}
+{{- $found = append $found (dict "name" $claim.metadata.name "role" $component) -}}
+{{- end -}}
+{{- else if and (eq (get $labels "app.kubernetes.io/instance") $.Release.Name) (has $component $roles) -}}
+{{- /* <template>-<statefulset>-<ordinal>; the chart's claim template names hold no dash. */ -}}
+{{- $sts := regexReplaceAll "-[0-9]+$" (regexReplaceAll "^[^-]+-" $claim.metadata.name "") "" -}}
+{{- $found = append $found (dict "name" $sts "role" $component) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
