@@ -207,8 +207,8 @@ class TestSessionsOpenedOutsideTheWrappers:
             "sources/client/graphql/client.py",  # GraphQLClient.execute announces itself
             "sources/client/http/send_safe_aiohttp.py",  # send_safe_session forwards its caller's options: callers pass aiohttp_tracing
             "services/graph_db/arango/arango_http_client.py",  # a store client: its calls are db.query.completed
-            "plugins/telemetry/pusher.py",  # the usage sender's own requests are not usage
-            "plugins/telemetry/v3/http.py",
+            "plugins/telemetry_push/pusher.py",  # the usage sender's own requests are not usage
+            "plugins/telemetry_push/v3/http.py",
             # A sandboxed child process that imports nothing of the application: no listener could run in it.
             "connectors/sources/localKB/push/materialiser_child.py",
         }

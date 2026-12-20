@@ -14,10 +14,10 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from app.plugins.telemetry.v3 import CONTRACT_ENV
-from app.plugins.telemetry.v3 import edition as edition_from_env
-from app.plugins.telemetry.v3.delta import DeltaTracker
-from app.plugins.telemetry.v3.translate import (
+from app.plugins.telemetry_push.v3 import CONTRACT_ENV
+from app.plugins.telemetry_push.v3 import edition as edition_from_env
+from app.plugins.telemetry_push.v3.delta import DeltaTracker
+from app.plugins.telemetry_push.v3.translate import (
     COUNTER,
     Point,
     Sample,

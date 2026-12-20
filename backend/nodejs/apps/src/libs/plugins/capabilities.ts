@@ -11,6 +11,12 @@ import { host } from './registry';
 export interface PlatformCapabilities {
   'data-collection': DataCollectionCapability;
   metrics: MetricsCapability;
+  'usage-push': UsagePushCapability;
+}
+
+/** Present while a plug-in sends usage data and applies the stored Data Collection setting in its own loop. */
+export interface UsagePushCapability {
+  readonly appliesStoredSetting: true;
 }
 
 /** Whether this build can send usage data anywhere at all. */

@@ -29,7 +29,9 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/plugins/telemetry/telemetry.service';
+import * as telemetryModule from '../src/plugins/telemetry-push/telemetry.service';
+import telemetryPushPlugin from '../src/plugins/telemetry-push';
+import { plugins as builtPlugins } from '../src/plugins.generated';
 import { resetPlugins } from '../src/libs/plugins';
 import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
@@ -323,8 +325,14 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
+  // A build without the push plug-in reads and watches the stored Data Collection setting.
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
@@ -733,10 +741,11 @@ describe('Application', () => {
 
       await app.initialize();
 
+      // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.be.true;
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,

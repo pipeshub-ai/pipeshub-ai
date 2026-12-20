@@ -18,8 +18,9 @@ const SRC = join(APP, 'src');
 const GENERATOR = join(APP, 'scripts', 'generate-plugins.mjs');
 const TSC = join(APP, 'node_modules', 'typescript', 'bin', 'tsc');
 
-/** The only places in `src` that may name telemetry. */
+/** The only places in `src` that may name telemetry: the plug-in, the push plug-in built with it, and the list. */
 const PLUGIN_DIR = 'plugins/telemetry/';
+const PUSH_PLUGIN_DIR = 'plugins/telemetry-push';
 const PLUGIN_LIST = 'plugins.generated.ts';
 
 /**
@@ -43,6 +44,7 @@ const BUILD_PROFILES: BuildProfiles = existsSync(PROFILES_FILE)
 const OPTIONAL_DIRS: string[] = [
   ...new Set([
     PLUGIN_DIR.slice(0, -1),
+    PUSH_PLUGIN_DIR,
     ...Object.values(BUILD_PROFILES.profiles ?? {}).flat(),
     ...Object.values(BUILD_PROFILES.builds ?? {}).flat(),
     ...Object.entries(BUILD_PROFILES.plugins ?? {}).flatMap(([dir, info]) => [
@@ -57,6 +59,7 @@ const inOptionalDir = (name: string): boolean =>
 /** Plug-ins a build switches on only together with telemetry may import it. */
 const WITH_TELEMETRY: string[] = [
   PLUGIN_DIR.slice(0, -1),
+  PUSH_PLUGIN_DIR,
   ...Object.values(BUILD_PROFILES.builds ?? {})
     .filter((dirs) => dirs.includes(PLUGIN_DIR.slice(0, -1)))
     .flat(),
