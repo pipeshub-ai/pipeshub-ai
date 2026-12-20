@@ -26,6 +26,7 @@ from app.ai_mode.tokens import estimate_tokens
 from app.modules.retrieval.context.evidence import TEXT_CUT_KEY
 from app.modules.retrieval.context.ranking import overlap_scores
 from app.modules.retrieval.context.units import unit_children
+from app.utils.citations import extract_tiny_ref
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -217,8 +218,6 @@ _LINK_RE: Final = re.compile(
 )
 _BRACKET_REF_RE: Final = re.compile(r"\[\s*(ref\d+)\s*\]")
 _BARE_REF_RE: Final = re.compile(r"(?<![\w/.=(\[-])(ref\d+)(?![\w/-])")
-# A citation id as a link or bare URL names it: ``ref8`` or the ``https://ref8.xyz`` the model is shown.
-_REF_TARGET_RE: Final = re.compile(r"ref\d+|https?://ref\d+\.xyz/?")
 
 
 def _ids_in(written: str) -> int:
@@ -300,7 +299,7 @@ def accepted_turn_citations(
         if match.group("url") in urls:
             return match.group(0)
         removed += 1
-        removed_refs += bool(_REF_TARGET_RE.fullmatch(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
+        removed_refs += bool(extract_tiny_ref(match.group("url").rstrip(".,;:!?)")))  # not ref8.xyz.example
         return ""
 
     # Kept links are set aside while the rest is searched, so nothing outside them can pass as one.
