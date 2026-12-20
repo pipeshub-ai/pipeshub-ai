@@ -81,6 +81,10 @@ import { upstreamFetch } from '../../../libs/http/upstream-call';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { mapAgentHandleError } from '../utils/agent-handle-error';
 import {
+  announceProjectMove,
+  announceToReaders,
+} from '../utils/chat-section-change';
+import {
   AIServiceResponse,
   AiSearchResponse,
   IAgentConversation,
@@ -2361,6 +2365,16 @@ export const setConversationProject = async (
         'Failed to update conversation project link',
       );
     }
+    await announceProjectMove({
+      chat: {
+        orgId: String(orgId),
+        conversationId: String(conversationGrantOf(req).session._id),
+        ...(agentKey && { agentKey }),
+      },
+      ownerId: conversation.userId,
+      before: conversation,
+      after: updated,
+    });
 
     // Explicit nulls: an unlinked session has no projectId, and JSON would drop the key.
     res.status(200).json({
@@ -2431,6 +2445,21 @@ export const setConversationProjectVisibility = async (
       : await convRepo().setProjectVisibility(scope, grantedId, visibility);
     if (!updated) {
       throw new InternalServerError('Failed to update conversation visibility');
+    }
+    // Readable by the project or not decides which section of its owner's project sidebar the chat is in.
+    if (
+      (conversation.projectVisibility === 'project') !==
+      (visibility === 'project')
+    ) {
+      await announceToReaders(
+        {
+          orgId: String(orgId),
+          conversationId: String(conversationGrantOf(req).session._id),
+          ...(agentKey && { agentKey }),
+        },
+        conversation.projectId,
+        [conversation.userId],
+      );
     }
 
     res.status(200).json({

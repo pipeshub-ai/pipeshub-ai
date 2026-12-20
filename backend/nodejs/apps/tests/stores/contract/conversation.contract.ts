@@ -1849,6 +1849,43 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(page.total).to.equal(1);
     });
 
+    it('listConversations: a section of a project list for its caller, each paged and counted on its own', async () => {
+      const org = fx.newId(), me = fx.newId(), other = fx.newId(), project = fx.newId();
+      const t = Date.now();
+      const inProject = { projectId: project };
+      await open(org, me, { ...inProject, title: 'mine private', projectVisibility: 'private', lastActivityAt: t - 1 });
+      await open(org, me, { ...inProject, title: 'mine no visibility', lastActivityAt: t - 2 });
+      await open(org, me, { ...inProject, title: 'mine open to project', projectVisibility: 'project', lastActivityAt: t - 3 });
+      const sharedByMe = await open(org, me, { ...inProject, title: 'mine shared', projectVisibility: 'private', lastActivityAt: t - 4 });
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: true, sharedWith: [{ userId: other, accessLevel: 'read' }] });
+      await open(org, other, { ...inProject, title: 'theirs open to project', projectVisibility: 'project', lastActivityAt: t - 5 });
+      const sharedWithMe = await open(org, other, { ...inProject, title: 'theirs shared with me', projectVisibility: 'private', lastActivityAt: t - 6 });
+      await repo.setSharing(CHAT, sharedWithMe._id, { isShared: true, sharedWith: [{ userId: me, accessLevel: 'read' }] });
+      await open(org, other, { ...inProject, title: 'theirs private', projectVisibility: 'private' });
+      await open(org, me, { title: 'mine elsewhere' });
+      const part: ConversationListPart = {
+        scope: { access: access({ kind: 'any', shareRows: true, projectIds: [project] }) },
+        archived: 'any',
+        projectFilter: { kind: 'project', id: project },
+      };
+      // The whole list first, so each section is a part of what the caller sees there.
+      const all = await list(org, me, part, { countCap: 10 });
+      expect(titles(all.rows)).to.deep.equal(['mine no visibility', 'mine open to project', 'mine private', 'mine shared', 'theirs open to project', 'theirs shared with me']);
+      const own = await list(org, me, { ...part, section: 'own' }, { countCap: 10 });
+      expect(titles(own.rows)).to.deep.equal(['mine no visibility', 'mine private']);
+      expect(own.total).to.equal(2);
+      const shared = await list(org, me, { ...part, section: 'shared' }, { countCap: 10 });
+      expect(titles(shared.rows)).to.deep.equal(['mine open to project', 'mine shared', 'theirs open to project', 'theirs shared with me']);
+      expect(shared.total).to.equal(4);
+      // Each section pages on its own, newest first.
+      const second = await list(org, me, { ...part, section: 'shared' }, { skip: 1, limit: 2, countCap: 10 });
+      expect(second.rows.map((r) => r.title)).to.deep.equal(['mine shared', 'theirs open to project']);
+      expect(second.total).to.equal(4);
+      // The other member's sections are theirs: my private chats are in neither.
+      expect(titles((await list(org, other, { ...part, section: 'own' })).rows)).to.deep.equal(['theirs private']);
+      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(['mine open to project', 'mine shared', 'theirs open to project', 'theirs shared with me']);
+    });
+
     it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {
       const org = fx.newId(), owner = fx.newId(), other = fx.newId();
       const mine = await open(org, owner, {}, { ...userMsg('budget for q3'), authorUserId: owner });

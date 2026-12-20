@@ -44,6 +44,7 @@ import {
   markGuard,
   resolveOption,
   RunLeaseOptions,
+  StoredChatRef,
 } from './conversation-guards';
 
 const OBJECT_ID_HEX = /^[0-9a-f]{24}$/i;
@@ -214,6 +215,15 @@ export class DefaultConversationGuards implements IConversationGuards {
     );
   }
 
+  readersAmong(
+    chat: StoredChatRef,
+    userIds: readonly string[],
+  ): Promise<string[]> {
+    return readersByDefaultRule(chat, userIds, (session) =>
+      this.projectOf(session),
+    );
+  }
+
   private guard(
     run: (req: AuthenticatedUserRequest) => void | Promise<void>,
   ): RequestHandler {
@@ -326,6 +336,44 @@ export class DefaultConversationGuards implements IConversationGuards {
     }
     return { userId, orgId };
   }
+}
+
+/**
+ * Of `userIds`, those the read routes of this policy let read the stored chat now: one read of the chat and at most
+ * one of its project for all of them, through `projectOf` (none given, the project is not read). Teams are not
+ * resolved here, so someone who reaches a project-readable chat only through a team or its project is left out: they
+ * hear of it on their next list read, which is the safe side.
+ */
+export async function readersByDefaultRule(
+  chat: StoredChatRef,
+  userIds: readonly string[],
+  projectOf?: (session: ScopedSession) => Promise<ProjectFacts | null>,
+): Promise<string[]> {
+  const wanted = [...new Set(userIds)].filter((id) => OBJECT_ID_HEX.test(id));
+  const agentKey = chat.agentKey ?? '';
+  if (wanted.length === 0 || !OBJECT_ID_HEX.test(chat.conversationId)) {
+    return [];
+  }
+  const kind: GuardKind = agentKey === '' ? 'chat' : 'agent';
+  const row = await getConversationRepository().findLive(
+    kind === 'chat' ? { kind: 'chat' } : { kind: 'agent', agentKey },
+    chat.conversationId,
+    chat.orgId,
+  );
+  if (!row) return [];
+  const session = scopedSessionOf(row);
+  // Only a project-readable chat is read through its project.
+  const project =
+    session.projectVisibility === 'project' && projectOf
+      ? await projectOf(session)
+      : null;
+  return wanted.filter((userId) =>
+    legacyAllows(
+      kind,
+      'read',
+      accessPaths(session, project, { userId, orgId: chat.orgId, teamIds: [] }),
+    ),
+  );
 }
 
 const grantedRole = (role: CanonicalRole): GrantedRole =>

@@ -143,6 +143,7 @@ import { MongoUserDirectory } from '../../user_management/services/user-director
 import { CONVERSATION_TYPES } from '../services/conversation/conversation.types';
 import { IConversationGuards } from '../services/conversation/http/conversation-guards';
 import { DefaultConversationGuards } from '../services/conversation/http/default-conversation-guards';
+import { useChatReaders } from '../utils/chat-section-change';
 import { RepositoryConversationHistory } from '../services/conversation/persistence/message-history';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { configureVisibility } from '../services/conversation/privacy/visibility';
@@ -230,6 +231,13 @@ export class EnterpriseSearchAgentContainer {
             teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
           }),
         );
+      // Who is told of a chat's change is checked by the guards bound when it is sent, the edition's included.
+      useChatReaders(
+        (chat, userIds) =>
+          container
+            .get<IConversationGuards>(CONVERSATION_TYPES.ConversationGuards)
+            .readersAmong?.(chat, userIds) ?? Promise.resolve([]),
+      );
       container
         .bind<ConversationTurnDeps>(CONVERSATION_TYPES.ConversationTurnDeps)
         .toConstantValue({

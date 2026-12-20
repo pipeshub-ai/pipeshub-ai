@@ -54,6 +54,12 @@ export interface ProjectConversationRow {
   updatedAt: string;
 }
 
+/**
+ * One section of the project's chat list: `own` is the caller's chats with nobody else in them that the project
+ * cannot read; `shared` is every other chat the caller can see in the project.
+ */
+export type ProjectConversationSection = 'shared' | 'own';
+
 export interface ProjectConversationsResult {
   conversations: ProjectConversationRow[];
   pagination: {
@@ -122,13 +128,17 @@ export const ProjectApi = {
 
   async listConversations(
     projectId: string,
-    params: { page?: number; limit?: number } = {},
+    params: { page?: number; limit?: number; section?: ProjectConversationSection } = {},
     options: { suppressErrorToast?: boolean } = {},
   ): Promise<ProjectConversationsResult> {
     const { data } = await apiClient.get<ProjectConversationsResult>(
       `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}/conversations`,
       {
-        params: { page: params.page ?? 1, limit: params.limit ?? 20 },
+        params: {
+          page: params.page ?? 1,
+          limit: params.limit ?? 20,
+          ...(params.section && { section: params.section }),
+        },
         ...(options.suppressErrorToast ? { suppressErrorToast: true } : {}),
       },
     );

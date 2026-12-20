@@ -20,6 +20,14 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
+import { Logger } from '../../src/libs/services/logger.service';
+import {
+  OWN_PROJECT_CHATS_INDEX,
+  PROJECT_LIST_INDEX,
+  SHARED_PROJECT_CHATS_INDEX,
+  forgetMissingIndexWarnings,
+} from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { CONVERSATION_ORG_ARGS, OrgLedger, inOrg, scoped } from './pg-store-harness';
 import {
   Fold,
@@ -362,6 +370,165 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         ],
       }).explain('queryPlanner');
       expect(JSON.stringify(plan)).to.not.include('COLLSCAN');
+    });
+  });
+
+  describe("a project's chat list by section, as the project route lists it", () => {
+    const repo = new MongoConversationRepository();
+    // The route's scope (any kind, the caller's own, the projects they can read, no share rows) and no count cap.
+    const listed = (w: ProjectWorld, section?: 'own' | 'shared') =>
+      readsOf(() =>
+        repo.listConversations({
+          scope: { access: { kind: 'any', owned: true, shareRows: false, projectIds: [w.project, w.elsewhere] } },
+          archived: 'any',
+          projectFilter: { kind: 'project', id: w.project },
+          ...(section && { section }),
+          orgId: w.org, userId: w.me, sort: { lastActivityAt: -1, _id: -1 }, skip: 0, limit: 10, countCap: 0,
+        }),
+      );
+    const ids = (rows: Array<{ _id: unknown }>) => rows.map((r) => String(r._id));
+
+    for (const caller of ['light', 'dense', 'heavy', 'recent'] as const) {
+      it(`reads, for a ${caller} caller, only their own chats in the project for Your chats and the chats others may read for the shared section`, async () => {
+        const w = await seedProjectWorld(caller, 2400);
+
+        const own = await listed(w, 'own');
+        // The scenario first: the page is the caller's ten newest own chats in the project, the count all of them.
+        expect(ids(own.result.rows), caller).to.deep.equal(w.own.slice(0, 10));
+        expect(own.result.total, caller).to.equal(w.own.length);
+        for (const method of ['find', 'countDocuments'] as const) {
+          // Through the caller's own index, page and count, whatever the planner would pick on this version.
+          expect(own.sent.find((s) => s.method === method)?.options.hint, `${caller} own ${method} hint`).to.deep.equal(OWN_PROJECT_CHATS_INDEX);
+          const plan = await planOf(own.sent, method);
+          const said = `${caller} own ${method} ${JSON.stringify(plan)}`;
+          expect(plan.collscan, said).to.equal(false);
+          expect(plan.sorted, said).to.equal(false);
+          // Bounded by the caller's own chats in the project: none of their chats elsewhere, nobody else's.
+          expect(plan.keys, said).to.be.at.most(method === 'find' ? Math.min(10, w.own.length) + 1 : w.own.length + 1);
+        }
+
+        const shared = await listed(w, 'shared');
+        expect(ids(shared.result.rows), caller).to.deep.equal(w.shared.slice(0, 10));
+        expect(shared.result.total, caller).to.equal(w.shared.length);
+        // Through the index of the chats others may read: the project's index would read past every newer private chat
+        // of the caller's first (a `recent` caller's 1,200), the caller's own index past every own chat.
+        expect(shared.sent.find((s) => s.method === 'find')?.options.hint, `${caller} shared find hint`).to.deep.equal(SHARED_PROJECT_CHATS_INDEX);
+        const page = await planOf(shared.sent, 'find');
+        const paged = `${caller} shared find ${JSON.stringify(page)}`;
+        expect(page.indexes, paged).to.deep.equal(['project_shared_chats']);
+        expect(page.collscan, paged).to.equal(false);
+        expect(page.sorted, paged).to.equal(false);
+        // That index newest first, down to the section's tenth row: a page and a few more, whatever the caller's own chats.
+        expect(w.sharedIndexKeys, 'the world keeps shared rows close together').to.be.at.most(30);
+        expect(page.keys, paged).to.be.at.most(w.sharedIndexKeys + 1);
+
+        // The whole list (the project page's one-row read): its page through the project's index, as before there were
+        // sections, so it stops at its page however the caller's chats lie.
+        const all = await listed(w);
+        expect(all.result.total, caller).to.equal(w.own.length + w.shared.length);
+        expect(all.sent.find((s) => s.method === 'find')?.options.hint, `${caller} whole find hint`).to.deep.equal(PROJECT_LIST_INDEX);
+        const wholePage = await planOf(all.sent, 'find');
+        const pageSaid = `${caller} whole find ${JSON.stringify(wholePage)}`;
+        expect(wholePage.indexes, pageSaid).to.deep.equal(['projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1']);
+        expect(wholePage.sorted, pageSaid).to.equal(false);
+        expect(wholePage.keys, pageSaid).to.be.at.most(w.wholePageKeys + 1);
+        // Its count is left to the planner: the caller's own chats through their index and the project's readable ones
+        // through the index of the chats others may read, never the project's every chat against the whole filter.
+        const wholeCount = all.sent.find((s) => s.method === 'countDocuments');
+        expect(wholeCount?.options.hint, `${caller} whole count hint`).to.equal(undefined);
+        const wholeCounted = await planOf(all.sent, 'countDocuments');
+        const countSaid = `${caller} whole count ${JSON.stringify(wholeCounted)}`;
+        expect(wholeCounted.collscan, countSaid).to.equal(false);
+        expect(wholeCounted.keys, countSaid).to.be.at.most(w.own.length + w.sharedIndexSize + 1);
+        expect(w.own.length + w.sharedIndexSize, 'the bound is below the project').to.be.below(w.projectSize);
+
+        // The two sections split the whole list, and the shared count is the whole list's less the caller's own, each
+        // counted as its own list counts it.
+        const counts = shared.sent.filter((s) => s.method === 'countDocuments');
+        const sentCount = (reads: typeof shared.sent) => reads.find((s) => s.method === 'countDocuments');
+        expect(counts.map((s) => JSON.stringify(s.filter)), `${caller} shared counts`).to.deep.equal(
+          [sentCount(all.sent), sentCount(own.sent)].map((s) => JSON.stringify(s?.filter)),
+        );
+        expect(counts.map((s) => s.options.hint), `${caller} shared count hints`).to.deep.equal([undefined, OWN_PROJECT_CHATS_INDEX]);
+        const whole = await planOf(counts.slice(0, 1), 'countDocuments');
+        const counted = `${caller} shared count, whole list ${JSON.stringify(whole)}`;
+        expect(whole.collscan, counted).to.equal(false);
+        expect(whole.keys, counted).to.be.at.most(w.own.length + w.sharedIndexSize + 1);
+      });
+    }
+
+    it('lists both sections while their indexes are not built yet, and says so once for each missing index, with ids only', async () => {
+      const w = await seedProjectWorld('light', 300);
+      forgetMissingIndexWarnings();
+      const warn = sinon.stub(Logger.prototype, 'warn');
+      const missing = [
+        'userId_1_projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1',
+        'project_shared_chats',
+        'projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1',
+      ];
+      for (const index of missing) await ChatSession.collection.dropIndex(index);
+      try {
+        for (let i = 0; i < 2; i++) {
+          const own = await listed(w, 'own');
+          // The scenario: the list asked for an index the collection does not have.
+          expect(own.sent.some((s) => s.options.hint !== undefined), 'own was read through a hint').to.equal(true);
+          expect(ids(own.result.rows)).to.deep.equal(w.own.slice(0, 10));
+          expect(own.result.total).to.equal(w.own.length);
+          const shared = await listed(w, 'shared');
+          expect(shared.sent.some((s) => s.options.hint !== undefined), 'shared was read through a hint').to.equal(true);
+          expect(ids(shared.result.rows)).to.deep.equal(w.shared.slice(0, 10));
+          expect(shared.result.total).to.equal(w.shared.length);
+          const all = await listed(w);
+          expect(all.sent.some((s) => s.options.hint !== undefined), 'the whole list was read through a hint').to.equal(true);
+          expect(all.result.rows).to.have.length(10);
+          expect(all.result.total).to.equal(w.own.length + w.shared.length);
+        }
+        // One line for each index that is missing, however many lists read without it: three over six lists.
+        const lines = warn.getCalls().filter((c) => c.args[0] === 'A chat list index is not built yet: lists read without it');
+        expect(lines.map((c) => c.args[1]), 'one line per missing index').to.have.deep.members(
+          missing.map((index) => ({ index, org_id: w.org, project_id: w.project })),
+        );
+        expect(lines).to.have.length(missing.length);
+      } finally {
+        warn.restore();
+        await ChatSession.createIndexes();
+      }
+    });
+
+    it("never counts the shared section below zero when one of the caller's chats is written between its two counts", async () => {
+      // A project with only two private chats of the caller's: the shared section is empty.
+      const w = await seedProjectWorld('light', 20);
+      await ChatSession.collection.deleteMany({ projectId: new mongoose.Types.ObjectId(w.project), userId: { $ne: new mongoose.Types.ObjectId(w.me) } });
+      // The whole list is counted first; a new private chat of the caller's lands before their own chats are counted.
+      const real = ChatSession.countDocuments.bind(ChatSession);
+      let wholeCounted: () => void = () => undefined;
+      const wholeDone = new Promise<void>((resolve) => { wholeCounted = resolve; });
+      const seen: Array<{ own: boolean; n: number }> = [];
+      const count = sinon.stub(ChatSession, 'countDocuments').callsFake(((filter: never, options: { hint?: object } | undefined) => (async () => {
+        const own = JSON.stringify(options?.hint) === JSON.stringify(OWN_PROJECT_CHATS_INDEX);
+        if (own) {
+          await wholeDone;
+          await ChatSession.collection.insertOne({
+            orgId: new mongoose.Types.ObjectId(w.org), userId: new mongoose.Types.ObjectId(w.me), initiator: new mongoose.Types.ObjectId(w.me),
+            title: 'new', sessionType: 'chat', projectId: new mongoose.Types.ObjectId(w.project), projectVisibility: 'private',
+            isShared: false, sharedWith: [], isDeleted: false, isArchived: false, status: 'Complete', lastActivityAt: new Date(),
+          });
+        }
+        const n = await real(filter, options as never);
+        seen.push({ own, n });
+        if (!own) wholeCounted();
+        return n;
+      })()) as never);
+      try {
+        const shared = await listed(w, 'shared');
+        // The scenario: the whole list counted the caller's chats before the write, their own count after it.
+        expect(seen.find((s) => !s.own)?.n, 'whole list').to.equal(w.own.length);
+        expect(seen.find((s) => s.own)?.n, 'own chats').to.equal(w.own.length + 1);
+        expect(shared.result.rows).to.deep.equal([]);
+        expect(shared.result.total).to.equal(0);
+      } finally {
+        count.restore();
+      }
     });
   });
 

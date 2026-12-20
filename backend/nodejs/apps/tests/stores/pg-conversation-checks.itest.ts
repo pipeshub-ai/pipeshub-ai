@@ -9,8 +9,15 @@ import { orgContextStorage } from '../../src/libs/context/orgContext';
 import { attachUpstreamAbort } from '../../src/modules/enterprise_search/utils/stream-lifecycle';
 import { PermissionDenied } from '../../src/libs/db';
 import { InternalServerError } from '../../src/libs/errors/http.errors';
-import { PgConversationRepository } from '../../src/libs/repositories/conversation/pg';
-import type { NewMessage } from '../../src/libs/repositories/conversation';
+import {
+  PgConversationRepository,
+  countStatement,
+  pageStatement,
+} from '../../src/libs/repositories/conversation/pg';
+import type {
+  NewMessage,
+  SessionListQuery,
+} from '../../src/libs/repositories/conversation';
 import { PgSemanticSearchRepository } from '../../src/libs/repositories/semantic-search/pg';
 import {
   OrgLedger,
@@ -531,6 +538,97 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           [org, '000000000000000000000001'],
         );
         expect(byId).to.match(/chat_sessions_pkey/);
+      });
+
+      it("read a caller's own chats in a project through their own index, however many chats the project and the caller have elsewhere", async () => {
+        const org = newId(),
+          me = newId(),
+          project = newId(),
+          elsewhere = newId();
+        // a project of 6,000 chats, one in a hundred the caller's own and private, a third of the others readable by the
+        // project; 3,000 newer chats of the caller's own outside it; 24,000 chats of 40 other people elsewhere
+        await stack.admin(async (c) => {
+          await c.query(
+            `INSERT INTO conversation.chat_sessions (org_id, id, user_id, initiator, project_id, project_visibility, last_activity_at, created_at, updated_at)
+             SELECT $1, lpad(to_hex(3000000 + g), 24, '0'), CASE WHEN g % 100 = 0 THEN $2 ELSE lpad(to_hex(g % 40), 24, '0') END, $2, $3,
+               CASE WHEN g % 100 <> 0 AND g % 3 = 0 THEN 'project' END, now() - make_interval(secs => 10000 + g), now(), now()
+               FROM generate_series(1, 6000) g`,
+            [org, me, project],
+          );
+          await c.query(
+            `INSERT INTO conversation.chat_sessions (org_id, id, user_id, initiator, project_id, last_activity_at, created_at, updated_at)
+             SELECT $1, lpad(to_hex(4000000 + g), 24, '0'), $2, $2, CASE WHEN g % 2 = 0 THEN $3 END, now() - make_interval(secs => g), now(), now()
+               FROM generate_series(1, 3000) g`,
+            [org, me, elsewhere],
+          );
+          await c.query(
+            `INSERT INTO conversation.chat_sessions (org_id, id, user_id, initiator, project_id, last_activity_at, created_at, updated_at)
+             SELECT $1, lpad(to_hex(5000000 + g), 24, '0'), lpad(to_hex(g % 40), 24, '0'), lpad(to_hex(g % 40), 24, '0'),
+               CASE WHEN g % 2 = 0 THEN $2 END, now() - make_interval(secs => g), now(), now()
+               FROM generate_series(1, 24000) g`,
+            [org, elsewhere],
+          );
+          await c.query('ANALYZE conversation.chat_sessions');
+        });
+        // the project route's query for the "Your chats" section
+        const own = {
+          orgId: org,
+          userId: me,
+          scope: CHAT,
+          anyKind: true,
+          owned: true,
+          shared: true,
+          memberRows: false,
+          accessibleProjectIds: [project, elsewhere],
+          projectFilter: { kind: 'project', id: project },
+          section: 'own',
+          archived: 'any',
+          archivedAsGiven: true,
+          sort: { lastActivityAt: -1, _id: -1 },
+          skip: 0,
+          limit: 10,
+        } as SessionListQuery;
+        const explain = (sql: string, values: unknown[]) =>
+          inOrg(org, () =>
+            stack.rt.withUow({}, async (tx) =>
+              (
+                await tx.query<{ 'QUERY PLAN': string }>(
+                  `/* pipeshub:test.plan */ EXPLAIN (COSTS OFF) ${sql}`,
+                  values,
+                )
+              ).rows
+                .map((r) => r['QUERY PLAN'])
+                .join('\n'),
+            ),
+          );
+        const page = pageStatement(own, false) as {
+          text: string;
+          values: unknown[];
+        };
+        const count = countStatement(own);
+        for (const [what, text] of [
+          ['page', await explain(page.text, page.values)],
+          ['count', await explain(count.text, count.values)],
+        ]) {
+          expect(text, what).to.match(/chat_sessions_owner_project/);
+          expect(text, what).to.not.match(
+            /chat_sessions_owner_list|chat_sessions_project_list|Seq Scan/,
+          );
+        }
+        // the shared section reads the caller's own chats through the index of their shared or project-readable ones
+        const shared = { ...own, section: 'shared' } as SessionListQuery;
+        const sharedPage = pageStatement(shared, false) as {
+          text: string;
+          values: unknown[];
+        };
+        const sharedCount = countStatement(shared);
+        for (const [what, text] of [
+          ['shared page', await explain(sharedPage.text, sharedPage.values)],
+          ['shared count', await explain(sharedCount.text, sharedCount.values)],
+        ]) {
+          expect(text, what).to.match(/chat_sessions_owner_project_shared/);
+          expect(text, what).to.not.match(/chat_sessions_owner_list|Seq Scan/);
+        }
       });
     });
   });

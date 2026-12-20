@@ -24,6 +24,7 @@ vi.mock('@/app/components/ui/chat-star-icon', () => ({ ChatStarIcon: () => null 
 vi.mock('@/app/components/sidebar', () => ({
   SidebarBase: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   ICON_SIZE_DEFAULT: 16,
+  ELEMENT_HEIGHT: 32,
 }));
 vi.mock('@/config', async () => {
   const { defaultChatSlots } = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>(
@@ -50,6 +51,7 @@ vi.mock('@/chat/project-api', async (importActual) => ({
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import { projectDetailKey } from '@/chat/project-api';
+import { useUserStore, type UserProfile } from '@/lib/store/user-store';
 import { ProjectConversationsSidebar } from '../project-conversations-sidebar';
 
 const renderSidebar = () => render(<Theme><ProjectConversationsSidebar projectId="p1" /></Theme>);
@@ -57,6 +59,7 @@ const renderSidebar = () => render(<Theme><ProjectConversationsSidebar projectId
 beforeEach(() => {
   vi.clearAllMocks();
   clearSessionCache();
+  useUserStore.setState({ profile: { userId: 'u1' } as UserProfile });
   h.get.mockResolvedValue({ _id: 'p1', name: 'Launch plan', color: '#f00' });
   h.listConversations.mockResolvedValue({ conversations: [], pagination: { totalCount: 0 } });
 });

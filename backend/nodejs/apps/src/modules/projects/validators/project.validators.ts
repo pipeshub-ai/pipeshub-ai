@@ -256,6 +256,8 @@ export const listProjectConversationsQuerySchema = z.object({
   query: z.object({
     page: pageSchema,
     limit: limitSchema,
+    /** One section of the project's sidebar; unset lists both. */
+    section: z.enum(['shared', 'own']).optional(),
   }),
 });
 

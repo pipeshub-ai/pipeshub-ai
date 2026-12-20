@@ -62437,6 +62437,18 @@ paths:
             minimum: 1
             maximum: 100
             default: 20
+        - name: section
+          in: query
+          description: |
+            One section of the project's sidebar, each paged on its own. `own`:
+            the caller's own conversations with nobody else in them and not
+            readable by the project. `shared`: every other conversation this
+            endpoint returns to the caller (someone else's, shared with people,
+            or readable by the project). Left out, both are listed together.
+            Any other value answers `400 VALIDATION_ERROR`.
+          schema:
+            type: string
+            enum: [shared, own]
       responses:
         '200':
           description: Paginated conversations linked to the project

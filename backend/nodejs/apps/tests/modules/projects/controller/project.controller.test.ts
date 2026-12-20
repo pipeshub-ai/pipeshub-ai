@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
+import { editionListContext } from '../../../support/edition-stores'
 import {
   createProject,
   listProjects,
@@ -745,6 +746,35 @@ describe('project.controller', () => {
       const scoped = (filter.$and as Array<Record<string, any>>).find((member) => member.projectId)
       expect(scoped?.projectId.toString()).to.equal(PROJECT_ID)
       expect(countStub.firstCall.args[0]).to.equal(filter)
+    })
+
+    it('lists one section of the sidebar when asked, and both when not', async () => {
+      stubNoTeamMemberships()
+      sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
+      const findStub = sinon.stub(ChatSession, 'find').callsFake(() => makeFindChain([]) as any)
+      sinon.stub(ChatSession, 'countDocuments').resolves(0)
+      const run = async (query: Record<string, unknown>) => {
+        const req = createMockRequest({ params: { projectId: PROJECT_ID }, query: { page: 1, limit: 20, ...query } })
+        const caller = { userId: VALID_OID, orgId: VALID_OID2 }
+        setConversationContext(req, { caller: { ...caller, teamIds: [] }, ...editionListContext(caller) })
+        await getProjectConversations(createMockAppConfig())(req, createMockResponse(), createMockNext())
+        return JSON.stringify(findStub.lastCall.args[0])
+      }
+      const own = `{"userId":"${VALID_OID}","isShared":{"$ne":true},"projectVisibility":{"$ne":"project"}}`
+      // The shared section is one branch per way a chat is someone else's to read: shared, readable by the project, or
+      // someone else's chat with share rows.
+      const shared = `{"sharedWith.0":{"$type":"object"},"userId":{"$ne":"${VALID_OID}"}}`
+
+      const ownFilter = await run({ section: 'own' })
+      expect(ownFilter).to.include(own)
+      expect(ownFilter).to.not.include(shared)
+      const sharedFilter = await run({ section: 'shared' })
+      for (const clause of ['{"isShared":true}', '{"projectVisibility":"project"}', shared]) expect(sharedFilter).to.include(clause)
+      expect(sharedFilter).to.not.include(own)
+      const both = await run({})
+      expect(both).to.not.include(own)
+      expect(both).to.not.include(shared)
+      expect(findStub.callCount).to.equal(3)
     })
 
     it('fails closed when the list guard is not mounted', async () => {

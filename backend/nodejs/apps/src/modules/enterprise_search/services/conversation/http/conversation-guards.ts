@@ -78,4 +78,20 @@ export interface IConversationGuards {
   listScope(kind: ListKind, options?: ListScopeOptions): RequestHandler;
   /** A route that creates a conversation: stores the caller. */
   caller(): RequestHandler;
+  /**
+   * Of `userIds`, those who may read the stored chat now, decided as its read routes decide it, for all of them in
+   * one pass: what is sent about the chat with no request to authorize (a notice, a socket event) goes to these only.
+   * Absent, nobody but the owner is told.
+   */
+  readersAmong?(
+    chat: StoredChatRef,
+    userIds: readonly string[],
+  ): Promise<string[]>;
+}
+
+/** A stored chat named for a read check with no request: an agent's chat by its agent. */
+export interface StoredChatRef {
+  orgId: string;
+  conversationId: string;
+  agentKey?: string;
 }

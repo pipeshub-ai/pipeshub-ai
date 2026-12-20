@@ -28,6 +28,7 @@ vi.mock('@/app/components/ui/chat-star-icon', () => ({ ChatStarIcon: () => null 
 vi.mock('@/app/components/sidebar', () => ({
   SidebarBase: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   ICON_SIZE_DEFAULT: 16,
+  ELEMENT_HEIGHT: 32,
 }));
 vi.mock('@/config', async () => {
   const ext = await vi.importActual<typeof import('@/app/(main)/chat/chat-extension')>('@/app/(main)/chat/chat-extension');
@@ -41,7 +42,14 @@ vi.mock('@/lib/store/mobile-sidebar-store', () => ({
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/project-api')>()),
-  ProjectApi: { get: h.get, listConversations: h.listConversations },
+  // Every chat here is in "Your chats": `h.listConversations` answers that section, and the shared one is empty.
+  ProjectApi: {
+    get: h.get,
+    listConversations: (projectId: string, params?: { section?: string }, options?: unknown) =>
+      params?.section === 'shared'
+        ? Promise.resolve({ conversations: [], pagination: { page: 1, limit: 10, totalCount: 0, totalPages: 1 } })
+        : h.listConversations(projectId, params, options),
+  },
 }));
 vi.mock('../header', () => ({ ChatSidebarHeader: () => null }));
 vi.mock('../sidebar-item', () => ({ SidebarItem: ({ label }: { label: React.ReactNode }) => <span>{label}</span> }));
@@ -52,6 +60,7 @@ vi.mock('../chat-section-element', () => ({
 }));
 
 const { useChatStore } = await import('@/chat/store');
+const { useUserStore } = await import('@/lib/store/user-store');
 const { ProjectConversationsSidebar } = await import('../project-conversations-sidebar');
 const { SIDEBAR_LISTS_STALE_MS } = await import('../../constants');
 const { holdTitle, resetHeldTitlesForTests } = await import('@/chat/utils/held-titles');
@@ -97,6 +106,7 @@ beforeEach(() => {
   visit += 1;
   h.userId.current = `user-${visit}`;
   useChatStore.getState().reset();
+  useUserStore.setState({ profile: { userId: 'user-a' } as never });
   h.get.mockResolvedValue({ _id: 'p1', name: 'Launch' });
   h.listConversations.mockResolvedValue(listed(['a', 'b']));
 });

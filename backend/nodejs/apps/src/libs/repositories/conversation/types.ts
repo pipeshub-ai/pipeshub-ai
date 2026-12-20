@@ -214,6 +214,9 @@ export type ListScope =
   | { access: ListAccess; editionFilter?: undefined }
   | { editionFilter: EditionSessionFilter; access?: undefined };
 
+/** A section of a list, as the caller sees it (`ConversationListFilter.section`). */
+export type ConversationListSection = 'own' | 'shared';
+
 /** The rows of a list beyond who may see them: the request's state, constraints and search, all ANDed. */
 export interface ConversationListFilter {
   /** `no`: not archived; `notTrue`: archived flag not true; `only`: archived with an archivist; `any`: either. */
@@ -233,6 +236,11 @@ export interface ConversationListFilter {
   startDate?: Date;
   endDate?: Date;
   isSharedFilter?: boolean;
+  /**
+   * One section of the list, for its caller: `own` is the caller's own chats with nobody else in them and not readable
+   * by their project; `shared` is every other row the list shows.
+   */
+  section?: ConversationListSection;
   /** Title matches, or a session whose content matched (`contentMatchIds`, from `findContentMatches`). */
   search?: { escaped: string; contentMatchIds: readonly string[] };
 }

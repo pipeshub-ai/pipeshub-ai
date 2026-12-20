@@ -34,7 +34,10 @@ import {
   conversationContextOf,
   listScopeOf,
 } from '../../enterprise_search/services/conversation/http/conversation-context';
-import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  getConversationRepository,
+  type ConversationListSection,
+} from '../../../libs/repositories/conversation';
 import {
   conversationExtensions,
   ProjectSettingsExtension,
@@ -442,9 +445,10 @@ export const getProjectConversations =
         callerTeamIds,
       );
 
-      const { page, limit } = req.query as unknown as {
+      const { page, limit, section } = req.query as unknown as {
         page: number;
         limit: number;
+        section?: ConversationListSection;
       };
       const skip = (page - 1) * limit;
 
@@ -456,6 +460,7 @@ export const getProjectConversations =
           scope: listScopeOf(req),
           archived: 'any',
           projectFilter: { kind: 'project', id: projectId },
+          ...(section && { section }),
           sort: { lastActivityAt: -1, _id: -1 },
           skip,
           limit,

@@ -14,6 +14,11 @@ import * as redisProviders from '../../../../src/libs/services/redis/connectionP
 import * as messageBroker from '../../../../src/libs/services/message-broker.factory';
 import { TokenScopes } from '../../../../src/libs/enums/token-scopes.enum';
 import jwt from 'jsonwebtoken';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import {
+  chatReadersAmong,
+  useChatReaders,
+} from '../../../../src/modules/enterprise_search/utils/chat-section-change';
 
 const HARNESS_ENV = [
   'REPLICA_SET_AVAILABLE',
@@ -145,6 +150,27 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       'agent-harness-triggers',
       'agent-harness-triggers',
     ]);
+  });
+
+  it('asks the guards bound when a change is sent who of the people it reached can read the chat', async () => {
+    sinon.stub(KeyValueStoreService, 'getInstance').returns(fakeKv() as never);
+    sinon.stub(composition, 'startSessionErasureServices').resolves();
+    const container = await EnterpriseSearchAgentContainer.initialize(cmConfig, appConfig);
+    try {
+      const ann = '6b0e00000000000000000003';
+      const bob = '6b0e00000000000000000004';
+      const chat = { orgId: '6b0e00000000000000000001', conversationId: '6b0e00000000000000000005' };
+      const readersAmong = sinon.stub().resolves([bob]);
+      // A guard bound after start-up, as another policy rebinds it, is the one asked.
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({ readersAmong } as never);
+      expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([bob]);
+      expect(readersAmong.firstCall.args).to.deep.equal([chat, [ann, bob]]);
+      // Guards that cannot say tell nobody.
+      container.rebind(CONVERSATION_TYPES.ConversationGuards).toConstantValue({} as never);
+      expect(await chatReadersAmong(chat, [ann, bob])).to.deep.equal([]);
+    } finally {
+      useChatReaders(undefined);
+    }
   });
 
   it('fails startup when the configuration store cannot be reached', async () => {

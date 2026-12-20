@@ -195,6 +195,29 @@ describe('chat share adapter', () => {
     expect(sharedWithOf(background)).toEqual([BEN, CARA]);
   });
 
+  it('marks the open chat shared after a share and not after the last unshare', async () => {
+    const slotId = openSlot('conv-1', []);
+    useChatStore.getState().updateSlot(slotId, { isShared: false });
+    const adapter = createChatShareAdapter('conv-1');
+    const isSharedNow = () => useChatStore.getState().slots[slotId]?.isShared;
+
+    h.post.mockResolvedValueOnce({ data: { sharedWith: [BEN] } });
+    await adapter.share({ userIds: ['u-ben'], teamIds: [], role: 'READER' });
+    expect(sharedWithOf(slotId)).toEqual([BEN]);
+    expect(isSharedNow()).toBe(true);
+
+    h.post.mockResolvedValueOnce({ data: { sharedWith: [] } });
+    await adapter.removeMember('u-ben', 'user');
+    expect(sharedWithOf(slotId)).toEqual([]);
+    expect(isSharedNow()).toBe(false);
+
+    // A share that landed with no list in its answer still made the chat shared.
+    h.post.mockResolvedValueOnce({ data: {} });
+    await adapter.share({ userIds: ['u-cara'], teamIds: [], role: 'READER' });
+    expect(sharedWithOf(slotId)).toBeNull();
+    expect(isSharedNow()).toBe(true);
+  });
+
   it('tells the owner of an agent chat that the agent is not shared with the chat', () => {
     expect(createChatShareAdapter('conv-1', { agentId: 'agent-1' }).notice).toBeTruthy();
   });
