@@ -140,6 +140,25 @@ describe('the results page filter row extension point', () => {
     expect(search).toHaveBeenCalledTimes(2);
   });
 
+  it('a search-again kept from before search was closed does nothing, so the closed search does not come back', async () => {
+    const callbacks: Array<() => void> = [];
+    rowExtras.hook = (searchAgain) => {
+      callbacks.push(searchAgain);
+      return { controls: null, active: true, clear: vi.fn() };
+    };
+    setResults([hit(1)]);
+    renderView();
+    const kept = callbacks[callbacks.length - 1];
+    act(() => {
+      useChatStore.getState().clearSearchResults();
+    });
+    await act(async () => {
+      kept();
+    });
+    expect(search).not.toHaveBeenCalled();
+    expect(useChatStore.getState().searchQuery).toBe('');
+  });
+
   it('Clear all counts and clears an extra filter with the row\'s own', async () => {
     const clear = vi.fn();
     rowExtras.hook = () => ({ controls: <span>Extra filter</span>, active: true, clear });

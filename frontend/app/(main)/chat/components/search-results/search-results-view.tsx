@@ -218,10 +218,12 @@ export function SearchResultsView() {
   }, [widenedNow, searchResults, narrowing]);
   const visible = shown.slice(0, visibleCount);
   const showingFiltered = !isSearching && !searchError && searchResults.length > 0;
-  // A callback kept from an earlier render does nothing once a newer search has started, so it cannot cancel that one.
+  // A callback kept from an earlier render does nothing once a newer search has started or search was closed, so it
+  // cannot cancel that search or bring a closed one back.
   const generationAtRender = currentSearchGeneration();
   const rowExtras = useSearchFilterRowExtras(() => {
-    if (currentSearchGeneration() === generationAtRender) void runSearch(searchQuery, true);
+    const unchanged = currentSearchGeneration() === generationAtRender;
+    if (unchanged && searchQuery && useChatStore.getState().searchQuery === searchQuery) void runSearch(searchQuery, true);
   });
   // A filter the server applied can leave nothing, or be mid-search: its row stays so it can be changed or cleared, and
   // while a refinement runs, so the control just changed keeps its focus.
