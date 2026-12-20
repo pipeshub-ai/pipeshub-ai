@@ -90,3 +90,9 @@ async def test_switched_off_it_does_not_start(monkeypatch) -> None:
     watcher = CollectionSettingWatcher(_config({}), "query_service", MagicMock())
     await watcher.start()
     assert watcher._task is None
+
+
+async def test_a_store_outage_raises_instead_of_reading_as_the_edition_default() -> None:
+    service = _config({})
+    await apply_stored_setting(service, "query_service")
+    assert service.get_config.await_args.kwargs["raise_on_error"] is True

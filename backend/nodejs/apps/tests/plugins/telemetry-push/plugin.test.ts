@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { COLLECTION_NEEDS_CONSENT } from '../../../src/edition';
 import { emitPlatformEvent } from '../../../src/libs/platform-events';
 import { PluginHost } from '../../../src/libs/plugins';
+import * as capabilities from '../../../src/libs/plugins/capabilities';
 import { KeyValueStoreService } from '../../../src/libs/services/keyValueStore.service';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
 import { plugins } from '../../../src/plugins.generated';
@@ -20,6 +21,8 @@ describe('telemetry-push plug-in lifecycle', () => {
 
   beforeEach(() => {
     host = new PluginHost();
+    // The plug-ins ask the process's host; this test's host stands in for it.
+    sinon.stub(capabilities, 'getCapability').callsFake((name) => host.getCapability(name) as never);
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({} as never);
     sinon.stub(KeyValueStoreService, 'getInstance').returns({ kv: true } as never);
     sinon.stub(refresh, 'startOrgMetricsRefresh');
@@ -46,6 +49,14 @@ describe('telemetry-push plug-in lifecycle', () => {
     expect(start.called).to.equal(false);
     expect(await host.start()).to.deep.equal([]);
     expect(start.calledOnceWithExactly({ kv: true } as never)).to.equal(true);
+  });
+
+  it('leaves the stored Data Collection setting to the push loop', async () => {
+    sinon.stub(service, 'startTelemetry');
+    await host.load([telemetryPlugin, telemetryPushPlugin]);
+    expect(host.getCapability('usage-push')).to.deep.equal({ appliesStoredSetting: true });
+    // The store stub has no watchKey: a second watcher would fail the start.
+    expect(await host.start()).to.deep.equal([]);
   });
 
   it('shuts the push service down on shutdown', async () => {

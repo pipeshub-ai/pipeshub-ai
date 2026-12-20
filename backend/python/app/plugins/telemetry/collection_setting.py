@@ -61,7 +61,8 @@ def _interval_s(raw_value: object) -> float:
 
 async def apply_stored_setting(config_service: Any, service_name: str) -> float:  # noqa: ANN401 - the service's own
     """Reads the setting once and applies it. Returns how long to wait before the next read."""
-    raw = _as_dict(await config_service.get_config(METRICS_CONFIG_KEY, default={}))
+    # A failed read raises and keeps the last applied setting: an outage is not the edition default.
+    raw = _as_dict(await config_service.get_config(METRICS_CONFIG_KEY, default={}, raise_on_error=True))
     enabled = _as_bool(raw.get("enableMetricCollection"), default=METRICS_CONSENT_DEFAULT)
     if COLLECTION_NEEDS_CONSENT and not enabled:
         # Switched off: what was gathered before must never be sent later.

@@ -10,6 +10,8 @@ import { recordAuthAttempt } from './modules/auth-metrics';
 import { Router, type RequestHandler } from 'express';
 import type { Container } from 'inversify';
 import type { PlatformPlugin, PluginContext } from '../../libs/plugins/types';
+import { getCapability } from '../../libs/plugins/capabilities';
+import { watchStoredCollectionSetting } from './collection-setting';
 import type { McpCaller } from '../../libs/platform-events/events';
 import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
@@ -302,12 +304,15 @@ const telemetryPlugin: PlatformPlugin = {
 
     const refreshTimers: NodeJS.Timeout[] = [];
     ctx.onStart(() => {
+      const kv = KeyValueStoreService.getInstance(
+        loadConfigurationManagerConfig(),
+      );
+      // A push plug-in applies the stored setting in its own loop.
+      if (!getCapability('usage-push'))
+        watchStoredCollectionSetting(kv, logger);
       refreshTimers.push(
         startOrgMetricsRefresh(logger),
-        startInstallMetricsRefresh(
-          KeyValueStoreService.getInstance(loadConfigurationManagerConfig()),
-          logger,
-        ),
+        startInstallMetricsRefresh(kv, logger),
       );
     });
     ctx.onShutdown(() => {
