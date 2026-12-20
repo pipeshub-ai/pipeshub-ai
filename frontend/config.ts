@@ -86,6 +86,11 @@ export { useListingExtraKeys, normalizeListingExtras, useExtraListingChips, inte
 export type { ExtraListingChipsArgs } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
 export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
+export { GeneralPageExtras } from '@/app/(main)/workspace/general/general-page-extras';
+// Settings an edition adds to the admin General page's form (OSS: Data Collection; none: useNoGeneralPageSettings)
+export { useGeneralDataCollection as useGeneralPageSettings } from '@/app/(main)/workspace/general/data-collection/use-general-data-collection';
+// What the sign-up form says about the data shared (OSS: the usage notice; none: useNoSignUpNotice)
+export { useUsageNotice as useSignUpNotice } from '@/app/(public)/sign-up/usage-notice/use-usage-notice';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // How the access check words a connector's results (OSS: the dialog's own wording for every connector)
 export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';

@@ -608,6 +608,69 @@ class TestGetDocumentLibraryOptions:
         assert "Documents" in result.options[0].label
 
     @pytest.mark.asyncio
+    async def test_site_pages_is_offered_so_its_pages_can_be_chosen(self) -> None:
+        """Site Pages is a page library, found by its own content class; choosing it keeps the site's pages."""
+        c, *_ = _make_connector()
+        c.msgraph_client = MagicMock()
+        raw = MagicMock()
+        raw.additional_data = {'value': [{'hitsContainers': [{'total': 1, 'hits': [{
+            'resource': {
+                'id': 'lib-sp',
+                'webUrl': 'https://contoso.sharepoint.com/sites/test/SitePages/Forms/ByAuthor.aspx',
+                'name': 'SitePages',
+                'displayName': 'Site Pages',
+                'parentReference': {'siteId': 's1'},
+            },
+            'summary': 'WebPageLibrary',
+        }]}]}]}
+        c.msgraph_client.search_query = AsyncMock(return_value=raw)
+
+        result = await c._get_document_library_options(page=1, limit=10, search="")
+
+        assert [o.id for o in result.options] == ['contoso.sharepoint.com/sites/test/sitepages']
+        assert 'contentclass:STS_List_WebPageLibrary' in str(c.msgraph_client.search_query.await_args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("summary", "view"), [("WebPageLibrary", ""), ("", "/Forms/AllPages.aspx")])
+    async def test_a_wiki_library_is_not_offered(self, summary: str, view: str) -> None:
+        """The page-library search finds wiki libraries too; only Site Pages is offered of those."""
+        c, *_ = _make_connector()
+        c.msgraph_client = MagicMock()
+        raw = MagicMock()
+        raw.additional_data = {'value': [{'hitsContainers': [{'total': 1, 'hits': [{
+            'resource': {
+                'id': 'lib-wiki',
+                'webUrl': f'https://contoso.sharepoint.com/sites/test/Wiki{view}',
+                'name': 'Wiki',
+                'displayName': 'Wiki',
+                'parentReference': {'siteId': 's1'},
+            },
+            'summary': summary,
+        }]}]}]}
+        c.msgraph_client.search_query = AsyncMock(return_value=raw)
+
+        result = await c._get_document_library_options(page=1, limit=10, search="")
+
+        assert result.options == []
+
+    @pytest.mark.asyncio
+    async def test_site_pages_chosen_is_still_not_synced_as_a_file_library(self) -> None:
+        c, dep, *_ = _make_connector()
+        drive = MagicMock()
+        drive.id, drive.name = 'd-sp', 'Site Pages'
+        drive.web_url = 'https://contoso.sharepoint.com/sites/test/SitePages'
+        c.sync_filters = FilterCollection.from_dict({SyncFilterKey.DRIVE_IDS.value: {
+            'operator': 'in', 'type': 'multiselect', 'value': ['contoso.sharepoint.com/sites/test/sitepages']}})
+        c._list_site_drives = AsyncMock(return_value=[drive])
+        c._remove_deleted_libraries = AsyncMock()
+        c._remove_filtered_out = AsyncMock()
+        c._process_drive_delta = MagicMock()
+
+        assert [item async for item in c._process_site_drives('s1', 'rg-s1')] == []
+        dep.on_new_record_groups.assert_not_awaited()
+        c._process_drive_delta.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_filters_onedrive_and_contentstorage(self):
         c, *_ = _make_connector()
         c.msgraph_client = MagicMock()
