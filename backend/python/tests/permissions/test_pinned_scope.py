@@ -1,0 +1,180 @@
+"""A search pinned to given virtual record ids reads access only for those ids, and answers exactly the whole scope cut to them, on Neo4j and ArangoDB.
+
+Every scenario's final world (direct, group, role, team and organisation grants, inheritance to any depth, access rules, apps that open
+everything, collections, gated and limited connectors, linked accounts, deleted, unindexed and placeholder records, records that share a
+virtual record id) is loaded with a source creation time on each record. For each viewer, with no filter, a source window, one connector
+at a time and an excluded connector: random subsets of the world's virtual record ids, with one no record carries, read pinned must equal
+the unpinned read cut to them (``pinned_scope``). Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`.
+(PostgreSQL: ``tests/integration/graph_db/postgres/test_pinned_scope_pg.py``.)
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+from typing import TYPE_CHECKING
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.services.cache.accessible_records_cache import AccessibleRecordsCache
+from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
+
+from .layers import GraphCheckLayer, world_org
+from .model import Node, Parent, WorldBuilder
+from .pinned_scope import WINDOW, dated, pinned_findings, subsets
+from .scenario import load_all
+
+if TYPE_CHECKING:
+    from .graph import Namespace
+    from .model import World
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
+logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
+
+
+def variants_of(world: World, ns: Namespace) -> list[dict]:
+    apps = [ns.id(n.id) for n in world.nodes if n.kind == "app"]
+    out: list[dict] = [{}, {"time_range": WINDOW}]
+    out += [{"filters": {"apps": [a]}} for a in apps[:2]]
+    if apps:
+        out.append({"exclude_app_ids": frozenset(apps[:1])})
+    return out
+
+
+async def world_findings(layer: GraphCheckLayer, world: World, rng: random.Random, label: str) -> list[str]:
+    ns = await layer._ns(world)
+    universe = sorted({ns.id(n.vrid or f"v-{n.id}") for n in world.nodes if n.kind == "record"})
+    provider = layer._provider
+    found: list[str] = []
+    with world_org(ns):
+        for viewer in world.users():
+            async def read(viewer: str = viewer, **kw: object) -> dict[str, str]:
+                return await provider.get_accessible_virtual_record_ids(ns.id(viewer), ns.org, raise_on_error=True, **kw)
+            found += await pinned_findings(read, universe, variants_of(world, ns), rng, label=f"{layer.name} {label} {viewer}",
+                                           unknown=ns.id("no-such-vrid"))
+    return found
+
+
+async def corpus_findings(layers: list[GraphCheckLayer]) -> list[str]:
+    scenarios = load_all()
+    found: list[str] = []
+    for layer in layers:
+        shape = layer.shape
+        layer.shape = lambda graph, shape=shape: dated(shape(graph))  # type: ignore[method-assign]
+        worlds = [s.final_world() for s in scenarios]
+        try:
+            await layer.preload(worlds)
+            for i, s in enumerate(scenarios):
+                found += await world_findings(layer, worlds[i], random.Random(i), s.id)
+        finally:
+            await layer.release(worlds)
+            layer.shape = shape  # type: ignore[method-assign]
+    return found
+
+
+async def test_a_pinned_read_is_the_whole_scope_cut_to_the_pinned_ids(graph_layers) -> None:
+    found = await corpus_findings(graph_layers)
+    assert not found, "\n".join(found[:40])
+
+
+async def test_a_pinned_read_through_source_accounts_is_the_whole_scope_cut_to_the_pinned_ids(account_layers) -> None:
+    found = await corpus_findings(account_layers)
+    assert not found, "\n".join(found[:40])
+
+
+def mixed_world() -> World:
+    """An app that opens every record: ``f`` only BELONGS_TO it (the walk never reaches it; a whole read of the app does), ``g`` inherits
+    from it (the walk reaches it)."""
+    b = WorldBuilder()
+    b.principal("u")
+    b.node(Node("A", "app", model="APP_LEVEL"))
+    b.node(Node("f", "record", connector="A", rule="RESTRICTED", belongs=("A",)))
+    b.node(Node("g", "record", connector="A", parents=(Parent("A"),), inherits=("A",)))
+    b.gate("u", "A")
+    return b.build()
+
+
+def _clear(redis: FakeRedis) -> None:
+    redis.strings.clear()
+    redis.hashes.clear()
+    redis.expires.clear()
+
+
+async def cached_findings(layer: GraphCheckLayer, worlds: list[World], names: list[str]) -> list[str]:
+    """Each viewer's pinned reads with the accessible-records cache on, cold then warm, against the unpinned read (which fills it). A cold
+    pinned read writes nothing; a warm one is answered from the cache, with no statement that reads records by virtual record id."""
+    provider = layer._provider
+    redis = FakeRedis()
+    cached = hasattr(provider, "accessible_records_cache")     # Neo4j holds the cache; ArangoDB reads live either way
+    kept = provider.accessible_records_cache if cached else None
+    if cached:
+        provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), redis, 300, True)
+    pinned_statements: list[str] = []
+    client = getattr(provider, "client", None)
+    run = client.execute_query if cached else None
+    if cached:
+        async def spy(query: str, *a: object, **kw: object) -> object:
+            if "$vrids" in query:
+                pinned_statements.append(query)
+            return await run(query, *a, **kw)
+        client.execute_query = spy
+    found: list[str] = []
+    try:
+        await layer.preload(worlds)
+        for world, name in zip(worlds, names, strict=True):
+            ns = await layer._ns(world)
+            universe = sorted({ns.id(n.vrid or f"v-{n.id}") for n in world.nodes if n.kind == "record"})
+            rng = random.Random(name)
+            with world_org(ns):
+                for viewer in world.users():
+                    async def read(viewer: str = viewer, ns: Namespace = ns, **kw: object) -> dict[str, str]:
+                        return await provider.get_accessible_virtual_record_ids(ns.id(viewer), ns.org, raise_on_error=True, **kw)
+                    picks = subsets(universe, rng)
+                    _clear(redis)
+                    cold = [await read(virtual_record_ids=w) for w in picks]
+                    if redis.strings or redis.hashes:
+                        found.append(f"{layer.name} {name} {viewer}: a cold pinned read wrote the cache")
+                    whole = await read()
+                    pinned_statements.clear()
+                    warm = [await read(virtual_record_ids=w) for w in picks]
+                    if cached and whole and pinned_statements:
+                        found.append(f"{layer.name} {name} {viewer}: a warm pinned read read records ({len(pinned_statements)} statements)")
+                    for w, c, h in zip(picks, cold, warm, strict=True):
+                        want = {v: whole[v] for v in w if v in whole}
+                        if c != want or h != want:
+                            found.append(f"{layer.name} {name} {viewer} pinned {w}: cold {sorted(c.items())} warm {sorted(h.items())} "
+                                         f"want {sorted(want.items())}")
+    finally:
+        if cached:
+            provider.accessible_records_cache = kept
+            client.execute_query = run
+        await layer.release(worlds)
+    return found
+
+
+async def test_a_pinned_read_with_the_cache_on_is_the_cached_scope_cut_to_the_pinned_ids(graph_layers) -> None:
+    """The whole corpus, cache on: cold (what would fill the cache, read for the pinned ids, and nothing written) and warm (the cached map
+    cut to them, no record read), each equal to the unpinned read cut to the pinned ids."""
+    scenarios = load_all()
+    found: list[str] = []
+    for layer in graph_layers:
+        found += await cached_findings(layer, [s.final_world() for s in scenarios], [s.id for s in scenarios])
+    assert not found, "\n".join(found[:40])
+
+
+async def test_a_pin_of_a_record_only_the_whole_app_read_reaches_and_one_the_walk_reaches(graph_layers) -> None:
+    """Cache off, the unpinned read walks (and leaves ``f`` out); cache on, it reads the app whole (and keeps it). A pin of both answers
+    what the unpinned read answers in each configuration, cold and warm."""
+    world = mixed_world()
+    found: list[str] = []
+    for layer in graph_layers:
+        found += await world_findings(layer, world, random.Random(0), "mixed")
+        ns = await layer._ns(world)
+        with world_org(ns):
+            plain = await layer._provider.get_accessible_virtual_record_ids(ns.id("u"), ns.org, raise_on_error=True)
+        if ns.id("v-g") not in plain:
+            found.append(f"{layer.name}: the walk-reached record is missing from the unpinned read {plain}")
+        await layer.release([world])
+        found += await cached_findings(layer, [world], ["mixed"])
+    assert not found, "\n".join(found[:40])
