@@ -1,6 +1,6 @@
 """The connector read behind the search access list, for an app that opens every record (APP_LEVEL) to whoever passes its gate.
 
-Every live path (cache off, a metadata filter, a time range, a shared timeline walk, copies, a bounded read) goes through
+Every live path (cache off, a metadata filter, a time range, a shared timeline walk, copies, a bounded read, a pinned read) goes through
 ``_get_virtual_ids_for_connector``. For such an app it must read every record of the app, with the same filters and dates, not walk the inheritance
 edges, which leave out a record only filed under the app; a failed read raises or answers nothing for that app, never a walk. Real stores:
 ``tests/permissions/test_app_level_search_every_path.py``.
@@ -138,7 +138,43 @@ async def test_arango_reads_an_app_level_app_whole_and_runs_only_the_arm_that_ap
 
     ((query, bind_vars),) = seen
     assert bind_vars["appLevel"] == "APP_LEVEL"
-    whole, walk = query.split("FILTER appWide", 1)[1].split("FILTER NOT appWide", 1)
+    whole, walk = query.split("FILTER appWide\n", 1)[1].split("FILTER NOT appWide", 1)
     # a ternary's subqueries both run, so each arm must stop before it reads anything when it does not apply
     assert whole.lstrip().startswith("FOR record IN records") and walk.lstrip().startswith("FOR seed IN UNION_DISTINCT")
     assert whole.count("@categoryNames") == walk.count("@categoryNames") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("app_wide", "inherits"), [(True, False), (False, True)], ids=["app-level", "record-level"])
+async def test_a_pinned_read_of_an_app_level_app_keeps_every_pinned_record_of_it(app_wide: bool, inherits: bool) -> None:
+    provider, _ = _neo4j([{"seeds": ["app-node"], "appWide": app_wide}])
+    sent: list[str] = []
+
+    async def hinted(query: str, _unhinted: str, parameters: dict, *_: object, **__: object) -> list[dict]:
+        sent.append(query)
+        return [{"virtualId": v, "recordId": f"r-{v}"} for v in parameters["vrids"]]
+
+    provider._execute_hinted = hinted
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn", raise_on_error=True, virtual_record_ids=["v1"])
+
+    assert found == {"v1": "r-v1"}
+    ((query,),) = [sent]
+    assert ("INHERIT_PERMISSIONS" in query) is inherits
+
+
+@pytest.mark.asyncio
+async def test_arango_pinned_read_keeps_an_app_level_apps_records_without_an_inheritance_path() -> None:
+    seen: list[str] = []
+
+    async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+        seen.append(query)
+        return []
+
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = execute_query
+
+    await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, virtual_record_ids=["v1"])
+
+    ((query,),) = [seen]
+    assert "FILTER appWide OR LENGTH(" in query

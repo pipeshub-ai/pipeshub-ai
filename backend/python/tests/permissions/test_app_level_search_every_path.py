@@ -2,8 +2,8 @@
 
 A record of such an app is admitted to whoever passes the app's gate (RULE-K01, RULE-K02), however it is filed: only BELONGS_TO the app, under a
 group that does not inherit, or down an inheritance chain. The search access list must name each of them whether it is read through the cache, live
-(cache off), with a metadata filter, with a time range, inside a shared timeline walk or as copies: a read that walks the inheritance edges alone
-leaves the first two out, and search then silently returns fewer results. (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
+(cache off), with a metadata filter, with a time range, inside a shared timeline walk, as copies or pinned to some virtual record ids: a read
+that walks the inheritance edges alone leaves the first two out, and search then silently returns fewer results. (PostgreSQL: ``graph_db/postgres/test_app_level_search_every_path_pg.py``.)
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
 
 from __future__ import annotations
@@ -30,13 +30,14 @@ CREATED = 1_700_000_000_000
 CATEGORY = "app-level-every-path"
 SINCE = {"source_created_after_ms": CREATED - 1}
 
-# name: (filters, time range, in a shared timeline walk, as copies)
-READS: dict[str, tuple[dict | None, dict | None, bool, bool]] = {
-    "cache off": (None, None, False, False),
-    "metadata filter": ({"categories": [CATEGORY]}, None, False, False),
-    "time range": (None, SINCE, False, False),
-    "timeline": (None, SINCE, True, False),
-    "copies": (None, None, False, True),
+# name: (filters, time range, in a shared timeline walk, as copies, pinned to the world's virtual record ids)
+READS: dict[str, tuple[dict | None, dict | None, bool, bool, bool]] = {
+    "cache off": (None, None, False, False, False),
+    "metadata filter": ({"categories": [CATEGORY]}, None, False, False, False),
+    "time range": (None, SINCE, False, False, False),
+    "timeline": (None, SINCE, True, False, False),
+    "copies": (None, None, False, True, False),
+    "pinned": (None, None, False, False, True),
 }
 
 
@@ -68,8 +69,9 @@ def admitted(w: World, prefix: str) -> set[str]:
 
 async def listed(provider: Any, ns: Namespace, read: str, org: str | None = None) -> set[str]:  # noqa: ANN401
     """The records u's search access list names, read the way ``read`` says, inside ``org`` (default the world's)."""
-    filters, time_range, timeline, copies = READS[read]
+    filters, time_range, timeline, copies, pin = READS[read]
     org = org or ns.org
+    pinned = {"virtual_record_ids": [ns.id(f"v-{r}") for r in ("alone", "filed", "walked", "other")]} if pin else {}
     with for_org(org, job="permission-conformance"):
         if copies:
             found = await provider.get_accessible_virtual_record_copies(ns.id("u"), org, filters=filters, time_range=time_range)
@@ -80,7 +82,7 @@ async def listed(provider: Any, ns: Namespace, read: str, org: str | None = None
                     ns.id("u"), org, filters=filters, time_range=time_range, raise_on_error=True)
         else:
             found = await provider.get_accessible_virtual_record_ids(
-                ns.id("u"), org, filters=filters, time_range=time_range, raise_on_error=True)
+                ns.id("u"), org, filters=filters, time_range=time_range, raise_on_error=True, **pinned)
     return {ns.local(r) for r in found.values()}
 
 
@@ -132,7 +134,7 @@ async def test_neo4j_lists_every_record_of_an_app_level_connector_on_every_path(
         want = admitted(w, prefix)
         assert want == {"alone", "filed", "walked"}, want
         neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
-        found = {"cache on": await listed(neo4j_provider, ns, "cache off")}
+        found = {"cache on": await listed(neo4j_provider, ns, "cache off"), "cache on, pinned": await listed(neo4j_provider, ns, "pinned")}
         neo4j_provider.accessible_records_cache = None
         found |= {read: await listed(neo4j_provider, ns, read) for read in READS}
         assert found == dict.fromkeys(found, want), found
