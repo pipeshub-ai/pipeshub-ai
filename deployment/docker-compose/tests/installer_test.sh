@@ -1117,7 +1117,8 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
   base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
   profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
-  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1); }
+  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
+    || fail "the installer exits 0 (${*:-unset} ${mode:-on reuse})"; }
   for mode in "" --reconfigure; do
     printf "${base}OTEL_COLLECTOR_ENABLED=0\n" >"$work/.env"
     run OTEL_COLLECTOR_ENABLED=1
@@ -1135,6 +1136,10 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   run
   [[ "$(profiles)" != *",otel,"* && "$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" == 0 ]] \
     && pass "unset in the shell and .env: no otel, nothing saved" || fail "unset in the shell and .env: no otel, nothing saved"
+  # A fresh install whose PIPESHUB_ENV_EXTRA sets the switch: the profile follows it on that same run.
+  rm -f "$work/.env"; printf 'OTEL_COLLECTOR_ENABLED=1\n' >"$work/extra.env"
+  run PIPESHUB_ENV_EXTRA="$work/extra.env"
+  check "OTEL_COLLECTOR_ENABLED=1 from PIPESHUB_ENV_EXTRA adds otel on the first run" "$(profiles)" ",otel,"
 )
 
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
