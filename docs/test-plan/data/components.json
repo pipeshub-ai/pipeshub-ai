@@ -1961,7 +1961,7 @@
       "name": "Governed memory",
       "group": "run-path",
       "owner": "HL",
-      "status": "built, off by default (policy unset)",
+      "status": "built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on",
       "responsibilities": "Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band",
       "interfaces": [
         "MemoryService",

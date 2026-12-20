@@ -6,6 +6,13 @@ import { expect } from 'chai';
 import { readFileSync } from 'fs';
 import yaml from 'js-yaml';
 import path from 'path';
+import { Container } from 'inversify';
+import { MemoryService } from '../../../src/modules/agent-harness/application/memory-service';
+import {
+  AGENT_HARNESS_MEMORIES,
+  AgentHarnessDependencies,
+  bindAgentHarness,
+} from '../../../src/modules/agent-harness/composition';
 import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memory';
 
 const ROOT = path.join(__dirname, '../../../../../..');
@@ -18,7 +25,7 @@ const MATRIX = JSON.parse(readFileSync(path.join(ROOT, 'contracts/harness/flags.
 /** A path with its parameters blanked, so `{id}` and `{publicationId}` compare equal. */
 const shape = (route: string): string => route.replace(/\{[^}]+\}/g, '{}');
 
-describe('the harness flag guide names only real routes and the real memory default', () => {
+describe('the harness flag guide names only real agent-harness routes and the real memory default', () => {
   it('every /api/v1/agent-harness route FLAGS.md names is in pipeshub-openapi.yaml', () => {
     const spec = yaml.load(
       readFileSync(path.join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
@@ -43,5 +50,22 @@ describe('the harness flag guide names only real routes and the real memory defa
       .requires.find((r) => r.flag === '/services/agentHarness/memory')!;
     expect(need.reason).to.include('PERSONAL_MEMORY');
     expect(FLAGS_MD).to.not.match(/absent: off \(today's behaviour\)/);
+  });
+
+  it('the binding itself: with no policy source bound, the memory service runs PERSONAL_MEMORY', async () => {
+    const container = new Container();
+    bindAgentHarness(container, {
+      sessions: {},
+      conversations: {},
+      history: {},
+      agentAccess: {},
+      rollout: {},
+      authority: {},
+      keyEncryptionKey: {},
+      memory: { policies: { read: async () => ({ value: null, revision: null }) } },
+    } as unknown as AgentHarnessDependencies);
+    expect(await container.get<MemoryService>(AGENT_HARNESS_MEMORIES).policy('org-unbound')).to.deep.equal(
+      PERSONAL_MEMORY,
+    );
   });
 });

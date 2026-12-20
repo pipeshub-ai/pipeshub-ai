@@ -362,7 +362,7 @@ sequenceDiagram
 
 #### MEM — Governed memory
 
-- **Status:** built, off by default (policy unset). **Owner:** HL.
+- **Status:** built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on. **Owner:** HL.
 - **Responsibilities:** Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band.
 - **Interfaces and ports:** `MemoryService`; `MemoryStore`; `/api/v1/agent-harness/admin/memory-policy`; memory routes.
 - **Depends on:** JRN, ADM, CST. **Used by:** FEA, WRK.
