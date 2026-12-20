@@ -3093,8 +3093,11 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         the user's node, and the old account stops counting as linked this run (on a user list not read in full,
         ``_linked_not_read`` would resolve an issue naming it to the address). A failed removal raises before anything
         is linked, and the next pass finds the old link and tries again. The link itself is written by
-        ``on_new_app_users`` as before. Groups, roles and projects are written again after this, and issues naming
-        the new account are read again because it is newly listed (``_note_newly_listed``).
+        ``on_new_app_users`` as before. Groups and roles are written again after this, and issues naming the new
+        account are read again because it is newly listed (``_note_newly_listed``). A full sync writes projects again
+        too; a link pass leaves permission schemes to the next full sync, so a project that names the new account
+        directly is closed to the user until then. That window is accepted: it fails closed, and the old account's
+        grant must not stand in for the new account's meanwhile.
 
         An account can also change its email, keeping its account id, which owns its content, access and permissions
         (https://support.atlassian.com/atlassian-cloud/kb/change-atlassian-account-email-addresses/). After a complete
