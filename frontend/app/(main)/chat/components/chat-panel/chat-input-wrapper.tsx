@@ -8,30 +8,21 @@ import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
 import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
+import { runSearch } from '@/chat/utils/run-search';
 import { useComposerPrefill } from '@/chat/commands';
-import { type AttachmentRef, type SearchRequest } from '@/chat/types';
-import { searchScopeOf } from '@/chat/utils/search-scope';
-import {
-  isRequestCancelledError,
-  isSearchNoAccessibleDocumentsNotFound,
-} from '@/lib/api';
+import type { AttachmentRef } from '@/chat/types';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { InteractionWaitingBar } from '../interaction-waiting-bar';
 import { JobAskFloat } from '../job-ask/job-ask-float';
 import { sendChatMessage } from '../../send-chat-message';
 import { i18n } from '@/lib/i18n';
 import { toast } from '@/lib/store/toast-store';
-import { readAccessNotices } from '@/app/components/feedback/access-notice';
 import { chatSlots } from '@/config';
 import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
+import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
-import { SEARCH_FETCH_LIMIT } from '../search-results/narrowing';
 
-// Module-level abort controller for cancelling in-flight searches
-let currentSearchAbort: AbortController | null = null;
-/** Increments on each submit so superseded requests never clear loading for a newer search. */
-let searchSubmitGeneration = 0;
 let lastEffectiveAgentIdForQueryMode: string | null = null;
 
 /**
@@ -86,69 +77,6 @@ export function ChatInputWrapper() {
     });
   }, [effectiveAgentId]);
 
-  const handleSearchSubmit = async (query: string) => {
-    const store = useChatStore.getState();
-
-    // Cancel any in-flight search
-    if (currentSearchAbort) {
-      currentSearchAbort.abort();
-    }
-    const myGeneration = ++searchSubmitGeneration;
-    const searchController = new AbortController();
-    currentSearchAbort = searchController;
-
-    store.setIsSearching(true);
-    // The query first, so the heading shows while loading and a closed search can be told apart.
-    store.setSearchResults([], null, query);
-
-    // Inside a project, the project's sources and its id, as a chat question there sends them.
-    const request: SearchRequest = {
-      query,
-      limit: SEARCH_FETCH_LIMIT,
-      ...searchScopeOf(store, effectiveAgentId ?? null),
-    };
-
-    // Closing search (clearSearchResults) or a newer search makes this answer stale.
-    const isStale = () =>
-      myGeneration !== searchSubmitGeneration || useChatStore.getState().searchQuery !== query;
-
-    try {
-      const response = await ChatApi.search(request, searchController.signal);
-      if (isStale()) return;
-      store.setSearchResults(
-        response.searchResponse.searchResults,
-        response.searchId,
-        query,
-        response,
-      );
-    } catch (error: unknown) {
-      if (isRequestCancelledError(error) || isStale()) return;
-      if (isSearchNoAccessibleDocumentsNotFound(error)) {
-        // Keep the server's reason ("No documents are available…") for the empty state.
-        store.setSearchResults([], null, query, {
-          message: (error as Error).message,
-          // Codes say whether "nothing" is because a source is still syncing.
-          searchResponse: { searchResults: [], accessNotices: (error as { details?: { accessNotices?: unknown } }).details?.accessNotices },
-        });
-        return;
-      }
-      // "We couldn't check which documents you have access to": said in the reader's language, not the server's.
-      const noticed = readAccessNotices((error as { details?: { accessNotices?: unknown } }).details?.accessNotices);
-      if (noticed.some((n) => n.code === 'check_unavailable')) {
-        store.setSearchError(i18n.t('accessNotice.check_unavailable'));
-        return;
-      }
-      store.setSearchError((error as Error)?.message || 'Search failed');
-    } finally {
-      if (currentSearchAbort === searchController) {
-        currentSearchAbort = null;
-      }
-      if (myGeneration === searchSubmitGeneration) {
-        store.setIsSearching(false);
-      }
-    }
-  };
-
   /**
    * Per-file upload, fired by `ChatInput` the moment a chip is added to the
    * composer. Wraps the batch-upload endpoint with a single file in the
@@ -193,7 +121,7 @@ export function ChatInputWrapper() {
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
     if (store.settings.mode === 'search' && !isAgentChat) {
-      if (message.trim()) handleSearchSubmit(message.trim());
+      if (message.trim()) void runSearch(message.trim());
       if (attachments && attachments.length > 0) {
         toast.info(
           i18n.t('chat.attachments.notUsedInSearch', {
@@ -218,7 +146,15 @@ export function ChatInputWrapper() {
     const active = store.activeSlotId ? store.slots[store.activeSlotId] : undefined;
     if (queueSends && store.activeSlotId && shouldQueueSend(active)) {
       const mentionIds = mentions && mentions.length > 0 ? mentions.map((node) => node.id) : undefined;
-      return queueSend(store.activeSlotId, { query: message, attachments, ...(mentionIds ? { mentionIds } : {}) }) ? undefined : false;
+      // The request fields are read now, from the box of the chat it was asked in: it goes out with them later.
+      return queueSend(store.activeSlotId, {
+        query: message,
+        attachments,
+        ...(mentionIds ? { mentionIds } : {}),
+        requestExtras: requestExtrasOf(),
+      })
+        ? undefined
+        : false;
     }
     // Nothing sent (a run still going, or one from before a refresh still writing): `false` keeps the
     // refused text in the composer.
