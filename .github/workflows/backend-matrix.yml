@@ -283,6 +283,7 @@ on:
       - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
+      - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
       - 'backend/python/tests/permissions/conftest.py'
