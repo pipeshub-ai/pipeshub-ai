@@ -794,6 +794,8 @@ class QdrantService(IVectorDBService):
         self._record_index: "QdrantRecordIndex | None" = None
         self._version: Optional[tuple[int, int, int]] = None
         self._version_expires_at = 0.0
+        # Until when the release was last read successfully and still trusted: a search's backoff does not move it.
+        self._version_fresh_until = 0.0
         self._acorn_off_logged = False
         self._dense_quantization_cache: dict[str, tuple[float, DenseQuantization]] = {}
         self._reconcile_deferred_logged: set[str] = set()
@@ -905,7 +907,7 @@ class QdrantService(IVectorDBService):
             stale = self._swap_clients_for(client_kwargs)
             self._client_kwargs = client_kwargs
             # A new client may reach another server (or the same one upgraded): its release is read again.
-            self._version, self._version_expires_at = None, 0.0
+            self._version, self._version_expires_at, self._version_fresh_until = None, 0.0, 0.0
             # Eagerly create the client for the current loop so connect()
             # fails fast on bad kwargs; clients for other loops are created
             # lazily on first use.
@@ -1245,10 +1247,14 @@ class QdrantService(IVectorDBService):
         what the new one supports. A failed read keeps the last known release rather than forgetting it; so does one
         that takes longer than ``_SERVER_VERSION_READ_TIMEOUT_SECONDS`` or is cancelled by the caller's deadline.
 
-        ``for_layout``: the answer picks or allows a storage layout the collection keeps, so an unknown release is
-        asked for now, past the searches' backoff and without their short bound (only the client's own timeout), as a
-        server that has recovered would otherwise get int8 for good or a retryable refusal."""
-        ask_now = for_layout and getattr(self, "_version", None) is None
+        ``for_layout``: the answer picks or allows a storage layout the collection keeps, so a release that is unknown,
+        or no longer fresh from a successful read, is asked for now, past the searches' backoff and without their short
+        bound (only the client's own timeout): a server upgraded or recovered meanwhile would otherwise get int8 for good,
+        or a refusal of a layout it can build."""
+        ask_now = for_layout and (
+            getattr(self, "_version", None) is None
+            or time.monotonic() >= getattr(self, "_version_fresh_until", 0.0)
+        )
         if ask_now or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
                 read = self.client.info()  # type: ignore[union-attr]
@@ -1265,6 +1271,7 @@ class QdrantService(IVectorDBService):
             self._version_expires_at = time.monotonic() + (
                 _SERVER_VERSION_TTL_SECONDS if self._version is not None else _SERVER_VERSION_RETRY_SECONDS
             )
+            self._version_fresh_until = self._version_expires_at if self._version is not None else 0.0
         return self._version
 
     async def _acorn_on(self) -> bool:
