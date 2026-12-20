@@ -1,7 +1,8 @@
 """`tool_preloading.RENDERED_POINTERS`: the pointer part ("may also be relevant") a run's preloading rendered, as it is
-in the prompt. A real `Agent` runs with the middleware on its runtime's hooks; the model transport reads the value on
-every call. It is the run's own on its first model call, a child run never sees its parent's, a later run on the same
-task never sees an earlier run's, and a run that renders no pointers reads None."""
+in the prompt, kept on the run's scope. A real `Agent` runs with the middleware on its runtime's hooks; a PRE_MODEL
+interceptor reads the value from its call's scope on every model call. It is the run's own on its first model call, a
+child run never sees its parent's, a later or resumed run on the same task never sees an earlier run's, and a run that
+renders no pointers reads None."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from app.agent_loop_lib.agent.loops import ReActLoop
 from app.agent_loop_lib.agent.spec import AgentSpec, ModelSpec
 from app.agent_loop_lib.core.types import Goal, ToolCall
 from app.agent_loop_lib.hooks.events import HookEvent
+from app.agent_loop_lib.hooks.middleware.context import ModelCallContext
 from app.agent_loop_lib.hooks.middleware.builtin.tool_preloading import (
     RENDERED_POINTERS,
     tool_preloading,
@@ -38,7 +40,7 @@ POINTER = (
 
 
 class Reading(ScriptedTransport):
-    """Notes `RENDERED_POINTERS` and the system prompt on every model call."""
+    """Notes the system prompt on every model call."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -46,7 +48,6 @@ class Reading(ScriptedTransport):
         self.systems: list[str] = []
 
     def _note(self, kwargs: dict[str, Any]) -> None:
-        self.seen.append(RENDERED_POINTERS.get())
         self.systems.append(str(kwargs.get("system") or ""))
 
     async def complete(self, *args: Any, **kwargs: Any):  # noqa: ANN201, ANN401
@@ -73,6 +74,13 @@ class World:
         self.runtime = AgentRuntime(transport_registry=transports, tool_registry=registry, spec_factory=self._spec)
         if with_preloading:
             self.runtime.hooks.on(HookEvent.PRE_AGENT).use(tool_preloading(preload_threshold=0.99, mention_threshold=0.1))
+        self.runtime.hooks.on(HookEvent.PRE_MODEL).use(self._read)
+
+    async def _read(self, ctx: ModelCallContext, next_fn) -> None:  # noqa: ANN001
+        """A model-call interceptor: what it reads is the value of the run that makes this call."""
+        assert ctx.scope is not None
+        self.transports[ctx.scope.run.spec.name].seen.append(ctx.scope.run.get(RENDERED_POINTERS))
+        await next_fn()
 
     def _spec(self, role: str, **overrides: Any) -> AgentSpec:  # noqa: ANN401
         return _spec(role)
@@ -102,9 +110,20 @@ async def test_the_first_model_call_of_the_run_reads_the_pointers_it_rendered() 
 async def test_a_run_that_renders_no_pointers_reads_none() -> None:
     w = World()
     w.transports["parent"].add_text("done")
-    RENDERED_POINTERS.set(POINTER)  # what an earlier run on this task left
     await w.agent().run(Goal(description="something unrelated to any tool"))
     assert w.transports["parent"].seen == [None]
+
+
+async def test_a_resumed_run_never_reads_the_pointers_of_the_run_before_it() -> None:
+    """`Agent.resume` re-enters `run(_skip_start=True)` on the same task: PRE_AGENT does not run, and the prompt is built
+    from a fresh scope with no preload section, so the resumed run's calls must read None, not the earlier run's text."""
+    w = World()
+    w.transports["parent"].add_text("done").add_text("done")
+    agent = w.agent()
+    await agent.run(Goal(description="jira bug report"))
+    await agent.run(Goal(description="jira bug report"), _skip_start=True)
+    assert w.transports["parent"].seen == [POINTER, None]
+    assert POINTER not in w.transports["parent"].systems[1], "the resumed prompt has no pointer section to match"
 
 
 async def test_a_later_run_on_the_same_task_never_reads_an_earlier_runs_pointers() -> None:
@@ -141,10 +160,10 @@ async def test_a_later_run_that_preloads_nothing_never_reads_an_earlier_runs_poi
 async def test_a_section_with_only_loaded_toolsets_records_no_pointers() -> None:
     ctx = await _run(_registry_with_jira_and_slack(), preload_threshold=0.5, mention_threshold=0.1)
     assert "already been loaded" in ctx.scope.extra_prompt_sections["preloaded_tools"]
-    assert RENDERED_POINTERS.get() is None
+    assert ctx.scope.get(RENDERED_POINTERS) is None
 
 
 async def test_the_recorded_pointers_are_the_end_of_the_section_and_never_the_loaded_part() -> None:
     ctx = await _run(_registry_with_jira_and_slack(), preload_threshold=0.99, mention_threshold=0.1)
-    section, recorded = ctx.scope.extra_prompt_sections["preloaded_tools"], RENDERED_POINTERS.get()
+    section, recorded = ctx.scope.extra_prompt_sections["preloaded_tools"], ctx.scope.get(RENDERED_POINTERS)
     assert recorded and section.endswith(recorded) and "already been loaded" not in recorded

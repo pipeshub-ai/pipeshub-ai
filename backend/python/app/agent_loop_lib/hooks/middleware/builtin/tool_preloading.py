@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import logging
 import re
-from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
+from app.agent_loop_lib.core.scope import StateSlot
 from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
 from app.agent_loop_lib.tools.budget import MAX_TOOLS_PER_REQUEST
 from app.agent_loop_lib.tools.index import KeywordToolIndex, ToolIndex
@@ -36,10 +36,12 @@ tool_disclosure` — so there is nothing for preloading to usefully unlock).
 
 logger = logging.getLogger(__name__)
 
-# The pointer part ("may also be relevant") this run's preloading rendered, exactly as it is in the prompt, or None.
-# Set on every run's PRE_AGENT (child runs share the runtime's hooks), so a model-call interceptor can tell those bytes
-# apart from the rest of the prompt.
-RENDERED_POINTERS: ContextVar[str | None] = ContextVar("tool_preloading_rendered_pointers", default=None)
+# The pointer part ("may also be relevant") this run's preloading rendered, exactly as it is in the prompt, or None, so
+# a model-call interceptor can tell those bytes apart from the rest of the prompt: read it as
+# `ctx.scope.run.get(RENDERED_POINTERS)`. It lives on the run's scope, not in a ContextVar, because a ContextVar
+# belongs to the task: a child run awaited inline or a resumed run (which skips PRE_AGENT and builds its prompt
+# from a fresh scope with no preload section) would read what another run rendered.
+RENDERED_POINTERS: StateSlot[str | None] = StateSlot(key="tool_preloading.rendered_pointers", default_factory=lambda: None)
 
 
 def tool_preloading(
@@ -64,7 +66,6 @@ def tool_preloading(
     search_index = index or KeywordToolIndex()
 
     async def _middleware(ctx: AgentLifecycleContext, next_fn) -> None:
-        RENDERED_POINTERS.set(None)
         scope = ctx.scope
         if scope is None or ctx.goal is None or not ctx.goal.description:
             await next_fn()
@@ -109,7 +110,7 @@ def tool_preloading(
             scope.visible_tools = scope.visible_tools | set(unlock_names)
 
         section = _render_preload_section(unlocked, pointers)
-        RENDERED_POINTERS.set(_render_pointers(pointers) or None)
+        scope.set(RENDERED_POINTERS, _render_pointers(pointers) or None)
         if section:
             scope.extra_prompt_sections["preloaded_tools"] = section
         else:
