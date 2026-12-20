@@ -1,6 +1,6 @@
 """`AuditGovernor`: the minimal-code Phase-4 governance seam from the plan
 — wraps another `SkillGovernor` (composition, not inheritance, so the
-underlying approve/reject *policy* — `AutoApproveGovernor` or
+underlying approve/reject *policy* — in the product always
 `ManualReviewGovernor` — is unchanged) and additionally appends a capped
 audit-trail entry onto the skill's own `agentSkills` document whenever a
 skill is created or deprecated.

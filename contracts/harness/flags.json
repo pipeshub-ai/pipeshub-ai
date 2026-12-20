@@ -1345,7 +1345,7 @@
       "default": true,
       "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start (InvalidEnvFlag / InvalidEnvFlagError / the entrypoint exits, naming the flag)",
       "changedBy": "operator (the query service's and the durable worker's environment)",
-      "gates": "nothing on the governor: learning-loop skill candidates wait for review (approve or reject: org admins only since CPS) whatever its value",
+      "gates": "nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value",
       "readers": {
         "python": [
           "backend/python/app/agents/agent_loop/skills/manager_factory.py"
