@@ -15,6 +15,7 @@ from app.modules.parsers.pdf.azure_di_ocr_strategy import document_timeout_s
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
 from app.modules.parsers.pdf.ocr_resolution import resolve_configured_ocr
 from tests.support import azure_di_fake as fake
+from tests.support.log_capture import assert_not_logged
 
 log = logging.getLogger("test.azure.strategy")
 SECRET = "S3CR3T-KEY-strategy-7f3a91"
@@ -111,7 +112,7 @@ async def test_no_secret_in_the_logs(azure: type[fake.FakeAzureClient], caplog: 
     resolved = resolve_configured_ocr(log, {"ocr": [{"provider": "azureDI", "configuration": {"endpoint": ENDPOINT, "apiKey": SECRET}}]}, None)  # type: ignore[arg-type]
     assert resolved is not None
     await resolved.handler.process_document(fake.scanned_pdf(2))
-    assert SECRET not in caplog.text
+    assert_not_logged(caplog.records, SECRET)
 
 
 # ---- the deadline: its own setting, not the local OCR engines' ----

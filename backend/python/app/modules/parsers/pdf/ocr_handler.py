@@ -151,7 +151,13 @@ class OCRHandler:
                 AzureDIOCRStrategy,
             )
 
-            entry = {"configuration": {"endpoint": kwargs.get("endpoint"), "apiKey": kwargs.get("key")}}
+            # The saved entry's provider and locality too: the provider decides from them whether a private workspace
+            # may send it pages.
+            entry = {
+                "provider": OCRProvider.AZURE_DI.value,
+                "locality": kwargs.get("locality"),
+                "configuration": {"endpoint": kwargs.get("endpoint"), "apiKey": kwargs.get("key")},
+            }
             return AzureDIOCRStrategy(self.logger, entry, cast("Any", kwargs.get("client_factory")))
 
         self.logger.debug("🤖 Creating VLM OCR strategy")

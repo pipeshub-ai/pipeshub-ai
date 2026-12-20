@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.exceptions.indexing_exceptions import OcrRefusedError
 from app.exceptions.non_retryable import NonRetryableError
 from app.modules.parsers.pdf.page_ocr import must_propagate
 from app.modules.parsers.pdf.pdfplumber_opencv_processor import PDFPlumberOpenCVProcessor
@@ -40,10 +41,10 @@ class PdfPlumberParser:
                 skip_llm_enrichment=bool((config or {}).get("skip_table_enrichment")),
             )
         except Exception as e:
-            if isinstance(e, NonRetryableError) or must_propagate(e):
-                # A deliberate stop (a table model call refused for good, a record deleted mid-run) or a wait (the
-                # settings store, the model provider or the parse pool) is not a file OCR could read better, and not
-                # an empty page.
+            if isinstance(e, (NonRetryableError, OcrRefusedError)) or must_propagate(e):
+                # A deliberate stop (a table model call refused for good, a record deleted mid-run, page OCR refused
+                # before it sent anything) or a wait (the settings store, the model provider or the parse pool) is not
+                # a file OCR could read better, and not an empty page. A refusal keeps its reason for the record.
                 raise
             # A ParseError lets SmartPDFParser fall back to OCR, as the in-process path does.
             raise ParseError(

@@ -95,3 +95,19 @@ async def test_a_record_deleted_mid_parse_passes_through_the_pdfplumber_wrap_and
     processor.create_blocks = AsyncMock(side_effect=RecordGone("rec-1"))
     with pytest.raises(RecordGone):
         await PdfPlumberParser(processor).parse(b"%PDF", "a.pdf")
+
+
+@pytest.mark.asyncio
+async def test_the_pdfplumber_parser_lets_a_page_ocr_refusal_through_with_its_reason() -> None:
+    """Wrapped as a ParseError, the refusal would send the PDF to whole-document OCR, which refuses it again, and
+    the record would lose the reason page OCR gave."""
+    from app.exceptions.indexing_exceptions import OcrRefusedError
+    from app.utils.user_errors import FILE_TOO_LARGE
+
+    stop = OcrRefusedError("too many pages", user_reason=FILE_TOO_LARGE)
+    processor = MagicMock()
+    processor.parse_document_with_page_ocr = AsyncMock(side_effect=stop)
+    with pytest.raises(OcrRefusedError) as raised:
+        await PdfPlumberParser(processor).parse(b"%PDF-1.7", "scan.pdf")
+
+    assert raised.value is stop

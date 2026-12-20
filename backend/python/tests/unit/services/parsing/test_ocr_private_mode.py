@@ -148,3 +148,18 @@ def test_the_parsing_service_builds_its_ocr_parsers_with_a_resolver_and_the_sett
         passed = [a.id for a in call.args if isinstance(a, ast.Name)] + [k.arg for k in call.keywords]
         assert "ai_mode_resolver" in passed
         assert "config_service" in passed
+
+
+async def test_a_workspace_that_turns_private_while_its_ocr_settings_load_sends_nothing() -> None:
+    """The settings read before the send can be slow: the mode is read again after it, so the switch is seen."""
+    parser, handler = _ocr_parser(models("cloud"))
+
+    async def _load_while_the_admin_switches() -> MagicMock:
+        parser._ai_mode_resolver = resolver(FakeConfig(models("cpu")))
+        return handler
+
+    with patch.object(parser, "_handler_for_org", _load_while_the_admin_switches), \
+            pytest.raises(OcrRefusedInPrivateModeError), _as_org("org-1"):
+        await parser.parse(b"%PDF", "scan.pdf", {})
+
+    handler.process_document.assert_not_called()

@@ -711,3 +711,50 @@ async def test_a_mode_that_turned_private_after_the_plan_sends_nothing(pdf: byte
         _, read = await _read(pdf)
     assert handler.process_document.await_count == 0
     assert (read.ocr_pages, read.unread_pages) == ([], [2])
+
+
+def _failure_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_mode_that_turned_private_after_the_plan_is_no_ocr_failure(pdf: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    """Nothing was sent, so nothing failed: the pages are named unread and no failure line (an alert) is written."""
+    handler = _stub_handler()
+    modes = [SimpleNamespace(private=False), SimpleNamespace(private=True)]
+    caplog.set_level(logging.INFO)
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+            patch.object(page_ocr, "indexing_mode", AsyncMock(side_effect=modes)):
+        _, read = await _read(pdf)
+    assert read.unread_pages == [2]
+    assert _failure_lines(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_an_ocr_endpoint_a_private_workspace_may_not_use_is_no_ocr_failure(
+    pdf: bytes, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The provider's own check (the mode turned private after this step read it) sent nothing either."""
+    from app.modules.ocr.provider import OcrEndpointNotLocalError
+
+    handler = MagicMock()
+    handler.process_document = AsyncMock(side_effect=OcrEndpointNotLocalError())
+    caplog.set_level(logging.INFO)
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)):
+        _, read = await _read(pdf)
+    assert read.unread_pages == [2]
+    assert _failure_lines(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_a_batch_the_ocr_provider_refuses_whole_refuses_the_record_with_its_reason(pdf: bytes) -> None:
+    """More selected pages than the provider reads: the refusal and its reason reach the record, as for a scan."""
+    from app.exceptions.indexing_exceptions import OcrRefusedError
+    from app.utils.user_errors import FILE_TOO_LARGE, to_user_reason
+
+    handler = MagicMock()
+    handler.process_document = AsyncMock(side_effect=OcrRefusedError("too many pages", user_reason=FILE_TOO_LARGE))
+    with patch.object(page_ocr, "_vlm_ocr_handler", AsyncMock(return_value=handler)), \
+            pytest.raises(OcrRefusedError) as refused:
+        await _read(pdf)
+    assert to_user_reason(refused.value) == FILE_TOO_LARGE

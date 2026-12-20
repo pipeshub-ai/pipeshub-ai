@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from app.ai_mode.provider_targets import entry_is_local
 from app.config.constants.ai_models import AzureDocIntelligenceModel
-from app.modules.ocr.provider import OcrBackendError
+from app.modules.ocr.provider import OcrBackendError, OcrEndpointNotLocalError
 from app.modules.ocr.result import (
     OcrIdentity,
     OcrLine,
@@ -19,6 +20,8 @@ from app.modules.ocr.result import (
     OcrWord,
     normalized_box,
 )
+from app.modules.ocr.selection import OCR_MODEL_TYPE
+from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import ensure_bound_record_alive
 
 
@@ -85,6 +88,7 @@ class AzureDocumentIntelligenceProvider:
     MODEL = AzureDocIntelligenceModel.PREBUILT_DOCUMENT.value
 
     def __init__(self, entry: Mapping[str, Any], client_factory: Callable[[str, str], Any] = _client) -> None:
+        self._entry = entry
         configuration = entry.get("configuration") if isinstance(entry.get("configuration"), Mapping) else {}
         self._endpoint = str(configuration.get("endpoint") or "")
         self._api_key = str(configuration.get("apiKey") or "")
@@ -101,8 +105,12 @@ class AzureDocumentIntelligenceProvider:
 
         if not self._endpoint or not self._api_key:
             raise OcrBackendError("The Azure Document Intelligence entry has no endpoint or key")
-        # Billed per page: a record deleted since its parse started is not sent. Outside the try below, so the stop is
-        # not read as an outage and retried.
+        # Both checks sit at the submission, which every route reaches, and outside the try below, so neither stop is
+        # read as an outage and retried. The mode is read here, not only when the route chose Azure: a workspace may
+        # have turned private since, and a private one sends pages only to a service on its own network.
+        if (await indexing_mode()).private and not entry_is_local(OCR_MODEL_TYPE, self._entry):
+            raise OcrEndpointNotLocalError()
+        # Billed per page: a record deleted since its parse started is not sent.
         await ensure_bound_record_alive("ocr")
         wanted = sorted(set(page_numbers))
         client = self._client_factory(self._endpoint, self._api_key)

@@ -22,8 +22,9 @@ from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
     AISettingsUnavailableError,
     MultimodalModelNotConfiguredError,
+    OcrRefusedError,
 )
-from app.modules.ocr.provider import OcrBackendError
+from app.modules.ocr.provider import OcrBackendError, OcrEndpointNotLocalError
 from app.modules.parsers import parse_pool, worker_deaths
 from app.modules.parsers.pdf.ocr_handler import OCRHandler
 from app.modules.parsers.pdf.ocr_resolution import (
@@ -210,6 +211,8 @@ class PageOcrPlan:
         replaced: list[int] = []
         raised: BaseException | None = None
         failure_classes: list[str] = []
+        # Nothing was sent because of the AI mode: no OCR failed, so no failure line.
+        skipped_for_mode = False
         if extracted:
             if self.handler_error is not None:
                 raised = self.handler_error
@@ -224,6 +227,7 @@ class PageOcrPlan:
                 # remote service must not receive the pages of a private org.
                 logger.info("page_ocr.skipped", extra={"reason": "ai_mode", "pages": len(extracted)})
                 unread(extracted, "no_model")
+                skipped_for_mode = True
             else:
                 spooled = isinstance(source, SpoolHandle)
                 size = source.size if isinstance(source, SpoolHandle) else len(source)
@@ -238,9 +242,19 @@ class PageOcrPlan:
                     # A first death of the parse worker keeps the record's one retry, here as at detection.
                     if must_propagate(e) or worker_deaths.is_retrying_death(e):
                         raise
-                    raised = e
+                    if isinstance(e, OcrEndpointNotLocalError):
+                        # The mode turned private after the check above; the provider sent nothing, as that branch.
+                        unread(extracted, "no_model")
+                        skipped_for_mode = True
+                    elif isinstance(e, OcrRefusedError):
+                        # A refusal of the whole batch before anything was sent (more pages than the provider reads):
+                        # the record keeps its reason, as a scan refused whole does. Not retried work, so not in
+                        # ``must_propagate``.
+                        raise
+                    else:
+                        raised = e
                     result = None
-                if raised is None:
+                if raised is None and not skipped_for_mode:
                     result = result or {}
                     failure_classes = [str(c) for c in result.get("failure_classes") or []]
                     for ocr_page in result.get("pages", []):
@@ -269,7 +283,7 @@ class PageOcrPlan:
         for number in causes:
             platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
-        asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
+        asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError) and not skipped_for_mode
         if asked and not (set(replaced) - set(causes)):
             record_id = _record_id()
             if set(extracted) <= set(causes):

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 from app.ai_mode.funnel import ModelNotLocalError
-from app.exceptions.indexing_exceptions import IndexingError
+from app.exceptions.indexing_exceptions import IndexingError, OcrRefusedError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -15,6 +15,12 @@ if TYPE_CHECKING:
 OCR_MODEL_NOT_LOCAL: Final = (
     "This workspace runs in a private AI mode, and the model set up to read scanned pages is not on this network, "
     "so no page was sent to it. Set up a vision model on this network, or remove the model that is not local."
+)
+
+OCR_ENDPOINT_NOT_LOCAL: Final = (
+    "This workspace runs in a private AI mode, and the Azure Document Intelligence endpoint set up for OCR is not on this "
+    "network, so no page was sent to it. Set up a Document Intelligence container on this network, or an OCR model "
+    "that runs here."
 )
 
 
@@ -50,3 +56,11 @@ class OcrModelNotLocalError(ModelNotLocalError):
     def __init__(self, doc_id: str | None = None) -> None:
         super().__init__(OCR_MODEL_NOT_LOCAL)
         self.doc_id = self.record_id = doc_id
+
+
+class OcrEndpointNotLocalError(OcrRefusedError):
+    """In a private AI mode the OCR service set up for the org is not on this network: refused before anything was sent.
+    Final for the record until an admin changes the entry or the mode, and stored with that reason on every route."""
+
+    def __init__(self) -> None:
+        super().__init__(OCR_ENDPOINT_NOT_LOCAL, user_reason=OCR_ENDPOINT_NOT_LOCAL)

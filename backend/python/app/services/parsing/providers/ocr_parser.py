@@ -108,6 +108,8 @@ class OCRParser:
     ) -> ParseResult:
         await self._refuse_in_private_mode(config)
         handler = await self._handler_for_org()
+        # Again after the settings read, which can take a while: a workspace that turned private meanwhile sends nothing.
+        await self._refuse_in_private_mode(config)
         ocr_result = await handler.process_document(content)
 
         provider_name = getattr(handler, "provider", "")

@@ -75,7 +75,7 @@ def resolve_configured_ocr(
                 )
             return ResolvedOcr(
                 handler_factory(
-                    logger, provider, endpoint=endpoint, key=key,
+                    logger, provider, endpoint=endpoint, key=key, locality=entry.get("locality"),
                     model_id=AzureDocIntelligenceModel.PREBUILT_DOCUMENT.value,
                 ),
                 provider,
