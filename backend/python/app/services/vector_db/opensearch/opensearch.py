@@ -62,6 +62,7 @@ from opensearchpy.exceptions import NotFoundError
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import config_node_constants
+from app.modules.retrieval import degraded_notice
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.scope_fields import (
     SCOPE_FENCE_FIELD,
@@ -76,6 +77,7 @@ from app.services.vector_db.const.const import (
 )
 from app.services.vector_db.errors import OrgRequired, PartialResult
 from app.services.vector_db.filters import (
+    FilterTooLarge,
     forbid_fence_in_payload,
     forbid_org_in_payload,
     is_missing,
@@ -172,12 +174,21 @@ _UNREFRESHED_MAX = 10_000
 _DEFAULT_VISIBLE_AFTER_SECONDS = 35.0  # the 30 s refresh_interval the provider creates indexes with, and a margin
 _VISIBLE_MARGIN_SECONDS = 5.0
 _INTERVAL_REREAD_SECONDS = 60.0
-# A max_terms_count read that failed (or found no index yet) is asked again after this, not kept for the process.
-_MAX_TERMS_RETRY_SECONDS = 60.0
-# A limit that was read is read again after this: an operator can lower it, or point an alias at an index with a lower one.
-_MAX_TERMS_REREAD_SECONDS = 300.0
-# A settings read the index was created or deleted under is not kept and is made again, at most this many times in all.
-_MAX_TERMS_READ_ATTEMPTS = 3
+# A filter list of at most this many values is sent as one ``terms`` clause without reading the index's limit; a longer one
+# reads it for that request. Also the chunk size when the read fails: every index whose limit is at least this takes it.
+_TERMS_READ_FLOOR = 1024
+def _shards_failed(result: Mapping[str, Any]) -> int:
+    """How many shards failed a search that OpenSearch still answered (it answers 200 while any shard succeeded)."""
+    return int((result.get("_shards") or {}).get("failed") or 0)
+
+
+def _refuse_partial(result: Mapping[str, Any], collection_name: str, action: str) -> None:
+    """A page read to walk every matching point is not served from part of the shards: a page short by a shard would end
+    the walk early or skip points, so it raises ``PartialResult`` as ``count_points`` does."""
+    if failed := _shards_failed(result):
+        raise PartialResult(f"{collection_name}: {failed} shard(s) failed to {action}")
+
+
 _INTERVAL_UNITS = {"nanos": 1e-9, "micros": 1e-6, "ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0, "d": 86400.0}
 
 
@@ -265,10 +276,6 @@ class OpenSearchService(IVectorDBService):
         # Per index: (seconds after which a write is visible, or None when the index does not refresh on
         # its own or the setting is unknown; read at). Re-read now and then, so an operator change is seen.
         self._visible_after: dict[str, tuple[float | None, float]] = {}
-        # Per index: (limit, asked again after, whether the limit was read rather than assumed).
-        self._max_terms: dict[str, tuple[int, float, bool]] = {}
-        # Per index: bumped when the index is created or deleted, so a settings read that was out across the change is not kept.
-        self._max_terms_generation: dict[str, int] = {}
 
     @property
     def client(self) -> AsyncOpenSearch | None:
@@ -330,9 +337,6 @@ class OpenSearchService(IVectorDBService):
         self.__dict__.setdefault("_scope_mapped", set()).discard(collection_name)
         self.__dict__.setdefault("scope_blocked", set()).discard(collection_name)
         self.__dict__.setdefault("_rescore_spaces", {}).pop(collection_name, None)
-        self.__dict__.setdefault("_max_terms", {}).pop(collection_name, None)
-        generations = self.__dict__.setdefault("_max_terms_generation", {})
-        generations[collection_name] = generations.get(collection_name, 0) + 1
 
     async def _rescore_space(self, collection_name: str) -> str | None:
         """The space type of the index's dense field when the index quantizes it (its k-NN scores then depend on the segment layout, see
@@ -687,8 +691,6 @@ class OpenSearchService(IVectorDBService):
                 },
             }
             await self.client.indices.create(index=collection_name, body=index_body)  # type: ignore
-            # Again once it exists: a read made while the create was in flight saw the index this one replaces, or none.
-            self._forget_scope_mapping(collection_name)
             logger.info(
                 f"Created OpenSearch index '{collection_name}' "
                 f"(m={m}, ef_construction={ef_construction}, ef_search={ef_search}, "
@@ -889,8 +891,6 @@ class OpenSearchService(IVectorDBService):
         if await self.client.indices.exists(index=collection_name):  # type: ignore
             await self.client.indices.delete(index=collection_name)  # type: ignore
             logger.info(f"Deleted OpenSearch index '{collection_name}'")
-            # Again once it is gone: a read made while the delete was in flight saw the old index.
-            self._forget_scope_mapping(collection_name)
 
         pipeline_name = f"{collection_name}-rrf-pipeline"
         try:
@@ -1007,7 +1007,7 @@ class OpenSearchService(IVectorDBService):
         two fields does not transfer every chunk's text.
         """
         await self._assert_connected()
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_count(collection_name))
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_for(collection_name, scroll_filter))
         source: Dict[str, Any] = (
             {"includes": list(with_payload)}
             if with_payload
@@ -1028,6 +1028,7 @@ class OpenSearchService(IVectorDBService):
                 body["search_after"] = [offset]
 
         result = await self.client.search(index=collection_name, body=body)  # type: ignore
+        _refuse_partial(result, collection_name, "scroll")
         hits = result.get("hits", {}).get("hits", [])
         if len(hits) > page_size:
             hits = hits[:page_size]
@@ -1061,7 +1062,7 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         page_size = min(limit, 10000)  # the store's page ceiling: a full page of that size, not of *limit*, means there may be more
         body: dict[str, Any] = {
-            "query": OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_count(collection_name)),
+            "query": OpenSearchUtils.filter_expression_to_bool_query(scroll_filter, await self._max_terms_for(collection_name, scroll_filter)),
             "size": page_size,
             "sort": [{"point_id": "asc"}],
         }
@@ -1071,6 +1072,7 @@ class OpenSearchService(IVectorDBService):
             except (ValueError, TypeError):
                 body["search_after"] = [offset]
         result = await self.client.search(index=collection_name, body=body)  # type: ignore
+        _refuse_partial(result, collection_name, "scroll")
         hits = (result.get("hits", {}).get("hits", []))[:page_size]
         points = []
         for hit in hits:
@@ -1090,7 +1092,7 @@ class OpenSearchService(IVectorDBService):
         await self._assert_connected()
         result = await self.client.count(  # type: ignore
             index=collection_name,
-            body={"query": OpenSearchUtils.filter_expression_to_bool_query(count_filter, await self._max_terms_count(collection_name))},
+            body={"query": OpenSearchUtils.filter_expression_to_bool_query(count_filter, await self._max_terms_for(collection_name, count_filter))},
         )
         if result.get("_shards", {}).get("failed"):
             raise PartialResult(f"{collection_name}: {result['_shards']['failed']} shard(s) failed to count")
@@ -1158,48 +1160,45 @@ class OpenSearchService(IVectorDBService):
             self.__dict__["_max_clause_count"] = limit
         return self.__dict__["_max_clause_count"]
 
-    async def _max_terms_count(self, collection_name: str) -> int:
-        """The smallest ``index.max_terms_count`` of the indices ``collection_name`` names (an alias can name several), kept
-        for ``_MAX_TERMS_REREAD_SECONDS`` once read. A failed read keeps the limit last read (the default only when none was),
-        and an index not created yet gives the default; both are asked again after ``_MAX_TERMS_RETRY_SECONDS``, so a search
-        never pays a failing settings read each time. A read the index was created or deleted under is read again."""
-        limits = self.__dict__.setdefault("_max_terms", {})
-        generations = self.__dict__.setdefault("_max_terms_generation", {})
-        for _ in range(_MAX_TERMS_READ_ATTEMPTS):
-            cached = limits.get(collection_name)
-            if cached is not None and time.monotonic() < cached[1]:
-                return cached[0]
-            generation = generations.get(collection_name, 0)
-            try:
-                reply = await self.client.indices.get_settings(  # type: ignore
-                    index=collection_name, name="index.max_terms_count", include_defaults=True, flat_settings=True,
-                )
-                found = [
-                    int(raw) for body in reply.values()
-                    if (raw := (body.get("settings") or {}).get("index.max_terms_count")
-                        or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
-                ]
-                entry = (min(found, default=DEFAULT_MAX_TERMS_COUNT), time.monotonic() + _MAX_TERMS_REREAD_SECONDS, True)
-            except NotFoundError:
-                entry = (DEFAULT_MAX_TERMS_COUNT, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, False)
-            except Exception as exc:
-                current = limits.get(collection_name)
-                if current is not None and current is not cached and generations.get(collection_name, 0) == generation:
-                    # Another lookup stored an entry while this one was out: it is newer than anything this failure knows.
-                    return current[0]
-                # A lowered limit is smaller than the default: chunks sized by the default would be refused by the index.
-                known = cached is not None and cached[2]
-                limit = cached[0] if known else DEFAULT_MAX_TERMS_COUNT
-                log_failure(
-                    logger, "vector_db.opensearch.max_terms_count_unread", exc, level=logging.WARNING,
-                    include_error_text=False, collection=collection_name, assumed=limit,
-                )
-                entry = (limit, time.monotonic() + _MAX_TERMS_RETRY_SECONDS, known)
-            if generations.get(collection_name, 0) == generation:
-                limits[collection_name] = entry
-                return entry[0]
-        # The index kept changing under every read: answer with the last one without keeping it.
-        return entry[0]
+    async def _max_terms_for(self, collection_name: str, *exprs: FilterExpression | None) -> int:
+        """How many values one ``terms`` clause may carry in this request, read when it matters and never kept.
+
+        A filter whose longest list has at most ``_TERMS_READ_FLOOR`` values is sent as one clause, without a read. A longer
+        list reads ``index.max_terms_count`` now: the smallest of the indices ``collection_name`` names (an alias can name
+        several), so every chunk fits every one of them. Nothing is cached because the setting is dynamic and an alias can
+        gain members, so a kept value can be wrong at any time. That read is one settings call, served from cluster state,
+        and only for searches that already send thousands of ids. A missing index gives the default (the request then
+        reports the missing index itself). A failed read gives the floor. A list that would need more chunks than half
+        the cluster's clause budget is refused with ``FilterTooLarge`` (422) instead of a search the cluster would refuse
+        with an untyped 400."""
+        longest = max(
+            (len(c.values) for e in exprs if e is not None for c in (*e.must, *e.should, *e.must_not) if c.values),
+            default=0,
+        )
+        if longest <= _TERMS_READ_FLOOR:
+            return DEFAULT_MAX_TERMS_COUNT
+        try:
+            reply = await self.client.indices.get_settings(  # type: ignore
+                index=collection_name, name="index.max_terms_count", include_defaults=True, flat_settings=True,
+            )
+            found = [
+                int(raw) for body in reply.values()
+                if (raw := (body.get("settings") or {}).get("index.max_terms_count")
+                    or (body.get("defaults") or {}).get("index.max_terms_count")) is not None
+            ]
+            limit = max(1, min(found, default=DEFAULT_MAX_TERMS_COUNT))
+        except NotFoundError:
+            limit = DEFAULT_MAX_TERMS_COUNT
+        except Exception as exc:
+            log_failure(
+                logger, "vector_db.opensearch.max_terms_count_unread", exc, level=logging.WARNING,
+                include_error_text=False, collection=collection_name, assumed=_TERMS_READ_FLOOR,
+            )
+            limit = _TERMS_READ_FLOOR
+        chunks_allowed = max(1, await self._clause_limit() // 2)
+        if -(-longest // limit) > chunks_allowed:
+            raise FilterTooLarge("OpenSearch", longest, limit * chunks_allowed)
+        return limit
 
     async def query_nearest_points(
         self,
@@ -1211,11 +1210,18 @@ class OpenSearchService(IVectorDBService):
 
         async def _hits(body: dict[str, Any]) -> list[SearchResult]:
             result = await self.client.search(index=collection_name, body=body)  # type: ignore
-            return [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
+            hits = [OpenSearchUtils.hit_to_search_result(h) for h in result.get("hits", {}).get("hits", [])]
+            if not _shards_failed(result):
+                return hits
+            # Some shards refused or failed the query (OpenSearch answers 200 with the others' hits): the answer is
+            # partial, and the provider contract says so on the hits, or on the request when there are none.
+            degraded_notice.note("partial")
+            logger.warning("opensearch_search.partial", extra={"collection": collection_name, "shards_failed": _shards_failed(result)})
+            return [replace(h, degraded="partial") for h in hits]
 
         async def _one_search(req: HybridSearchRequest) -> List[SearchResult]:
             body = OpenSearchUtils.build_hybrid_query(
-                req, await self._clause_limit() if req.scope_filter is not None else 1024, await self._max_terms_count(collection_name),
+                req, await self._clause_limit() if req.scope_filter is not None else 1024, await self._max_terms_for(collection_name, req.filter),
             )
             if req.dense_query is None and not req.text_query:
                 # Nothing ranks the points: the filter alone, every score equal.
@@ -1420,7 +1426,7 @@ class OpenSearchService(IVectorDBService):
             )
         require_filter_org(filter)
         await self._assert_connected()
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(filter, await self._max_terms_count(collection_name))
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(filter, await self._max_terms_for(collection_name, filter))
         # ``refresh`` (after the delete) is opt-in: the connector cleanup asks for it because it re-reads
         # the matched set to decide when it is done; per-record deletes must not.
         # The query runs on the last refreshed view (the index refreshes every 30 s on purpose). A
@@ -1479,7 +1485,7 @@ class OpenSearchService(IVectorDBService):
             payload = self._without_scope(payload)
             if not payload:
                 return
-        bool_query = OpenSearchUtils.filter_expression_to_bool_query(points, await self._max_terms_count(collection_name))
+        bool_query = OpenSearchUtils.filter_expression_to_bool_query(points, await self._max_terms_for(collection_name, points))
         script_parts = []
         params: Dict[str, Any] = {}
         for key, value in payload.items():
@@ -1645,7 +1651,7 @@ class OpenSearchService(IVectorDBService):
         if not await self._guard_scope_mapping(collection_name, {field: [new]}):
             return None
         query: dict[str, Any] = OpenSearchUtils.filter_expression_to_bool_query(
-            points, await self._max_terms_count(collection_name),
+            points, await self._max_terms_for(collection_name, points),
         )
         stamp = ""
         if fence is not None:
