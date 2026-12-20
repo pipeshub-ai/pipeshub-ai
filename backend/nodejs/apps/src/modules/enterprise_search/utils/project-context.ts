@@ -20,11 +20,22 @@ import {
   projectSearchCarriedIdsOf,
   type ProjectSearchSelectionKey,
 } from './stored-scope';
+import type { ChatTarget } from './ai-chat-payload';
 
 const logger = Logger.getInstance({ service: 'ProjectContext' });
 
 /** Sentinel accepted by `?projectId=` query params to mean "no project". */
 export const PROJECT_ID_UNASSIGNED = 'unassigned';
+
+/**
+ * Everything in a project uses only the assistant with the project's knowledge, so an agent chat never goes in one:
+ * not by a move, a visibility change, a first send or a fork. Taking one out (unlink) stays allowed.
+ */
+export const AGENT_CHAT_NOT_IN_PROJECT_MESSAGE =
+  "Agent chats can't go in a project. Start a new chat in the project instead.";
+
+export const agentChatNotInProjectError = (): ForbiddenError =>
+  new ForbiddenError(AGENT_CHAT_NOT_IN_PROJECT_MESSAGE);
 
 export interface ResolvedProjectLink {
   projectId?: string;
@@ -97,9 +108,11 @@ function assertProjectReadScope(caller: ProjectCaller | undefined): void {
  * in shared projects are private by default" decision).
  *
  * Returns `{}` (no-op) when the caller didn't supply a projectId — the
- * common, non-project chat path is untouched.
+ * common, non-project chat path is untouched. An agent's first send with a
+ * projectId is refused: agent chats never go in a project.
  */
 export async function resolveProjectLink(
+  target: Pick<ChatTarget, 'kind'>,
   orgId: string,
   userId: string,
   body: Record<string, unknown>,
@@ -109,6 +122,9 @@ export async function resolveProjectLink(
     typeof body.projectId === 'string' ? body.projectId : undefined;
   if (!projectId) {
     return {};
+  }
+  if (target.kind === 'agent') {
+    throw agentChatNotInProjectError();
   }
   await ProjectsFeature.assertEnabled();
   assertProjectReadScope(caller);

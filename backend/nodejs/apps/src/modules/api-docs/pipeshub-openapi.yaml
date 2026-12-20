@@ -14729,19 +14729,15 @@ components:
           format: objectId
           pattern: '^[0-9a-fA-F]{24}$'
           description: |
-            Link the new agent conversation to a project the caller has at
-            least viewer access to. Same fallback/merge semantics as
-            `POST /conversations/create`. Ignored on follow-up turns — the
-            session row is the source of truth once the conversation exists.
-            An OAuth token or PAT also needs `project:read`. An archived
-            project answers `409`; a project the caller cannot see, `404`,
-            before any stream opens.
+            Refused with `403` before any conversation is saved or stream
+            opens: an agent's chat never starts in a project (start a new
+            assistant chat in the project instead). Ignored on follow-up
+            turns.
         projectVisibility:
           type: string
           enum: [private, project]
           description: |
-            Only meaningful together with `projectId`. Overrides the
-            project's default sharing behavior for this one conversation.
+            Ignored: an agent conversation is never in a project.
         chatMode:
           type: string
           enum:
@@ -66307,19 +66303,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The access token lacks the `agent:execute` OAuth scope, or, with a `projectId`, lacks `project:read`. Returned before the SSE stream opens.
+          description: |-
+            The access token lacks the `agent:execute` OAuth scope, or the body has a `projectId` (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead."): an agent's chat never starts in a project. Returned before the SSE stream opens.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: The `projectId` names a project that does not exist or that the caller cannot see, or, where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Returned before the SSE stream opens.
+          description: Where the agent harness serves the chat, no agent with this key is one the caller may use ("Agent not found") (`HTTP_NOT_FOUND`). Returned before the SSE stream opens.
           content:
             application/json:
               schema:
@@ -67767,8 +67758,9 @@ paths:
         Agent-conversation equivalent of
         `PUT /conversations/{conversationId}/project`. Set
         (`projectId: <id>`) or clear (`projectId: null`) the project this
-        agent conversation belongs to. Initiator-only; linking requires at
-        least viewer access to the target project.
+        agent conversation belongs to. Initiator-only. An agent chat is never
+        in a project: a `projectId` is refused with `403`, and only `null`
+        (taking a chat out of a project it is still in) is accepted.
       operationId: setAgentConversationProject
       x-pipeshub-sdk: false
       security:
@@ -67857,7 +67849,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token is missing the `agent:write` or the `project:write` scope.
+          description: |
+            The token is missing the `agent:write` or the `project:write` scope, or the body names a
+            project (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead.").
           content:
             application/json:
               schema:
@@ -67894,8 +67888,8 @@ paths:
       description: |
         Agent-conversation equivalent of
         `PATCH /conversations/{conversationId}/project-visibility`.
-        Initiator-only; requires the conversation to already be linked to a
-        project.
+        Always refused with `403`: an agent chat is never in a project, so it
+        has no project visibility to set.
       operationId: setAgentConversationProjectVisibility
       x-pipeshub-sdk: false
       security:
@@ -67977,7 +67971,9 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: The token is missing the `agent:write` or the `project:write` scope.
+          description: |
+            The token is missing the `agent:write` or the `project:write` scope; otherwise always
+            (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead.").
           content:
             application/json:
               schema:
@@ -68560,7 +68556,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Forbidden — the token lacks the `agent:execute` OAuth scope, or, with a `projectId`, lacks `project:read`.
+            Forbidden — the token lacks the `agent:execute` OAuth scope, or the body has a `projectId` (`HTTP_FORBIDDEN`, "Agent chats can't go in a project. Start a new chat in the project instead."): an agent's chat never starts in a project.
             Also 403 with no access to the selected model: the run ended on the error answer `model_access_denied`, saved with status `Failed`.
           content:
             application/json:
@@ -68568,8 +68564,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            `projectId` names no project the caller can see (refused before a
-            conversation is saved), or the AI backend has no agent with this key
+            The AI backend has no agent with this key
             or the caller has no access to it (an agent not shared with a
             member is not a 403):
             that turn fails after the user message is saved, the conversation is
@@ -68583,8 +68578,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            The `projectId` names an archived project (`HTTP_CONFLICT`); unarchive it to start chats in it. Refused before a conversation is saved.
-            Also a run that ended on the error answer `needs_reconciliation` (a tool action
+            A run that ended on the error answer `needs_reconciliation` (a tool action
             must be reconciled by an admin before the run can go on); that answer is saved
             with status `Failed` and the response carries `X-Conversation-Id`.
           content:

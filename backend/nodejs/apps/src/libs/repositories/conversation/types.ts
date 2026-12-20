@@ -825,6 +825,18 @@ export interface UndatedDeletedSession {
   updatedAt?: number;
 }
 
+/** A live agent chat that is in a project, as the move-out of agent chats from projects reads it. */
+export interface AgentSessionInProject {
+  orgId: string;
+  id: string;
+  userId: string;
+  agentKey?: string;
+  projectId: string;
+  projectVisibility?: 'private' | 'project';
+  /** Whether anyone is named on it (share rows). */
+  hasMembers: boolean;
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
@@ -1796,6 +1808,26 @@ export interface ConversationRepository {
   setDeletedAtIfUndated(
     dates: ReadonlyArray<{ orgId: string; id: string; deletedAt: number }>,
   ): Promise<number>;
+  /** Live agent chats of every org that are in a project, by id after `after`. */
+  listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]>;
+  /** The chat as `listAgentSessionsInProjects` lists it, read again: null unless it is still a live agent chat in a project. */
+  findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null>;
+  /**
+   * Takes an agent chat out of its project as an unlink does: clears `projectId` and `projectVisibility`, applies
+   * `edition` (the access policy's own placement and access-version change, as a document-store update; a store that
+   * keeps none refuses a non-empty one) and moves `rev`. Only while it is still a live agent chat of `orgId` in
+   * `projectId`, so running it again writes nothing. True when it wrote.
+   */
+  moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    edition: Record<string, unknown>,
+  ): Promise<boolean>;
   /**
    * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,
    * by id after `after`: the ones whose session exists are deleted unless `dryRun`. Copies without a session are left.

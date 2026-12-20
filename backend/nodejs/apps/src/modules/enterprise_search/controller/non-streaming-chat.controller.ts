@@ -156,6 +156,7 @@ const nonStreamingTurn =
       let run: TurnRun;
       if (mode === 'create') {
         const link = await resolveProjectLink(
+          target,
           String(orgId),
           String(userId),
           body,

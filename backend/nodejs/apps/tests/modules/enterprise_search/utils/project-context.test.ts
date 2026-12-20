@@ -13,6 +13,7 @@ import {
   resolveProjectLink,
   newChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
+  AGENT_CHAT_NOT_IN_PROJECT_MESSAGE,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
 import {
   ConflictError,
@@ -35,6 +36,8 @@ const ORG_ID = new mongoose.Types.ObjectId().toString()
 const it = itAsOrg(ORG_ID)
 const USER_ID = new mongoose.Types.ObjectId().toString()
 const PROJECT_ID = new mongoose.Types.ObjectId().toString()
+const ASSISTANT = { kind: 'assistant' } as const
+const AGENT = { kind: 'agent', agentKey: 'agent-1' } as const
 
 function makeProject(overrides: Record<string, any> = {}): any {
   return {
@@ -650,7 +653,7 @@ describe('project-context', () => {
       projectsEnabled.resolves(false)
       const accessStub = sinon.stub(ProjectService, 'assertAccess')
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('expected ForbiddenError')
       } catch (error) {
         expect(error).to.be.instanceOf(ForbiddenError)
@@ -658,15 +661,35 @@ describe('project-context', () => {
       expect(accessStub.called).to.equal(false)
     })
 
+    it("refuses an agent's first send into a project, before the Projects flag or any project access check", async () => {
+      const accessStub = sinon.stub(ProjectService, 'assertAccess')
+      const body = { projectId: PROJECT_ID }
+      // The send is an agent's and names a project.
+      expect(AGENT.kind).to.equal('agent')
+      expect(body.projectId).to.equal(PROJECT_ID)
+      const refused = await resolveProjectLink(AGENT, ORG_ID, USER_ID, body).then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+      expect(refused).to.be.instanceOf(ForbiddenError)
+      expect((refused as ForbiddenError).message).to.equal(AGENT_CHAT_NOT_IN_PROJECT_MESSAGE)
+      expect(projectsEnabled.called).to.equal(false)
+      expect(accessStub.called).to.equal(false)
+    })
+
+    it("leaves an agent's first send outside any project alone", async () => {
+      expect(await resolveProjectLink(AGENT, ORG_ID, USER_ID, { projectVisibility: 'project' })).to.deep.equal({})
+    })
+
     it('returns {} when the body has no projectId', async () => {
-      const result = await resolveProjectLink(ORG_ID, USER_ID, {})
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, {})
       expect(result).to.deep.equal({})
     })
 
     it('resolves projectVisibility "private" by default when project.chatSharing is private', async () => {
       const project = makeProject({ chatSharing: 'private' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
       expect(result.projectId).to.equal(PROJECT_ID)
       expect(result.projectVisibility).to.equal('private')
       expect(result.project).to.equal(project)
@@ -675,14 +698,14 @@ describe('project-context', () => {
     it('defaults projectVisibility to "project" when project.chatSharing is "members"', async () => {
       const project = makeProject({ chatSharing: 'members' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
       expect(result.projectVisibility).to.equal('project')
     })
 
     it('an explicit body.projectVisibility overrides the chatSharing-derived default', async () => {
       const project = makeProject({ chatSharing: 'members' })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, {
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, {
         projectId: PROJECT_ID,
         projectVisibility: 'private',
       })
@@ -692,7 +715,7 @@ describe('project-context', () => {
     it('propagates assertAccess rejection (e.g. NotFoundError for no-access project)', async () => {
       sinon.stub(ProjectService, 'assertAccess').rejects(new NotFoundError('Project not found'))
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('Expected rejection')
       } catch (error) {
         expect(error).to.be.instanceOf(NotFoundError)
@@ -703,7 +726,7 @@ describe('project-context', () => {
       const accessStub = sinon.stub(ProjectService, 'assertAccess')
       const onScopeDenied = sinon.spy()
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
           ...NO_TEAMS,
           oauthScopes: ['conversation:chat'],
           onScopeDenied,
@@ -718,7 +741,7 @@ describe('project-context', () => {
 
     it('accepts a token that carries project:read', async () => {
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
         ...NO_TEAMS,
         oauthScopes: ['conversation:chat', 'project:read'],
       })
@@ -729,7 +752,7 @@ describe('project-context', () => {
       const stub = sinon
         .stub(ProjectService, 'assertAccess')
         .resolves({ role: 'viewer', project: makeProject() })
-      await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
+      await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID }, {
         resolveTeamIds: async () => ['team-1'],
       })
       expect(stub.firstCall.args[4]).to.deep.equal(['team-1'])
@@ -740,7 +763,7 @@ describe('project-context', () => {
         .stub(ProjectService, 'assertAccess')
         .resolves({ role: 'owner', project: makeProject({ isArchived: true }) })
       try {
-        await resolveProjectLink(ORG_ID, USER_ID, { projectId: PROJECT_ID })
+        await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: PROJECT_ID })
         expect.fail('Expected rejection')
       } catch (error) {
         expect(error).to.be.instanceOf(ConflictError)
@@ -748,7 +771,7 @@ describe('project-context', () => {
     })
 
     it('ignores a non-string projectId in the body', async () => {
-      const result = await resolveProjectLink(ORG_ID, USER_ID, { projectId: 123 })
+      const result = await resolveProjectLink(ASSISTANT, ORG_ID, USER_ID, { projectId: 123 })
       expect(result).to.deep.equal({})
     })
   })

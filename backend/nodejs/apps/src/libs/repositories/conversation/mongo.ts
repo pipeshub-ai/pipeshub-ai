@@ -92,6 +92,7 @@ import type {
   DeletedSessionCursor,
   DeletedSessionDto,
   UndatedDeletedSession,
+  AgentSessionInProject,
   SessionAttachmentRef,
   EditionRowFilter,
   EditionSessionUpdate,
@@ -416,6 +417,47 @@ const toRow = (dto: MessageDto): MessageRow => ({ dto });
 
 /** Chats unlinked from a project per write. */
 export const UNLINK_BATCH = 500;
+
+/**
+ * A live agent chat in a project, for the start-up move-out. The partial index `agent_chats_in_projects` holds exactly
+ * these, by id, so a page reads only them (none, once every agent chat is out of its project).
+ */
+const AGENT_IN_PROJECT = {
+  sessionType: 'agent',
+  projectId: { $type: 'objectId' },
+  isDeleted: false,
+} as const;
+const AGENT_IN_PROJECT_FIELDS = {
+  _id: 1,
+  orgId: 1,
+  userId: 1,
+  agentKey: 1,
+  projectId: 1,
+  projectVisibility: 1,
+  'sharedWith.userId': 1,
+} as const;
+interface AgentInProjectRow {
+  _id: mongoose.Types.ObjectId;
+  orgId: mongoose.Types.ObjectId;
+  userId: mongoose.Types.ObjectId;
+  agentKey?: string;
+  projectId: mongoose.Types.ObjectId;
+  projectVisibility?: 'private' | 'project';
+  sharedWith?: unknown[];
+}
+const agentInProjectOf = (row: AgentInProjectRow): AgentSessionInProject => ({
+  orgId: String(row.orgId),
+  id: String(row._id),
+  userId: String(row.userId),
+  ...(row.agentKey !== undefined && row.agentKey !== ''
+    ? { agentKey: row.agentKey }
+    : {}),
+  projectId: String(row.projectId),
+  ...(row.projectVisibility !== undefined
+    ? { projectVisibility: row.projectVisibility }
+    : {}),
+  hasMembers: (row.sharedWith?.length ?? 0) > 0,
+});
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -3707,6 +3749,66 @@ export class MongoConversationRepository implements ConversationRepository {
       { ordered: false },
     );
     return result.modifiedCount;
+  }
+
+  async listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]> {
+    if (limit <= 0 || (after !== null && !validIds(after))) return [];
+    const rows = await ChatSession.find(
+      {
+        ...AGENT_IN_PROJECT,
+        ...(after !== null ? { _id: { $gt: oid(after) } } : {}),
+      },
+      AGENT_IN_PROJECT_FIELDS,
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<AgentInProjectRow[]>();
+    return rows.map(agentInProjectOf);
+  }
+
+  async findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null> {
+    if (!validIds(orgId, id)) return null;
+    const row = await ChatSession.findOne(
+      { ...AGENT_IN_PROJECT, _id: oid(id), orgId: oid(orgId) },
+      AGENT_IN_PROJECT_FIELDS,
+    )
+      .read('primary')
+      .lean<AgentInProjectRow>();
+    return row ? agentInProjectOf(row) : null;
+  }
+
+  async moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    edition: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (!validIds(session.id, session.orgId, session.projectId)) return false;
+    const editionUnset = edition.$unset as Record<string, unknown> | undefined;
+    const editionInc = edition.$inc as Record<string, unknown> | undefined;
+    const update = {
+      ...edition,
+      $unset: { ...editionUnset, projectId: '', projectVisibility: '' },
+      // Merged with the access policy's own `$inc`, never in place of it: both counters move.
+      $inc: { ...editionInc, rev: 1 },
+    };
+    const result = await ChatSession.updateOne(
+      {
+        _id: oid(session.id),
+        orgId: oid(session.orgId),
+        sessionType: 'agent',
+        isDeleted: false,
+        projectId: oid(session.projectId),
+      },
+      update,
+      { runValidators: true },
+    );
+    return result.modifiedCount > 0;
   }
 
   async dropMigratedLegacyCopies(

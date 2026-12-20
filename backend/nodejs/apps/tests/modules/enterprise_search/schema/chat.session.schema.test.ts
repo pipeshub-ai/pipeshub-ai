@@ -67,3 +67,17 @@ describe('enterprise_search/schema/chat.session.schema: projectVisibleAt', () =>
     expect(await validationErrorOf(session)).to.equal(undefined)
   })
 })
+
+describe('enterprise_search/schema/chat.session.schema: agent chats in projects', () => {
+  it('declares the partial index of live agent chats in a project, by id, which the start-up move-out pages', () => {
+    const idx = (ChatSession.schema.indexes() as Array<[Record<string, number>, Record<string, unknown> | undefined]>).find(
+      ([, opts]) => opts?.name === 'agent_chats_in_projects',
+    )
+    expect(idx?.[0]).to.deep.equal({ sessionType: 1, _id: 1 })
+    expect(idx?.[1]?.partialFilterExpression).to.deep.equal({
+      sessionType: 'agent',
+      projectId: { $type: 'objectId' },
+      isDeleted: false,
+    })
+  })
+})

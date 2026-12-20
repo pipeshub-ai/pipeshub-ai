@@ -216,6 +216,19 @@ chatSessionSchema.index(
   { expiresAt: 1 },
   { partialFilterExpression: { isTemporary: true } },
 );
+// Only live agent chats still in a project, which none should be: the start-up move-out pages them by id on every
+// start (`listAgentSessionsInProjects`), and once they are all out the index is empty and a page reads nothing.
+chatSessionSchema.index(
+  { sessionType: 1, _id: 1 },
+  {
+    name: 'agent_chats_in_projects',
+    partialFilterExpression: {
+      sessionType: 'agent',
+      projectId: { $type: 'objectId' },
+      isDeleted: false,
+    },
+  },
+);
 
 schemaExtensions.chatSession(chatSessionSchema);
 chatSessionSchema.index(

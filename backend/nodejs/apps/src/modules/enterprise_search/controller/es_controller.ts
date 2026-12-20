@@ -214,6 +214,7 @@ import {
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
+  agentChatNotInProjectError,
   applyProjectScope,
   loadProjectForSession,
   projectCallerFromRequest,
@@ -2270,7 +2271,8 @@ export const unshareAgentConversation = unshareConversationById;
  * PUT /api/v1/agents/:agentKey/conversations/:conversationId/project
  * @desc Link or unlink a chat/agent session to a project. Authorized by the
  * route's `linkProject` guard (owner only; a shared recipient cannot move
- * someone else's conversation between projects). `projectId: null` unlinks. `ProjectService.assertAccess`
+ * someone else's conversation between projects). `projectId: null` unlinks.
+ * An agent chat can only be unlinked: linking one is refused (403). `ProjectService.assertAccess`
  * enforces the caller has at least viewer access to the target project
  * (cross-org / no-access -> 404, never a leak of the project's existence).
  */
@@ -2287,6 +2289,10 @@ export const setConversationProject = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { projectId } = req.body as { projectId: string | null };
+    // An agent chat can leave a project (unlink), never go in one.
+    if (agentKey && projectId !== null) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -2387,6 +2393,7 @@ export const setConversationProject = async (
  * members of its project ('project') or stays visible only to its owner
  * ('private', the default — see plan's "Chats in shared projects are
  * private by default"). Requires the session already be linked to a project.
+ * Refused (403) on the agent route: agent chats are never in a project.
  */
 export const setConversationProjectVisibility = async (
   req: AuthenticatedUserRequest,
@@ -2397,6 +2404,10 @@ export const setConversationProjectVisibility = async (
     const orgId = req.user?.orgId;
     const { agentKey } = req.params;
     const { visibility } = req.body as { visibility: 'private' | 'project' };
+    // An agent chat is never in a project, so it has no visibility to one to set.
+    if (agentKey) {
+      throw agentChatNotInProjectError();
+    }
 
     const scope: SessionScope = agentKey
       ? { kind: 'agent', agentKey }
@@ -4114,7 +4125,12 @@ const runFork = async (
 
     const fields: ForkSessionFields = {
       ...target.fields,
-      projectId: await resolveForkProjectId(source, orgId, userId),
+      // The route names the kind: an agent chat's fork stays out of every project.
+      projectId: await resolveForkProjectId(
+        { projectId: source.projectId, sessionType: target.fields.sessionType },
+        orgId,
+        userId,
+      ),
     };
     // A room's notes are its people's conversation with each other, not the chat being forked; and no row the forker is
     // given none of is in it, the fork point included.

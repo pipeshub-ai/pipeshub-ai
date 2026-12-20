@@ -279,6 +279,18 @@ export interface ConversationAclExtension {
     after: ProjectPlacement,
     now: Date,
   ): ProjectPlacementFields;
+  /**
+   * Takes an agent chat out of its project for the start-up move-out, as an unlink (`projectId: null`) does: the project
+   * link and placement fields cleared, its `rev` and access version moved, only while it is still a live agent chat in
+   * `projectId`. True when it wrote. Without it the move-out writes `versionBump` and `projectPlacement` as
+   * document-store updates (`moveAgentSessionOutOfProject`).
+   */
+  moveAgentChatOutOfProject?(session: {
+    orgId: string;
+    id: string;
+    projectId: string;
+    projectVisibility?: 'private' | 'project';
+  }): Promise<boolean>;
 }
 
 /** What a project update needs besides the shared settings. */

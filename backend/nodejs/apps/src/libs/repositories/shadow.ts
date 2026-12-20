@@ -143,6 +143,8 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'pageForRetention',
   'listUndatedDeleted',
   'listArchivedAgentGroups',
+  'listAgentSessionsInProjects',
+  'findAgentSessionInProject',
   'listConversations',
   'listConversationUnion',
   'listArtifactMarkerContents',

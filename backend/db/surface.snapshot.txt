@@ -2500,6 +2500,7 @@ index conversation.chat_messages_sources_read on conversation.chat_messages uniq
 index conversation.chat_session_members_by_user on conversation.chat_session_members unique=false exclusion=false valid=true def=2dd10822abf05244c456f4626881c201
 index conversation.chat_session_members_pkey on conversation.chat_session_members unique=true exclusion=false valid=true def=88abc22eb02684fd771d6b2fd618fbe2
 index conversation.chat_sessions_agent on conversation.chat_sessions unique=false exclusion=false valid=true def=d7b4f3cf3cb745ab920f2fb7128a803e
+index conversation.chat_sessions_agent_in_project on conversation.chat_sessions unique=false exclusion=false valid=true def=6bea1c41e669b367853fee901c8837cf
 index conversation.chat_sessions_archived_list on conversation.chat_sessions unique=false exclusion=false valid=true def=aa976fb35fb280e45514f09790fdfe9c
 index conversation.chat_sessions_by_agent_key on conversation.chat_sessions unique=false exclusion=false valid=true def=17e5f9dbbb075b011dabf4b632eeba15
 index conversation.chat_sessions_erasure_requested on conversation.chat_sessions unique=false exclusion=false valid=true def=875d735dce4913ac320b05bf533a4ba8

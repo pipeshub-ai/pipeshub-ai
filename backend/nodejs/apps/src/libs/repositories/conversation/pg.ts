@@ -104,6 +104,7 @@ import type {
   DeletedSessionCursor,
   DeletedSessionDto,
   UndatedDeletedSession,
+  AgentSessionInProject,
   SessionAttachmentRef,
   EditionRowFilter,
   EditionSessionFilter,
@@ -799,6 +800,62 @@ async function namedCitations(
     ],
   );
   return rows.map((r) => r.id);
+}
+
+/**
+ * A live agent chat in a project, for the start-up move-out. The partial index `chat_sessions_agent_in_project` holds
+ * exactly these, by id, so a page reads only them (none, once every agent chat is out of its project).
+ */
+const AGENT_IN_PROJECT_SQL = {
+  AGENT_IN_PROJECT: `s.session_type = 'agent' AND s.project_id IS NOT NULL AND NOT s.is_deleted`,
+  COLUMNS:
+    's.org_id, s.id, s.user_id, s.agent_key, s.project_id, s.project_visibility',
+};
+interface AgentInProjectRow {
+  org_id: string;
+  id: string;
+  user_id: string;
+  agent_key: string | null;
+  project_id: string;
+  project_visibility: 'private' | 'project' | null;
+}
+
+/** The rows as the move-out reads them, with whether anyone is named on each (its share rows). */
+async function agentsInProjectOf(
+  k: PgKernelTx,
+  rows: readonly AgentInProjectRow[],
+): Promise<AgentSessionInProject[]> {
+  const idsByOrg = new Map<string, string[]>();
+  for (const r of rows)
+    idsByOrg.set(r.org_id, [...(idsByOrg.get(r.org_id) ?? []), r.id]);
+  // Share rows are read through SHARED_WITH, which names the org as $1 and reads where this build keeps them.
+  const named = new Set<string>();
+  for (const [orgId, ids] of idsByOrg) {
+    const shared = await k.query<{
+      id: string;
+      shared_with: unknown[] | null;
+    }>(
+      SQL(
+        `/* pipeshub:conversation.agent_sessions_in_projects_shared */ SELECT s.id, @{SHARED}
+          FROM conversation.chat_sessions s WHERE s.org_id = $1 AND s.id = ANY($2::text[])`,
+        { SHARED: SHARED_WITH },
+      ),
+      [orgId, ids],
+    );
+    for (const r of shared.rows)
+      if ((r.shared_with?.length ?? 0) > 0) named.add(r.id);
+  }
+  return rows.map((r) => ({
+    orgId: r.org_id,
+    id: r.id,
+    userId: r.user_id,
+    ...(r.agent_key !== null ? { agentKey: r.agent_key } : {}),
+    projectId: r.project_id,
+    ...(r.project_visibility !== null
+      ? { projectVisibility: r.project_visibility }
+      : {}),
+    hasMembers: named.has(r.id),
+  }));
 }
 
 export class PgConversationRepository
@@ -4488,6 +4545,72 @@ export class PgConversationRepository
         updatedAt: r.updated_at.getTime(),
       }));
     });
+  }
+
+  async listAgentSessionsInProjects(
+    after: string | null,
+    limit: number,
+  ): Promise<AgentSessionInProject[]> {
+    const afterId = after !== null ? oidOf(after) : null;
+    if (limit <= 0 || afterId === undefined) return [];
+    return jobsReadAcrossOrgs('agent-chats-out-of-projects', async (k) => {
+      const { rows } = await k.query<AgentInProjectRow>(
+        SQL(
+          `/* pipeshub:conversation.agent_sessions_in_projects_page */ SELECT @{COLUMNS}
+            FROM conversation.chat_sessions s
+            WHERE @{AGENT_IN_PROJECT} AND ($1::text IS NULL OR s.id > $1::text)
+            ORDER BY s.id LIMIT $2`,
+          AGENT_IN_PROJECT_SQL,
+        ),
+        [afterId, limit],
+      );
+      return agentsInProjectOf(k, rows);
+    });
+  }
+
+  async findAgentSessionInProject(
+    orgId: string,
+    id: string,
+  ): Promise<AgentSessionInProject | null> {
+    const sessionId = oidOf(id);
+    if (sessionId === undefined) return null;
+    return jobsReadAcrossOrgs('agent-chats-out-of-projects', async (k) => {
+      const { rows } = await k.query<AgentInProjectRow>(
+        SQL(
+          `/* pipeshub:conversation.agent_session_in_project */ SELECT @{COLUMNS}
+            FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.id = $2::text AND @{AGENT_IN_PROJECT}`,
+          AGENT_IN_PROJECT_SQL,
+        ),
+        [orgId, sessionId],
+      );
+      return (await agentsInProjectOf(k, rows))[0] ?? null;
+    });
+  }
+
+  async moveAgentSessionOutOfProject(
+    session: { orgId: string; id: string; projectId: string },
+    edition: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (Object.keys(edition).length > 0) {
+      throw new Error('Access versions are not kept on this document store');
+    }
+    const id = oidOf(session.id);
+    const projectId = oidOf(session.projectId);
+    if (id === undefined || projectId === undefined) return false;
+    return jobsReadAcrossOrgs(
+      'agent-chats-out-of-projects',
+      async (k) => {
+        const r = await k.query(
+          `/* pipeshub:conversation.move_agent_session_out_of_project */ UPDATE conversation.chat_sessions s
+              SET project_id = NULL, project_visibility = NULL, rev = s.rev + 1, updated_at = $4
+            WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = 'agent' AND NOT s.is_deleted AND s.project_id = $3::text`,
+          [session.orgId, id, projectId, new Date()],
+        );
+        return (r.rowCount ?? 0) > 0;
+      },
+      true,
+    );
   }
 
   async setDeletedAtIfUndated(

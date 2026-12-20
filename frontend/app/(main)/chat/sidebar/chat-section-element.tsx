@@ -535,7 +535,8 @@ export function ChatSectionElement({
         onDelete={() => setDeleteDialogOpen(true)}
         showRename={true}
         showArchive={true}
-        onMoveToProject={projectsEnabled ? () => setMoveDialogOpen(true) : undefined}
+        // Agent chats never go in a project; one already in a project can still be taken out.
+        onMoveToProject={projectsEnabled && !agentId ? () => setMoveDialogOpen(true) : undefined}
         onRemoveFromProject={
           projectsEnabled && conversation.projectId ? () => void handleRemoveFromProject() : undefined
         }
