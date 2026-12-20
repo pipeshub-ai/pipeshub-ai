@@ -39,7 +39,7 @@ def _mapper() -> CitationRefMapper:
     return mapper
 
 
-def _private_context() -> Any:  # noqa: ANN401
+def _private_context() -> Any:
     contract = load_contract()
     context = make_context()
     context.tool_state[PROFILE_STATE_KEY] = ChatProfile(
@@ -125,6 +125,13 @@ class TestTheLiveTextChannel:
         deltas = [e["data"]["delta"] for e in sink.events if e["event"] == "TEXT_MESSAGE_CONTENT"]
         assert all("evil" not in d.lower() for d in deltas)
         assert "".join(deltas) == accept_turn_citations(answer, _mapper())[0]
+
+    @pytest.mark.parametrize("loose", [str.upper, lambda ref: ref.replace("ref", "ref_"), lambda ref: f"#{ref}"])
+    async def test_a_loosely_written_id_of_this_turn_still_cites_it(self, loose) -> None:
+        context = _private_context()
+        ref = next(iter(context.tool_state["citation_ref_mapper"].ref_to_url))
+        answer = f"Il canone è € 1.850,00 [fonte]({loose(ref)})."
+        assert private_stream_text(context, answer, final=True) == f"Il canone è € 1.850,00 [fonte]({ref})."
 
     async def test_outside_a_private_mode_the_text_is_unchanged(self) -> None:
         context = make_context()

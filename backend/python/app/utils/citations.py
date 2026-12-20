@@ -365,8 +365,8 @@ _LOOSE_REF_LINK_RE = re.compile(
 )
 
 
-def _canonicalize_loose_ref_links(text: str) -> str:
-    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2)})', text)
+def canonicalize_loose_ref_links(text: str) -> str:
+    return _LOOSE_REF_LINK_RE.sub(lambda m: f'[{m.group(1)}](ref{m.group(2).lower()})', text)
 
 
 def normalize_malformed_citations(text: str) -> str:
@@ -384,7 +384,7 @@ def normalize_malformed_citations(text: str) -> str:
     * Bare refN token            ``ref5``                   →  ``[source](ref5)``
     * Bare tiny web-ref URL      ``https://ref5.xyz``       →  ``[source](https://ref5.xyz)``
     """
-    text = _canonicalize_loose_ref_links(text)
+    text = canonicalize_loose_ref_links(text)
     text = _normalize_context_label_refs(text)
     text = _unwrap_ref_link_targets(text)
     text = _expand_multi_ref_links(text)
@@ -601,8 +601,13 @@ _LINK_TEXT_ECHO_WINDOW = 2000
 _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 
+def is_citation_label(link_text: str) -> bool:
+    """Link words that only say "source" (in any of the product's languages) or give a citation number."""
+    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()))
+
+
 def _is_label_or_id(link_text: str) -> bool:
-    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
+    return bool(is_citation_label(link_text) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
 
 
 def _is_url_text(link_text: str) -> bool:
