@@ -75,6 +75,7 @@ describe("a conversation's workspace when its owner changes", () => {
   let repository: InMemoryWorkspaceRepository;
   let service: WorkspaceService;
   let lines: Array<[string, Record<string, unknown>]>;
+  let writers: InMemoryWorkspaceWriterStore;
 
   beforeEach(async () => {
     lines = [];
@@ -85,7 +86,7 @@ describe("a conversation's workspace when its owner changes", () => {
     const ring = dataKeyRing();
     const runs = new Map<string, HarnessRun>();
     for (const r of [previous, collaborator, admin]) runs.set(r.runId, r);
-    const writers = new InMemoryWorkspaceWriterStore();
+    writers = new InMemoryWorkspaceWriterStore();
     repository = new InMemoryWorkspaceRepository(writers);
     service = new WorkspaceService({
       runs: { get: async (_orgId, runId) => runs.get(runId) ?? null },
@@ -335,6 +336,86 @@ describe("a conversation's workspace when its owner changes", () => {
     }
   });
 
+  describe('a write admitted at revision 0 before the handover, resumed after the reopen', () => {
+    const asPreviousIn3 = { orgId: ORG, sessionId: 's3', actorId: 'u1' };
+    const previousIn3 = { ...previous, runId: 'run-prev-3', sessionId: 's3' };
+    const adminIn3 = { ...admin, runId: 'run-admin-3', sessionId: 's3' };
+    const handOverAndReopen = async () => {
+      await repository.retireRoots(ORG, ['s3'], 'u9', 5_000);
+      expect((await service.reopenRetired(ORG, 's3', 'u9')).reopened).to.equal(true);
+    };
+    const freshAdminWrite = async () => {
+      const first = await service.commit(claims(adminIn3), 'ws:s3', {
+        baseRevision: 1,
+        reason: 'autosave',
+        changes: { upserts: [file('a.txt', 'a')], deletes: [] },
+      });
+      expect(first.revision).to.equal(2);
+      expect(first.files.map((entry) => entry.path)).to.deep.equal(['a.txt']);
+    };
+    let original: unknown;
+
+    beforeEach(() => {
+      original = (service as unknown as { runs: unknown }).runs;
+      const runs = new Map([adminIn3, previousIn3].map((r) => [r.runId, r]));
+      (service as unknown as { runs: unknown }).runs = {
+        get: async (_orgId: string, runId: string) => runs.get(runId) ?? null,
+      };
+    });
+    afterEach(() => {
+      (service as unknown as { runs: unknown }).runs = original;
+    });
+
+    it("an owner's upload waiting for its writer lease never lands", async () => {
+      const acquire = writers.acquire.bind(writers);
+      writers.acquire = async (...args) => {
+        writers.acquire = acquire;
+        await handOverAndReopen();
+        return acquire(...args);
+      };
+      expect(
+        await workspaceCode(
+          service.upload({
+            ...asPreviousIn3,
+            baseRevision: 0,
+            idempotencyKey: 'k',
+            files: [file('late.txt', 'late')],
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      expect(await repository.head(ORG, 'ws:s3')).to.deep.include({
+        revision: 1,
+        principal: 'u9',
+      });
+      expect((await service.head(claims(adminIn3), 'ws:s3')).files).to.deep.equal([]);
+      await freshAdminWrite();
+    });
+
+    it("a worker's commit paused while it seals never lands", async () => {
+      const append = repository.append.bind(repository);
+      repository.append = async (move) => {
+        repository.append = append;
+        await handOverAndReopen();
+        return append(move);
+      };
+      expect(
+        await workspaceCode(
+          service.commit(claims(previousIn3), 'ws:s3', {
+            baseRevision: 0,
+            reason: 'autosave',
+            changes: { upserts: [file('late.txt', 'late')], deletes: [] },
+          }),
+        ),
+      ).to.equal('WORKSPACE_CONFLICT');
+      expect(await repository.head(ORG, 'ws:s3')).to.deep.include({
+        revision: 1,
+        principal: 'u9',
+      });
+      expect((await service.head(claims(adminIn3), 'ws:s3')).files).to.deep.equal([]);
+      await freshAdminWrite();
+    });
+  });
+
   it('a pass that finds the root already open never reopens a later change of owner it did not erase', async () => {
     await handOver();
     expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);
@@ -400,5 +481,23 @@ describe("a conversation's workspace when its owner changes", () => {
     });
     expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(false);
     expect(await repository.manifest(ORG, ROOT, 3)).not.to.equal(null);
+  });
+
+  it('a pass for a conversation moved before roots were retired never takes over a later change of owner that lands meanwhile', async () => {
+    // The pass reads the root open and unowned; the conversation moves on to u7 before the pass retires it.
+    const read = repository.head.bind(repository);
+    repository.head = async (orgId, workspaceId) => {
+      const head = await read(orgId, workspaceId);
+      repository.head = read;
+      await repository.retireRoots(ORG, ['s1'], 'u7', 6_000);
+      return head;
+    };
+    await service.reopenRetired(ORG, 's1', 'u9');
+    expect(await repository.head(ORG, ROOT)).to.deep.include({
+      principal: 'u7',
+    });
+    expect(
+      lines.some(([message]) => message === 'workspace.root_retired_late'),
+    ).to.equal(false);
   });
 });

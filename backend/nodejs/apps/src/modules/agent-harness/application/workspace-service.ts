@@ -1406,21 +1406,24 @@ export class WorkspaceService {
     ) {
       // Every change of owner names the root's principal, so a root without one moved before roots were retired:
       // whatever it holds was written under the previous owner's access, and the new owner's writes since go with it.
-      await this.repository.retireRoots(
+      // Conditional: a later change of owner that named its own principal since the read above keeps it.
+      const retired = await this.repository.retireUnowned(
         orgId,
-        [sessionId],
+        sessionId,
         principal,
         this.now(),
       );
-      this.logger.warn(
-        'workspace.root_retired_late',
-        harnessLogMeta('workspace.root_retired_late', {
-          orgId,
-          sessionId,
-          workspaceId,
-          revision: before.revision,
-        }),
-      );
+      if (retired) {
+        this.logger.warn(
+          'workspace.root_retired_late',
+          harnessLogMeta('workspace.root_retired_late', {
+            orgId,
+            sessionId,
+            workspaceId,
+            revision: before.revision,
+          }),
+        );
+      }
     }
     const erased = await this.repository.eraseRetired(orgId, sessionId);
     const result = {

@@ -261,6 +261,24 @@ export class MongoWorkspaceRepository implements WorkspaceRepository {
     return result.matchedCount + result.upsertedCount;
   }
 
+  async retireUnowned(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+    _at: number,
+  ): Promise<boolean> {
+    const result = await AgentWorkspaceHeadModel.updateOne(
+      {
+        orgId: eq(orgId),
+        workspaceId: eq(sessionWorkspaceId(sessionId)),
+        retired: { $ne: true },
+        principal: null,
+      },
+      { $set: { retired: true, retirement: randomUUID(), principal } },
+    );
+    return result.modifiedCount === 1;
+  }
+
   async eraseRetired(
     orgId: string,
     sessionId: string,

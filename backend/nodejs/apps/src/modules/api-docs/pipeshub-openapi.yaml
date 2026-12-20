@@ -96021,8 +96021,10 @@ paths:
             `AGENT_HARNESS_ORG_POLICY_REFUSED`, `AGENT_HARNESS_ACCOUNT_MISSING`,
             `AGENT_HARNESS_ROUTE_UNAVAILABLE` when a coder agent does not grant the model, ...). The
             worker reports it to the model as a refused call; the run goes on.
-            Also `AGENT_HARNESS_WORKSPACE_FORBIDDEN` when the conversation changed owner and the
-            run's actor is not its new owner.
+            Also `AGENT_HARNESS_WORKSPACE_FORBIDDEN` when the child's workspace
+            reaches the session's root tree (its workspace, forks or skill bundles), the conversation
+            changed owner and the run's actor is not its new owner; a child in a participant's own
+            workspace is not refused for this.
         '404': { description: Run not found in the token tenant }
         '409':
           description: |
@@ -96366,7 +96368,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
         '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96391,7 +96393,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
         '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96430,7 +96432,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
         '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT`: the head moved; or a stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
         '413': { description: The workspace would exceed 20000 files }
@@ -96469,7 +96471,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
         '409': { description: "`AGENT_HARNESS_WORKSPACE_FORK_CONFLICT`: the id is taken by another origin or is not a fork; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96530,7 +96532,7 @@ paths:
                     description: "How the merge changed each `merged` path in the target, keyed by that path; journaled as `workspace.committed` `kinds`"
                   forkRevision: { type: integer, minimum: 0, description: "The fork revision the merge took; it holds the fork's side of each conflict" }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
         '409': { description: "`AGENT_HARNESS_WORKSPACE_NOT_A_FORK`, `AGENT_HARNESS_WORKSPACE_CONFLICT` (the target moved during the merge), a stale attempt, or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96575,7 +96577,7 @@ paths:
                   renewed: { type: boolean, description: "This run already held it; present when `acquired`" }
         '400': { description: Invalid body }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or a child run's target is not its own fork, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
         '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96615,7 +96617,7 @@ paths:
                   workspaceId: { type: string }
                   released: { type: boolean }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: Run not found in the token tenant }
         '409': { description: "Stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 
@@ -96651,7 +96653,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AgentHarnessWorkspaceManifest' }
         '401': { description: "Missing, invalid, expired or superseded attempt token, or one for another run or attempt" }
-        '403': { description: "The workspace is not the run's session's, or the conversation changed owner and the run's actor is not its new owner (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
+        '403': { description: "The workspace is not the run's session's, or the call reaches the session's root tree (its workspace, forks or skill bundles) after the conversation changed owner and the run's actor is not its new owner; a participant's own workspace is not refused for this (`AGENT_HARNESS_WORKSPACE_FORBIDDEN`)" }
         '404': { description: "Run not found in the token tenant, or `AGENT_HARNESS_WORKSPACE_REVISION_NOT_FOUND`" }
         '409': { description: "`AGENT_HARNESS_WORKSPACE_CONFLICT` or a stale attempt; or the conversation's files are held for its new owner (`AGENT_HARNESS_WORKSPACE_OWNER_CHANGING`, retry later)" }
 

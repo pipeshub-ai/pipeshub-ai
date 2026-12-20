@@ -63,10 +63,11 @@ export interface PrincipalErasureJob {
   transfers: OwnerTransfer[];
   journaled: number;
   /**
-   * How many deletions asked for this job: each `requestUser` adds one, so a pass that read the job before a later
-   * request (which may add no transfers) neither writes its progress nor removes it.
+   * Which request the job is at: every `requestOrg` that creates it and every `requestUser` gives it a new random id,
+   * so a pass that read the job before a later request (which may add no transfers, or recreate a job that was
+   * removed) neither writes its progress nor removes it. Null on a job stored before it was kept.
    */
-  requests: number;
+  incarnation: string | null;
   counts: Record<string, number>;
   /** State the org's erasure steps keep on the job beyond these fields (`HarnessEdition.orgErasure`); null: none. */
   extension: Readonly<Record<string, unknown>> | null;

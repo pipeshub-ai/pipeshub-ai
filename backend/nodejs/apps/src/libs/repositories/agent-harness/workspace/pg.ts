@@ -292,6 +292,31 @@ export class PgWorkspaceRepository implements WorkspaceRepository {
     });
   }
 
+  retireUnowned(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+    _at: number,
+  ): Promise<boolean> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        const { rowCount } = await k.query(
+          `/* pipeshub:harness.workspace_heads_retire_unowned */ UPDATE harness.workspace_heads
+            SET doc = doc || jsonb_build_object('retired', true, 'retirement', $3::text, 'principal', $4::text)
+          WHERE org_id = $1 AND workspace_id = $2
+            AND COALESCE((doc->>'retired')::boolean, false) = false
+            AND doc->>'principal' IS NULL`,
+          [orgId, sessionWorkspaceId(sessionId), randomUUID(), principal],
+        );
+        return (rowCount ?? 0) === 1;
+      },
+    );
+  }
+
   eraseRetired(
     orgId: string,
     sessionId: string,

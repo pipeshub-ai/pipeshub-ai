@@ -125,6 +125,17 @@ export interface WorkspaceRepository<Tx = unknown> {
     tx?: Tx,
   ): Promise<number>;
   /**
+   * Retires the session's root to `principal` only while it is open and names no principal: a root whose owner
+   * changed before roots were retired. False when the root is missing, retired or names a principal, so a later
+   * change of owner that named its own is never overwritten.
+   */
+  retireUnowned(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+    at: number,
+  ): Promise<boolean>;
+  /**
    * Deletes a retired root tree's records: every manifest of the root, and the heads, manifests and write leases
    * of every `ws:{sessionId}:*` workspace (forks, skill bundles) except the participants' own (`ws:{sessionId}:p:*`).
    * The sealed file objects and the session's key are not touched: no manifest names those objects any more. The

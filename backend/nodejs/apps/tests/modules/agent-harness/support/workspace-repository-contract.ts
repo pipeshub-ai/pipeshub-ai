@@ -250,6 +250,50 @@ export function describeWorkspaceStoresContract(
       });
     });
 
+    it('a late retirement takes only an open root with no principal, never one a change of owner named', async () => {
+      const { repository } = stores;
+      expect(
+        await repository.retireUnowned(WS_ORG, 's1', 'u-late', 5_000),
+        'no root',
+      ).to.equal(false);
+      expect(await repository.head(WS_ORG, 'ws:s1')).to.equal(null);
+      await repository.append({
+        manifest: storedManifest('ws:s1', 1),
+        expectedRevision: 0,
+      });
+      expect(
+        await repository.retireUnowned(WS_ORG, 's1', 'u-late', 5_000),
+      ).to.equal(true);
+      const late = await repository.head(WS_ORG, 'ws:s1');
+      expect(late).to.deep.include({ retired: true, principal: 'u-late' });
+      expect(late?.retirement).to.be.a('string');
+      expect(
+        await repository.retireUnowned(WS_ORG, 's1', 'u-other', 6_000),
+        'already retired',
+      ).to.equal(false);
+      await repository.append({
+        manifest: storedManifest('ws:s2', 1),
+        expectedRevision: 0,
+      });
+      await repository.retireRoots(WS_ORG, ['s2'], 'u-next', 6_000);
+      const named = await repository.eraseRetired(WS_ORG, 's2');
+      await repository.append({
+        manifest: storedManifest('ws:s2', 2),
+        expectedRevision: 1,
+        reopen: named.retirement!,
+      });
+      expect(
+        await repository.retireUnowned(WS_ORG, 's2', 'u-late', 7_000),
+        'open but named',
+      ).to.equal(false);
+      expect(await repository.head(WS_ORG, 'ws:s2')).to.deep.include({
+        principal: 'u-next',
+      });
+      expect((await repository.head(WS_ORG, 'ws:s2'))?.retired).to.not.equal(
+        true,
+      );
+    });
+
     it('a later change of owner gives the root a new retirement: a reopen of the erased one moves nothing', async () => {
       const { repository } = stores;
       await repository.append({

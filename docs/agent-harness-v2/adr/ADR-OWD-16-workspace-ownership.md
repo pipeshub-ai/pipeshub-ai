@@ -37,12 +37,15 @@ files will not be in it (`WORKSPACE_OWNER_CHANGING`, retryable), anyone else tha
 user erasure job's `owner_workspaces` step then deletes the root tree's records: every manifest of the session's
 workspace, and the heads, manifests and write leases of its forks and skill bundles, every participant's own
 workspace kept. It reopens the workspace empty to the admin (`WorkspaceService.reopenRetired`) at a new revision, so
-a write that read the head before the handover never lands, and only for the retirement its erase deleted, so a later
-change of owner is never reopened unerased. A root whose owner changed before roots were retired (no principal on
-its head) is retired by that step first. A failure is retried and, until then, the files stay out of reach. Only the
-new owner reaches it afterwards: a previous owner's run still at work is refused. A deletion asked again (the person
-restored, then deleted) re-arms the job from its first step, and a pass that read it before writes and removes
-nothing (`requests`).
+a write to the root's head that read it before the handover never lands, and only for the retirement its erase
+deleted, so a later change of owner is never reopened unerased. That guarantee is for writes to the root's head: a
+fork created after the reopen from a source its run read before the handover is not fenced by it. A root whose owner
+changed before roots were retired (no principal on its head) is retired by that step first, and only while its head
+still names no principal, so a later change of owner that named its own is never overwritten. A failure is retried
+and, until then, the files stay out of reach. Only the new owner reaches the root tree afterwards: a previous owner's
+run still at work is refused there, and keeps only a participant's own workspace. A deletion asked again (the person
+restored, then deleted) re-arms the job from its first step, or creates it again once it was removed, each time with
+a new `incarnation`, so a pass that read it before writes and removes nothing.
 
 This is not a complete erasure. The sealed file objects stay in the blob store, and the session's data key stays,
 because the key is one per session and the participants' own workspaces still use it. No manifest names those objects

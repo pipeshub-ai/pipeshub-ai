@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { Tx } from '../../uow';
 import {
   ORG_ERASURE_STEPS,
@@ -50,7 +51,7 @@ const toJob = (doc: StoredJob): PrincipalErasureJob => ({
   cursor: doc.cursor ?? null,
   transfers: [...doc.transfers],
   journaled: doc.journaled,
-  requests: doc.requests ?? 0,
+  incarnation: doc.incarnation ?? null,
   counts: { ...doc.counts },
   extension: doc.extension ?? null,
   failures: doc.failures,
@@ -99,7 +100,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: [],
       journaled: 0,
-      requests: 1,
+      incarnation: randomUUID(),
       counts: {},
       extension: request.extension ?? null,
       failures: 0,
@@ -150,7 +151,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: request.transfers,
       journaled: 0,
-      requests: 1,
+      incarnation: randomUUID(),
       counts: {},
       failures: 0,
       nextAttemptAt: request.requestedAt,
@@ -158,8 +159,8 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     };
     // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
     // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
-    // `journaled` is kept, so moves already journaled are not journaled twice. `requests` moves on every request, so
-    // a pass that read the job before cannot write over or remove the re-armed job.
+    // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
+    // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_request_user */ INSERT INTO harness.principal_erasures AS j
@@ -169,7 +170,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
              j.doc || jsonb_build_object(
                'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
                'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
-               'requests', COALESCE((j.doc->>'requests')::bigint, 0) + 1),
+               'incarnation', EXCLUDED.doc->'incarnation'),
              '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
         [
           request.orgId,
@@ -231,20 +232,26 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.principal_erasures_progress */ UPDATE harness.principal_erasures
             SET doc = doc || $4::jsonb
-          WHERE org_id = $1 AND id = $2 AND step = $3 AND COALESCE((doc->>'requests')::bigint, 0) = $5`,
-        [job.orgId, jobId(job), expectedStep, docParam(progress), job.requests],
+          WHERE org_id = $1 AND id = $2 AND step = $3 AND doc->>'incarnation' IS NOT DISTINCT FROM $5::text`,
+        [
+          job.orgId,
+          jobId(job),
+          expectedStep,
+          docParam(progress),
+          job.incarnation,
+        ],
       );
       return rowCount === 1;
     });
   }
 
-  /** A writer's copy is current only while no later deletion of the user asked for the job (`requests`, 0 when absent). */
+  /** A writer's copy is current only while no later request re-armed or recreated the job (`incarnation`). */
   async remove(job: PrincipalErasureJob): Promise<void> {
     await orgOrJobsUnit(undefined, job.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_remove */ DELETE FROM harness.principal_erasures
-          WHERE org_id = $1 AND id = $2 AND COALESCE((doc->>'requests')::bigint, 0) = $3`,
-        [job.orgId, jobId(job), job.requests],
+          WHERE org_id = $1 AND id = $2 AND doc->>'incarnation' IS NOT DISTINCT FROM $3::text`,
+        [job.orgId, jobId(job), job.incarnation],
       ),
     );
   }

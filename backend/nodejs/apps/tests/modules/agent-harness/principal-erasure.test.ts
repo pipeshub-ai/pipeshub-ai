@@ -34,7 +34,7 @@ const orgJob = (overrides: Partial<PrincipalErasureJob> = {}): PrincipalErasureJ
   cursor: null,
   transfers: [],
   journaled: 0,
-  requests: 1,
+  incarnation: 'incarnation-1',
   counts: {},
   extension: null,
   failures: 0,

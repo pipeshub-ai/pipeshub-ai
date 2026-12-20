@@ -136,6 +136,19 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
     return sessionIds.length;
   }
 
+  async retireUnowned(
+    orgId: string,
+    sessionId: string,
+    principal: string,
+    at: number,
+  ): Promise<boolean> {
+    const head = this.heads.get(key(orgId, sessionWorkspaceId(sessionId)));
+    if (head === undefined || head.retired === true) return false;
+    if ((head.principal ?? null) !== null) return false;
+    await this.retireRoots(orgId, [sessionId], principal, at);
+    return true;
+  }
+
   async eraseRetired(
     orgId: string,
     sessionId: string,

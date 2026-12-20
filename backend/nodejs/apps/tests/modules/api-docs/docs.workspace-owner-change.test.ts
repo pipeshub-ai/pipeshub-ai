@@ -44,6 +44,7 @@ describe("OpenAPI: the worker routes that bind a conversation root name the prev
       const description = String((spec.paths?.[path]?.[method] as Node | undefined)?.responses?.['403']?.description ?? '')
       expect(description).to.contain('AGENT_HARNESS_WORKSPACE_FORBIDDEN')
       expect(description).to.contain('not its new owner')
+      expect(description).to.contain("reaches the session's root tree")
     })
   }
 })
