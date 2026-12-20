@@ -263,6 +263,30 @@ async def test_the_date_filters_leave_out_a_cycle_as_they_would_an_issue() -> No
     assert sorted(stored) == ["linear-cycle-c-past"]
 
 
+
+@pytest.mark.asyncio
+async def test_a_cycle_on_a_date_bound_is_kept_since_the_cycle_listing_sends_no_date_filter() -> None:
+    """Linear lists every cycle of the team; the date filters judge cycles only in process, with both bounds
+    inclusive. Issues and projects follow what their own listings send instead (updatedAt strictly after)."""
+    connector = _make_connector()
+    stored = _stored_processor(connector)
+    datasource = _use_datasource(connector, _datasource(_page([ACTIVE_CYCLE])))
+    for key, on_bound in (("modified", ACTIVE_CYCLE["updatedAt"]), ("created", ACTIVE_CYCLE["createdAt"])):
+        for bounds in ((_ms(on_bound), None), (None, _ms(on_bound))):
+            date_filter = MagicMock()
+            date_filter.get_value.return_value = bounds
+            connector.sync_filters = MagicMock()
+            connector.sync_filters.get.side_effect = (
+                lambda k, key=key, f=date_filter: f if getattr(k, "value", k) == key else None)
+            stored.clear()
+            datasource.execute_operation = AsyncMock(side_effect=[_ok({"cycles": _page([ACTIVE_CYCLE])})])
+
+            await connector._sync_cycles_for_teams([(_team_rg(), [])])
+
+            assert sorted(stored) == ["linear-cycle-c-now"], (key, bounds)
+            [(operation, variables)] = [c.args for c in datasource.execute_operation.await_args_list]
+            assert (operation, variables["filter"]) == ("teamCycles", {"team": {"id": {"eq": "team-1"}}})
+
 @pytest.mark.parametrize(("flags", "expected"), [
     ({"completedAt": "2024-01-08T00:00:00.000Z"}, "closed"),
     ({"isActive": True}, "active"),

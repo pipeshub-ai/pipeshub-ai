@@ -187,6 +187,12 @@ LINEAR_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
     SyncFilterKey.MODIFIED: ("updatedAt", "gt", "lte"),
     SyncFilterKey.CREATED: ("createdAt", "gte", "lte"),
 }
+# The cycle listing sends no date filter (it lists every cycle of the team), so the in-process check alone admits a
+# cycle. It keeps both bounds inclusive, as it always has: a stricter bound would withdraw stored cycles on the bound.
+CYCLE_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
+    SyncFilterKey.MODIFIED: ("updatedAt", "gte", "lte"),
+    SyncFilterKey.CREATED: ("createdAt", "gte", "lte"),
+}
 
 # Linear's workflow state types (issues) and project status types, which every
 # workspace shares whatever it names its states.
@@ -1494,7 +1500,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
 
     def _cycle_in_date_scope(self, period: WorkPeriod) -> bool:
         """The date filters judge a cycle by when it was created and updated, as they judge an issue."""
-        return self._dates_in_scope(period.source_created_at, period.source_updated_at)
+        return self._dates_in_scope(period.source_created_at, period.source_updated_at, CYCLE_DATE_BOUNDS)
 
     async def _team_has_changes(self, team_id: str, since: int | None) -> bool:
         """Whether the team has any issue the incremental listing would return."""
@@ -4226,7 +4232,10 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         be stored (a full sync left it unlinked, readable by nobody); nothing under it is synced."""
         return self._dates_in_scope(record.source_created_at, record.source_updated_at)
 
-    def _dates_in_scope(self, created: int | None, updated: int | None) -> bool:
+    def _dates_in_scope(
+        self, created: int | None, updated: int | None,
+        bounds: dict[SyncFilterKey, tuple[str, str, str]] = LINEAR_DATE_BOUNDS,
+    ) -> bool:
         if not self.sync_filters:
             return True
         for key, stamp in ((SyncFilterKey.CREATED, created), (SyncFilterKey.MODIFIED, updated)):
@@ -4234,7 +4243,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             if not date_filter or stamp is None:
                 continue
             after, before = date_filter.get_value(default=(None, None))
-            _, after_op, before_op = LINEAR_DATE_BOUNDS[key]
+            _, after_op, before_op = bounds[key]
             if after and not _meets_bound(stamp, after_op, after):
                 return False
             if before and not _meets_bound(stamp, before_op, before):
