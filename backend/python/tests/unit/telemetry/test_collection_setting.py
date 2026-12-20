@@ -1,6 +1,7 @@
 """The setting watcher a build without the push plug-in runs: the gauge and consent follow the stored setting."""
 
 import asyncio
+import logging
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,8 +12,10 @@ from app.plugins.telemetry.collection_setting import (
     CollectionSettingWatcher,
     apply_stored_setting,
 )
+from tests.support.log_capture import assert_text_free, failure_line
 
 MODULE = "app.plugins.telemetry.collection_setting"
+LOGGER_NAME = "test.telemetry.collection_setting"
 
 
 def _config(value: object) -> MagicMock:
@@ -69,7 +72,8 @@ async def test_where_recording_waits_for_consent_an_opt_in_gives_it(monkeypatch)
 async def test_a_failed_read_is_logged_without_its_text_and_the_loop_goes_on(caplog) -> None:
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=RuntimeError("secret-ish store text"))
-    watcher = CollectionSettingWatcher(service, "query_service", MagicMock())
+    caplog.set_level(logging.DEBUG, logger=LOGGER_NAME)
+    watcher = CollectionSettingWatcher(service, "query_service", logging.getLogger(LOGGER_NAME))
     sleeps = []
 
     async def sleep(seconds: float) -> None:
@@ -81,7 +85,12 @@ async def test_a_failed_read_is_logged_without_its_text_and_the_loop_goes_on(cap
         await watcher._run()
     assert service.get_config.await_count == 2
     assert sleeps == [collection_setting.CONSENT_POLL_INTERVAL_S] * 2
-    assert "secret-ish store text" not in caplog.text
+    # The repeat within the throttle window is DEBUG: one line per outage at its level.
+    warned = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    failure_line(warned, "telemetry.collection_setting.read_failed", "internal", logging.ERROR, "secret-ish store text")
+    repeats = [r for r in caplog.records if r.getMessage() == "telemetry.collection_setting.read_failed"]
+    assert [r.levelno for r in repeats] == [logging.ERROR, logging.DEBUG]
+    assert_text_free(caplog.records, "secret-ish store text")
 
 
 async def test_switched_off_it_does_not_start(monkeypatch) -> None:

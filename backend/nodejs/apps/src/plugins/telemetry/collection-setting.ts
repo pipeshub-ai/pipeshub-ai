@@ -1,9 +1,9 @@
 /**
  * Keeps this process's consent and collection gauge in step with the install's
- * stored Data Collection setting, at start-up and whenever another process
- * changes it. The push plug-in does this in its own loop; a build without it
+ * stored Data Collection setting, at start-up, on a local change and on a timer. The push plug-in does this in its own loop; a build without it
  * runs this instead, so what is recorded does not depend on how it is sent.
  */
+import { detachedInterval } from '../../libs/context/orgContext';
 import { EncryptionService } from '../../libs/encryptor/encryptor';
 import type { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import type { Logger } from '../../libs/services/logger.service';
@@ -18,6 +18,12 @@ import { eventBuffer } from './event-buffer';
 import { isCollecting, setCollectionConsent } from './flag';
 import { metricsBackend } from './metrics-backend';
 import { setMetricCollectionEnabled } from './modules/collection-metrics';
+
+// The key watch fires only for writes made in this process (Redis, PostgreSQL); the re-read catches the others.
+// Where recording waits for consent an opt-out applies within seconds, as in the Python services.
+export const COLLECTION_SETTING_REREAD_MS = COLLECTION_NEEDS_CONSENT
+  ? 5_000
+  : 300_000;
 
 function storedSwitch(raw: string | null | undefined): boolean {
   if (raw == null || raw === '') return METRICS_CONSENT_DEFAULT;
@@ -64,17 +70,32 @@ export async function applyStoredCollectionSetting(
   }
 }
 
-/** Applies the stored setting now and on every change; a failed read keeps the last applied one. */
+/**
+ * Applies the stored setting now, on every local change and every `intervalMs`; a failed
+ * read keeps the last applied one. Returns the re-read timer, for the caller to clear.
+ */
 export function watchStoredCollectionSetting(
   kv: KeyValueStoreService,
   logger: Logger,
-): void {
+  intervalMs: number = COLLECTION_SETTING_REREAD_MS,
+): NodeJS.Timeout {
+  // One warning per outage, not one per re-read.
+  let failing = false;
   const apply = (): void => {
-    applyStoredCollectionSetting(kv).catch((err: unknown) => {
-      logger.warn('telemetry.collection_setting.read_failed', {
-        error_class: err instanceof Error ? err.name : typeof err,
-      });
-    });
+    applyStoredCollectionSetting(kv).then(
+      () => {
+        failing = false;
+      },
+      (err: unknown) => {
+        const fields = {
+          error_class: err instanceof Error ? err.name : typeof err,
+        };
+        if (failing)
+          logger.debug('telemetry.collection_setting.read_failed', fields);
+        else logger.warn('telemetry.collection_setting.read_failed', fields);
+        failing = true;
+      },
+    );
   };
   apply();
   void kv
@@ -84,4 +105,5 @@ export function watchStoredCollectionSetting(
         error_class: err instanceof Error ? err.name : typeof err,
       });
     });
+  return detachedInterval(apply, intervalMs);
 }

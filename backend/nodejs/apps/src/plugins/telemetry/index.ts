@@ -309,7 +309,7 @@ const telemetryPlugin: PlatformPlugin = {
       );
       // A push plug-in applies the stored setting in its own loop.
       if (!getCapability('usage-push'))
-        watchStoredCollectionSetting(kv, logger);
+        refreshTimers.push(watchStoredCollectionSetting(kv, logger));
       refreshTimers.push(
         startOrgMetricsRefresh(logger),
         startInstallMetricsRefresh(kv, logger),
