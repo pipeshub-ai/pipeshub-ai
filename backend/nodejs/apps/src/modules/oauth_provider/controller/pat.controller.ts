@@ -265,7 +265,7 @@ export class PatController {
         userId: String(adminUserId),
         byAdmin: true,
       });
-      if (owner)      if (owner)
+      if (owner)
         notifyOwner(TOKEN_REVOKED, orgId as string, owner, {
           subjectId: tokenId,
         });
