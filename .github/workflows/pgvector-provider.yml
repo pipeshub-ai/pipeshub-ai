@@ -30,6 +30,9 @@ on:
       - 'backend/python/tests/support/wire_serialisers.py'
       - 'backend/python/app/modules/pipeline/leases.py'
       - 'backend/python/tests/integration/vector_db/test_pgvector_*.py'
+      # The record index's document v2 writer, and the store-neutral cases it runs
+      - 'backend/python/tests/integration/record_index/**'
+      - 'backend/python/tests/unit/modules/record_index/conformance.py'
       - 'backend/python/tests/integration/vector_db/test_org_delete_contract.py'
       - 'backend/python/tests/integration/vector_db/test_connector_purge_slices.py'
       - 'backend/python/app/modules/indexing/run.py'
@@ -111,7 +114,7 @@ jobs:
           cd backend/python
           requirements/install.sh dev --project . --editable
 
-      - name: pgvector provider (lifecycle, collections, per-organisation questions, writes, reads)
+      - name: pgvector provider (lifecycle, collections, per-organisation questions, writes, reads, the record index)
         working-directory: backend/python
         env:
           KERNEL_TEST_PG_BINS: ${{ env.PG_BIN }}
@@ -138,6 +141,7 @@ jobs:
             tests/integration/vector_db/test_pgvector_precision_pin.py
             tests/integration/vector_db/test_org_delete_contract.py::TestPgVector
             tests/integration/vector_db/test_connector_purge_slices.py::TestPgVector
+            tests/integration/record_index/test_pgvector_record_index_v2.py
             -m integration -p no:cacheprovider
           )
           # fails when a file does not import or holds no selected case

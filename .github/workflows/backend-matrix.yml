@@ -125,6 +125,9 @@ on:
       - 'backend/python/tests/integration/messaging/**'
       - 'backend/python/tests/integration/paid_results/**'
       - 'backend/python/tests/integration/vector_db/**'
+      # The record index's document v2 writers (the OpenSearch vector leg runs its file) and the cases they share
+      - 'backend/python/tests/integration/record_index/**'
+      - 'backend/python/tests/unit/modules/record_index/conformance.py'
       # test_people_lookup_real_backends.py (GET /search/people on Neo4j and ArangoDB)
       - 'backend/python/tests/integration/graph_db/people_lookup_support.py'
       - 'backend/python/tests/integration/graph_db/test_people_lookup_real_backends.py'
@@ -404,7 +407,7 @@ jobs:
             backend: opensearch
             compose: integration/docker-compose.integration.vector-db.yml
             services: opensearch-vector-it
-            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py
+            tests: tests/integration/vector_db tests/integration/test_multimodal_indexing.py tests/integration/record_index/test_opensearch_record_index_v2.py
             select: opensearch
           - suite: vector
             backend: redis
