@@ -18,12 +18,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
+
+from markdown_it import MarkdownIt
 
 from app.config.constants.arangodb import RecordRelations
 from app.models.entities import RecordType, RelatedExternalRecord
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.normalizers.contacts import normalize_contact
+
+if TYPE_CHECKING:
+    from markdown_it.token import Token
 
 # Lookups per record are bounded: a message pasting a long list of addresses
 # costs at most this many index reads when it is saved.
@@ -227,26 +233,55 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
             _walk_text(body[key], texts, urls, depth + 1)
 
 
-# What GitHub does not render as prose, read left to right so the construct that starts first wins: a fenced code block
-# (to its closing fence, the same character and at least as long, or the end of the text), an HTML comment that opens a
-# line (to its end or, unclosed, the end of the text: an HTML block), an inline code span, and a closed comment inside a
-# line. An unclosed "<!--" inside a line, or inside code, is literal text there, so the mentions after it count.
-_NOT_PROSE = re.compile(
-    r"(?P<fence>^ {0,3}(?P<mark>`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}(?P=mark)[`~]*[ \t]*$|\Z))"
-    r"|(?P<block>^(?: {0,3}> ?)* {0,3}<!--.*?(?:-->|\Z))"
-    r"|(?P<code>(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`))"
-    r"|(?P<comment><!--.*?-->)",
-    re.DOTALL | re.MULTILINE,
-)
+# CommonMark, as GitHub renders an issue or pull request body: a parser, not patterns, decides what is code, so a fence
+# inside a list or a quote, an escaped backtick and a code span that would cross paragraphs read as GitHub shows them.
+# Links, images, emphasis, autolinks and entities stay text: mentions_in reads addresses and keys from the raw link
+# syntax, and their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them
+# the scan is linear, so one long body cannot stall the event loop this runs on.
+_MARKDOWN = MarkdownIt("commonmark").disable(["link", "image", "reference", "emphasis", "autolink", "entity"])
+
+
+def _without_comments(html: str) -> str:
+    """Raw HTML without its comments; an unclosed one runs to the end, as in an HTML block."""
+    kept: list[str] = []
+    at = 0
+    while (start := html.find("<!--", at)) != -1:
+        kept.append(html[at:start])
+        end = html.find("-->", start + 4)
+        if end == -1:
+            return " ".join(kept)
+        kept.append(" ")
+        at = end + 3
+    kept.append(html[at:])
+    return "".join(kept)
+
+
+def _inline_prose(children: list[Token]) -> str:
+    parts: list[str] = []
+    for child in children:
+        if child.type == "text":
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append("\n")
+        elif child.type == "html_inline":
+            parts.append(" " if child.content.startswith("<!--") else child.content)
+        elif child.type == "code_inline":
+            parts.append(" ")
+    return "".join(parts)
 
 
 def markdown_prose(text: str) -> str:
-    """``text`` without its code and HTML comments, for ``mentions_in``. Issue templates ship example links in
-    comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something the author
-    meant to point at."""
-    # Bodies from GitHub's web editor end lines with CRLF; the fence patterns anchor on "\n" alone.
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    return _NOT_PROSE.sub(lambda m: "\n" if m.group("fence") else " ", text)
+    """The text GitHub renders as prose from a Markdown body, for ``mentions_in``: code (fenced, indented, inline) and
+    HTML comments are left out; links stay in their Markdown form, which ``mentions_in`` reads. Issue templates ship
+    example links in comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something
+    the author meant to point at."""
+    parts: list[str] = []
+    for token in _MARKDOWN.parse(text):
+        if token.type == "inline":
+            parts.append(_inline_prose(token.children or []))
+        elif token.type == "html_block":
+            parts.append(_without_comments(token.content))
+    return "\n".join(parts)
 
 
 def mentions_in(*bodies: object) -> list[RelatedExternalRecord]:

@@ -1,5 +1,7 @@
 """The forms a pasted web address can take, and the record addresses they name."""
 
+import time
+
 import pytest
 
 from app.config.constants.arangodb import RecordRelations
@@ -205,11 +207,17 @@ class TestMarkdownProse:
         body = "Steps\n<!-- e.g. https://github.com/acme/api/issues/1 or PROJ-123 -->\nSee OPS-7"
         assert mentions_in(markdown_prose(body)) == mentions_in("Steps\n \nSee OPS-7")
 
-    @pytest.mark.parametrize("opening", ["<!--", "   <!--", "> <!--"])
+    @pytest.mark.parametrize("opening", ["<!--", "   <!--"])
     def test_an_unclosed_comment_that_opens_a_line_runs_to_the_end(self, opening: str) -> None:
         # An HTML block: GitHub renders nothing of the text after it.
         prose = markdown_prose(f"Fix OPS-7\n{opening} e.g. PROJ-123\nSee https://github.com/acme/api/issues/2")
         assert prose.strip() == "Fix OPS-7"
+
+    @pytest.mark.parametrize("after", ["\n\nSee OPS-9", "\nSee OPS-9"])
+    def test_an_unclosed_comment_in_a_quote_ends_with_the_quote(self, after: str) -> None:
+        # The HTML block is inside the quote, which a line without the quote marker ends.
+        prose = markdown_prose(f"> <!-- e.g. PROJ-123{after}")
+        assert "PROJ-123" not in prose and "OPS-9" in prose
 
     def test_an_unclosed_comment_inside_a_line_is_text(self) -> None:
         # Not a comment on GitHub ("&lt;!--" is shown), so the mentions after it are the author's.
@@ -247,6 +255,37 @@ class TestMarkdownProse:
     def test_inline_code_is_dropped(self) -> None:
         prose = markdown_prose("Set `ISO-8601` dates, then ``a ` b https://x.example/y`` and OPS-7")
         assert "ISO-8601" not in prose and "x.example" not in prose and "OPS-7" in prose
+
+    def test_a_fence_closes_only_on_its_own_character_with_nothing_after_it(self) -> None:
+        prose = markdown_prose("```\nOPS-1\n```~~\nOPS-2\n```\nOPS-3")
+        assert "OPS-1" not in prose and "OPS-2" not in prose and "OPS-3" in prose
+
+    @pytest.mark.parametrize("body", ["- ~~~\n  PROJ-1\n  ~~~\nSee OPS-9", "> ~~~\n> PROJ-1\n> ~~~\n\nSee OPS-9"])
+    def test_a_fence_inside_a_list_item_or_a_quote_is_code(self, body: str) -> None:
+        prose = markdown_prose(body)
+        assert "PROJ-1" not in prose and "OPS-9" in prose
+
+    def test_a_code_span_does_not_cross_paragraphs(self) -> None:
+        prose = markdown_prose("Stray `\n\nSee OPS-9\n\nEnds ` here")
+        assert "OPS-9" in prose
+
+    def test_a_code_span_may_hold_one_line_break(self) -> None:
+        assert "PROJ-1" not in markdown_prose("Run `make\nPROJ-1` then OPS-9")
+
+    def test_an_escaped_backtick_opens_no_code_span(self) -> None:
+        assert "OPS-7" in markdown_prose("a \\` b OPS-7 c \\` d")
+
+    def test_a_backslash_inside_a_code_span_does_not_escape_its_closing_backtick(self) -> None:
+        prose = markdown_prose("`PROJ-1\\` then OPS-9")
+        assert "PROJ-1" not in prose and "OPS-9" in prose
+
+    @pytest.mark.parametrize("unit", ["`", "a `", "[", "![", "<a ", "*", "_a ", "\\"])
+    def test_a_long_body_of_one_marker_is_read_in_linear_time(self, unit: str) -> None:
+        # A quadratic scan of 128 KiB takes tens of seconds; mentions_in runs on the connector's event loop.
+        body = (unit * (131072 // len(unit) + 1))[:131072]
+        started = time.monotonic()
+        markdown_prose(body)
+        assert time.monotonic() - started < 5
 
     def test_prose_is_kept(self) -> None:
         body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
