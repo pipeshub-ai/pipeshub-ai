@@ -56,7 +56,7 @@ import type {
   McpTransport,
 } from '../../types';
 import {
-  MCP_AUTH_MODE_LABELS,
+  MCP_AUTH_MODE_LABEL_KEYS,
   MCP_CUSTOM_STDIO_FLAG,
   MCP_TIMEOUT_LIMITS,
   MCP_TRANSPORT_LABELS,
@@ -846,7 +846,7 @@ export function McpInstanceConfigPanel({
         <SelectDropdown
           value={authMode}
           onChange={(v) => setAuthMode(v as McpAuthMode)}
-          options={availableAuthModes.map((m) => ({ value: m, label: MCP_AUTH_MODE_LABELS[m] }))}
+          options={availableAuthModes.map((m) => ({ value: m, label: t(MCP_AUTH_MODE_LABEL_KEYS[m]) }))}
         />
       </FormField>
 
