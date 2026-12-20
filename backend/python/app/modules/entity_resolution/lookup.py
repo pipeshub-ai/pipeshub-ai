@@ -16,12 +16,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, TypeVar
 
+from app import platform_events
 from app.exceptions.indexing_exceptions import (
     EntityLookupStoreUnavailableError,
     EntityLookupUnavailableError,
 )
 from app.services.vector_db.search_retry import VectorSearchUnavailableError
-from app.telemetry.modules import entity_resolution_metrics as metrics
 from app.utils.error_class import chain_has, retry_later
 from app.utils.retry import retry_async
 
@@ -55,7 +55,7 @@ async def run_lookup(
         try:
             return await call()
         except Exception as exc:
-            metrics.record_lookup_error(lookup, "failed")
+            platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="failed")
             if on_failure is not None:
                 on_failure()
             logger.warning("entity lookup %s failed: %s", lookup, type(exc).__name__)
@@ -70,7 +70,7 @@ async def run_lookup(
             should_retry=lambda exc: not chain_has(exc, VectorSearchUnavailableError),
         )
     except Exception as exc:
-        metrics.record_lookup_error(lookup, "deferred")
+        platform_events.emit("entity_resolution.lookup.failed", lookup=lookup, outcome="deferred")
         error = EntityLookupStoreUnavailableError if store_unavailable(exc) else EntityLookupUnavailableError
         raise error(
             f"Entity lookup '{lookup}' could not run; resolution is deferred",

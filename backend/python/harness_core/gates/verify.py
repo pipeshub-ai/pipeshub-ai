@@ -64,6 +64,9 @@ MAX_REASON_CHARS: Final = 1000
 # Quoted text shorter than this is a word in quotes, not a quotation of the source.
 MIN_QUOTE_CHARS: Final = 12
 _CITATION: Final = re.compile(r"\[([^\]]*?)\]\((ref\d+|https?://[^)\s]+)\)")
+# With no port to present the answer, any ref its presenter could show as a citation (`REF1`, `ref 1`, a bare `ref1`)
+# fails closed, as a ``[label](refN)`` link does.
+_REF_LIKE: Final = re.compile(r"(?<![a-z0-9])ref[ _:#-]?(?:[0-9a-f]{12,}|\d+)(?![a-z0-9])", re.IGNORECASE)
 _QUOTE: Final = re.compile(r"\"([^\"]+)\"|“([^”]+)”|«([^»]+)»")
 _SENTENCE_END: Final = re.compile(r"(?<=[.!?])\s+|\n+")
 _ZIP_CHECK_FLOOR_BYTES: Final = 16 * 1024**2
@@ -89,6 +92,10 @@ class WorkspaceFiles(Protocol):
 
 class CitationSources(Protocol):
     """The sources the run read, by the target an answer's citation names (``refN`` or a URL)."""
+
+    def presented(self, answer: str) -> str:
+        """The answer with every form its presenter shows as a citation written as ``[label](target)``."""
+        ...
 
     async def source_text(self, target: str) -> str | None:
         """The cited passage's text; ``None`` when the run read no source by that target."""
@@ -301,11 +308,18 @@ async def check_json_schema(check: JsonSchemaCheck, files: WorkspaceFiles | None
 async def check_citations(answer: str, sources: CitationSources | None) -> CheckResult:
     """Every ``[label](target)`` names a source the run read, and every quotation in a sentence that cites is in
     one of that sentence's cited sources."""
+    if sources is not None:
+        # The forms the answer will show as citations (a bare ref, a loose one) are checked as the links they become.
+        answer = sources.presented(answer)
     cited = list(_CITATION.finditer(answer))
+    if sources is None:
+        if cited or _REF_LIKE.search(answer):
+            return CheckResult(
+                "citations", False, None, "The answer's citations could not be checked: this run keeps no sources.",
+            )
+        return CheckResult("citations", True)
     if not cited:
         return CheckResult("citations", True)
-    if sources is None:
-        return CheckResult("citations", False, None, "The answer's citations could not be checked: this run keeps no sources.")
     texts: dict[str, str | None] = {}
     for match in cited:
         target = match.group(2)

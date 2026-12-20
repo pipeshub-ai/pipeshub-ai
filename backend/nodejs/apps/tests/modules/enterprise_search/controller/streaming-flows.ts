@@ -170,6 +170,12 @@ export async function startStream(
   store.install()
   ai.install()
   before?.(ai)
+  // The final frame is the asker's view, so the AI service is asked which cited records they can read; as the real
+  // one does for their own answer, it grants them all. A reply registered in `before` comes first and wins.
+  ai.replyWith(/\/chat\/records\/access/, (call) => ({
+    status: 200,
+    body: { accessible: (call.body.recordIds as string[] | undefined) ?? [], accessibleUrls: [], unmatchedUrls: [] },
+  }))
   const prepared = flow.prepare(store)
   const res = new FakeSSEResponse()
   const done = asOwnerRequest(() => flow.handler(c)(requestFor(prepared) as never, res as never))

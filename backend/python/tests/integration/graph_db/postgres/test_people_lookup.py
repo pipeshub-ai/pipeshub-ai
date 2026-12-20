@@ -128,6 +128,11 @@ async def test_by_key_walk_and_email_pages(store: Store) -> None:
     await cases.check_by_key_walk_and_email_pages(store)
 
 
+async def test_a_time_range_holds_every_window(store: Store) -> None:
+    """The turn's dates bound the candidates before the cap, window and offset in every mode; other orgs stay out."""
+    await cases.check_time_range_holds_every_window(store)
+
+
 async def test_three_copies_order(store: Store) -> None:
     """R3-1: an unreadable copy that the scope order meets first never decides which person stands for the content."""
     await cases.check_three_copies_order(store)
