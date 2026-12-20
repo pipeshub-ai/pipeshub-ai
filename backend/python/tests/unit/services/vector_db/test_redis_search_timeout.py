@@ -121,11 +121,18 @@ class _SearchClient:
     """A search client as redis-py's: ``execute_command`` takes a pool connection first (``acquire``), and ``client()`` is a client that
     holds one for its block, taking it on entry."""
 
-    def __init__(self, run: object, acquire: object = None) -> None:
+    def __init__(self, run: object, acquire: object = None, health_check: object = None) -> None:
         self._run, self._acquire = run, acquire
         outer = self
 
+        class _Connection:
+            async def check_health(self) -> None:
+                if health_check is not None:
+                    await health_check()  # type: ignore[operator]
+
         class _Held:
+            connection = _Connection()
+
             async def __aenter__(self) -> "_Held":
                 await outer._take()
                 return self
@@ -330,6 +337,26 @@ async def test_every_legs_timeout_is_read_once_a_connection_is_held() -> None:
         sent: list[tuple] = []
         clock = {"left": 10.0}
         svc.client = _slow_pool(sent, clock)  # type: ignore[assignment]
+        await _with_clock(clock, svc.query_nearest_points("c", [req]))
+        assert sent and {cmd[cmd.index("TIMEOUT") + 1] for cmd in sent} == {str(300 - redis_vector._REPLY_MARGIN_MS)}, req
+
+
+async def test_every_legs_timeout_is_read_after_the_held_connections_health_check() -> None:
+    """redis-py PINGs a connection whose health check is due before it sends the next command; made inside ``execute_command`` that
+    round trip would come after the TIMEOUT was read, and spend the reply margin the same way a slow pool does."""
+    for req in (HybridSearchRequest(text_query="hello", limit=3), HybridSearchRequest(text_query="hello", dense_query=[0.1], limit=3)):
+        svc = _bare_service()
+        sent: list[tuple] = []
+        clock = {"left": 10.0}
+
+        async def ping(clock: dict[str, float] = clock) -> None:
+            clock["left"] = 0.3
+
+        async def run(*cmd: object, sent: list[tuple] = sent) -> dict:
+            sent.append(cmd)
+            return {b"results": [], b"warning": []}
+
+        svc.client = _SearchClient(run, health_check=ping)  # type: ignore[assignment]
         await _with_clock(clock, svc.query_nearest_points("c", [req]))
         assert sent and {cmd[cmd.index("TIMEOUT") + 1] for cmd in sent} == {str(300 - redis_vector._REPLY_MARGIN_MS)}, req
 

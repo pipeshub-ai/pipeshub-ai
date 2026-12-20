@@ -2006,8 +2006,11 @@ class RedisVectorService(IVectorDBService):
     async def _bounded_search(self, *cmd: Any) -> Any:  # noqa: ANN401
         """A search leg's command, on the RESP3 search client, with its own TIMEOUT read once a pool connection is held: waiting for a free
         connection (or opening one) spends the caller's deadline too, and the server starts the TIMEOUT clock only when it runs the command.
-        A TIMEOUT read before that could outlast the deadline, and the server's flagged partial reply would arrive after the caller gave up."""
+        A TIMEOUT read before that could outlast the deadline, and the server's flagged partial reply would arrive after the caller gave up.
+        The held connection's due health check (a PING round trip, every ``health_check_interval``) is made here for the same reason:
+        redis-py would otherwise make it inside ``execute_command``, after the TIMEOUT was read, and then skips it as already done."""
         async with self.search_client.client() as held:  # type: ignore[union-attr]
+            await held.connection.check_health()
             return await held.execute_command(*cmd, *_search_timeout())
 
     async def _ft_query(
