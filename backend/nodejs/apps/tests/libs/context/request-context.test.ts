@@ -13,6 +13,7 @@ import {
   injectRequestHeaders,
   injectEnvelope,
   HEADER_MCP_RELAY,
+  withoutUserId,
 } from '../../../src/libs/context/request-context';
 
 describe('request-context', () => {
@@ -59,6 +60,22 @@ describe('request-context', () => {
   // ---------------------------------------------------------------------------
   // AsyncLocalStorage binding
   // ---------------------------------------------------------------------------
+  describe('withoutUserId', () => {
+    const user = '6a1b2c3d4e5f6a7b8c9d0e1f';
+    const nano = 'V1StGXR8_Z5jdHi6B-myT';
+    it('takes the user id out of an older client id', () => {
+      expect(withoutUserId(`${user}-${nano}`)).to.equal(`web-${nano}`);
+      expect(withoutUserId(`prelogin-${nano}`)).to.equal(`web-${nano}`);
+      expect(withoutUserId(`sdk-py-${user}-${'f'.repeat(32)}`)).to.equal(`sdk-py-${'f'.repeat(32)}`);
+      expect(withoutUserId(`mcp-${user}-${nano}`)).to.equal(`mcp-${nano}`);
+    });
+    it('leaves every other id alone', () => {
+      for (const id of [`web-${nano}`, 'sys-crawl-0123abcd', 'anon-0123abcd', `${user}-short`, 'client-id-1']) {
+        expect(withoutUserId(id)).to.equal(id);
+      }
+    });
+  });
+
   describe('runWithRequestContext / getRequestContext / getRootId', () => {
     it('returns undefined when called outside any context', () => {
       expect(getRequestContext()).to.equal(undefined);
@@ -136,12 +153,6 @@ describe('request-context', () => {
     it('returns the root id without a suffix', () => {
       runWithRequestContext({ rootId: 'root-1' }, () => {
         expect(currentDisplayId()).to.equal('root-1');
-      });
-    });
-
-    it('appends the service suffix', () => {
-      runWithRequestContext({ rootId: 'root-1' }, () => {
-        expect(currentDisplayId('-node')).to.equal('root-1-node');
       });
     });
   });

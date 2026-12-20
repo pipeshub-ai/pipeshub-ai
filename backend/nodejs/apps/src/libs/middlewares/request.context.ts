@@ -4,6 +4,7 @@ import {
   newAnonRoot,
   runWithRequestContext,
   sanitizeRootId,
+  withoutUserId,
 } from '../context/request-context';
 import { runWithInboundContext } from '../context/inbound-readers';
 import type { CallerClient } from '../platform-events/events';
@@ -53,7 +54,7 @@ const resolveRequestId = (raw: string | undefined): string => {
       sanitized: sanitized ?? '(empty, regenerated)',
     });
   }
-  return sanitized || newAnonRoot();
+  return sanitized ? withoutUserId(sanitized) : newAnonRoot();
 };
 
 /**

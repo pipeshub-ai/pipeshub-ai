@@ -1,8 +1,8 @@
 """Process-wide request id context for distributed tracing.
 
 A ``ContextVar`` holds the root request id for the work in flight; the logging
-layer reads it at emit time so call sites never pass the id. The per-service
-suffix is a process-global set once per service via :func:`set_service_suffix`.
+layer reads it at emit time so call sites never pass the id. Every service logs
+the same id: the service is the line's ``service_name``, not part of the id.
 """
 
 import contextvars
@@ -10,9 +10,12 @@ import re
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from app.utils import outbound_carriers
+
+if TYPE_CHECKING:
+    import httpx
 
 HEADER_REQUEST_ID = "x-request-id"
 ENVELOPE_REQUEST_ID = "requestId"
@@ -55,18 +58,6 @@ _ctx: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
 _admitted_in: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "admitted_in", default=None
 )
-
-_service_suffix: str = ""
-
-
-def set_service_suffix(suffix: str) -> None:
-    global _service_suffix
-    _service_suffix = suffix or ""
-
-
-def get_service_suffix() -> str:
-    return _service_suffix
-
 
 CtxToken = contextvars.Token["Optional[RequestContext]"]
 
@@ -160,11 +151,11 @@ def new_anon_root() -> str:
 
 
 def current_display_id() -> str:
-    """The id stamped into log lines: ``<root><service-suffix>``, or ``-`` if none."""
+    """The id stamped into log lines: the root id, or ``-`` if none."""
     ctx = _ctx.get()
     if ctx is None:
         return NO_CONTEXT
-    return f"{ctx.root_id}{_service_suffix}"
+    return ctx.root_id
 
 
 def inject_request_headers(
@@ -180,6 +171,17 @@ def inject_request_headers(
     if outbound_carriers.registered():
         outbound_carriers.inject(out, outbound_carriers.HTTP)
     return out
+
+
+def stamp_request(request: "httpx.Request") -> None:
+    """httpx ``request`` event hook: a client made once (no call site to pass headers) still sends the id."""
+    for key, value in inject_request_headers().items():
+        request.headers.setdefault(key, value)
+
+
+async def stamp_request_async(request: "httpx.Request") -> None:
+    """:func:`stamp_request` for an ``httpx.AsyncClient``."""
+    stamp_request(request)
 
 
 def inject_envelope(message: Dict[str, Any]) -> Dict[str, Any]:
