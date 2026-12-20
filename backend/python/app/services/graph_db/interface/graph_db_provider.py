@@ -6042,6 +6042,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -6052,6 +6053,11 @@ class IGraphDBProvider(ABC):
         When several accessible records carry one virtualRecordId, the smallest record id is the one
         returned (the rule ``check_access`` states), whatever grant or app reached it: readers with the
         same access are given the same record.
+        With ``virtual_record_ids``, only those virtual record ids are read: the answer equals the whole map cut
+        to them (the same filters, dates, exclusions and smallest record id, by the same strategy the whole read
+        takes), and the work starts from their records instead of from everything the user can reach. A cached
+        whole map may answer it, cut to the ids (the staleness the whole read accepts); a pinned read never
+        writes the cache, as its part of a map is not the whole. An empty set answers ``{}`` with no read.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -8322,6 +8328,9 @@ class IGraphDBProvider(ABC):
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Return cross-reference edges (anything except PARENT_CHILD / ATTACHMENT)
@@ -8335,6 +8344,9 @@ class IGraphDBProvider(ABC):
             relation_types: Relation types to include (e.g. LINKED_TO, RELATED, BLOCKS …)
             limit: Maximum number of results to return
             transaction: Optional transaction context
+            created_at / updated_at: ``{"gte", "lte"}`` bounds (a chat turn's dates) on each linked record's date as
+                the knowledge hub listing dates it, applied in the read before any cut. None (the default): the read is
+                exactly the undated one.
 
         Returns:
             List of dicts with id, name, recordType, connectorName, webUrl,
@@ -9022,6 +9034,11 @@ class IGraphDBProvider(ABC):
     # Rows one read of the rows before a numbered page may take (``KnowledgeHubService._walk_pages``); 0 is a page's worth, a read per page. Raised by a backend
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
+
+    # How a dated knowledge hub listing dates a collection (connector name KB) item: by when it was added (True), or, like any
+    # other record, by its own date when it has one, else when it was added (False). A tool that lists records beside the hub
+    # (the turn's selection) dates them the same way, so the two never disagree on the same store.
+    kh_collection_dated_by_ingest = True
 
     @property
     def kh_browse_skip_rows(self) -> int:
@@ -10501,6 +10518,7 @@ class IGraphDBProvider(ABC):
         any_order: bool = False,
         by_key: bool = False,
         listed: bool = False,
+        time_range: Mapping[str, Any] | None = None,
     ) -> "dict[tuple[str, str], PermittedEntityRows]":
         """One window of each entity's candidate records, filtered inside the
         query by connector or permission role. Not the access decision: the
@@ -10564,6 +10582,15 @@ class IGraphDBProvider(ABC):
                 record) whether or not their content is indexed, in place of
                 the indexed records: the people filter's picker offers a
                 person by the records the listing's Author filter finds.
+            time_range: Date bounds every candidate must meet, in the keys and
+                with the rules of a search's ``time_range``
+                (``source_created_after_ms`` ... ``source_updated_before_ms``
+                on ``sourceCreatedAtTimestamp`` / ``sourceLastModifiedTimestamp``;
+                an upload passes a before-bound while upload times are undated,
+                unless ``dated_only``). Applied with ``within``, before the scan
+                cap, the order and the window, so ``capped``, ``window_size``
+                and every offset are those of the dated candidates. None or
+                empty bounds nothing, and the statement is the undated one.
 
         Returns:
             ``{(entity_type, entity_id): PermittedEntityRows}`` for every ref
@@ -11302,9 +11329,14 @@ class IGraphDBProvider(ABC):
         query=None,  # noqa: ANN001
         limit: int = 5000,
         within: list[str] | None = None,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict:
         """Records matching every constraint. With ``within``, only those record ids
-        are considered, so a caller's answer never depends on records it cannot read."""
+        are considered, so a caller's answer never depends on records it cannot read.
+        With ``time_range`` (a search's date bounds, as for
+        ``get_permitted_entity_records``) only the matched records inside it are
+        returned; whether the filter is too broad (``truncated``) is still decided
+        on the filter alone."""
         raise NotImplementedError
 
     @abstractmethod

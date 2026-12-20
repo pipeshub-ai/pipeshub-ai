@@ -7,12 +7,11 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types'
 import { currentOrgContext } from '../../../libs/context/orgContext';
 import { knowledgeLimitSize } from '../types/knowledge_limit';
 import { isUserOrgAdmin } from '../../user_management/services/user-admin.service';
+import { emitPlatformEvent } from '../../../libs/platform-events'
 import {
-  clientTags,
-  domainFromEmail,
-  recordEvent,
-  recordServiceActivity,
-} from '../../../libs/services/telemetry/telemetry-impl'
+  emailDomain,
+  requestClient,
+} from '../../../libs/utils/request-client.utils'
 
 @injectable()
 export class PatController {
@@ -50,18 +49,14 @@ export class PatController {
       // Activation signal: a token is the first step of every programmatic
       // path (MCP clients, SDKs). Scopes are counted, not listed.
       const email = req.user?.email as string | undefined
-      recordEvent('pat_created', {
+      emitPlatformEvent('personal_access_token.created', {
         orgId,
         userId,
-        domain: domainFromEmail(email),
-        scope_count: token.scopes.length,
+        emailDomain: emailDomain(email),
+        scopeCount: token.scopes.length,
         // The lifetime the token was actually minted with.
-        expiry_days: data.expiryDays ?? DEFAULT_EXPIRY_DAYS,
-        ...clientTags(req.headers),
-      })
-      recordServiceActivity('pat_created', {
-        org: orgId,
-        domain: domainFromEmail(email),
+        expiryDays: data.expiryDays ?? DEFAULT_EXPIRY_DAYS,
+        ...requestClient(req.headers),
       })
 
       res.status(201).json({
@@ -109,6 +104,11 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.revokeToken(orgId, userId, tokenId, reason)
+      emitPlatformEvent('personal_access_token.revoked', {
+        orgId: String(orgId),
+        userId: String(userId),
+        byAdmin: false,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {
@@ -138,13 +138,13 @@ export class PatController {
         knowledgeLimit,
       );
       // A record of who changed a token's reach. Items are counted, never named.
-      recordEvent('pat_access_changed', {
+      emitPlatformEvent('personal_access_token.knowledge_limit.changed', {
         orgId,
         userId,
-        domain: domainFromEmail(req.user?.email as string | undefined),
+        emailDomain: emailDomain(req.user?.email as string | undefined),
         limited: knowledgeLimit !== null,
-        item_count: knowledgeLimitSize(knowledgeLimit),
-        ...clientTags(req.headers),
+        itemCount: knowledgeLimitSize(knowledgeLimit),
+        ...requestClient(req.headers),
       });
       res.json({ token });
     } catch (error) {
@@ -222,6 +222,11 @@ export class PatController {
         typeof req.body?.reason === 'string' ? req.body.reason : undefined
 
       await this.patService.adminRevokeToken(orgId, adminUserId, tokenId, reason)
+      emitPlatformEvent('personal_access_token.revoked', {
+        orgId: String(orgId),
+        userId: String(adminUserId),
+        byAdmin: true,
+      });
 
       res.json({ message: 'Personal access token revoked successfully' })
     } catch (error) {

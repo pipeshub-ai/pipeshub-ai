@@ -35,6 +35,44 @@ export const registerScopeFiltersView = (
   return previous;
 };
 
+/** The filter keys that select below app level: the only keys whose ids a project search can carry. */
+export type ProjectSearchSelectionKey =
+  'recordGroups' | 'records' | 'recordsExact';
+
+/** Per selection key, the ids a search run inside a project keeps though the project does not list them. */
+export type ProjectSearchCarriedIds = (
+  filters: Record<string, unknown>,
+) => Partial<Record<ProjectSearchSelectionKey, readonly string[]>>;
+
+let projectSearchCarriedIds: ProjectSearchCarriedIds = () => ({});
+
+/**
+ * Lets an edition keep, on a search run inside a project, ids it added to `filters` for its own search; every other
+ * id the project does not list is dropped. The search route sends no project bound, so name only ids that the search
+ * service removes from the selection before retrieval: an id named here that is a record id would reach past the
+ * project. By default none are kept. Returns the function it replaces.
+ */
+export const registerProjectSearchCarriedIds = (
+  carried: ProjectSearchCarriedIds,
+): ProjectSearchCarriedIds => {
+  const previous = projectSearchCarriedIds;
+  projectSearchCarriedIds = carried;
+  return previous;
+};
+
+/** The ids a project search keeps unlisted (see `registerProjectSearchCarriedIds`), read from a copy the function cannot change. */
+export const projectSearchCarriedIdsOf = (
+  filters: Record<string, unknown>,
+): Partial<Record<ProjectSearchSelectionKey, readonly string[]>> =>
+  projectSearchCarriedIds(
+    Object.fromEntries(
+      Object.entries(filters).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? (value as unknown[]).slice() : value,
+      ]),
+    ),
+  );
+
 /**
  * `filters` as its caller chose them: without the ids a build added for its own search (see `registerScopeFiltersView`).
  * A view claims only ids its build's own search reads and removes before the retrieval scope is built: the ids stay in

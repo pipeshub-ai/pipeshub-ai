@@ -224,6 +224,8 @@ services:
       - CONNECTOR_EGRESS_IPS=${CONNECTOR_EGRESS_IPS:-}
       - PIPESHUB_BLOCK_PRIVATE_ADDRESSES=${PIPESHUB_BLOCK_PRIVATE_ADDRESSES:-}
       - PIPESHUB_WEB_FETCH_VIA_PROXY=${PIPESHUB_WEB_FETCH_VIA_PROXY:-}
+      # "off" stops chat rendering pages in the headless browser (env.template).
+      - WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}
       - SKILL_IMPORT_FROM_INTERNET=${SKILL_IMPORT_FROM_INTERNET:-}
       - PIPESHUB_PRIVATE_AI_MODES=${PIPESHUB_PRIVATE_AI_MODES:-false}
       # A Private AI mode the deployment is held to (cpu, gpu_small, gpu_large); unset: the admin's choice. install.sh
@@ -241,6 +243,7 @@ services:
       - CSP_FRAME_SRCS=${CSP_FRAME_SRCS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - DATA_EXPLORER_ENABLED=${DATA_EXPLORER_ENABLED:-false}
       - DATA_EXPLORER_SESSION_MAX_MINUTES=${DATA_EXPLORER_SESSION_MAX_MINUTES:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
