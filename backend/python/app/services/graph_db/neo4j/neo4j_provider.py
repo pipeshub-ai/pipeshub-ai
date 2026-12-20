@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Optional, override
 from fastapi import Request  # noqa: TC002
 from neo4j.exceptions import ClientError, Neo4jError, TransientError
 
+from app import platform_events
 from app.config.configuration_service import ConfigurationService  # noqa: TC001
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
@@ -452,7 +453,6 @@ from app.services.graph_db.vector_membership_queries import (
     build_page_records_for_vector_membership_backfill_cypher,
     can_use_membership_cleanup,
 )
-from app.telemetry.backend import METRICS_BACKEND
 from app.utils import error_class
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
@@ -617,14 +617,6 @@ def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
     return (f"CASE WHEN {v}.connectorName = 'KB' THEN coalesce({v}.{ingest}, 0) "
             f"ELSE coalesce({v}.{source}, {v}.{ingest}, 0) END")
 
-
-# Whether the App opens everything to whoever is gated in; `app` must be in scope.
-# A Knowledge Hub request whose cross-connector grants passed the bound of one list (`Neo4jProvider._kh_v3_cross`).
-_KH_CROSS_FALLBACKS = METRICS_BACKEND.counter(
-    "pipeshub_kh_cross_grant_fallbacks_total",
-    "Knowledge Hub requests past the bound of one list of cross-connector grants: probe (tested on each node) or cut (no user to probe for)",
-    ["outcome"],
-)
 
 _CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
 
@@ -1543,15 +1535,26 @@ class _TransientContainers(Exception):
         self.result = result
 
 
+def _as_stored(value: Any) -> Any:  # noqa: ANN401
+    """``value`` as a property holds it: a map, or a list with a map or list in it, is JSON text (Neo4j properties are
+    primitives or arrays of primitives)."""
+    if isinstance(value, dict) or (isinstance(value, list) and any(isinstance(item, (dict, list)) for item in value)):
+        return json.dumps(value, default=str)
+    return value
+
+
 def _cypher_expectations(expected: dict[str, Any], parameters: dict[str, Any], node: str = "n") -> list[str]:
-    """One predicate per expected field (``None`` means absent), its names and values bound in ``parameters``."""
+    """One predicate per expected field (``None`` means absent), its names and values bound in ``parameters``.
+
+    A map is compared as the text it is stored as, so it matches only a value read back and passed unchanged: the
+    same keys in another order are another text."""
     conditions = []
     for i, (field, value) in enumerate(expected.items()):
         parameters[f"f{i}"] = field
         if value is None:
             conditions.append(f"{node}[$f{i}] IS NULL")
         else:
-            parameters[f"v{i}"] = value
+            parameters[f"v{i}"] = _as_stored(value)
             conditions.append(f"{node}[$f{i}] = $v{i}")
     return conditions
 
@@ -2971,12 +2974,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         # JSON-serialize dicts and any list with a nested dict or list. None is
         # kept so that `SET n += props` still removes the property on update paths.
         for key, value in list(neo4j_node.items()):
-            if isinstance(value, dict):
-                neo4j_node[key] = json.dumps(value, default=str)
-            elif isinstance(value, list) and any(
-                isinstance(item, (dict, list)) for item in value
-            ):
-                neo4j_node[key] = json.dumps(value, default=str)
+            neo4j_node[key] = _as_stored(value)
 
         return neo4j_node
 
@@ -3719,7 +3717,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters: dict[str, Any] = {
                 "key": key,
                 "field": match_field,
-                "expected": match_value,
+                "expected": _as_stored(match_value),
                 "node": neo4j_node,
             }
             conditions = ["n[$field] = $expected", *_cypher_expectations(expected or {}, parameters)]
@@ -6569,13 +6567,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # the clock as the statement runs, after the lock (timestamp() is the statement's start, before any wait for it)
             parameters["clock_at_most"] = clock_at_most
             conditions.append("datetime.realtime().epochMillis <= $clock_at_most * 1000")
-        for i, (field, value) in enumerate(expected.items()):
-            parameters[f"f{i}"] = field
-            if value is None:
-                conditions.append(f"n[$f{i}] IS NULL")
-            else:
-                parameters[f"v{i}"] = value
-                conditions.append(f"n[$f{i}] = $v{i}")
+        conditions += _cypher_expectations(expected, parameters)
         # The removed attributes (a dynamic property set to null is removed)
         unset_clause = ""
         for j, name in enumerate(unset):
@@ -6627,7 +6619,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if cond.op in no_value:
                 clauses.append(no_value[cond.op].format(f=field))
                 continue
-            parameters[f"v{i}"] = cond.value
+            # A nested value is JSON text on the node, so an equality is compared in that form.
+            parameters[f"v{i}"] = _as_stored(cond.value) if cond.op in (EQ, NULL_OR_EQ) else cond.value
             if cond.op == EQ:
                 clauses.append(f"{field} = $v{i}")
             elif cond.op == NULL_OR_EQ:
@@ -7029,7 +7022,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "key": key,
                 "updates": neo4j_updates,
                 "fields": list(expected),
-                "values": list(expected.values()),
+                "values": [_as_stored(value) for value in expected.values()],
             })
         # Expected values travel as parallel lists: a null inside a map
         # parameter means "absent" here, and a list keeps it addressable.
@@ -12810,7 +12803,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 conditions.append(f"sp[$f{i}] IS NULL")
             else:
                 conditions.append(f"sp[$f{i}] = $v{i}")
-                parameters[f"v{i}"] = value
+                parameters[f"v{i}"] = _as_stored(value)
         parameters["data"] = {
             **sync_point_data,
             "syncPointKey": sync_point_key,
@@ -19076,7 +19069,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         }
 
 
-
     def _populate_file_destinations(self, folder_analysis: dict, folder_map: dict[str, str]) -> None:
         """Update file destinations with resolved folder IDs"""
         for destination in folder_analysis["file_destinations"].values():
@@ -19105,8 +19097,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             message += f". {skipped_files} file{'s' if skipped_files != 1 else ''} skipped (name already exists)"
 
         return message + "."
-
-
 
 
     async def update_indexing_status_for_record_ids(
@@ -22904,7 +22894,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             return False
 
 
-
     def _create_typed_record_from_neo4j_simple(self, record_data: dict) -> Record | None:
         """
         Create base Record instance from Neo4j data (without type_doc).
@@ -24350,7 +24339,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     def _kh_cross_probe(self, others: list[str], holders: list[list[str | None]], user_key: str | None) -> dict[str, Any]:
         """``$kh_x`` of a viewer past the bound: the holders that count on any other connector, and per connector the ones that count
         there only."""
-        _KH_CROSS_FALLBACKS.inc("probe")
+        platform_events.emit("knowledge_hub.cross_grants.bounded", outcome="probe")
         self.logger.warning(
             "kh: user %s holds more than %d grants in the other gated connectors; this request tests them on each node", user_key,
             self._KH_CROSS_MAX)
@@ -24363,7 +24352,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     def _kh_cross_capped(self, ids: list[str], user_key: str | None) -> list[str]:
         """Past the bound with no user to read the holders of: the lowest ids, the same on every read. shortcut: a node reached only
         through the rest is not listed; every caller of the listing passes the user, so none takes this today."""
-        _KH_CROSS_FALLBACKS.inc("cut")
+        platform_events.emit("knowledge_hub.cross_grants.bounded", outcome="cut")
         self.logger.warning(
             "kh: more than %d grants in the other gated connectors and no user to test them for; nodes reached only through the rest"
             " are not listed", self._KH_CROSS_MAX)
