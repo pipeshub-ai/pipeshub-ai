@@ -11201,7 +11201,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 ),
             )
         except Exception as e:
-            if pinned is not None and permission_model == PermissionModel.APP_LEVEL.value:
+            if permission_model == PermissionModel.APP_LEVEL.value:
                 # The walk is not this connector's strategy: it leaves out a record that only belongs to the app, so a partial answer
                 # would read as complete. The failure stands.
                 if raise_on_error:
