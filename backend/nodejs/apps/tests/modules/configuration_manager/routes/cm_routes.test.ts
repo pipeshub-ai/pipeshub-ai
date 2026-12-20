@@ -205,7 +205,7 @@ describe('ConfigurationManager Routes', () => {
     expect(paths).to.include('/connectorPublicUrl')
   })
 
-  it('should register metrics collection routes', () => {
+  it('keeps only the Data Collection read; the usage telemetry plug-in serves the routes that change it', () => {
     const router = createConfigurationManagerRouter(container)
     const routes = router.stack
       .filter((layer: any) => layer.route)
@@ -215,7 +215,8 @@ describe('ConfigurationManager Routes', () => {
       }))
 
     const paths = routes.map((r: any) => r.path)
-    expect(paths).to.include('/metricsCollection/toggle')
+    expect(paths).to.include('/metricsCollection')
+    expect(paths).to.not.include('/metricsCollection/toggle')
   })
 
   it('should register platform settings routes', () => {
@@ -588,7 +589,7 @@ describe('ConfigurationManager Routes', () => {
       expect(effectiveFlags).to.exist
     })
 
-    it('should register metrics collection CRUD routes', () => {
+    it('registers the Data Collection read and none of the routes that change it', () => {
       const router = createConfigurationManagerRouter(container)
       const routes = router.stack
         .filter((layer: any) => layer.route)
@@ -598,10 +599,10 @@ describe('ConfigurationManager Routes', () => {
       expect(getMetrics).to.exist
 
       const patchInterval = routes.find((r: any) => r.path === '/metricsCollection/pushInterval' && r.methods.patch)
-      expect(patchInterval).to.exist
+      expect(patchInterval).to.not.exist
 
       const patchServer = routes.find((r: any) => r.path === '/metricsCollection/serverUrl' && r.methods.patch)
-      expect(patchServer).to.exist
+      expect(patchServer).to.not.exist
     })
 
     it('should register slack-bot CRUD routes', () => {
@@ -657,14 +658,14 @@ describe('ConfigurationManager Routes', () => {
       expect(scopes).to.not.include(TokenScopes.FETCH_CONFIG)
     })
 
-    it('should register internal metricsCollection toggle route', () => {
+    it('does not register the internal Data Collection toggle (the plug-in serves it)', () => {
       const router = createConfigurationManagerRouter(container)
       const routes = router.stack
         .filter((layer: any) => layer.route)
         .map((layer: any) => ({ path: layer.route.path, methods: layer.route.methods }))
 
       const internalToggle = routes.find((r: any) => r.path === '/internal/metricsCollection/toggle' && r.methods.post)
-      expect(internalToggle).to.exist
+      expect(internalToggle).to.not.exist
     })
   })
 })
@@ -836,10 +837,7 @@ describe('Configuration Manager Routes - inline handler branch coverage', () => 
       { path: '/frontendPublicUrl', method: 'post' },
       { path: '/connectorPublicUrl', method: 'get' },
       { path: '/connectorPublicUrl', method: 'post' },
-      { path: '/metricsCollection/toggle', method: 'put' },
       { path: '/metricsCollection', method: 'get' },
-      { path: '/metricsCollection/pushInterval', method: 'patch' },
-      { path: '/metricsCollection/serverUrl', method: 'patch' },
       { path: '/prompts/system', method: 'get' },
       { path: '/prompts/system', method: 'put' },
       { path: '/slack-bot', method: 'get' },
@@ -1010,16 +1008,20 @@ describe('Configuration Manager Routes - handler coverage', () => {
       expect(paths).to.include('/connectorPublicUrl')
     })
 
-    it('should register metrics collection routes', () => {
+    it('registers only the Data Collection read', () => {
       const paths = router.stack
         .filter((l: any) => l.route)
         .map((l: any) => l.route.path)
 
-      expect(paths).to.include('/metricsCollection/toggle')
-      expect(paths).to.include('/internal/metricsCollection/toggle')
       expect(paths).to.include('/metricsCollection')
-      expect(paths).to.include('/metricsCollection/pushInterval')
-      expect(paths).to.include('/metricsCollection/serverUrl')
+      for (const moved of [
+        '/metricsCollection/toggle',
+        '/internal/metricsCollection/toggle',
+        '/metricsCollection/pushInterval',
+        '/metricsCollection/serverUrl',
+      ]) {
+        expect(paths).to.not.include(moved)
+      }
     })
 
     it('should register Google Workspace routes', () => {

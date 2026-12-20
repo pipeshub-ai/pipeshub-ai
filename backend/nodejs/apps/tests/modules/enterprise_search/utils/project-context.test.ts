@@ -21,7 +21,12 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
 import { itAsOrg } from '../../../helpers/request-org-context'
-import { registerScopeFiltersView, type ScopeFiltersView } from '../../../../src/modules/enterprise_search/utils/stored-scope'
+import {
+  registerProjectSearchCarriedIds,
+  registerScopeFiltersView,
+  type ProjectSearchCarriedIds,
+  type ScopeFiltersView,
+} from '../../../../src/modules/enterprise_search/utils/stored-scope'
 
 const NO_TEAMS = { resolveTeamIds: async () => [] as string[] }
 
@@ -563,6 +568,76 @@ describe('project-context', () => {
         apps: [],
         kb: [],
         strictScope: true,
+      })
+    })
+
+    describe('ids an edition carries for its own search', () => {
+      const ADDED = 'added-id'
+      let previous: ProjectSearchCarriedIds
+      beforeEach(() => {
+        previous = registerProjectSearchCarriedIds((filters) => {
+          const exact = filters.recordsExact
+          return Array.isArray(exact) && exact.includes(ADDED) ? { recordsExact: [ADDED] } : {}
+        })
+      })
+      afterEach(() => {
+        registerProjectSearchCarriedIds(previous)
+      })
+
+      // Dropping them would leave the edition's search without its list, so it would answer from the whole project.
+      it('are kept as sent, though the project does not list them', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out.strictScope).to.equal(true)
+      })
+
+      // They are not a selection: a search whose only ids are carried still covers the whole project.
+      it('are not a selection: alone, the search still covers the whole project', () => {
+        expect(projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())).to.deep.equal({
+          recordsExact: [ADDED],
+          apps: ['app-1'],
+          kb: ['kb-1', 'linked-kb'],
+          recordGroups: ['rg-1'],
+          records: ['rec-1'],
+          strictScope: true,
+        })
+      })
+
+      it('keep the caller\'s own ids on the same key narrowed to the project', () => {
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1', 'rec-elsewhere'] }, scoped())
+        expect(out.recordsExact).to.deep.equal([ADDED, 'rec-1'])
+      })
+
+      it('leave a selection under another key narrowed to the project', () => {
+        const out = projectSearchFilters(
+          { apps: [], kb: [], recordsExact: [ADDED], records: ['folder-elsewhere'], recordGroups: ['rg-1', 'rg-elsewhere'] },
+          scoped(),
+        )
+        expect(out.recordsExact).to.deep.equal([ADDED])
+        expect(out).to.not.have.property('records')
+        expect(out.recordGroups).to.deep.equal(['rg-1'])
+      })
+
+      it('are dropped like any unlisted id when nothing is registered', () => {
+        registerProjectSearchCarriedIds(previous)
+        const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED, 'rec-1'] }, scoped())
+        expect(out.recordsExact).to.deep.equal(['rec-1'])
+      })
+
+      // The stored-scope view is about what a chat replays, not about what a search may reach: it never widens a search.
+      it('are dropped when only a scope view leaves them out', () => {
+        registerProjectSearchCarriedIds(previous)
+        const view = registerScopeFiltersView((filters) => {
+          const chosen = { ...filters }
+          delete chosen.recordsExact
+          return chosen
+        })
+        try {
+          const out = projectSearchFilters({ apps: [], kb: [], recordsExact: [ADDED] }, scoped())
+          expect(out).to.not.have.property('recordsExact')
+        } finally {
+          registerScopeFiltersView(view)
+        }
       })
     })
   })
