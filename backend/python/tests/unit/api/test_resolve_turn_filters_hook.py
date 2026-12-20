@@ -10,6 +10,8 @@ from app.api.routes.agent import _resolve_turn_filters
 from app.modules.agents.chat_extension import ChatExtension
 
 KNOWLEDGE = [{"connectorId": "app-1", "filters": {"recordGroups": []}}]
+# A KB-typed source, so a strict scope that put back only `apps` would leave this one in `kb`.
+KNOWLEDGE_WITH_KB = [*KNOWLEDGE, {"connectorId": "kb-1", "type": "KB", "filters": {"recordGroups": []}}]
 
 
 class _Recording(ChatExtension):
@@ -21,12 +23,12 @@ class _Recording(ChatExtension):
         return {**filters, "added": ["x"]}
 
 
-async def _resolve(agent_id: str, *, requested=None, **kwargs) -> object:
+async def _resolve(agent_id: str, *, requested=None, knowledge=KNOWLEDGE, **kwargs) -> object:
     graph = AsyncMock()
     prepare = AsyncMock(side_effect=lambda g, u, o, f, **kw: dict(f))
     with patch("app.api.routes.agent.prepare_turn_scope", prepare):
         return await _resolve_turn_filters(
-            agent_id=agent_id, agent_knowledge=KNOWLEDGE, requested_filters=requested or {"apps": ["app-1"]},
+            agent_id=agent_id, agent_knowledge=knowledge, requested_filters=requested or {"apps": ["app-1"]},
             graph_provider=graph, caller_user_id="user-1", org_id="org-1", logger=logging.getLogger("test"), **kwargs,
         )
 
@@ -144,7 +146,8 @@ class _DropsEmptyListsInPlaceAndReturnsNone(_DropsEmptyListsInPlace):
 async def test_under_strict_scope_a_list_sent_empty_stays_empty_whatever_the_hook_does(agent_id: str, hook: type) -> None:
     """A project with no sources sends empty lists: dropped, the agent's sources fill them and the chat reads all."""
     with patch("app.api.routes.agent.get_chat_extension", return_value=hook()):
-        strict = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=True)
+        strict = await _resolve(agent_id, requested={"apps": [], "kb": []}, knowledge=KNOWLEDGE_WITH_KB, strict=True)
         loose = await _resolve(agent_id, requested={"apps": [], "kb": []}, strict=False)
-    assert "app-1" not in [*strict["apps"], *strict.get("kb", [])]
+    assert strict["apps"] == []
+    assert strict["kb"] == []
     assert loose["apps"] == ["app-1"]
