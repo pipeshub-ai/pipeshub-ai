@@ -12,6 +12,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import values
+from app.agents.actions.knowledge_graph.ops.entity_records import LOOKUP_FAILED_MSG
+from app.modules.retrieval.selection_scope import SelectionScope
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 from tests.unit.agents.actions.knowledge_graph.test_find_records_by_value import (
     APP,
@@ -216,7 +219,7 @@ async def test_a_walk_that_finishes_in_time_reads_no_readable_set(
     graph = _slow(_graph(_rows(25), {"r020"}), monkeypatch)
     ok, body = await _ask(graph, kinds=["date"])
     assert ok and _listed(body) == ["r020"] and "That is all 1." in body and "cursor=" not in body
-    graph.get_accessible_virtual_record_ids.assert_not_awaited()
+    graph.get_accessible_virtual_record_copies.assert_not_awaited()
 
 
 async def test_a_deadline_with_no_readable_hit_at_all_still_reads_as_unmentioned(
@@ -225,19 +228,7 @@ async def test_a_deadline_with_no_readable_hit_at_all_still_reads_as_unmentioned
     unknown = await _ask(_graph([]), kinds=["date"])
     graph = _slow(_graph(_rows(100), set()), monkeypatch)
     _assert_hidden(await _ask(graph, kinds=["date"]), unknown)
-    graph.get_accessible_virtual_record_ids.assert_awaited_once()
-    assert graph.get_accessible_virtual_record_ids.await_args.kwargs["raise_on_error"] is True
-
-
-async def test_a_readable_set_too_large_to_match_within_says_so_after_the_deadline(
-    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    graph = _slow(_graph(_rows(100), {"r060"}), monkeypatch)
-    first = graph.get_records_for_named_entities.side_effect
-    graph.get_records_for_named_entities.side_effect = lambda *a, within=None, **k: (
-        {"hits": [], "truncated": True} if within is not None else first(*a, **k)
-    )
-    assert await _ask(graph, kinds=["date"]) == (False, values.TOO_MANY_RECORDS_MSG)
+    graph.get_accessible_virtual_record_copies.assert_awaited_once()
 
 
 async def test_a_readable_set_whose_records_the_check_refuses_still_reads_as_unmentioned(
@@ -247,5 +238,93 @@ async def test_a_readable_set_whose_records_the_check_refuses_still_reads_as_unm
     # out of time too, and the answer is still the one a value nobody mentions gets.
     unknown = await _ask(_graph([]), kinds=["date"])
     graph = _slow(_graph(_rows(100), set()), monkeypatch)
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={f"v-r{i:03}": (f"r{i:03}",) for i in range(100)})
     graph.get_accessible_virtual_record_ids = AsyncMock(return_value={f"v-r{i:03}": f"r{i:03}" for i in range(100)})
     _assert_hidden(await _ask(graph, kinds=["date"]), unknown)
+
+
+async def _follow(graph: AsyncMock, calls: int = 10, **args: object) -> tuple[list[str], list[str]]:
+    """Every record listed while the continue calls are followed, and each reply."""
+    listed: list[str] = []
+    bodies: list[str] = []
+    cursor = None
+    for _ in range(calls):
+        ok, body = await _ask(graph, **args, **({"cursor": cursor} if cursor else {}))
+        assert ok
+        bodies.append(body)
+        listed += _listed(body)
+        cursor = _cursor(body)
+        if cursor is None:
+            break
+    return listed, bodies
+
+
+async def test_a_deadline_inside_a_selection_never_hides_the_one_record_the_selection_lists(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # u1 reads every hit; the conversation's selection admits only r090. A walk that finishes lists r090; a slow one
+    # must lead to r090 too, never to "no match": the readable hits outside the selection cost the walk its time.
+    env.return_value = _context(row_scopes=(SelectionScope(groups={"proj-a": APP}),))
+
+    def selected(graph: AsyncMock) -> AsyncMock:
+        graph.get_knowledge_hub_access_v3 = AsyncMock(return_value={})
+        graph.check_access = AsyncMock(side_effect=lambda user_key, org_id, *, node_ids, **_: AccessCheck(
+            node_ids=frozenset(node_ids), node_ids_in_scope=frozenset(node_ids) & {"r090"},
+        ))
+        return graph
+
+    assert (await _follow(selected(_graph(_rows(100))), kinds=["date"]))[0] == ["r090"]
+    listed, bodies = await _follow(selected(_slow(_graph(_rows(100)), monkeypatch)), kinds=["date"])
+
+    assert listed == ["r090"] and all(values.NO_MATCH_MSG not in body for body in bodies)
+    # The pages before it say the walk is unfinished and hand back a cursor past the records it reached.
+    assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and _cursor(bodies[0]) == "9971:r029"
+
+
+async def test_a_deadline_lists_a_readable_copy_the_one_record_map_would_not_keep(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Two readable records of one document: a000 (the smaller id, which the one-record map keeps) does not mention
+    # the value; r095 does. A finished walk lists r095, and so must one its deadline cut.
+    rows = _rows(100)
+    graph = _slow(_graph(rows, {"r095"}, seed=["a000"]), monkeypatch)
+    graph.access.grant("a000", user="u1")
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v-r095": "a000"})
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v-r095": ("a000", "r095")})
+
+    ok, body = await _ask(graph, kinds=["date"])
+
+    assert ok and _listed(body) == ["r095"] and "That is all 1." in body
+
+
+async def test_a_too_broad_value_is_matched_within_every_readable_copy(env: AsyncMock) -> None:
+    # As above, with the value too broad to list: the match within readable records must hold r095, not only a000.
+    graph = _graph([{"recordId": "r095", "sortTs": 1}], {"r095"}, seed=["a000"])
+    graph.access.grant("a000", user="u1")
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v-r095": "a000"})
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v-r095": ("a000", "r095")})
+    within_lookup = graph.get_records_for_named_entities.side_effect
+    graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *a, within=None, **k: (
+        {"hits": [], "truncated": True} if within is None else within_lookup(*a, within=within, **k)
+    ))
+
+    ok, body = await _ask(graph, kinds=["date"])
+
+    assert ok and _listed(body) == ["r095"]
+
+
+@pytest.mark.parametrize("slow", [True, False], ids=["deadline", "too-broad"])
+async def test_a_failed_readable_set_read_fails_the_lookup(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch, slow: bool,
+) -> None:
+    # A store failure is an outage, never "no readable record": it answers the lookup failure, and does not escape.
+    graph = _graph(_rows(100), {"r060"})
+    if slow:
+        graph = _slow(graph, monkeypatch)
+    else:
+        graph.get_records_for_named_entities = AsyncMock(return_value={"hits": [], "truncated": True})
+    failure = RuntimeError("store down")
+    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=failure)
+    graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=failure)
+
+    assert await _ask(graph, kinds=["date"]) == (False, LOOKUP_FAILED_MSG)

@@ -48,7 +48,6 @@ from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     UNKNOWN_KIND_PREFIX,
     EntityFilterHit,
-    EntityFilterMatch,
     EntityFilterResolver,
     EntityFilterUnavailableError,
     entity_query_from,
@@ -100,6 +99,10 @@ TOO_MANY_RECORDS_MSG = (
     "with a tighter range or a name."
 )
 NO_MATCH_MSG = "No accessible records matched."
+NONE_LISTABLE_YET_MSG = (
+    "The records checked so far are outside what this conversation may list, and the lookup ran out of time "
+    "before the rest. More records may match:"
+)
 NO_FURTHER_RECORDS_MSG = "No further readable records match - the previous page was the last."
 _RECORD_TYPES_HINT = " To keep only some records, pass record_types=[...] (FILE, MAIL, TICKET, ...) or use search."
 _RECORD_TYPES = frozenset(record_type.value for record_type in RecordType)
@@ -238,6 +241,8 @@ async def execute_find_records_by_value(
             if rest:
                 raw["kinds"] = rest
         resolver = EntityFilterResolver(graph)
+        # Every record the user can read, once read: only a too-broad match or a walk cut by its deadline needs it.
+        readable: frozenset[str] | None = None
         match = await resolver.match(org_id, raw, time_range=window)
         if not match.error and not match.constrained:
             return False, NOTHING_TO_MATCH_MSG
@@ -252,7 +257,10 @@ async def execute_find_records_by_value(
             if match.error == TOO_BROAD_MESSAGE:
                 # Too many matches to list: count within the user's readable records,
                 # so "too many" is never decided by records they cannot read.
-                match = await _match_readable(graph, resolver, context, raw, user_id, org_id, window)
+                readable = await _readable_records(graph, context, user_id, org_id, window)
+                match = await resolver.match(
+                    org_id, raw, within=sorted(readable), limit=_SCAN_LIMIT, time_range=window,
+                )
                 if match.error == TOO_BROAD_MESSAGE:
                     return False, TOO_MANY_RECORDS_MSG
         if match.error:
@@ -271,19 +279,22 @@ async def execute_find_records_by_value(
             )
         except _WalkUnfinished:
             # Unreadable hits ran the walk out of time before a readable one. Neither "none" nor a cursor over them
-            # may answer: either says whether records this user cannot read mention the value. Their readable
-            # records are matched instead, so the page is the one a world without the unreadable hits lists.
+            # may answer: either says whether records this user cannot read mention the value. The same hits are
+            # walked again with only the records the user can read kept, in the same order, so the page is the one
+            # a world without the unreadable hits lists. ``hits`` is every match (a cut-off match failed above), so
+            # nothing is matched again.
             after = resume if not isinstance(resume, int) else (_sort_key(hits[start - 1]) if start > 0 else None)
-            match = await _match_readable(graph, resolver, context, raw, user_id, org_id, window)
-            if match.error:
-                return False, TOO_MANY_RECORDS_MSG if match.error == TOO_BROAD_MESSAGE else match.error
-            hits = await _ranked(graph, org_id, match.hits, sources, wanted_types, dates)
+            if readable is None:
+                readable = await _readable_records(graph, context, user_id, org_id, window)
+            hits = [hit for hit in hits if hit.record_id in readable]
             start = 0 if after is None else bisect.bisect_right([_sort_key(h) for h in hits], after)
             try:
                 page, next_cursor, budget_spent = await _readable_page(
-                    graph, context, hits, user_id, org_id, start, bounded_limit,
+                    graph, context, hits, user_id, org_id, start, bounded_limit, readable_only=True,
                 )
             except _WalkUnfinished:
+                # The access check refused every hit it reached that the readable set holds (a grant revoked
+                # between the two reads): as far as the check goes, no record the user can read was reached.
                 page, next_cursor, budget_spent = [], None, False
         records = await _details(graph, org_id, page)
     except (EntityAccessError, EntityFilterUnavailableError, PermissionVerificationUnavailableError) as exc:
@@ -298,7 +309,14 @@ async def execute_find_records_by_value(
     unconverted = UNCONVERTED_NOTE if "amount" in raw and not currency else ""
 
     if not records:
-        # One reply whatever stopped the walk: any other would say the value is
+        if next_cursor is not None:
+            # Only a walk over records the user can read hands back a cursor with no row: the ones it reached lie
+            # outside what this conversation may list, so the rest is still to be walked.
+            return True, " ".join(filter(None, (
+                f"{NONE_LISTABLE_YET_MSG} {_continue_call(given, bounded_limit, dated_cursor(next_cursor, context))}",
+                unconverted, dates_note(context),
+            )))
+        # One reply whatever else stopped the walk: any other would say the value is
         # mentioned in records this user cannot read.
         if cursor:
             return True, " ".join(filter(None, (NO_FURTHER_RECORDS_MSG, unconverted, dates_note(context))))
@@ -550,26 +568,25 @@ class _WalkUnfinished(Exception):
     """The page walk reached its deadline before any readable hit."""
 
 
-async def _match_readable(
+async def _readable_records(
     graph: "IGraphDBProvider",
-    resolver: EntityFilterResolver,
     context: EntityAccessContext,
-    raw: dict[str, Any],
     user_id: str,
     org_id: str,
     window: dict[str, Any] | None,
-) -> EntityFilterMatch:
-    """The filter matched only within the records ``user_id`` can read, so no record they cannot read decides
-    the answer or costs the walk time.
-    shortcut: read over the apps the turn touches, not only the selection inside them (the readable-record
-    query has no selection filter); rows are still gated by the page walk."""
-    readable = await graph.get_accessible_virtual_record_ids(
-        user_id, org_id, {"apps": sorted(context.app_ids)}, raise_on_error=True,
-        **({"time_range": window} if window else {}),
-    )
-    return await resolver.match(
-        org_id, raw, within=list(dict.fromkeys(readable.values())), limit=_SCAN_LIMIT, time_range=window,
-    )
+) -> frozenset[str]:
+    """Every record ``user_id`` can read in the apps the turn touches, each copy of a document kept: the
+    one-record-per-document map keeps the smallest id, which can be a copy that does not mention the value
+    or lies outside the asked sources. A failed read fails the lookup; it is never an empty set.
+    shortcut: read over the apps, not only the selection inside them (the readable-record query has no
+    selection filter); rows are still gated by the page walk."""
+    try:
+        copies = await graph.get_accessible_virtual_record_copies(
+            user_id, org_id, {"apps": sorted(context.app_ids)}, **({"time_range": window} if window else {}),
+        )
+    except Exception as exc:
+        raise EntityAccessError("readable record lookup failed") from exc
+    return frozenset(record_id for ids in copies.values() for record_id in ids)
 
 
 async def _ranked(
@@ -595,6 +612,8 @@ async def _readable_page(
     org_id: str,
     start: int,
     limit: int,
+    *,
+    readable_only: bool = False,
 ) -> tuple[list[EntityFilterHit], str | None, bool]:
     """Up to ``limit`` readable hits from position ``start``; the cursor to continue
     after them (``None`` when no readable hit is left); and whether the page
@@ -605,23 +624,30 @@ async def _readable_page(
 
     Until a readable hit is found the walk is bounded by the deadline, not by
     ``_MAX_SCAN``, and stopping there raises ``_WalkUnfinished``: the caller
-    must not read it as "no readable hit"."""
+    must not read it as "no readable hit". With ``readable_only`` (``hits`` holds
+    only records the user can read), a stop after a hit the check found readable but
+    outside the turn's limit hands back an empty page and a cursor after that hit:
+    the walk reached only records the user can read, so the cursor says nothing of
+    the others."""
     page: list[EntityFilterHit] = []
     deadline = time.monotonic() + LISTING_DEADLINE_SECONDS
     counted_from = start
+    passed: EntityFilterHit | None = None
     for offset in range(start, len(hits), _CHECK_BATCH):
         if not page and offset > start and time.monotonic() >= deadline:
             logger.info(
                 "find_records_by_value: walk stopped at its deadline with no readable hit org=%s checked=%d",
                 org_id, offset - start,
             )
+            if readable_only and passed is not None:
+                return [], _cursor_of(passed), True
             raise _WalkUnfinished
         batch = hits[offset:offset + _CHECK_BATCH]
-        readable = set(await graph.filter_accessible_record_ids(
+        opened = set(await graph.filter_accessible_record_ids(
             [hit.record_id for hit in batch], user_id, org_id,
         ))
-        if context.row_scopes:
-            readable &= await admitted_node_ids(graph, context, readable)
+        readable = opened & await admitted_node_ids(graph, context, opened) if context.row_scopes else opened
+        passed = next((hit for hit in reversed(batch) if hit.record_id in opened), passed)
         for index, hit in enumerate(batch):
             if hit.record_id not in readable:
                 continue

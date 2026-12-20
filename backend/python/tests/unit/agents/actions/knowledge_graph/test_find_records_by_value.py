@@ -74,15 +74,19 @@ def _graph(
 ) -> AsyncMock:
     """``rows``: hits ``{recordId, recordType, sortTs}``; every hit (and each id in ``seed``, for a test that
     swaps the hits) is a record u1 reads unless ``readable`` says. ``graph.access`` is the shared fake. A lookup
-    ``within`` record ids keeps only those, as the store's does; the readable set is the records u1 reads."""
+    ``within`` record ids keeps only those, as the store's does; the readable set is the records u1 reads, each
+    copy kept (``get_accessible_virtual_record_copies``)."""
     graph = AsyncMock()
     hits = [{"virtualRecordId": f"v-{r['recordId']}", "connectorId": APP, **r} for r in rows]
     graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *_, within=None, **__: {
         "hits": [hit for hit in hits if within is None or hit["recordId"] in within], "truncated": False,
     })
-    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=lambda *_, **__: {
-        f"v-{record_id}": record_id
+    graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=lambda *_, **__: {
+        f"v-{record_id}": (record_id,)
         for record_id in (r["recordId"] for r in rows) if readable is None or record_id in readable
+    })
+    graph.get_accessible_virtual_record_ids = AsyncMock(side_effect=lambda *_, **__: {
+        virtual: ids[0] for virtual, ids in graph.get_accessible_virtual_record_copies.side_effect().items()
     })
     access = _Readable().user("u1", "org")
     for record_id in [*(r["recordId"] for r in rows), *seed]:
@@ -244,6 +248,7 @@ async def test_a_too_broad_filter_counted_over_readable_records_lists_up_to_the_
         {"hits": [], "truncated": True},
         {"hits": [{"recordId": "r1", "virtualRecordId": "v1", "connectorId": APP}], "truncated": False},
     ])
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={"v1": ("r1",)})
     graph.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
 
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
