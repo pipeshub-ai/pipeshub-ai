@@ -117,15 +117,21 @@ take_request() {
 # Anything else in the inbox goes too: launchd runs this for as long as the folder is not empty.
 clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true; }
 
-lock() { # 0 when this run holds the lock; a lock whose process is gone (a reboot mid-upgrade) is taken over
-  local pid
+proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: pid -> when it started, or ""
+
+# 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
+# another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
+# lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
+lock() {
+  local pid started
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then return 1; fi
+    pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
+    started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]; then return 1; fi
     rm -rf "$LOCK_DIR"
     mkdir "$LOCK_DIR" 2>/dev/null || return 1
   fi
-  printf '%s\n' "$$" >"$LOCK_DIR/pid"
+  printf '%s\n%s\n' "$$" "$(proc_start "$$")" >"$LOCK_DIR/owner"
   trap 'rm -rf "$LOCK_DIR"' EXIT
 }
 
@@ -146,10 +152,10 @@ handle() {
   local v current tag target
   [[ -d "$INBOX" && -d "$OUTBOX" ]] || return 0
   sleep "$SETTLE_SECS"
+  # Another upgrade is running: its report stays, and the request waits in the inbox for the next run.
+  lock || return 0
   if ! v="$(take_request)"; then clear_inbox; return 0; fi
   clear_inbox
-  # Another upgrade is running: its report stays, this request is dropped.
-  lock || return 0
   [[ "$v" =~ $RELEASE_RE ]] || { report refused "" not-a-release; return 0; }
   current="$(running_version)"
   [[ "$current" =~ $RELEASE_RE ]] || { report refused "$v" unknown-current; return 0; }

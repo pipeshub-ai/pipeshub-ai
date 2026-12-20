@@ -126,20 +126,29 @@ run >/dev/null
 [[ -z "$(status)" ]] && pass "and with no request nothing is reported" || fail "and with no request nothing is reported"
 
 echo "== one upgrade at a time"
+started() { ps -o lstart= -p "$1" | tr -s ' '; }
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
-printf '%s\n' "$$" >"$WORK/.pipeshub-upgrade.lock/pid"
+printf '%s\n%s\n' "$$" "$(started $$)" >"$WORK/.pipeshub-upgrade.lock/owner"
 printf '{"state":"running","version":"1.4.0"}\n' >"$WORK/updates/outbox/status.json"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 [[ -z "$(args)" ]] && pass "a second request while one runs does nothing" || fail "a second request while one runs does nothing"
 check "and leaves the running report alone" "$(status)" '"state":"running"'
+[[ -f "$WORK/updates/inbox/request" ]] && pass "the request waits in the inbox for the next run" \
+  || fail "the request waits in the inbox for the next run"
 setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
-printf '999999999\n' >"$WORK/.pipeshub-upgrade.lock/pid"
+printf '999999999\nMon Jan  1 00:00:00 2024\n' >"$WORK/.pipeshub-upgrade.lock/owner"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "a lock left by a process that is gone is taken over" "$(args)" "--version 1.4.0-slim"
+setup slim
+mkdir "$WORK/.pipeshub-upgrade.lock"
+printf '%s\nMon Jan  1 00:00:00 2024\n' "$$" >"$WORK/.pipeshub-upgrade.lock/owner"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "so is one whose pid now belongs to a process started later (a reboot)" "$(args)" "--version 1.4.0-slim"
 
 echo "== a failed upgrade is reported, not rolled back"
 setup slim

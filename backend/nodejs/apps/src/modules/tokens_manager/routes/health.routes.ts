@@ -39,6 +39,13 @@ import {
   BadRequestError,
   ConflictError,
 } from '../../../libs/errors/http.errors';
+import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import { z } from 'zod';
+
+// "Upgrade now" names a release, nothing else; the handler then checks it is the one on offer.
+const upgradeRequestSchema = z.object({
+  body: z.object({ version: z.string().regex(/^\d+\.\d+\.\d+$/) }).strict(),
+});
 import {
   hardenedProfile,
   SecurityProfile,
@@ -405,6 +412,7 @@ export function createHealthRouter(
     authMiddleware.authenticate.bind(authMiddleware),
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     platformAdminCheck,
+    ValidationMiddleware.validate(upgradeRequestSchema),
     async (req, res, next) => {
       try {
         const body: unknown = req.body;

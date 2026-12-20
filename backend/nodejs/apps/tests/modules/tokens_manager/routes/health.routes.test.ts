@@ -2293,9 +2293,9 @@ describe('tokens_manager/routes/health.routes', () => {
       return { res, error: next.firstCall?.args[0] }
     }
 
-    it('authenticates, checks scope and the instance-admin guard before the handler', () => {
+    it('authenticates, checks scope, the instance-admin guard and the body before the handler', () => {
       const stack = upgradeRoute().stack
-      expect(stack).to.have.length(4)
+      expect(stack).to.have.length(5)
       expect(stack[2].handle).to.equal(platformAdminCheck)
     })
 
