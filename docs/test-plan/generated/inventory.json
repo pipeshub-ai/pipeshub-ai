@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50672,
+ "claimedTests": 50675,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13409,7 +13409,7 @@
    "name": "Workspace store, snapshots and warm pool",
    "status": "built (warm pool and snapshots off by default)",
    "files": 68,
-   "tests": 627,
+   "tests": 628,
    "filesByLevel": {
     "cohesion": 2,
     "component": 1,
@@ -13422,7 +13422,7 @@
    "testsByLevel": {
     "cohesion": 3,
     "component": 6,
-    "contract": 116,
+    "contract": 117,
     "gate-slow": 2,
     "integration": 8,
     "integration-docker": 62,
@@ -13647,7 +13647,7 @@
      "path": "backend/python/tests/unit/harness/test_node_workspace_contract.py",
      "level": "contract",
      "markers": [],
-     "tests": 56
+     "tests": 57
     },
     {
      "path": "backend/python/tests/unit/harness/test_pipeshub_object_store.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 983,
-   "tests": 21017,
+   "tests": 21018,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20836
+    "unit": 20837
    },
    "markers": {
     "ai_agents": 6,
@@ -23971,7 +23971,7 @@
      "path": "backend/python/tests/unit/harness/legacy/test_legacy_from_resolved.py",
      "level": "unit",
      "markers": [],
-     "tests": 35
+     "tests": 36
     },
     {
      "path": "backend/python/tests/unit/harness/legacy/test_legacy_parity.py",
@@ -24048,7 +24048,7 @@
    "name": "Cross-language contracts and codegen",
    "status": "built",
    "files": 68,
-   "tests": 304,
+   "tests": 305,
    "filesByLevel": {
     "cohesion": 12,
     "contract": 3,
@@ -24056,7 +24056,7 @@
     "unit": 51
    },
    "testsByLevel": {
-    "cohesion": 48,
+    "cohesion": 49,
     "contract": 11,
     "integration": 0,
     "unit": 245
@@ -24291,7 +24291,7 @@
      "path": "backend/python/tests/cohesion/test_cpd0_ci.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "backend/python/tests/cohesion/test_gw6_loopback_client.py",

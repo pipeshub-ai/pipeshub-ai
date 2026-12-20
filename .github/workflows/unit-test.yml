@@ -412,6 +412,12 @@ jobs:
           # run here. It also brings pytest-xdist and pytest-cov.
           requirements/install.sh dev --project . --editable
 
+      # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
+      # git; the shallow checkout has no tags. It fails, never skips, without them.
+      - name: Fetch the release the legacy skew test loads
+        if: ${{ matrix.shard == 'harness' }}
+        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.3.0:refs/tags/v1.3.0
+
       - name: Check whether this shard runs the BM25 golden test
         id: bm25
         working-directory: backend/python

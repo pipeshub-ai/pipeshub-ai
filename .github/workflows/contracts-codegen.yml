@@ -38,6 +38,9 @@ on:
       - 'backend/python/requirements/**'
       # TG-18: the tool gateway's MCP conformance run (the gateway itself is under app/harness/** above).
       - 'backend/python/tests/unit/harness/gateway/**'
+      # The Node-backed workspace contracts: the Python unit job has no Node, so only this job runs them.
+      - 'backend/python/tests/unit/harness/test_node_journal_contract.py'
+      - 'backend/python/tests/unit/harness/test_node_workspace_contract.py'
       - 'backend/nodejs/apps/package-lock.json'
       - 'backend/nodejs/apps/src/modules/agent-harness/contracts/**'
       - 'backend/nodejs/apps/src/modules/control-plane/**'
@@ -130,6 +133,22 @@ jobs:
         run: >-
           python -m pytest -q -n 4 tests/unit/harness/gateway/test_tg18_mcp_conformance.py
           tests/unit/harness/gateway/test_mcp_transport.py
+
+      # PY-1..PY-3 and the writer lease (P6.4) against the real Node workspace routes. The Python unit job has no Node,
+      # so there they skip; here Node is required, and only the two cases Node cannot stage (another live run holding
+      # the session's workspace) may skip.
+      - name: Node-backed workspace contracts (PY-1..PY-3, P6.4)
+        working-directory: backend/python
+        env:
+          PXH_REQUIRE_NODE: '1'
+        run: |
+          suite=(tests/unit/harness/test_node_workspace_contract.py)
+          python3 ../../scripts/assert_no_skips.py --collect "$RUNNER_TEMP/node-workspace.txt" "${suite[@]}"
+          python -m pytest -q "${suite[@]}" --junitxml="$RUNNER_TEMP/node-workspace.xml"
+          python3 ../../scripts/assert_no_skips.py "$RUNNER_TEMP/node-workspace.xml" \
+            --collected "$RUNNER_TEMP/node-workspace.txt" \
+            --allow test_cw5_another_writer_holds_the_parent_workspace \
+            --allow test_wp56_unfin_5_another_writer_holds_the_parent_workspace
 
       # The endpoint classifiers in Python and Node must agree on every generated URL, and the provider table must
       # match the code that builds the model clients; Node is required, so a missing Node half fails.

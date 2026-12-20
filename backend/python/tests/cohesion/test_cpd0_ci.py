@@ -38,6 +38,23 @@ def test_the_typescript_half_of_c5_cannot_skip() -> None:
     assert "tests/unit/contracts_harness" in step["run"]
 
 
+def test_the_node_workspace_contracts_run_with_node_required_and_no_unlisted_skip() -> None:
+    """The Python unit job has no Node, so the Node-backed workspace contracts skip there; this job is where they run."""
+    step = _run("Node-backed workspace contracts")
+    assert step["env"]["PXH_REQUIRE_NODE"] == "1"
+    assert "tests/unit/harness/test_node_workspace_contract.py" in step["run"]
+    assert "--collected" in step["run"]
+    assert re.findall(r"--allow (\S+)", step["run"]) == [
+        "test_cw5_another_writer_holds_the_parent_workspace",
+        "test_wp56_unfin_5_another_writer_holds_the_parent_workspace",
+    ]
+    names = [s.get("name", "") for s in _steps()]
+    assert names.index("Install Node dependencies") < names.index(step["name"])
+    paths = set(_workflow()[True]["pull_request"]["paths"])
+    assert "backend/python/tests/unit/harness/test_node_workspace_contract.py" in paths
+    assert "backend/nodejs/apps/src/modules/agent-harness/**" in paths
+
+
 def test_layering_and_import_contracts_run() -> None:
     assert "lint-imports" in _run("Import-linter")["run"]
     assert "tests/cohesion/cp-layering.test.ts" in _run("Node contract suites")["run"]
