@@ -1,9 +1,9 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2159,
- "claimedTestFiles": 4615,
- "claimedTests": 50632,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4616,
+ "claimedTests": 50635,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -16,7 +16,7 @@
   "integration": 170,
   "integration-docker": 95,
   "live": 6,
-  "perf": 3,
+  "perf": 4,
   "replay": 17,
   "unit": 3835
  },
@@ -10014,16 +10014,18 @@
    "id": "MEM",
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
-   "files": 23,
-   "tests": 233,
+   "files": 24,
+   "tests": 236,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
+    "perf": 1,
     "unit": 20
    },
    "testsByLevel": {
     "contract": 16,
     "integration": 5,
+    "perf": 3,
     "unit": 212
    },
    "markers": {
@@ -10039,6 +10041,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.bench.ts",
+     "level": "perf",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts",
