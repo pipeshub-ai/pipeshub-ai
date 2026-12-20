@@ -40,6 +40,7 @@ import {
   ConflictError,
 } from '../../../libs/errors/http.errors';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { z } from 'zod';
 
 // "Upgrade now" names a release, nothing else; the handler then checks it is the one on offer.
@@ -410,6 +411,8 @@ export function createHealthRouter(
   router.post(
     '/updates/upgrade',
     authMiddleware.authenticate.bind(authMiddleware),
+    // It runs install.sh on the host: a signed-in admin only, never a token.
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     platformAdminCheck,
     ValidationMiddleware.validate(upgradeRequestSchema),

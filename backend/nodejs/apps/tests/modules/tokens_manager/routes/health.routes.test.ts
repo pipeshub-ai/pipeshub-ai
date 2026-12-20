@@ -21,6 +21,7 @@ import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/
 import { currentOrgContext, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { updateChecker } from '../../../../src/libs/utils/update-check.utils'
 import * as updateHelper from '../../../../src/libs/utils/update-helper.utils'
+import { requireSessionAuth } from '../../../../src/libs/middlewares/require-session-auth.middleware'
 import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
 
 const NODE_BUILD = { version: '0.9.1', commitId: 'a'.repeat(40) }
@@ -2293,10 +2294,11 @@ describe('tokens_manager/routes/health.routes', () => {
       return { res, error: next.firstCall?.args[0] }
     }
 
-    it('authenticates, checks scope, the instance-admin guard and the body before the handler', () => {
+    it('authenticates, refuses tokens, checks scope, the instance-admin guard and the body before the handler', () => {
       const stack = upgradeRoute().stack
-      expect(stack).to.have.length(5)
-      expect(stack[2].handle).to.equal(platformAdminCheck)
+      expect(stack).to.have.length(6)
+      expect(stack[1].handle).to.equal(requireSessionAuth)
+      expect(stack[3].handle).to.equal(platformAdminCheck)
     })
 
     it('leaves the offered release for the host helper', async () => {
