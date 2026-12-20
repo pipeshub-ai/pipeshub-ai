@@ -15,7 +15,7 @@ import { SearchResultsView } from '../search-results-view';
 const { search } = vi.hoisted(() => ({ search: vi.fn() }));
 
 vi.mock('@/chat/api', () => ({ ChatApi: { search } }));
-vi.mock('@/config', () => ({ SearchResultsExtras: () => null }));
+vi.mock('@/config', () => ({ SearchResultsExtras: () => null, useSearchFilterRowExtras: () => ({ controls: null, active: false }) }));
 vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 vi.mock('../../message-area/response-tabs/citations/use-citation-actions', () => ({
   useCitationActions: () => ({ onPreview: vi.fn() }),
