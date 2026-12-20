@@ -1296,7 +1296,12 @@ class TokenRefreshService:
 
         old_task = self._refresh_tasks[connector_id]
 
-        if old_task.done():
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:  # called with no event loop running
+            current = None
+        if old_task.done() or old_task is current:
+            # The timer rescheduling itself must not cancel itself: the next await (a graph read) would be torn down mid-query.
             del self._refresh_tasks[connector_id]
             self.logger.debug(f"Removed completed/cancelled task for connector {connector_id}")
         else:

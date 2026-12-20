@@ -478,3 +478,33 @@ class TestBuildOAuthFlowFromAuthConfig:
         assert result[AuthFieldKeys.TOKEN_URL] == ""
         assert result[AuthFieldKeys.REDIRECT_URI] == ""
         assert result[OAuthConfigKeys.SCOPES] == []
+
+
+# ---------------------------------------------------------------------------
+# A scheduled refresh rescheduling itself
+# ---------------------------------------------------------------------------
+
+
+class TestSelfReschedule:
+    @pytest.mark.asyncio
+    async def test_timer_rescheduling_itself_is_not_cancelled_mid_graph_read(self):
+        """The timer task reschedules after its refresh; cancelling itself tore down the graph read that follows."""
+        async def get_document(*_a, **_kw):
+            await asyncio.sleep(0)
+            return {"status": "ACTIVE"}
+
+        gp = MagicMock()
+        gp.get_document = AsyncMock(side_effect=get_document)
+        svc = _make_service(graph_provider=gp)
+
+        async def timer_body():
+            await svc._schedule_token_refresh("c1", "GITLAB", _make_token(expires_in=3600))
+
+        task = asyncio.create_task(timer_body())
+        svc._refresh_tasks["c1"] = task
+        await task  # raised CancelledError before the fix
+
+        assert gp.get_document.await_count == 1
+        new_task = svc._refresh_tasks["c1"]
+        assert new_task is not task and not new_task.done()
+        new_task.cancel()
