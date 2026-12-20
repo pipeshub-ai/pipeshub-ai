@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50681,
+ "claimedTests": 50686,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -1937,7 +1937,7 @@
    "name": "Admin API, authorizer and explain",
    "status": "partial (per-domain admin routes built; /api/v1/control-plane is CPD-11)",
    "files": 26,
-   "tests": 126,
+   "tests": 127,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -1950,7 +1950,7 @@
     "component": 14,
     "contract": 21,
     "integration": 0,
-    "unit": 70
+    "unit": 71
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -1997,7 +1997,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-routes.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/query-agent-definitions.test.ts",
@@ -10015,7 +10015,7 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 242,
+   "tests": 247,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
@@ -10024,7 +10024,7 @@
    "testsByLevel": {
     "contract": 19,
     "integration": 5,
-    "unit": 218
+    "unit": 223
    },
    "markers": {
     "memory_extraction": 1
@@ -10074,13 +10074,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-routes.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 37
+     "tests": 39
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -10172,7 +10172,7 @@
      "path": "frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     }
    ]
   },
@@ -28886,14 +28886,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 403,
-   "tests": 3021,
+   "tests": 3023,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 387
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2965
+    "unit": 2967
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30676,7 +30676,7 @@
      "path": "frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     },
     {
      "path": "frontend/app/(main)/workspace/profile/__tests__/profile-api.test.ts",
