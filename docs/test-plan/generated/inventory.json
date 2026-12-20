@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4617,
- "claimedTests": 50652,
+ "claimedTests": 50656,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10181,7 +10181,7 @@
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
    "files": 168,
-   "tests": 1309,
+   "tests": 1311,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
@@ -10196,7 +10196,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1227
+    "unit": 1229
    },
    "markers": {
     "docker": 4
@@ -10957,7 +10957,7 @@
      "path": "backend/python/tests/unit/harness_core/gates/test_ga04_verification.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/harness_core/gates/test_r8_gates_and_edits.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 983,
-   "tests": 21010,
+   "tests": 21012,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20829
+    "unit": 20831
    },
    "markers": {
     "ai_agents": 6,
@@ -21911,7 +21911,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_sub_agent_citation_numbers.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_subagent_context.py",
