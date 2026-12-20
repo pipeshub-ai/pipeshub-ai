@@ -12,6 +12,7 @@ Tests cover:
 """
 
 import pytest
+import json
 from unittest.mock import MagicMock
 
 from app.services.vector_db.filters import FilterTooLarge
@@ -676,11 +677,28 @@ class TestLongTermsLists:
         assert [len(c) for c in _chunks(clause["bool"]["must"][0])] == [65_536, 1]
 
 
+def _terms_refusal(limit: int) -> Exception:
+    """The 400 OpenSearch answers when every shard refuses a terms clause longer than ``index.max_terms_count``."""
+    from opensearchpy.exceptions import RequestError
+
+    reason = (f"The number of terms [70000] used in the Terms Query request has exceeded the allowed maximum of [{limit}]. "
+              "This maximum can be set by changing the [index.max_terms_count] index level setting.")
+    return RequestError(400, "search_phase_execution_exception", {"error": {
+        "root_cause": [{"type": "query_shard_exception", "reason": reason}], "type": "search_phase_execution_exception"}})
+
+
+def _partial_terms_refusal(limit: int) -> dict:
+    """A 200 from an alias whose members differ: one shard refused the clause, the other answered."""
+    reason = f"The number of terms [70000] used in the Terms Query request has exceeded the allowed maximum of [{limit}]."
+    return {"_shards": {"total": 2, "successful": 1, "failed": 1, "failures": [
+        {"shard": 0, "index": "idx-v2", "reason": {"type": "query_shard_exception", "reason": reason}}]}, "hits": {"hits": []}}
+
+
 @requires_opensearchpy
 class TestIndexMaxTermsCount:
-    """The chunk size is read from the index for the request that needs it and never kept."""
+    """Chunks are sized by the default limit first; a refusal reads the index's limit for that request and sends it once more."""
 
-    def _service(self, settings: object, *, clause_limit: int = 1024) -> tuple:
+    def _service(self, settings: object, *, replies: list | None = None) -> tuple:
         from unittest.mock import AsyncMock
 
         service = OpenSearchService.__new__(OpenSearchService)
@@ -688,12 +706,12 @@ class TestIndexMaxTermsCount:
         client.indices.get_settings = (
             AsyncMock(side_effect=settings) if isinstance(settings, Exception) else AsyncMock(return_value=settings)
         )
-        client.search = AsyncMock(return_value={"hits": {"hits": []}})
+        client.search = AsyncMock(side_effect=replies) if replies else AsyncMock(return_value={"hits": {"hits": []}})
         service.client = client
         service._cfg = None
         service._assert_connected = AsyncMock()
         service._rescore_space = AsyncMock(return_value=None)
-        service._max_clause_count = clause_limit
+        service._max_clause_count = 1024
         return service, client
 
     @staticmethod
@@ -704,93 +722,114 @@ class TestIndexMaxTermsCount:
         )
 
     @staticmethod
-    def _sent_chunks(client) -> list[int]:
-        flt = client.search.await_args.kwargs["body"]["query"]["bool"]["filter"][0]
-        return [len(c) for c in _chunks(flt["bool"]["must"][0])]
+    def _sent(client, call: int = -1) -> list[int]:
+        flt = client.search.await_args_list[call].kwargs["body"]["query"]["bool"]["filter"][0]["bool"]["must"][0]
+        return [len(flt["terms"]["metadata.virtualRecordId"])] if "terms" in flt else [len(c) for c in _chunks(flt)]
 
     @pytest.mark.asyncio
-    async def test_the_index_setting_sizes_the_chunks(self) -> None:
-        service, client = self._service({"idx-v1": {"settings": {"index.max_terms_count": "2000"}}})
-        await service.query_nearest_points("idx", [self._request(5000)])
-        assert client.indices.get_settings.await_args.kwargs["name"] == "index.max_terms_count"
-        assert self._sent_chunks(client) == [2000, 2000, 1000]
-
-    @pytest.mark.asyncio
-    async def test_a_short_list_is_one_clause_without_a_read(self) -> None:
-        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "4"}}})
+    async def test_the_default_limit_needs_no_settings_read(self) -> None:
+        service, client = self._service({"idx": {"settings": {}}})
+        await service.query_nearest_points("idx", [self._request(70_000)])
         await service.query_nearest_points("idx", [self._request(1024)])
         client.indices.get_settings.assert_not_awaited()
-        flt = client.search.await_args.kwargs["body"]["query"]["bool"]["filter"][0]
-        assert len(flt["bool"]["must"][0]["terms"]["metadata.virtualRecordId"]) == 1024
+        assert self._sent(client, 0) == [65_536, 4_464] and self._sent(client, 1) == [1024]
 
     @pytest.mark.asyncio
-    async def test_every_request_reads_the_setting_so_a_change_is_seen_at_once(self) -> None:
-        """Dynamic setting, and an alias can gain a member with a lower one: a kept value could be wrong at any time."""
-        from unittest.mock import AsyncMock
-
-        service, client = self._service({"idx-v1": {"settings": {"index.max_terms_count": "70000"}}})
-        await service.query_nearest_points("idx", [self._request(5000)])
-        client.indices.get_settings = AsyncMock(return_value={
-            "idx-v1": {"settings": {"index.max_terms_count": "70000"}},
-            "idx-v2": {"settings": {"index.max_terms_count": "2000"}},
-        })
-        await service.query_nearest_points("idx", [self._request(5000)])
-        assert self._sent_chunks(client) == [2000, 2000, 1000]
-        client.indices.get_settings = AsyncMock(return_value={"idx-v2": {"settings": {"index.max_terms_count": "65536"}}})
-        await service.query_nearest_points("idx", [self._request(5000)])
-        flt = client.search.await_args.kwargs["body"]["query"]["bool"]["filter"][0]
-        assert len(flt["bool"]["must"][0]["terms"]["metadata.virtualRecordId"]) == 5000  # raised again: one clause
+    async def test_a_limit_below_a_thousand_is_read_after_the_refusal_and_followed(self) -> None:
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "32"}}},
+                                        replies=[_terms_refusal(32), {"hits": {"hits": []}}])
+        assert await service.query_nearest_points("idx", [self._request(1024)]) == [[]]
+        assert self._sent(client, 0) == [1024] and self._sent(client, 1) == [32] * 32
+        assert client.indices.get_settings.await_count == 1
 
     @pytest.mark.asyncio
-    async def test_the_cluster_default_is_read_when_the_index_sets_none(self) -> None:
-        service, client = self._service({"idx": {"settings": {}, "defaults": {"index.max_terms_count": "1500"}}})
-        await service.query_nearest_points("idx", [self._request(3000)])
-        assert self._sent_chunks(client) == [1500, 1500]
-
-    @pytest.mark.asyncio
-    async def test_an_alias_over_several_indices_takes_the_smallest_limit(self) -> None:
+    async def test_shards_of_one_alias_member_refusing_are_sized_by_the_smallest_member(self) -> None:
         service, client = self._service({
             "idx-v1": {"settings": {"index.max_terms_count": "70000"}},
-            "idx-v2": {"settings": {}, "defaults": {"index.max_terms_count": "65536"}},
-            "idx-v3": {"settings": {"index.max_terms_count": "2500"}},
-        })
-        await service.query_nearest_points("idx", [self._request(5000)])
-        assert self._sent_chunks(client) == [2500, 2500]
+            "idx-v2": {"settings": {"index.max_terms_count": "2500"}},
+        }, replies=[_partial_terms_refusal(2500), {"_shards": {"failed": 0}, "hits": {"hits": []}}])
+        assert await service.query_nearest_points("idx", [self._request(5000)]) == [[]]
+        assert self._sent(client, 1) == [2500, 2500]
 
     @pytest.mark.asyncio
-    async def test_an_unreadable_setting_chunks_at_the_floor_and_is_logged(self, caplog) -> None:
+    async def test_every_request_starts_from_the_default_so_a_replaced_index_is_read_again(self) -> None:
+        from unittest.mock import AsyncMock
+
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "2000"}}},
+                                        replies=[_terms_refusal(2000), {"hits": {"hits": []}}])
+        await service.query_nearest_points("idx", [self._request(5000)])
+        client.search = AsyncMock(side_effect=[_terms_refusal(1000), {"hits": {"hits": []}}])
+        client.indices.get_settings = AsyncMock(return_value={"idx": {"settings": {"index.max_terms_count": "1000"}}})
+        await service.query_nearest_points("idx", [self._request(5000)])
+        assert self._sent(client, 1) == [1000] * 5
+
+    @pytest.mark.asyncio
+    async def test_a_second_refusal_is_not_read_in_a_loop(self) -> None:
+        from app.services.vector_db.errors import PartialResult
+
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "2000"}}},
+                                        replies=[_partial_terms_refusal(2000), _partial_terms_refusal(1000)])
+        with pytest.raises(PartialResult):
+            await service.query_nearest_points("idx", [self._request(5000)])
+        assert client.search.await_count == 2 and client.indices.get_settings.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_setting_reports_the_refusal_and_is_logged(self, caplog) -> None:
         import logging
 
-        from app.services.vector_db.opensearch import opensearch as os_module
+        from opensearchpy.exceptions import RequestError
+
         from tests.support.log_capture import failure_line
 
-        service, client = self._service(ConnectionError("node-7.internal:9200 refused"))
-        with caplog.at_level(logging.DEBUG, logger="opensearch_service"):
-            await service.query_nearest_points("idx", [self._request(3000)])
-        assert self._sent_chunks(client) == [os_module._TERMS_READ_FLOOR] * 2 + [3000 - 2 * os_module._TERMS_READ_FLOOR]
+        service, client = self._service(ConnectionError("node-7.internal:9200 refused"), replies=[_terms_refusal(32)])
+        with caplog.at_level(logging.DEBUG, logger="opensearch_service"), pytest.raises(RequestError):
+            await service.query_nearest_points("idx", [self._request(5000)])
+        assert client.search.await_count == 1
         failure_line(caplog.records, "vector_db.opensearch.max_terms_count_unread", "unavailable", logging.WARNING, "node-7")
 
     @pytest.mark.asyncio
-    async def test_an_index_not_created_yet_uses_the_default_without_a_warning(self, caplog) -> None:
-        import logging
+    async def test_another_refusal_is_not_a_reason_to_read(self) -> None:
+        from opensearchpy.exceptions import RequestError
 
-        from opensearchpy.exceptions import NotFoundError
-
-        service, client = self._service(NotFoundError(404, "index_not_found_exception", {}))
-        with caplog.at_level(logging.DEBUG, logger="opensearch_service"):
+        service, client = self._service({}, replies=[RequestError(400, "parsing_exception", {"error": {"reason": "unknown field"}})])
+        with pytest.raises(RequestError):
             await service.query_nearest_points("idx", [self._request(5000)])
-        flt = client.search.await_args.kwargs["body"]["query"]["bool"]["filter"][0]
-        assert len(flt["bool"]["must"][0]["terms"]["metadata.virtualRecordId"]) == 5000
-        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+        client.indices.get_settings.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_more_chunks_than_the_clause_budget_is_a_typed_refusal(self) -> None:
-        """A limit of 32 and 40,000 ids is 1,250 clauses: refused with FilterTooLarge (422), not sent for an untyped 400."""
-        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "32"}}})
+    async def test_a_split_the_cluster_refuses_as_too_many_clauses_is_a_typed_refusal(self) -> None:
+        from opensearchpy.exceptions import RequestError
+
+        too_many = RequestError(400, "search_phase_execution_exception",
+                                {"error": {"root_cause": [{"type": "too_many_clauses", "reason": "maxClauseCount is set to 1024"}]}})
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "32"}}},
+                                        replies=[_terms_refusal(32), too_many])
         with pytest.raises(FilterTooLarge) as caught:
             await service.query_nearest_points("idx", [self._request(40_000)])
-        assert (caught.value.count, caught.value.cap) == (40_000, 32 * 512)
-        client.search.assert_not_awaited()
+        assert caught.value.count == 40_000
+
+    @pytest.mark.asyncio
+    async def test_a_split_refused_on_an_index_whose_limit_was_raised_is_sent_as_one_clause(self) -> None:
+        """Before chunking, a list under a raised limit went whole; a split near the clause budget must not turn it into a refusal."""
+        from opensearchpy.exceptions import RequestError
+
+        too_many = RequestError(400, "search_phase_execution_exception",
+                                {"error": {"root_cause": [{"type": "too_many_clauses", "reason": "maxClauseCount is set to 1024"}]}})
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "200000"}}},
+                                        replies=[too_many, {"hits": {"hits": []}}])
+        assert await service.query_nearest_points("idx", [self._request(150_000)]) == [[]]
+        assert self._sent(client, 0) == [65_536, 65_536, 18_928] and self._sent(client, 1) == [150_000]
+
+    @pytest.mark.asyncio
+    async def test_too_many_clauses_on_a_default_index_is_a_typed_refusal_without_a_resend(self) -> None:
+        from opensearchpy.exceptions import RequestError
+
+        too_many = RequestError(400, "search_phase_execution_exception",
+                                {"error": {"root_cause": [{"type": "too_many_clauses", "reason": "maxClauseCount is set to 1024"}]}})
+        service, client = self._service({"idx": {"settings": {}}}, replies=[too_many])
+        with pytest.raises(FilterTooLarge):
+            await service.query_nearest_points("idx", [self._request(150_000)])
+        assert client.search.await_count == 1
 
     @pytest.mark.asyncio
     async def test_over_the_cap_nothing_is_sent(self) -> None:
@@ -800,17 +839,31 @@ class TestIndexMaxTermsCount:
         client.search.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_scroll_and_count_size_their_chunks_the_same_way(self) -> None:
+    async def test_scroll_count_delete_and_swap_are_sized_the_same_way(self) -> None:
         from unittest.mock import AsyncMock
 
-        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "2000"}}})
-        client.count = AsyncMock(return_value={"count": 0, "_shards": {"failed": 0}})
-        flt = FilterExpression(must=[FieldCondition(key="metadata.virtualRecordId", values=_vrids(5000))])
+        flt = FilterExpression(must=[FieldCondition(key="metadata.orgId", value="o1"),
+                                     FieldCondition(key="metadata.virtualRecordId", values=_vrids(100))])
+        service, client = self._service({"idx": {"settings": {"index.max_terms_count": "40"}}},
+                                        replies=[_partial_terms_refusal(40), {"_shards": {"failed": 0}, "hits": {"hits": []}}])
         await service.scroll("idx", flt, limit=10)
-        body = client.search.await_args.kwargs["body"]
-        assert [len(c) for c in _chunks(body["query"]["bool"]["must"][0])] == [2000, 2000, 1000]
-        await service.count_points("idx", flt)
-        assert client.indices.get_settings.await_count == 2
+        assert [len(c) for c in _chunks(client.search.await_args.kwargs["body"]["query"]["bool"]["must"][1])] == [40, 40, 20]
+
+        client.count = AsyncMock(side_effect=[_terms_refusal(40), {"count": 3, "_shards": {"failed": 0}}])
+        assert await service.count_points("idx", flt) == 3
+
+        service._needs_refresh_before_delete = AsyncMock(return_value=False)
+        client.delete_by_query = AsyncMock(side_effect=[
+            {"failures": [{"cause": {"type": "query_shard_exception", "reason": "... [index.max_terms_count] index level setting."}}]},
+            {"deleted": 3, "version_conflicts": 0},
+        ])
+        await service.delete_points("idx", flt)
+        resent = client.delete_by_query.await_args.kwargs["body"]["query"]["bool"]["must"][1]
+        assert [len(c) for c in _chunks(resent)] == [40, 40, 20]
+
+        service._guard_scope_mapping = AsyncMock(return_value=True)
+        client.update_by_query = AsyncMock(side_effect=[_terms_refusal(40), {"updated": 2}])
+        assert await service.swap_array_value("idx", "connectorIds", "a", "b", flt) == 2
 
 
 @requires_opensearchpy
@@ -871,3 +924,17 @@ class TestShardFailures:
         service, _ = self._service(self._reply(1, []))
         with pytest.raises(PartialResult):
             await getattr(service, method)("idx", FilterExpression(must=[FieldCondition(key="metadata.orgId", value="o1")]), limit=10)
+
+    @pytest.mark.asyncio
+    async def test_a_hit_fused_from_a_partial_leg_stays_partial(self) -> None:
+        """Lexical leg partial, dense leg whole, both return p1: the fused p1 is ranked from a partial leg."""
+        from unittest.mock import AsyncMock
+
+        from app.modules.retrieval import degraded_notice
+
+        hit = {"_id": "p1", "_score": 1.0, "_source": {"point_id": "p1", "metadata": {}}}
+        service, client = self._service(self._reply(0, [hit]))
+        client.search = AsyncMock(side_effect=lambda **kw: self._reply(0 if "knn" in json.dumps(kw["body"]["query"]) else 1, [hit]))
+        with degraded_notice.collect() as noted:
+            [found] = await service.query_nearest_points("idx", [HybridSearchRequest(dense_query=[0.1], text_query="x", limit=5)])
+        assert [(h.id, h.degraded) for h in found] == [("p1", "partial")] and noted == ["partial"]
