@@ -1119,7 +1119,7 @@ class QdrantService(IVectorDBService):
             effective_dim = config.mrl.dimensions
 
         await self._require_server_for(config, collection_name)
-        config = _with_store_default(config, await self._server_version())
+        config = _with_store_default(config, await self._server_version(for_layout=True))
         tiers = config.tiers
         vectors_config = {
             "dense": VectorParams(
@@ -1239,16 +1239,20 @@ class QdrantService(IVectorDBService):
         )
         return pending_patch.field
 
-    async def _server_version(self) -> Optional[tuple[int, int, int]]:
+    async def _server_version(self, *, for_layout: bool = False) -> Optional[tuple[int, int, int]]:
         """The server's release, read again after ``_SERVER_VERSION_TTL_SECONDS``: Qdrant is upgraded in place under a
         running service (the stepped upgrade restarts only Qdrant), and a release read before it would keep refusing
         what the new one supports. A failed read keeps the last known release rather than forgetting it; so does one
-        that takes longer than ``_SERVER_VERSION_READ_TIMEOUT_SECONDS`` or is cancelled by the caller's deadline."""
-        if time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
+        that takes longer than ``_SERVER_VERSION_READ_TIMEOUT_SECONDS`` or is cancelled by the caller's deadline.
+
+        ``for_layout``: the answer picks or allows a storage layout the collection keeps, so an unknown release is
+        asked for now, past the searches' backoff and without their short bound (only the client's own timeout), as a
+        server that has recovered would otherwise get int8 for good or a retryable refusal."""
+        ask_now = for_layout and getattr(self, "_version", None) is None
+        if ask_now or time.monotonic() >= getattr(self, "_version_expires_at", 0.0):
             try:
-                info = await asyncio.wait_for(
-                    self.client.info(), timeout=_SERVER_VERSION_READ_TIMEOUT_SECONDS  # type: ignore[union-attr]
-                )
+                read = self.client.info()  # type: ignore[union-attr]
+                info = await (read if ask_now else asyncio.wait_for(read, timeout=_SERVER_VERSION_READ_TIMEOUT_SECONDS))
             except asyncio.CancelledError:
                 # Without this the next search would wait on the same stalled read instead of searching without it.
                 self._version_expires_at = time.monotonic() + _SERVER_VERSION_RETRY_SECONDS
@@ -1294,7 +1298,7 @@ class QdrantService(IVectorDBService):
         required = _required_server(config)
         if required is None:
             return
-        version = await self._server_version()
+        version = await self._server_version(for_layout=True)
         if version is None:
             raise ServerVersionUnknown(
                 f"Qdrant's release could not be read, so {required[1]} for '{collection_name}' (which needs Qdrant "
