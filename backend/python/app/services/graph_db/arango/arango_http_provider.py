@@ -30209,7 +30209,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         With ``with_dates`` and ``limit``, at most ``limit`` dated rows (``record_filter_readable``).
 
         The records that inherit, at any depth, from a record or record group granted
-        to the user, or from the App when the user passes its gate. A prefilter:
+        to the user, or from the App when the user passes its gate; every record of an
+        app-level App the user passes the gate of. A prefilter:
         ``check_access`` decides every hit, so it must not leave out what that admits.
 
         Args:
@@ -30321,6 +30322,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 f' OR IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", granted))'
                 " AND granted.connectorId == @connectorId"
             )
+            bind_vars["appLevel"] = PermissionModel.APP_LEVEL.value
+            kept = f"""FILTER {aql_searchable_record("record")}
+                        FILTER {live_record}
+                        {metadata_filter_clause}
+                        {row_limit_clause}
+                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}"""
             query = f"""
             LET userDoc = FIRST(
                 FOR user IN @@users
@@ -30383,19 +30390,26 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             // Whatever inherits from the App, for a user who passes its gate.
             LET appGrant = @connectorId IN kh_gated_apps ? [CONCAT("{CollectionNames.APPS.value}/", @connectorId)] : []
 
+            // An app-level app opens every record of it to whoever passes its gate (RULE-K01), inherited or only filed under it:
+            // the walk would leave out a record that does not inherit from it.
+            LET appWide = LENGTH(appGrant) > 0 AND DOCUMENT(appGrant[0]).permissionModel == @appLevel
+
             // Domain, "anyone" and link shares grant no access, so no path reads them.
-            LET allPairs = (
+            // Each arm filters before it reads: a subquery of a ternary is run whichever way it goes.
+            LET allPairs = APPEND((
+                FILTER appWide
+                FOR record IN {CollectionNames.RECORDS.value}
+                    FILTER record.connectorId == @connectorId
+                    {kept}
+            ), (
+                FILTER NOT appWide
                 FOR seed IN UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)
                     FOR record IN 0..{ACCESS_WALK_MAX_DEPTH} INBOUND seed {CollectionNames.INHERIT_PERMISSIONS.value}
                         OPTIONS {{uniqueVertices: "global", order: "bfs"}}
                         FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", record)
                         FILTER record.connectorId == @connectorId
-                        FILTER {aql_searchable_record("record")}
-                        FILTER {live_record}
-                        {metadata_filter_clause}
-                        {row_limit_clause}
-                        RETURN {{virtualRecordId: record.virtualRecordId, recordId: record._key{_AQL_DATED_FIELDS if with_dates else ""}}}
-            )
+                        {kept}
+            ))
             FOR pair IN allPairs
                 FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
                 {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}

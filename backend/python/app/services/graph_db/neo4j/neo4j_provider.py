@@ -10486,7 +10486,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         with ``limit`` too, at most that many rows (``record_filter_readable``).
 
         The records that inherit, at any depth, from a record or record group granted
-        to the user, or from the App when the user passes its gate. A prefilter:
+        to the user, or from the App when the user passes its gate; every record of an
+        app-level App the user passes the gate of. A prefilter:
         ``check_access`` decides every hit, so it must not leave out what that admits.
 
         Args:
@@ -10511,6 +10512,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 "connectorId": connector_id,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "orgShareTypes": list(ORG_SHARE_PERMISSION_TYPES),
+                "appLevel": PermissionModel.APP_LEVEL.value,
             }
 
             # Append time-range conditions
@@ -10565,7 +10567,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             // The seeds, read by id: the walk below them is read a level at a time (`walk_inheritance`).
             UNWIND grantedNodes + grantedApps AS seed
-            RETURN collect(DISTINCT elementId(seed)) AS seeds
+            RETURN collect(DISTINCT elementId(seed)) AS seeds,
+                   any(app IN grantedApps WHERE coalesce(app.permissionModel, '') = $appLevel) AS appWide
             """
             parameters.update(metadata_parameters)
 
@@ -10622,10 +10625,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
             seed_rows = await self.client.execute_query(seed_query, parameters=parameters, plain=True)
             seeds = (seed_rows[0].get("seeds") if seed_rows else None) or []
-            found = await walk_inheritance(
-                seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
-            )
+            if seed_rows and seed_rows[0].get("appWide"):
+                # An app-level app opens every record of it to whoever passes its gate (RULE-K01), inherited or only filed under it:
+                # the walk would leave out a record that does not inherit from it.
+                whole_app = f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE {matches} RETURN [{carried}] AS payload"
+                found = [row["payload"] for row in await self.client.execute_query(
+                    whole_app + ("" if limit is None else " LIMIT $rowLimit"),
+                    parameters={**parameters, "rowLimit": limit}, plain=True)]
+            else:
+                found = await walk_inheritance(
+                    seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
+                    bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
+                )
 
             # Execute query
             if with_dates:

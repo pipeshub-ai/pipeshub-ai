@@ -1,0 +1,144 @@
+"""The connector read behind the search access list, for an app that opens every record (APP_LEVEL) to whoever passes its gate.
+
+Every live path (cache off, a metadata filter, a time range, a shared timeline walk, copies, a bounded read) goes through
+``_get_virtual_ids_for_connector``. For such an app it must read every record of the app, with the same filters and dates, not walk the inheritance
+edges, which leave out a record only filed under the app; a failed read raises or answers nothing for that app, never a walk. Real stores:
+``tests/permissions/test_app_level_search_every_path.py``.
+"""
+
+from __future__ import annotations
+
+import logging
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.dated_scope import DatedRow
+from app.services.graph_db.neo4j import neo4j_provider
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support import graph_read_errors
+from tests.support.log_capture import failure_line
+
+
+def _neo4j(*answers: object) -> tuple[Neo4jProvider, list[tuple[str, dict]]]:
+    """A provider whose queries answer ``answers`` in turn (an exception is raised); the queries it ran."""
+    seen: list[tuple[str, dict]] = []
+    left = list(answers)
+
+    async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        seen.append((query, dict(parameters or {})))
+        answer = left.pop(0) if left else []
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    provider = Neo4jProvider(MagicMock(), MagicMock(), accessible_records_cache=None)
+    provider.client = MagicMock()
+    provider.client.execute_query = execute_query
+    provider._walk_bounds = AsyncMock()
+    return provider, seen
+
+
+def _no_walk(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    walked: list[object] = []
+
+    async def walk(seeds, *_: object, **__: object) -> list[tuple]:  # noqa: ANN001
+        walked.append(seeds)
+        return [("v-walk", "r-walk")]
+
+    monkeypatch.setattr(neo4j_provider, "walk_inheritance", walk)
+    return walked
+
+
+WIDE_SEED = [{"seeds": ["app-node"], "appWide": True}]
+
+
+@pytest.mark.asyncio
+async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    walked = _no_walk(monkeypatch)
+    provider, seen = _neo4j(WIDE_SEED, [{"payload": ["v1", "r1"]}, {"payload": ["v1", "r0"]}, {"payload": ["v2", "r2"]}])
+
+    found = await provider._get_virtual_ids_for_connector(
+        "user-1", "org-1", "conn-app", {"categories": ["Legal"]}, time_range={"source_created_after_ms": 5}, raise_on_error=True)
+
+    assert found == {"v1": "r0", "v2": "r2"}
+    assert walked == []
+    (seed, _), (query, parameters) = seen
+    assert "$appLevel" in seed
+    assert query.startswith("MATCH (r:Record {connectorId: $connectorId}) WHERE")
+    assert "BELONGS_TO_CATEGORY" in query and "sourceCreatedAtTimestamp >= $sourceCreatedAfterMs" in query
+    assert parameters["categoryNames"] == ["Legal"] and parameters["sourceCreatedAfterMs"] == 5
+    assert "LIMIT" not in query
+
+
+@pytest.mark.asyncio
+async def test_a_bounded_dated_read_of_an_app_level_app_is_cut_in_the_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_walk(monkeypatch)
+    provider, seen = _neo4j(WIDE_SEED, [{"payload": ["v1", "r1", 1, 2, "source"]}])
+
+    rows = await provider._get_virtual_ids_for_connector(
+        "user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=7)
+
+    assert rows == [DatedRow("v1", "r1", 1, 2, "source")]
+    query, parameters = seen[1]
+    assert query.endswith(" LIMIT $rowLimit") and parameters["rowLimit"] == 7 and "r.sourceCreatedAtTimestamp" in query
+
+
+@pytest.mark.asyncio
+async def test_any_other_app_is_walked(monkeypatch: pytest.MonkeyPatch) -> None:
+    walked = _no_walk(monkeypatch)
+    provider, seen = _neo4j([{"seeds": ["app-node"], "appWide": False}])
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-rec", raise_on_error=True)
+
+    assert found == {"v-walk": "r-walk"} and walked == [["app-node"]] and len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_whole_app_read_raises_when_asked_and_is_never_walked(monkeypatch: pytest.MonkeyPatch) -> None:
+    walked = _no_walk(monkeypatch)
+    provider, _ = _neo4j(WIDE_SEED, graph_read_errors.unmarked())
+
+    with pytest.raises(ConnectionError):
+        await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+    assert walked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("make_error", "error_class", "level"), graph_read_errors.CASES)
+async def test_a_failed_whole_app_read_answers_nothing_and_logs_once_without_driver_text(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, make_error, error_class, level,  # noqa: ANN001
+) -> None:
+    walked = _no_walk(monkeypatch)
+    provider, _ = _neo4j(WIDE_SEED, make_error())
+    provider.logger = logging.getLogger("test.app_level_connector_read")
+    caplog.set_level(logging.DEBUG, logger="test.app_level_connector_read")
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app") == {}
+
+    assert walked == []
+    fields = failure_line(caplog.records, "graph.provider.failed", error_class, level, *graph_read_errors.SENTINELS,
+                          handler="_get_virtual_ids_for_connector")
+    assert (fields["op"], fields["connector_id"]) == ("_get_virtual_ids_for_connector", "conn-app")
+
+
+@pytest.mark.asyncio
+async def test_arango_reads_an_app_level_app_whole_and_runs_only_the_arm_that_applies() -> None:
+    seen: list[tuple[str, dict]] = []
+
+    async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+        seen.append((query, dict(bind_vars or {})))
+        return []
+
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = execute_query
+
+    await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", {"categories": ["Legal"]}, raise_on_error=True)
+
+    ((query, bind_vars),) = seen
+    assert bind_vars["appLevel"] == "APP_LEVEL"
+    whole, walk = query.split("FILTER appWide", 1)[1].split("FILTER NOT appWide", 1)
+    # a ternary's subqueries both run, so each arm must stop before it reads anything when it does not apply
+    assert whole.lstrip().startswith("FOR record IN records") and walk.lstrip().startswith("FOR seed IN UNION_DISTINCT")
+    assert whole.count("@categoryNames") == walk.count("@categoryNames") == 1
