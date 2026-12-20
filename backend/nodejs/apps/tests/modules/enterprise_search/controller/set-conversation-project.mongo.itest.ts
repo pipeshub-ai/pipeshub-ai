@@ -71,7 +71,7 @@ describeIfMongo('moving a chat between projects on a real MongoDB keeps who can 
           project(ids.archived, { isArchived: true }),
           project(ids.deleted, { isDeleted: true, deletedBy: owner }),
           project(ids.otherOrg, { orgId: oid() }),
-        ])
+        ] as never)
       })
 
       beforeEach(() => {

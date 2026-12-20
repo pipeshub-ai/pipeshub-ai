@@ -9,7 +9,7 @@ import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types'
 import { withOwnerGrant } from '../helpers/conversation-grant'
-import { IProjectDocument, ProjectAccess } from '../../../../src/modules/projects/types/project.interfaces'
+import { ProjectAccess } from '../../../../src/modules/projects/types/project.interfaces'
 import { testAcl } from '../helpers/test-extensions'
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { inRequestOrg } from '../../../helpers/request-org-context'
@@ -81,9 +81,9 @@ describe('setConversationProject: a move keeps the chat\'s visibility', () => {
     const projectObjectId = new mongoose.Types.ObjectId(PROJECT_ID)
     const access: ProjectAccess = {
       role: 'owner',
-      project: { _id: projectObjectId, chatSharing } as unknown as IProjectDocument,
+      project: { _id: projectObjectId, chatSharing } as unknown as ProjectDto,
     }
-    sinon.stub(ChatSession, 'findOne').resolves(sessionDoc({ _id: CONVERSATION_ID, ...stored }))
+    sinon.stub(ChatSession, 'findOne').resolves(sessionDoc({ _id: CONVERSATION_ID, ...stored }) as never)
     const assertAccess = sinon.stub(ProjectService, 'assertAccess').resolves(access)
     sinon.stub(ProjectService, 'touchActivity').resolves()
     const currentProject = {

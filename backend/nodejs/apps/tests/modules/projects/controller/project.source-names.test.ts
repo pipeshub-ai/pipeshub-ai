@@ -118,10 +118,10 @@ function fakeServices(opts: { access?: 'answers' | 'fails' | 'hangs'; validForMs
     const claims = jwt.verify(token, appConfig.scopedJwtSecret) as Record<string, string>
     const body = typeof this.body === 'string' ? JSON.parse(this.body) : this.body
     const { recordIds } = body as { recordIds: string[] }
-    calls.push({ userId: claims.userId, orgId: claims.orgId, recordIds })
+    calls.push({ userId: claims.userId!, orgId: claims.orgId!, recordIds })
     if (opts.access === 'fails') return { statusCode: 503, data: { detail: 'Access check unavailable' } } as any
     if (opts.access === 'hangs') return new Promise(() => {})
-    const opens = new Set(claims.orgId === ORG ? (OPENS[claims.userId] ?? []) : [])
+    const opens = new Set(claims.orgId === ORG ? (OPENS[claims.userId!] ?? []) : [])
     const accessible = recordIds.filter((id) => opens.has(id))
     return {
       statusCode: 200,
@@ -160,7 +160,7 @@ describe('project answers name only the sources the caller can open', () => {
     const calls = fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const r = res()
-    await getProjectById(appConfig)(req(CHEN), r, sinon.stub())
+    await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
 
     const project = r.json.firstCall.args[0].project
     const byId = sources(project)
@@ -177,9 +177,9 @@ describe('project answers name only the sources the caller can open', () => {
     expect(project.knowledgeScope.kb).to.deep.equal(['kb-notes', 'kb-board'])
     // One check for every source, as Chen, in his org.
     expect(calls).to.have.length(1)
-    expect(calls[0].userId).to.equal(CHEN)
-    expect(calls[0].orgId).to.equal(ORG)
-    expect([...calls[0].recordIds].sort()).to.deep.equal(['kb-board', 'kb-notes', 'rec-org', 'rg-team'])
+    expect(calls[0]!.userId).to.equal(CHEN)
+    expect(calls[0]!.orgId).to.equal(ORG)
+    expect([...calls[0]!.recordIds].sort()).to.deep.equal(['kb-board', 'kb-notes', 'rec-org', 'rg-team'])
   })
 
   for (const [who, userId, role] of [
@@ -190,7 +190,7 @@ describe('project answers name only the sources the caller can open', () => {
       fakeServices()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role, project: makeProject() })
       const r = res()
-      await getProjectById(appConfig)(req(userId), r, sinon.stub())
+      await getProjectById(appConfig)(req(userId), r, sinon.stub() as never)
       const byId = sources(r.json.firstCall.args[0].project)
       expect(Object.values(byId).map((n: any) => n.name).sort()).to.deep.equal(
         ['Board Only', 'Field Ops plans', 'Holiday calendar', 'Launch Notes'],
@@ -203,7 +203,7 @@ describe('project answers name only the sources the caller can open', () => {
     fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'editor', project: makeProject() })
     const r = res()
-    await getProjectById(appConfig)(req(DANA), r, sinon.stub())
+    await getProjectById(appConfig)(req(DANA), r, sinon.stub() as never)
     const byId = sources(r.json.firstCall.args[0].project)
     expect(byId['rg-team'].name).to.equal('Field Ops plans')
     expect(byId['kb-board']).to.include({ name: '', unavailable: true })
@@ -213,7 +213,7 @@ describe('project answers name only the sources the caller can open', () => {
     fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: makeProject({ userId: CHEN }) })
     const r = res()
-    await getProjectById(appConfig)(req(CHEN), r, sinon.stub())
+    await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
     expect(JSON.stringify(r.json.firstCall.args[0])).to.not.include('Board Only')
   })
 
@@ -224,7 +224,7 @@ describe('project answers name only the sources the caller can open', () => {
       fakeServices({ access })
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'owner', project: makeProject() })
       const r = res()
-      const done = getProjectById(appConfig)(req(BEN), r, sinon.stub())
+      const done = getProjectById(appConfig)(req(BEN), r, sinon.stub() as never)
       if (clock) await clock.tickAsync(3_500)
       await done
       expect(r.status.calledWith(200)).to.equal(true)
@@ -240,7 +240,7 @@ describe('project answers name only the sources the caller can open', () => {
     const calls = fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject({ appliedFilters: undefined }) })
     const r = res()
-    await getProjectById(appConfig)(req(CHEN), r, sinon.stub())
+    await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
     expect(calls).to.have.length(0)
     expect(r.status.calledWith(200)).to.equal(true)
   })
@@ -343,7 +343,7 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     assertAccess.onSecondCall().resolves({ role: 'viewer', project: more })
     await read(CHEN)
     const byId = await read(CHEN)
-    expect(calls.map((c) => c.recordIds)).to.deep.equal([calls[0].recordIds, ['rec-new']])
+    expect(calls.map((c) => c.recordIds)).to.deep.equal([calls[0]!.recordIds, ['rec-new']])
     expect(byId['rec-new']).to.deep.include({ name: '', unavailable: true })
     expect(byId['kb-board']).to.deep.include({ name: '', unavailable: true })
   })
@@ -474,7 +474,7 @@ describe('the spec says what a project answer and an update carry', () => {
     fakeServices()
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const r = res()
-    await getProjectById(appConfig)(req(CHEN), r, sinon.stub())
+    await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
     accessCheckBreaker.reset()
     sinon.restore()
     for (const n of Object.values(sources(r.json.firstCall.args[0].project)) as any[]) {

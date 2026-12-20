@@ -72,7 +72,7 @@ interface WalkChat {
         sinon.stub(ProjectService, 'touchActivity').resolves()
         try {
           const r = rng(seed)
-          const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]
+          const pick = <T>(xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!
           const oid = () => new Types.ObjectId()
           const org = oid()
           const orgId = String(org)

@@ -52,7 +52,7 @@ describe('setConversationProject: a failed move is logged once, by the error mid
     await inRequestContext(requestId, async () => {
       await setConversationProject(req, res as unknown as Response, next as unknown as NextFunction)
       expect(next.calledOnce, 'the error is passed on').to.equal(true)
-      ErrorMiddleware.handleError()(next.firstCall.args[0], req as never, res as never, sinon.stub())
+      ErrorMiddleware.handleError()(next.firstCall.args[0], req as never, res as never, sinon.stub() as never)
     })
     return { status: res.status.firstCall.args[0], error: next.firstCall.args[0] }
   }
@@ -72,7 +72,7 @@ describe('setConversationProject: a failed move is logged once, by the error mid
       const own = recordsOf(records, requestId)
       expect(own.filter((r) => r.level === 'error'), 'no ERROR line').to.deep.equal([])
       expect(own.map((r) => r.message)).to.deep.equal(['http.request.error'])
-      expect(own[0].level).to.not.equal('error')
+      expect(own[0]!.level).to.not.equal('error')
     })
   }
 
