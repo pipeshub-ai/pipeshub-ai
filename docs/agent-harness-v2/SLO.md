@@ -146,6 +146,26 @@ existing `baselines/<label>.json` files already follow).
 - **First frame:** request sent → `conversation_created` SSE frame received by the client.
 - **LiveBus delta:** worker publishes a delta (timestamp in the frame) → SSE client receives it; the
   bench runs the client on the same host as the stack so clocks agree.
+- **The memory step inside admission** (a baseline, not a gate yet): `MemoryService.admission`, timed by
+  `backend/nodejs/apps/tests/modules/agent-harness/memory-admission.bench.ts` on each document store, with
+  source-free labels so the records service is not in it. Measured on `main` in one Node process on a shared
+  32-core host at load average 20, 200 warm calls per case, milliseconds:
+
+  | Store | Memories | 1 client p50 / p95 | 16 clients p50 / p95 | First call |
+  |---|---|---|---|---|
+  | in-memory | 200 | 0.9 / 2.2 | 15.5 / 21.4 | 3.4 |
+  | in-memory | 1,000 | 0.8 / 2.1 | 16.3 / 26.5 | 1.3 |
+  | in-memory | 1,000 + 1,000 replaced | 0.6 / 0.8 | 9.7 / 14.4 | 1.6 |
+  | MongoDB 8 (replica set) | 200 | 5.9 / 7.7 | 47.4 / 72.2 | 17.7 |
+  | MongoDB 8 (replica set) | 1,000 | 5.5 / 7.6 | 60.4 / 86.9 | 6.7 |
+  | MongoDB 8 (replica set) | 1,000 + 1,000 replaced | 9.4 / 11.5 | 67.0 / 96.7 | 10.6 |
+  | PostgreSQL 17 (PgBouncer) | 200 | 3.1 / 4.7 | 20.2 / 40.9 | 6.3 |
+  | PostgreSQL 17 (PgBouncer) | 1,000 | 2.7 / 4.1 | 18.4 / 32.8 | 3.9 |
+  | PostgreSQL 17 (PgBouncer) | 1,000 + 1,000 replaced | 2.1 / 3.5 | 14.2 / 27.0 | 2.1 |
+
+  The "replaced" rows are the newest, so on `main` the step's 200-row read holds only them and ranks nothing
+  current: those rows measure the bug, not the fixed read. The 16-client numbers include queueing in
+  the one process. Rerun the bench after any change to the memory read, the ranking or the stores' indexes.
 
 ### 6. Recovery after lease expiry
 
