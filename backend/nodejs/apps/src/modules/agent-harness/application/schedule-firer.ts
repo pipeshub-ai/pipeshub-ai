@@ -1,4 +1,8 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import {
+  newSystemRoot,
+  runWithRequestContext,
+} from '../../../libs/context/request-context';
 import { orgSchedulesOn } from '../config';
 import { randomUUID } from 'node:crypto';
 import { HarnessScheduleRefusedError } from '../domain/errors';
@@ -252,8 +256,11 @@ export class ScheduleFirer {
     let fired = 0;
     for (const schedule of await this.store.dueCron(now, MAX_DUE_PER_TICK)) {
       if (
-        await forEnumeratedOrg(schedule.orgId, SCHEDULE_JOB, () =>
-          this.fireSlot(schedule, now),
+        // Each firing is its own chain: the run it starts, and everything that run does, carries this id.
+        await runWithRequestContext({ rootId: newSystemRoot('schedule') }, () =>
+          forEnumeratedOrg(schedule.orgId, SCHEDULE_JOB, () =>
+            this.fireSlot(schedule, now),
+          ),
         )
       )
         fired += 1;

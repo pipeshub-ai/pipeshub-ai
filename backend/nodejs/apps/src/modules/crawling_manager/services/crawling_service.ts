@@ -9,6 +9,7 @@ import {
   getNextMillis,
 } from 'bullmq';
 import { Logger } from '../../../libs/services/logger.service';
+import { getRootId } from '../../../libs/context/request-context';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   BadRequestError,
@@ -199,11 +200,19 @@ export class CrawlingSchedulerService {
   // but accepts/uses `number` in RepeatOptions input; we coerce to number.
   private repeatOptsMatch(
     a:
-      | { pattern?: string | null; every?: number | string | null; tz?: string | null }
+      | {
+          pattern?: string | null;
+          every?: number | string | null;
+          tz?: string | null;
+        }
       | null
       | undefined,
     b:
-      | { pattern?: string | null; every?: number | string | null; tz?: string | null }
+      | {
+          pattern?: string | null;
+          every?: number | string | null;
+          tz?: string | null;
+        }
       | null
       | undefined,
   ): boolean {
@@ -272,7 +281,9 @@ export class CrawlingSchedulerService {
         const inner = scheduleConfig.scheduleConfig;
         const intervalMinutes = Number(inner?.intervalMinutes);
         if (!Number.isFinite(intervalMinutes) || intervalMinutes < 1) {
-          throw new BadRequestError('intervalMinutes must be a positive integer');
+          throw new BadRequestError(
+            'intervalMinutes must be a positive integer',
+          );
         }
         return {
           every: Math.floor(intervalMinutes) * 60 * 1000,
@@ -326,6 +337,7 @@ export class CrawlingSchedulerService {
       userId,
       timestamp: new Date(),
       metadata: options.metadata,
+      requestId: getRootId(),
     };
 
     const jobOptions: JobsOptions = {
@@ -621,6 +633,7 @@ export class CrawlingSchedulerService {
         orgId,
         userId,
         timestamp: new Date(),
+        requestId: getRootId(),
       };
       await this.queue.add(jobName, jobData, {
         priority: 5,

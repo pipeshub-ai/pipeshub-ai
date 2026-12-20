@@ -73,6 +73,8 @@ export const LOG_CONTEXT_KEYS = [
   // A /mcp request: the client's Mcp-Session-Id (a stateless server keeps none of its own) and JSON-RPC id.
   'mcp_session',
   'jsonrpc_id',
+  // the request that set up this scheduled or deferred work, which runs under its own sys- root
+  'caused_by_request_id',
 ] as const;
 
 export type LogContextFields = Partial<
@@ -256,6 +258,19 @@ export function webPacketContext(
     },
     () => next(),
   );
+}
+
+/**
+ * `headers` with the current root id as `x-request-id` (unless one is there): for work stored now and
+ * delivered later (an outbox row), so the delivery is still part of the chain that caused it.
+ */
+export function withRequestIdHeader(
+  headers?: Record<string, string>,
+): Record<string, string> | undefined {
+  const rootId = storage.getStore()?.rootId;
+  return rootId && headers?.[HEADER_REQUEST_ID] === undefined
+    ? { ...headers, [HEADER_REQUEST_ID]: rootId }
+    : headers;
 }
 
 /** Fallback root id when an inbound request carries none (mirrors Python `new_anon_root`). */
