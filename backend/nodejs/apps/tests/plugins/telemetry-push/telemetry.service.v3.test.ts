@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import axios from 'axios';
-import { TelemetryService } from '../../../src/plugins/telemetry/telemetry.service';
+import { TelemetryService } from '../../../src/plugins/telemetry-push/telemetry.service';
 import * as cmConfigModule from '../../../src/modules/configuration_manager/config/config';
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths';
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
@@ -10,7 +10,7 @@ import {
   eventBuffer,
 } from '../../../src/plugins/telemetry/event-buffer';
 import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
-import { USAGE_TELEMETRY_CONTRACT } from '../../../src/plugins/telemetry/v3/sender';
+import { USAGE_TELEMETRY_CONTRACT } from '../../../src/plugins/telemetry-push/v3/sender';
 import { StoreType } from '../../../src/libs/keyValueStore/constants/KeyValueStoreType';
 import { FakeCollector } from './v3/fake-collector';
 

@@ -1,7 +1,7 @@
 import { expect } from 'chai';
 import sinon from 'sinon';
 import type { BufferedEvent } from '../../../../src/plugins/telemetry/event-buffer';
-import { axiosV3Http } from '../../../../src/plugins/telemetry/v3/http';
+import { axiosV3Http } from '../../../../src/plugins/telemetry-push/v3/http';
 import {
   BACKOFF_BASE_MS,
   BACKOFF_MAX_MS,
@@ -12,8 +12,8 @@ import {
   usageContractMode,
   usageEdition,
   v3Url,
-} from '../../../../src/plugins/telemetry/v3/sender';
-import type { MetricSample } from '../../../../src/plugins/telemetry/v3/translate';
+} from '../../../../src/plugins/telemetry-push/v3/sender';
+import type { MetricSample } from '../../../../src/plugins/telemetry-push/v3/translate';
 import { FakeCollector } from './fake-collector';
 
 const INSTALL = '0b9d7a52-7c0b-4c0e-9c0a-2f4f6a1d2e3f';

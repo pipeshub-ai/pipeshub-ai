@@ -19,7 +19,7 @@ from app.plugins.telemetry.backend import PrometheusBackend
 from app.plugins.telemetry.event_buffer import EventBuffer, event_buffer, record_event
 from app.plugins.telemetry.flag import set_collection_consent, telemetry_collecting
 from app.plugins.telemetry.middleware import MetricsMiddleware
-from app.plugins.telemetry.pusher import MetricsPusher
+from app.plugins.telemetry_push.pusher import MetricsPusher
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +39,7 @@ def needs_consent(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def pusher_needs_consent(monkeypatch: pytest.MonkeyPatch, needs_consent) -> None:
-    monkeypatch.setattr("app.plugins.telemetry.pusher.COLLECTION_NEEDS_CONSENT", True)
+    monkeypatch.setattr("app.plugins.telemetry_push.pusher.COLLECTION_NEEDS_CONSENT", True)
 
 
 def test_this_build_records_without_waiting_for_the_switch() -> None:
@@ -262,7 +262,7 @@ async def _ticks(pusher: MetricsPusher, n: int, clock: list[float] | None = None
     with ExitStack() as stack:
         stack.enter_context(patch("asyncio.sleep", sleep))
         if clock is not None:
-            stack.enter_context(patch("app.plugins.telemetry.pusher.time.monotonic", side_effect=clock))
+            stack.enter_context(patch("app.plugins.telemetry_push.pusher.time.monotonic", side_effect=clock))
         with suppress(asyncio.CancelledError):
             await pusher._run()
     return sleep
@@ -271,7 +271,7 @@ async def _ticks(pusher: MetricsPusher, n: int, clock: list[float] | None = None
 class TestPusherReadsTheSwitch:
     async def test_where_recording_does_not_wait_the_config_is_read_once_a_push(self) -> None:
         pusher = _pusher(True, interval_ms="2000")
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled"):
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled"):
             sleep = await _ticks(pusher, 4, clock=[1000.0, 1002.0, 1004.0, 1006.0])
         assert pusher._config_service.get_config.await_count == 4
         assert pusher._push.await_count == 4
@@ -280,7 +280,7 @@ class TestPusherReadsTheSwitch:
 
     async def test_the_switch_is_read_every_poll_but_a_push_waits_for_its_interval(self, pusher_needs_consent) -> None:
         pusher = _pusher(True)
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled"):
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled"):
             sleep = await _ticks(pusher, 3, clock=[1000.0, 1001.0, 1002.0])
         assert pusher._config_service.get_config.await_count == 3
         pusher._push.assert_awaited_once()
@@ -288,7 +288,7 @@ class TestPusherReadsTheSwitch:
 
     async def test_a_push_is_made_again_once_the_interval_has_passed(self, pusher_needs_consent) -> None:
         pusher = _pusher(True)
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled"):
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled"):
             await _ticks(pusher, 2, clock=[1000.0, 1000.0 + 301.0])
         assert pusher._push.await_count == 2
 
@@ -296,14 +296,14 @@ class TestPusherReadsTheSwitch:
         set_collection_consent(False)
         pusher = _pusher(True)
         seen: list[bool] = []
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled", side_effect=lambda *_: seen.append(flag._Consent.given)):
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled", side_effect=lambda *_: seen.append(flag._Consent.given)):
             await _ticks(pusher, 1, clock=[1000.0])
         assert seen == [True]
 
     async def test_off_sends_nothing_and_keeps_the_buffer_where_recording_does_not_wait(self) -> None:
         pusher = _pusher(False)
         event_buffer.enqueue({"event": "kept"})
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled") as gauge, patch("app.plugins.telemetry.pusher.METRICS_BACKEND") as backend:
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled") as gauge, patch("app.plugins.telemetry_push.pusher.METRICS_BACKEND") as backend:
             await _ticks(pusher, 1)
         gauge.assert_called_once_with("svc", False)
         backend.reset.assert_not_called()
@@ -311,11 +311,11 @@ class TestPusherReadsTheSwitch:
         assert event_buffer.size() == 1
 
     async def test_off_drops_what_was_gathered_where_recording_waits_for_the_switch(self, monkeypatch) -> None:
-        monkeypatch.setattr("app.plugins.telemetry.pusher.COLLECTION_NEEDS_CONSENT", True)
+        monkeypatch.setattr("app.plugins.telemetry_push.pusher.COLLECTION_NEEDS_CONSENT", True)
         monkeypatch.setattr(flag, "COLLECTION_NEEDS_CONSENT", True)
         pusher = _pusher(False)
         event_buffer.enqueue({"event": "gathered"})
-        with patch("app.plugins.telemetry.pusher.set_metric_collection_enabled") as gauge, patch("app.plugins.telemetry.pusher.METRICS_BACKEND") as backend:
+        with patch("app.plugins.telemetry_push.pusher.set_metric_collection_enabled") as gauge, patch("app.plugins.telemetry_push.pusher.METRICS_BACKEND") as backend:
             await _ticks(pusher, 1)
         backend.reset.assert_called_once()
         gauge.assert_not_called()

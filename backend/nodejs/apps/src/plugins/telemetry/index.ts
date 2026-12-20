@@ -1,19 +1,22 @@
 /**
  * The usage telemetry plug-in: everything this build knows about collecting
- * and shipping usage data lives in this directory. The application does not
- * import it; it announces platform events and this plug-in turns them into the
- * metrics and events the collector receives.
+ * usage data lives in this directory. The application does not import it; it
+ * announces platform events and this plug-in turns them into the metrics and
+ * events the collector receives. Pushing them to the collector over HTTP is
+ * the push plug-in's (src/plugins/telemetry-push), which a build may leave out.
  */
 import { metricsBackend } from './metrics-backend';
 import { recordAuthAttempt } from './modules/auth-metrics';
 import { Router, type RequestHandler } from 'express';
 import type { Container } from 'inversify';
 import type { PlatformPlugin, PluginContext } from '../../libs/plugins/types';
+import { getCapability } from '../../libs/plugins/capabilities';
+import { watchStoredCollectionSetting } from './collection-setting';
 import type { McpCaller } from '../../libs/platform-events/events';
 import { loadConfigurationManagerConfig } from '../../modules/configuration_manager/config/config';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
 import { Logger } from '../../libs/services/logger.service';
-import { recordEvent } from './event-buffer';
+import { eventBuffer, recordEvent } from './event-buffer';
 import {
   isCollecting,
   isTelemetryEnabled,
@@ -22,7 +25,10 @@ import {
 } from './flag';
 import { COLLECTION_NEEDS_CONSENT } from '../../edition';
 import { clientTags, domainFromEmail, normalizeOrgId } from './identity';
-import { startOrgMetricsRefresh } from './metrics.refresh.service';
+import {
+  startInstallMetricsRefresh,
+  startOrgMetricsRefresh,
+} from './metrics.refresh.service';
 import { recordServiceActivity } from './modules/activity-metrics';
 import { recordClientRequest } from './modules/client-metrics';
 import { setMetricCollectionEnabled } from './modules/collection-metrics';
@@ -33,7 +39,6 @@ import { messagingMetrics } from './modules/messaging-metrics';
 import { setMongoMissingIndexes } from './modules/mongo-index-metrics';
 import { recordRateLimitStoreFallback } from './modules/rate-limit-store-metrics';
 import { metricsMiddleware } from './telemetry.middleware';
-import { startTelemetry, TelemetryService } from './telemetry.service';
 import { registerDataCollectionApiDocs } from './settings/api-docs';
 import {
   DATA_COLLECTION_MOUNT_PATH,
@@ -93,13 +98,11 @@ function subscribeProductEvents(ctx: PluginContext): void {
     });
   });
   ctx.onEvent('org.data_collection_setting.changed', (e) => {
+    // A push plug-in, if this build has one, listens after this one: it ships
+    // the opt-out, or drops what it holds, once the gauge and consent are set.
     if (!COLLECTION_NEEDS_CONSENT) {
       setMetricCollectionEnabled(normalizeOrgId(e.orgId), e.enabled);
-      if (!e.enabled) {
-        // Ships the opt-out itself: once the setting is stored the push loop stops.
-        return TelemetryService.current()?.flush();
-      }
-      return undefined;
+      return;
     }
     // Where recording waits for consent, an opt-out sends nothing: recording
     // stops and what was gathered is dropped. An opt-in records one install-wide
@@ -108,9 +111,9 @@ function subscribeProductEvents(ctx: PluginContext): void {
     if (e.enabled) {
       setMetricCollectionEnabled('', true);
     } else if (!isCollecting()) {
-      TelemetryService.current()?.discardCollected();
+      metricsBackend.reset();
+      eventBuffer.drain();
     }
-    return undefined;
   });
   ctx.onEvent('docstore.mongo.missing_indexes.counted', (e) => {
     setMongoMissingIndexes(e.count);
@@ -299,16 +302,21 @@ const telemetryPlugin: PlatformPlugin = {
     subscribeProductEvents(ctx);
     subscribeStoreEvents(ctx);
 
-    let refreshTimer: NodeJS.Timeout | undefined;
+    const refreshTimers: NodeJS.Timeout[] = [];
     ctx.onStart(() => {
-      startTelemetry(
-        KeyValueStoreService.getInstance(loadConfigurationManagerConfig()),
+      const kv = KeyValueStoreService.getInstance(
+        loadConfigurationManagerConfig(),
       );
-      refreshTimer = startOrgMetricsRefresh(logger);
+      // A push plug-in applies the stored setting in its own loop.
+      if (!getCapability('usage-push'))
+        watchStoredCollectionSetting(kv, logger);
+      refreshTimers.push(
+        startOrgMetricsRefresh(logger),
+        startInstallMetricsRefresh(kv, logger),
+      );
     });
-    ctx.onShutdown(async () => {
-      if (refreshTimer !== undefined) clearInterval(refreshTimer);
-      await TelemetryService.current()?.shutdown();
+    ctx.onShutdown(() => {
+      for (const timer of refreshTimers.splice(0)) clearInterval(timer);
     });
   },
 };

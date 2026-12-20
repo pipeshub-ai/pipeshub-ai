@@ -3,8 +3,8 @@ import { AddressInfo } from 'net';
 import type {
   V3HttpPort,
   V3Response,
-} from '../../../../src/plugins/telemetry/v3/sender';
-import type { V3Series } from '../../../../src/plugins/telemetry/v3/translate';
+} from '../../../../src/plugins/telemetry-push/v3/sender';
+import type { V3Series } from '../../../../src/plugins/telemetry-push/v3/translate';
 
 export interface RecordedRequest {
   url: string;
