@@ -519,7 +519,7 @@ export class MemoryService {
         entry,
       ]),
     );
-    const served: RecalledMemory[] = [];
+    const candidates: MemoryEntry[] = [];
     for (const memoryId of pin.recalled) {
       const entry = byId.get(memoryId);
       if (
@@ -533,6 +533,13 @@ export class MemoryService {
       ) {
         continue;
       }
+      candidates.push(entry);
+    }
+    // The person may have lost a source since admission; checked again now, as they are.
+    const passed = await this.passingNow(orgId, run, candidates);
+    const served: RecalledMemory[] = [];
+    for (const entry of candidates) {
+      if (!passed.has(entry.memoryId) || entry.label === null) continue;
       served.push({
         memoryId: entry.memoryId,
         scope: entry.scope,
@@ -1288,6 +1295,35 @@ export class MemoryService {
   }
 
   /** The memories whose label passes for the viewer, one batch, nothing cached. */
+  /**
+   * Which of `entries` pass for `run`'s person now, checked with a short-lived credential of theirs. Fails closed:
+   * without one (none can be made, or the person is refused) only memories drawn from no record pass, and a check
+   * that cannot run passes none that need it.
+   */
+  private async passingNow(
+    orgId: string,
+    run: HarnessRun,
+    entries: readonly MemoryEntry[],
+  ): Promise<Set<string>> {
+    if (entries.length === 0) return new Set();
+    const actor =
+      this.actors === undefined
+        ? null
+        : await this.actors.authorize(orgId, run.actorId);
+    if (actor === null || 'refused' in actor) {
+      return new Set(
+        entries
+          .filter((entry) => entry.label?.sources.length === 0)
+          .map((entry) => entry.memoryId),
+      );
+    }
+    return this.passing(
+      { orgId, userId: run.actorId, authorization: actor.authorization },
+      entries,
+      run.sessionId,
+    );
+  }
+
   protected async passing(
     viewer: MemoryViewer,
     entries: readonly MemoryEntry[],

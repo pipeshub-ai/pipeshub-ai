@@ -514,6 +514,71 @@ describe('P7.3 memory service (SV)', () => {
     });
   });
 
+  describe('the worker\'s fetch checks each memory\'s sources again, as the person is now', () => {
+    const RUN = { orgId: ORG, runId: 'run-j', actorId: 'alice', sessionId: 'ses-j' } as HarnessRun;
+    let refuse: boolean;
+    const fetching = (withActors = true): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+        ...(withActors
+          ? {
+              actors: {
+                authorize: async (_orgId: string, actorId: string) =>
+                  refuse ? { refused: 'actor_disabled' as const } : { authorization: `Bearer ${actorId}` },
+              },
+            }
+          : {}),
+        logger,
+        now: () => 5_000,
+      });
+    let fromRecord: MemoryEntry;
+    let fromNoRecord: MemoryEntry;
+
+    beforeEach(async () => {
+      policy = { mode: 'user', review: 'auto' };
+      refuse = false;
+      records.grant('Bearer alice', 'r1');
+      fromRecord = await seed({ ownerId: 'alice', label: labelOf('r1') });
+      fromNoRecord = await seed({ ownerId: 'alice', label: { complete: true, sources: [] } });
+      subject = {
+        run: RUN,
+        agentDefinition: null,
+        via: 'session',
+        pinned: {
+          spec: {
+            extensions: {
+              'x.pipeshub': { memory: { recalled: [fromRecord.memoryId, fromNoRecord.memoryId], writeScopes: ['user'] } },
+            },
+          },
+        },
+      } as unknown as typeof subject;
+    });
+    const fetched = async (service = fetching()) =>
+      (await service.recallForRun(ORG, RUN.runId)).map((m) => m.memoryId).sort();
+
+    it('a source revoked after admission is not served; one the person still reads is', async () => {
+      expect(await fetched()).to.deep.equal([fromRecord.memoryId, fromNoRecord.memoryId].sort());
+      expect(records.queries.at(-1)?.authorization).to.equal('Bearer alice');
+      records.revoke('Bearer alice', 'r1');
+      expect(await fetched()).to.deep.equal([fromNoRecord.memoryId]);
+    });
+
+    it('a check that cannot run serves nothing, never the unchecked set, and says so once', async () => {
+      records.failWith = 'unavailable';
+      expect(await fetched()).to.deep.equal([]);
+      expect(logged.filter((l) => l.event === 'turn_labels.access_check_failed')).to.have.length(1);
+    });
+
+    it('fails closed without the person\'s credential: refused, or none can be made here', async () => {
+      refuse = true;
+      expect(await fetched()).to.deep.equal([fromNoRecord.memoryId]);
+      expect(await fetched(fetching(false))).to.deep.equal([fromNoRecord.memoryId]);
+    });
+  });
+
   describe('FIX-R2 C2: a correction replaces the memory it corrects', () => {
     const RUN = { orgId: ORG, runId: 'run-fix', actorId: 'alice', sessionId: 'ses-fix' } as HarnessRun;
     const pinning = (recalled: string[], writeScopes = ['user', 'session']): void => {
