@@ -91,6 +91,16 @@ export interface SocketExtension {
   /** When the server shuts down. */
   stop(): Promise<void>;
 }
+/**
+ * Which pushes held for a user while they had no socket may still go to them now, checked when they connect: one
+ * answer per item, true to send. A push it refuses, or every push when it fails, is dropped: the stored row, if any,
+ * stays for the user's own list to judge.
+ */
+export type QueuedPushCheck = (
+  userId: string,
+  queued: ReadonlyArray<{ event: string; data: unknown }>,
+) => Promise<readonly boolean[]>;
+
 /** How long a socket can outlive the session it was accepted for. */
 export const SESSION_RECHECK_INTERVAL_MS = 10_000;
 
@@ -121,6 +131,7 @@ export class NotificationService {
   // The same session rules authMiddleware holds every HTTP request to.
   private sessionRefusal: typeof findSessionRefusal = findSessionRefusal;
   private readonly extensions: SocketExtension[] = [];
+  private queuedPushCheck: QueuedPushCheck | undefined;
   private sessionRefusals: typeof findSessionRefusals = findSessionRefusals;
 
   constructor(
@@ -460,6 +471,11 @@ export class NotificationService {
     });
   }
 
+  /** Set by an edition: what was held for a user is checked again, in one call, before it reaches them. */
+  useQueuedPushCheck(check: QueuedPushCheck): void {
+    this.queuedPushCheck = check;
+  }
+
   /**
    * Process queued notifications for a specific user: one connected here, or, when another replica says so, there.
    */
@@ -476,6 +492,37 @@ export class NotificationService {
       return;
     }
 
+    const check = this.queuedPushCheck;
+    if (check) {
+      // Taken out first, so a drain that starts while this one is checked finds nothing to send twice.
+      this.notificationQueue.delete(userId);
+      void check(userId, queue).then(
+        (keep) => {
+          const kept = queue.filter((_, i) => keep[i] === true);
+          if (connectedElsewhere || this.isUserConnected(userId)) {
+            this.deliverQueued(userId, kept);
+          } else {
+            // Gone while it was checked: held again, ahead of anything queued since.
+            this.notificationQueue.set(userId, [
+              ...kept,
+              ...(this.notificationQueue.get(userId) ?? []),
+            ]);
+          }
+        },
+        (error: unknown) => {
+          this.logger.warn('Held notifications dropped: the check failed', {
+            target_user_id: userId,
+            count: queue.length,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        },
+      );
+      return;
+    }
+    this.deliverQueued(userId, queue);
+  }
+
+  private deliverQueued(userId: string, queue: QueuedNotification[]): void {
     const processed: QueuedNotification[] = [];
     const remaining: QueuedNotification[] = [];
 
@@ -524,8 +571,11 @@ export class NotificationService {
       }
     }
 
-    if (remaining.length > 0) {
-      this.notificationQueue.set(userId, remaining);
+    // Anything queued while a check ran stays, after these.
+    const held = this.notificationQueue.get(userId);
+    const since = held === undefined || held === queue ? [] : held;
+    if (remaining.length + since.length > 0) {
+      this.notificationQueue.set(userId, [...remaining, ...since]);
     } else {
       this.notificationQueue.delete(userId);
     }

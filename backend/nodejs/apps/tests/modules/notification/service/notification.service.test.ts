@@ -392,6 +392,59 @@ describe('NotificationService', () => {
     })
   })
 
+  describe('queued pushes checked again on connect', () => {
+    function connected() {
+      const emitStub = sinon.stub()
+      const rooms = new Map([['user-1', new Set(['socket-1'])]])
+      ;(service as any).io = { sockets: { adapter: { rooms } }, to: sinon.stub().returns({ emit: emitStub }) }
+      return emitStub
+    }
+    const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+    it('sends only what the check keeps, asking once for the whole queue', async () => {
+      const check = sinon.stub().resolves([false, true])
+      service.useQueuedPushCheck(check)
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 'left chat' })
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 'still in' })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      await settled()
+
+      expect(check.calledOnce).to.be.true
+      expect(check.firstCall.args[0]).to.equal('user-1')
+      expect(check.firstCall.args[1].map((q: { data: unknown }) => q.data)).to.deep.equal([{ n: 'left chat' }, { n: 'still in' }])
+      expect(emitStub.callCount).to.equal(1)
+      expect(emitStub.firstCall.args).to.deep.equal(['newNotification', { n: 'still in' }])
+      expect((service as any).notificationQueue.has('user-1')).to.be.false
+    })
+
+    it('sends none of them when the check fails', async () => {
+      service.useQueuedPushCheck(sinon.stub().rejects(new Error('down')))
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      await settled()
+
+      expect(emitStub.called).to.be.false
+      expect((service as any).notificationQueue.has('user-1')).to.be.false
+    })
+
+    it('holds what it keeps again when the user went away while it was checked', async () => {
+      service.useQueuedPushCheck(sinon.stub().resolves([true]))
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+      await settled()
+
+      expect(emitStub.called).to.be.false
+      expect((service as any).notificationQueue.get('user-1').map((q: { data: unknown }) => q.data)).to.deep.equal([{ n: 1 }])
+    })
+  })
+
   describe('processQueuedNotificationsForUser (private)', () => {
     it('should do nothing when queue is empty', () => {
       expect(() => {
