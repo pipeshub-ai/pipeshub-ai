@@ -224,6 +224,7 @@ import {
   projectCallerFromRequest,
   projectSearchFilters,
   resolveProjectLink,
+  resolveMovedChatProjectVisibility,
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
@@ -2325,12 +2326,11 @@ export const setConversationProject = async (
         appConfig ? await resolveCallerTeamIds(req, appConfig) : [],
       );
       ProjectService.assertNotArchived(project);
-      const projectVisibility =
-        conversation.projectVisibility === 'project'
-          ? 'project'
-          : project.chatSharing === 'members'
-            ? 'project'
-            : 'private';
+      // A move keeps who can read the chat: the target's default applies to new chats only.
+      const projectVisibility = await resolveMovedChatProjectVisibility(
+        String(orgId),
+        conversation,
+      );
       const placed = placementChange(placementOf(conversation), {
         projectId,
         visibility: projectVisibility,
@@ -2383,6 +2383,7 @@ export const setConversationProject = async (
       projectVisibility: updated.projectVisibility ?? null,
     });
   } catch (error: unknown) {
+    // The error middleware logs it once, at the level its status calls for (a refusal is not an ERROR).
     next(error);
   }
 };

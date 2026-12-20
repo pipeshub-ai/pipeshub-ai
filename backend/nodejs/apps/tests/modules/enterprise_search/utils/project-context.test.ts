@@ -12,6 +12,8 @@ import {
   projectSearchFilters,
   resolveProjectLink,
   newChatProjectVisibility,
+  movedChatProjectVisibility,
+  resolveMovedChatProjectVisibility,
   PROJECT_ID_UNASSIGNED,
   AGENT_CHAT_NOT_IN_PROJECT_MESSAGE,
 } from '../../../../src/modules/enterprise_search/utils/project-context'
@@ -21,6 +23,7 @@ import {
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors'
 import { ProjectsFeature } from '../../../../src/modules/projects/utils/projects-feature'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { itAsOrg } from '../../../helpers/request-org-context'
 import {
   registerProjectSearchCarriedIds,
@@ -938,6 +941,87 @@ describe('project-context', () => {
       expect(newChatProjectVisibility(undefined, 'private')).to.equal('private')
       expect(newChatProjectVisibility(undefined, undefined)).to.equal('private')
       expect(newChatProjectVisibility(42, 'other')).to.equal('private')
+    })
+  })
+
+  describe('movedChatProjectVisibility', () => {
+    const PROJECT = new mongoose.Types.ObjectId()
+
+    it('keeps a chat visible to its live project visible after the move', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'project' }, true)).to.equal('project')
+      expect(movedChatProjectVisibility({ projectId: String(PROJECT), projectVisibility: 'project' }, true)).to.equal('project')
+    })
+
+    it('moves a chat visible to a project that is gone in as private', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'project' }, false)).to.equal('private')
+    })
+
+    it('keeps a private chat private', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT, projectVisibility: 'private' }, true)).to.equal('private')
+    })
+
+    it('keeps a chat in no project private', () => {
+      expect(movedChatProjectVisibility({}, true)).to.equal('private')
+      expect(movedChatProjectVisibility({ projectId: null }, true)).to.equal('private')
+    })
+
+    it('reads a chat with no stored visibility as private, as the access checks do', () => {
+      expect(movedChatProjectVisibility({ projectId: PROJECT }, true)).to.equal('private')
+    })
+
+    it('reads a visibility left on a chat in no project as private', () => {
+      expect(movedChatProjectVisibility({ projectVisibility: 'project' }, true)).to.equal('private')
+      expect(movedChatProjectVisibility({ projectId: null, projectVisibility: 'project' }, true)).to.equal('private')
+    })
+  })
+
+  describe('resolveMovedChatProjectVisibility', () => {
+    const projectVisibleChat = { projectId: new mongoose.Types.ObjectId(PROJECT_ID), projectVisibility: 'project' }
+
+    it('keeps a chat visible to a live project of the org visible', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('project')
+      expect(getLive.calledOnceWithExactly(PROJECT_ID)).to.equal(true)
+    })
+
+    it('keeps it visible when its project is archived, whose members still read its chats', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID, isArchived: true }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('project')
+    })
+
+    it('moves it in private when its project is deleted or missing', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').resolves(null)
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('private')
+    })
+
+    it('moves it in private when its project belongs to another org', async () => {
+      const OTHER_ORG = new mongoose.Types.ObjectId().toString()
+      sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: OTHER_ORG }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)).to.equal('private')
+    })
+
+    it('moves it in private when its stored project id is not an id, without a lookup', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectId: 'not-an-id', projectVisibility: 'project' })).to.equal('private')
+      expect(getLive.called).to.equal(false)
+    })
+
+    it('does not look up the project of a chat that is not visible to it', async () => {
+      const getLive = sinon.stub(getProjectRepository(), 'getLive').resolves(makeProject({ orgId: ORG_ID }))
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectId: new mongoose.Types.ObjectId(PROJECT_ID), projectVisibility: 'private' })).to.equal('private')
+      expect(await resolveMovedChatProjectVisibility(ORG_ID, { projectVisibility: 'project' })).to.equal('private')
+      expect(getLive.called).to.equal(false)
+    })
+
+    it('passes a failed project read on, rather than reading it as a gone project', async () => {
+      sinon.stub(getProjectRepository(), 'getLive').rejects(new Error('store down'))
+      let failed: unknown
+      try {
+        await resolveMovedChatProjectVisibility(ORG_ID, projectVisibleChat)
+      } catch (error) {
+        failed = error
+      }
+      expect((failed as Error)?.message).to.equal('store down')
     })
   })
 })

@@ -157,6 +157,45 @@ export const newChatProjectVisibility = (
       ? 'project'
       : 'private';
 
+/**
+ * Who a chat moved into a project is visible to: a move keeps who can read it. It stays visible to the project only
+ * when it was visible to the one it is in now and that project is live (`currentProjectLive`); a private chat, a chat
+ * in no project, or one marked visible to a project that is gone grants no one through a project, so it moves in
+ * private, whatever the target's default for new chats.
+ */
+export const movedChatProjectVisibility = (
+  chat: {
+    projectId?: unknown;
+    projectVisibility?: unknown;
+  },
+  currentProjectLive: boolean,
+): 'private' | 'project' =>
+  currentProjectLive &&
+  chat.projectId != null &&
+  chat.projectVisibility === 'project'
+    ? 'project'
+    : 'private';
+
+/**
+ * {@link movedChatProjectVisibility} with the chat's current project looked up, for the move and anything that
+ * previews it. Live means not deleted and of the chat's org, as the read checks load it; an archived project counts,
+ * because its members still read the chats visible to it. A failed read is passed on, never read as a gone project.
+ */
+export async function resolveMovedChatProjectVisibility(
+  orgId: string,
+  chat: {
+    projectId?: { toString(): string } | null;
+    projectVisibility?: unknown;
+  },
+): Promise<'private' | 'project'> {
+  const projectId = chat.projectId?.toString() ?? '';
+  const live =
+    chat.projectVisibility === 'project' &&
+    isValidId(projectId) &&
+    (await getProjectRepository().getLive(projectId))?.orgId === orgId;
+  return movedChatProjectVisibility(chat, live);
+}
+
 /** Reads a string-id array off an unknown `filters`/`tools` payload value. Anything else (missing, non-array, non-string entries) reads as "not provided". */
 function readIdArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;

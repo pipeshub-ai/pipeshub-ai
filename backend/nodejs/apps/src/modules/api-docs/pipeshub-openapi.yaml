@@ -61354,10 +61354,13 @@ paths:
 
         **Visibility on link:**
 
-        When linking, `projectVisibility` defaults from the project's
-        `chatSharing` setting (`members` → `project`, otherwise `private`)
-        unless the conversation was already `project`-visible, in which case
-        that is preserved. Use
+        A move keeps who can read the conversation. It stays `project`
+        only when it is `project`-visible in the project it is in now and
+        that project still exists in the organization (an archived project
+        counts); otherwise (it is `private`, in no project, or its project
+        was deleted) it is linked as `private`, whatever the target
+        project's `chatSharing` setting, which applies to new conversations
+        only. Use
         `PATCH /conversations/{conversationId}/project-visibility` to
         override it explicitly. Unlinking (`projectId: null`) always clears
         both `projectId` and `projectVisibility`.
