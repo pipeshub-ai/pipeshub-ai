@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
@@ -716,16 +717,20 @@ class AnswerFinalizer:
             # model call's timeout of a type `model_call_failure_kind` does not know keeps the model's words.
             error_code, user_message = "unknown", _USER_MESSAGES["unknown"]
         answer, citations = user_message, []
+        numbered = False
         if error_code.startswith("answer_cut_off"):
             # The answer keeps what the model had shown before it stopped; the web app words the cut-off notice from
             # the code, so the saved answer and a reload show the same thing.
             answer, citations = self._cut_off_answer(cut_off_text)
+            numbered = self._context.transcript_collector is not None
             if not any(ch.isalnum() for ch in answer):
                 # Nothing readable was shown (a rule, a marker the clean-up removed): the turn is a timeout, and an
                 # empty answer would not be saved at all.
                 error_code, answer = model_failure_answer(error_code=failure_code, cut_off_text="", cpu=cpu) or (
                     error_code, _USER_MESSAGES["unknown"],
                 )
+                # An answer replaced by an error sentence carries no citations, as a timeout that showed nothing does.
+                citations = []
         error_response = {
             "answer": answer,
             "citations": citations,
@@ -744,6 +749,13 @@ class AnswerFinalizer:
         from app.utils.streaming import strip_llm_authored_markers_in_parts
 
         strip_llm_authored_markers_in_parts(error_response.get("parts"))
+        if not citations and (parts := error_response.get("parts")):
+            # An error answer carries no citations, so no saved part may link to one: a sub-agent's text keeps its
+            # words, and its citations (renumbered first, whatever form the model wrote) go.
+            if not numbered:
+                self._number_parts(parts)
+            for part, _ in _text_parts(parts):
+                part["content"] = _CITATION_CHIP.sub("", part["content"])
         # Never streamed as answer text: the reason is the asker's (A2-22), and the chat's other readers follow every
         # streamed frame live. It goes whole in the final frame, and the row saved from it is projected per reader.
         await self._emit_ask_user_question_fallback(self._context.tool_state, event_sink)
@@ -757,6 +769,17 @@ class AnswerFinalizer:
         self._context.tool_state["response"] = answer
         self._context.tool_state["completion_data"] = error_response
         return error_response
+
+    def _number_parts(self, parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Every text part, a sub-agent's included, numbered in one pass with the turn's citations; those citations."""
+        ref_mapper = self._collector.citation_ref_mapper
+        removed = _keep_turn_citations_in_parts(parts, ref_mapper, self._context)
+        _, citations = self._normalize_all_parts_citations(
+            parts, self._collector.final_results, self._collector.tool_records,
+            ref_mapper.ref_to_url if ref_mapper is not None else None,
+            self._collector.virtual_records, self._collector.web_records, dropped_before=removed,
+        )
+        return citations
 
     def _cut_off_answer(self, text: str) -> tuple[str, list[dict[str, Any]]]:
         """The text a failed model call had shown, with its citations numbered as a stopped answer's are."""
@@ -776,12 +799,7 @@ class AnswerFinalizer:
 
             collector.replace_final_text(clean)
             strip_llm_authored_markers_in_parts(collector.parts)
-            removed = _keep_turn_citations_in_parts(collector.parts, ref_mapper, self._context)
-            _, citations = self._normalize_all_parts_citations(
-                collector.parts, self._collector.final_results, self._collector.tool_records,
-                ref_mapper.ref_to_url if ref_mapper is not None else None,
-                self._collector.virtual_records, self._collector.web_records, dropped_before=removed,
-            )
+            citations = self._number_parts(collector.parts)
             final = next(p for p in reversed(collector.parts) if p.get("isFinal") and p.get("type") == "text")
             return final["content"], citations
         kept, removed = _kept_turn_citations(clean, ref_mapper, self._context)
@@ -795,6 +813,9 @@ class AnswerFinalizer:
             dropped_before=removed,
         )
 
+
+# A citation as normalization writes it: ` [3](https://…)`, or a record page's link.
+_CITATION_CHIP = re.compile(r"[ \t]?\[\d+\]\([^()\s]+\)")
 
 # How the agent kernel starts the error of a failed model call (`Agent.fail(..., error_detail=f"LLM call failed: {e}")`).
 _MODEL_CALL_FAILED = "LLM call failed:"

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from app.agents.agent_loop.protocol.transcript_collector import TranscriptCollector
 from app.agents.agent_loop.respond import AnswerFinalizer
 from tests.unit.agents.adapter.conftest import make_context
@@ -55,12 +57,17 @@ def test_text_holding_the_old_part_boundary_cannot_overwrite_the_answer() -> Non
     assert "Injected" in child["content"]
 
 
-async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() -> None:
+class _Sink:
+    async def write(self, event: object) -> bool:
+        return True
+
+
+async def _cut_off(shown: str) -> dict:
     context = make_context(protocol="agui", transcript_collector=TranscriptCollector())
-    child = {"type": "text", "content": "Child found it [1](ref1)."}
     context.transcript_collector.parts = [
-        {"type": "sub_agent", "runId": "run-1", "roleName": "researcher", "parts": [child]},
-        {"type": "text", "content": "Parent says [source](ref2)"},
+        {"type": "sub_agent", "runId": "run-1", "roleName": "researcher",
+         "parts": [{"type": "text", "content": "Child found it [1](ref1)."}]},
+        {"type": "text", "content": shown},
     ]
     finalizer = object.__new__(AnswerFinalizer)
     finalizer._context = context
@@ -68,15 +75,13 @@ async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() 
         citation_ref_mapper=SimpleNamespace(ref_to_url={"ref1": PAGE_A, "ref2": PAGE_B}),
         final_results=[], tool_records=[], virtual_records={}, web_records=[],
     )
-
-    class _Sink:
-        async def write(self, event: object) -> bool:
-            return True
-
-    response = await finalizer._emit_error_response(
-        "LLM call failed: timed out", event_sink=_Sink(), error_code="model_timeout",
-        cut_off_text="Parent says [source](ref2)",
+    return await finalizer._emit_error_response(
+        "LLM call failed: timed out", event_sink=_Sink(), error_code="model_timeout", cut_off_text=shown,
     )
+
+
+async def test_a_cut_off_answer_numbers_its_sub_agents_citations_with_its_own() -> None:
+    response = await _cut_off("Parent says [source](ref2)")
     assert response["errorCode"].startswith("answer_cut_off")
     pages = {c["chunkIndex"]: c["metadata"]["webUrl"] for c in response["citations"]}
     saved_child = response["parts"][0]["parts"][0]["content"]
@@ -96,3 +101,13 @@ def test_a_link_across_a_part_boundary_keeps_the_answers_text_and_citations_toge
     chips = re.findall(r"\[(\d+)\]\((https?://[^)]+)\)", answer)
     assert parts[1]["content"] == answer
     assert chips and all(pages[int(num)] == url for num, url in chips)
+
+
+@pytest.mark.parametrize("shown", ["???", ""])
+async def test_an_error_answer_saves_no_citation_and_no_link_to_one(shown: str) -> None:
+    # Something unreadable shown, or nothing at all: the answer is the timeout sentence, and the sub-agent's text
+    # keeps its words without a link no citation backs.
+    response = await _cut_off(shown)
+    assert response["errorCode"] == "model_timeout"
+    assert response["citations"] == []
+    assert response["parts"][0]["parts"][0]["content"] == "Child found it."
