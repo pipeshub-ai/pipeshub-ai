@@ -2852,6 +2852,42 @@ class TestRecordSummaryEmbeddingInit:
         vs.delete_blocks_by_ids.assert_not_awaited()
 
 
+class TestRecordSummaryMembershipFallback:
+    """The summary point is bound with the record in hand, as the chunk points are in ``apply``."""
+
+    @pytest.mark.asyncio
+    async def test_the_summary_point_carries_the_records_connector_when_the_graph_finds_no_record(self):
+        from types import SimpleNamespace
+
+        from app.models.blocks import SemanticMetadata
+        from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
+        from app.services.vector_db.membership import vector_point_payload
+
+        vs = _make_vectorstore()
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._ensure_collection = AsyncMock(return_value="coll")
+        vs._resync_membership_after_write = AsyncMock()
+        vs._check_for_leaks = AsyncMock()
+        # A lagging read or a replayed job: the graph has no record for this virtual record id.
+        vs.graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+        record = SimpleNamespace(
+            id="rec-1", org_id="org-1", connector_id="conn-1", connector_name=None,
+            record_group_id=None, root_record_group_id=None,
+        )
+        written: list[dict] = []
+
+        async def _write(_documents, _record_id, _collection):
+            written.append(vector_point_payload({"orgId": "org-1"}, "summary"))
+            return set()
+
+        vs._write_and_verify = AsyncMock(side_effect=_write)
+
+        await vs.index_record_summary("rec-1", "vr-1", "org-1", SemanticMetadata(summary="A real summary."), record)
+
+        assert [p[CONNECTOR_IDS_FIELD] for p in written] == [["conn-1"]]
+
+
 # ===================================================================
 # The record-existence guard shared by one record's batches
 # ===================================================================
