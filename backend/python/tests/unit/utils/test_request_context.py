@@ -3,7 +3,6 @@
 Covers the behaviour the rest of the tracing layer relies on:
   - sanitize_root_id() defends logs against client-controlled ids
   - the ContextVar set/get/reset lifecycle, including the cross-context reset
-  - the process-global service suffix
   - header / envelope injection contracts (copy, never mutate, never clobber)
   - context_from_envelope() fallback to a fresh system root
 """
@@ -17,17 +16,12 @@ from app.utils import request_context as rc
 
 @pytest.fixture(autouse=True)
 def _isolate_context():
-    """Each test starts with no context and an empty service suffix, and the
-    process-global suffix is restored afterwards so tests can't leak into
-    each other (it is a module-level global, not a ContextVar)."""
+    """Each test starts with no context."""
     token = rc._ctx.set(None)
-    saved_suffix = rc.get_service_suffix()
-    rc.set_service_suffix("")
     try:
         yield
     finally:
         rc._ctx.reset(token)
-        rc.set_service_suffix(saved_suffix)
 
 
 class TestSanitizeRootId:
@@ -58,16 +52,6 @@ class TestSanitizeRootId:
         frontend_id = "6a3992e0a771842adbf1039f-ZgUvzvsipDj0C_kjKwhMj"
         assert len(frontend_id) == 46
         assert rc.sanitize_root_id(frontend_id) == frontend_id
-
-
-class TestServiceSuffix:
-    def test_set_and_get(self):
-        rc.set_service_suffix("-idx")
-        assert rc.get_service_suffix() == "-idx"
-
-    def test_none_normalises_to_empty_string(self):
-        rc.set_service_suffix(None)  # type: ignore[arg-type]
-        assert rc.get_service_suffix() == ""
 
 
 class TestContextLifecycle:
@@ -128,14 +112,10 @@ class TestCurrentDisplayId:
     def test_no_context_returns_placeholder(self):
         assert rc.current_display_id() == rc.NO_CONTEXT
 
-    def test_context_without_suffix(self):
+    def test_context_shows_the_root_unchanged(self) -> None:
+        # One id in every service: no per-service suffix.
         rc.set_context("root-1")
         assert rc.current_display_id() == "root-1"
-
-    def test_context_with_suffix(self):
-        rc.set_service_suffix("-query")
-        rc.set_context("root-1")
-        assert rc.current_display_id() == "root-1-query"
 
 
 class TestInjectRequestHeaders:
@@ -285,3 +265,37 @@ class TestOrgOnEnvelope:
         finally:
             rc.reset_context(token)
         assert rc.get_context() is None
+
+
+class TestChannel:
+    def test_binding_an_org_keeps_the_channel(self) -> None:
+        from app.core import org_context
+
+        rc.set_context("web-1", "sdk")
+        with org_context._request_org("org-1"):
+            assert rc.get_org_id() == "org-1"
+            assert rc.current_channel() == "sdk"
+
+    def test_the_callers_channel_travels_on_headers_and_envelopes(self) -> None:
+        rc.set_context("web-1", "mcp")
+        assert rc.current_channel() == "mcp"
+        assert rc.inject_request_headers()[rc.HEADER_CHANNEL] == "mcp"
+        assert rc.inject_envelope({})[rc.ENVELOPE_CHANNEL] == "mcp"
+
+    def test_machine_work_has_no_channel_and_an_unknown_or_system_one_is_dropped(self) -> None:
+        rc.set_context("sys-sweep-1", "bogus")
+        assert rc.current_channel() is None
+        assert rc.HEADER_CHANNEL not in rc.inject_request_headers()
+        assert rc.ENVELOPE_CHANNEL not in rc.inject_envelope({})
+        rc.set_context("web-1", "system")
+        assert rc.current_channel() is None
+        rc.set_context("anon-1")
+        assert rc.current_channel() is None
+        assert rc.HEADER_CHANNEL not in rc.inject_request_headers()
+
+    def test_the_passed_on_channel_is_not_the_header_usage_classification_reads(self) -> None:
+        assert rc.HEADER_CHANNEL != "x-pipeshub-channel"
+
+    def test_an_envelope_brings_its_channel(self) -> None:
+        assert rc.context_from_envelope({"requestId": "r", "channel": "sdk"}).channel == "sdk"
+        assert rc.context_from_envelope({"requestId": "r", "channel": "x"}).channel is None
