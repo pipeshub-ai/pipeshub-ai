@@ -764,7 +764,7 @@ class SharePointPermissionsMixin:
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
                 self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
-                                     sanitize_azure_error(site_error))
+                                     sanitize_azure_error(site_error), cause=site_error)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
@@ -806,7 +806,7 @@ class SharePointPermissionsMixin:
                 members = await self._site_group_member_users(site_id, str(group_id), principals)
             except Exception as member_error:
                 self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
-                                     sanitize_azure_error(member_error))
+                                     sanitize_azure_error(member_error), cause=member_error)
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
                 continue
             out.append((user_group, members))

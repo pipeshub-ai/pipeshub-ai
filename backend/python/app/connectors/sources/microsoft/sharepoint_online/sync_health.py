@@ -22,14 +22,17 @@ class SyncHealth:
     # The class of the first part the source refused or failed, or "internal" once one failed in our own code.
     error_class: str | None = None
 
-    def skipped(self, what: str, error: object, *, source: bool = False) -> None:
-        """``error``: the exception, or a reason as text. A text reason counts as our own failure unless ``source``
-        says a read of the source failed (and was logged where it did)."""
+    def skipped(self, what: str, error: object, *, source: bool = False, cause: BaseException | None = None) -> None:
+        """``error``: the exception, or a reason as text. A text reason counts as our own failure unless ``cause`` is
+        the exception behind it (its class is taken) or ``source`` says the source's answer was the problem (a read
+        that failed and was logged where it did, or a listing that came back cut or empty)."""
         self.problems.append(f"{what}: {error}")
         if self.error_class == "internal":
             return
-        if isinstance(error, BaseException):
-            cls = classify_error(error)
+        if cause is None and isinstance(error, BaseException):
+            cause = error
+        if cause is not None:
+            cls = classify_error(cause)
         else:
             cls = "unavailable" if source else "internal"
         if self.error_class is None or cls == "internal":

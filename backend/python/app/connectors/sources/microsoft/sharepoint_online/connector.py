@@ -4164,6 +4164,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             stored = await self.data_entities_processor.get_app_user_links(self.connector_id)
         except Exception as e:
             self.logger.error(f"Could not read the stored users; no user loses access this run: {e}")
+            self._health.skipped("stored users", e)
             return False
         # A disabled account ("`true` if the account is enabled; otherwise, `false`", accountEnabled,
         # https://learn.microsoft.com/en-us/graph/api/resources/user) is withdrawn as in OneDrive: the listing says so.
@@ -4194,6 +4195,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # taken as withdrawn, and the next sync tries again.
                 self.logger.error(f"Withdrawing deleted or disabled accounts failed; tried again next sync: {e}",
                                   exc_info=True)
+                self._health.skipped("withdrawal of deleted or disabled accounts", e)
                 return False
         return trusted
 
@@ -4256,7 +4258,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # Without an earlier set nobody is known to be enabled either: no group is read until a trusted listing.
             # A key never saved reads as {} (not None); a saved empty set is {"emails": []}.
             self._disabled_set_unknown = "emails" not in (stored or {})
-            self._health.skipped("user listing", "not trusted; the claim groups and the disabled set were not rewritten")
+            # A store failure behind it was recorded with its own class above; the listing itself is the source's.
+            self._health.skipped(
+                "user listing", "not trusted; the claim groups and the disabled set were not rewritten", source=True,
+            )
         self.logger.info(f"✅ Successfully synced {len(users)} users")
 
     # Record update handling
@@ -4605,7 +4610,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if missing:
             # The tenant's setup, and its admin gets the notice below: a WARNING, not an alert.
             self.logger.warning(f"The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
-            await self.notify(
+            outcome = await self.notify_and_wait(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
                 title=f"SharePoint: grant Microsoft Graph {GRAPH_PERMISSION}",
@@ -4616,8 +4621,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     "with admin consent."
                 ),
                 recipient_user_ids=[self.created_by],
+                # The saved marker below decides what is told once.
+                suppress_repeats=False,
             )
-        # Saved after the notice: a notice that failed to go out is sent again by the next run.
+            if outcome is not NotificationOutcome.SENT:
+                return  # not saved: the next run tells the admin again
         await self.drive_delta_sync_point.update_sync_point(
             GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
         )
