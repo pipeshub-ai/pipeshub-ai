@@ -7,7 +7,7 @@ import {
   routeInventory,
   unionByMode,
 } from '../../scripts/route-inventory/walk';
-import { servingRouter } from '../../src/libs/http/serving-router';
+import { servesNoRoute, servingRouter } from '../../src/libs/http/serving-router';
 import { AuthMiddleware } from '../../src/libs/middlewares/auth.middleware';
 import { requireScopes } from '../../src/libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../src/libs/middlewares/validation.middleware';
@@ -78,6 +78,14 @@ describe('route inventory: the Express layer walk', () => {
       res.status(404).end();
     });
     expect(routeInventory(app).handlers).to.deep.equal([{ path: '/api/v1/off', name: 'answersNotFound' }]);
+  });
+
+  it('accepts a path-mounted function marked as serving no route', () => {
+    const app = express();
+    app.use('/api/v1/gated', servesNoRoute((_req: Request, _res: Response, next: NextFunction) => {
+      next();
+    }, 'passes on'));
+    expect(routeInventory(app).handlers).to.deep.equal([]);
   });
 
   it('names the scope, validation and bound middleware the way the inventory lists them', () => {

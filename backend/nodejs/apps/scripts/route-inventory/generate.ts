@@ -38,20 +38,6 @@ const BUILD_ONLY_ENV: Record<string, string> = {
   SECRET_KEY: '0'.repeat(64),
 };
 
-/**
- * Functions mounted at a path that are not routers and serve no route: each
- * refuses, or does its work and passes the request on. Any other such function
- * fails the build, since its routes would be missing from the inventory: wrap
- * it with `servingRouter` or `routerBuiltOnFirstUse` (src/libs/http/serving-router.ts),
- * or list it here with what it does.
- */
-const SERVES_NO_ROUTE: Record<string, string> = {
-  noStore: 'sets Cache-Control: no-store and passes on',
-  harnessNamespaceWhileOff: 'refuses with 404 while the agent harness is off, otherwise passes on',
-  harnessNamespaceUnmatched: 'answers 404 for a harness path no harness route matched',
-  internalRoutesElsewhere: "refuses with 404: the harness's internal routes are served on their own port",
-};
-
 /** A stand-in for any service: every property, call or construction gives another stand-in. */
 function stub(name: string): unknown {
   const target = function stand() {
@@ -124,11 +110,11 @@ async function build(): Promise<InventoryRoute[]> {
   await prepareRoutesOfThisBuild(stub);
   (instance.configureRoutes as () => void).call(view);
   const { routes, handlers } = routeInventory(instance.app as never);
-  const unknown = handlers.filter((h) => !(h.name in SERVES_NO_ROUTE));
-  if (unknown.length > 0) {
+  if (handlers.length > 0) {
     throw new Error(
-      `functions mounted at a path that are not routers, so their routes cannot be listed: ${JSON.stringify(unknown)}. ` +
-        'Wrap each with servingRouter or routerBuiltOnFirstUse, or add it to SERVES_NO_ROUTE.',
+      `functions mounted at a path that are not routers, so their routes cannot be listed: ${JSON.stringify(handlers)}. ` +
+        'Wrap each with servingRouter or routerBuiltOnFirstUse, or mark it with servesNoRoute ' +
+        '(src/libs/http/serving-router.ts).',
     );
   }
   return routes;

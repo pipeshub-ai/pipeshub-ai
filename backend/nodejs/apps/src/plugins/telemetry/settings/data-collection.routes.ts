@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response, Router } from 'express';
 import type { Container } from 'inversify';
+import { servesNoRoute } from '../../../libs/http/serving-router';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
@@ -42,10 +43,14 @@ export type DataCollectionRouterFactory = (container: Container) => Router;
  * keep a copy. Only these paths: the router sits in front of every other
  * configuration route.
  */
-function noStore(_req: Request, res: Response, next: NextFunction): void {
+const noStore = servesNoRoute(function noStore(
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
   res.setHeader('Cache-Control', 'no-store');
   next();
-}
+}, 'sets Cache-Control: no-store and passes on');
 
 /** The Data Collection routes: the setting, its push interval and its collector address. */
 export function createDataCollectionRouter(container: Container): Router {
