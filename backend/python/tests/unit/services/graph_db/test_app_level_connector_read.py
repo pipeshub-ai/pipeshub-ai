@@ -66,6 +66,12 @@ def _no_walk(monkeypatch: pytest.MonkeyPatch) -> list[object]:
     return walked
 
 
+
+def _arango_rows(app_wide: bool, rows: list[dict]) -> list[dict]:
+    """The ArangoDB connector read's answer: one row per record, each saying whether the app-level arm ran and whose read it is."""
+    return [{**r, "appWide": app_wide, "userKey": "key-1"} for r in rows]
+
+
 WIDE_SEED = [{"seeds": ["app-node"], "appWide": True, "userKey": "key-1"}]
 
 
@@ -269,9 +275,9 @@ async def test_arango_pinned_read_keeps_an_app_level_apps_records_without_an_inh
 @pytest.mark.asyncio
 async def test_arango_keeps_only_what_the_access_check_admits_of_an_app_level_app() -> None:
     async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
-        return [{"appWide": True, "userKey": "key-1", "rows": [
+        return _arango_rows(True, [
             {"virtualRecordId": "v1", "recordId": "r0"}, {"virtualRecordId": "v1", "recordId": "r1"},
-            {"virtualRecordId": "v2", "recordId": "r2"}, {"virtualRecordId": "v3", "recordId": "r3"}]}]
+            {"virtualRecordId": "v2", "recordId": "r2"}, {"virtualRecordId": "v3", "recordId": "r3"}])
 
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.execute_query = execute_query
@@ -297,10 +303,10 @@ async def test_members_of_a_connector_the_seam_marks_are_asked_too(monkeypatch: 
 async def test_arango_asks_no_member_and_raises_when_a_bounded_read_is_cut() -> None:
     async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
         assert bind_vars["wideLimit"] == 3 and "LIMIT @wideLimit" in query
-        return [{"appWide": True, "userKey": "key-1", "rows": [
+        return _arango_rows(True, [
             {"virtualRecordId": "vm", "recordId": "rm", "member": True},
             {"virtualRecordId": "v1", "recordId": "r1", "member": False},
-            {"virtualRecordId": "v2", "recordId": "r2", "member": False}]}]
+            {"virtualRecordId": "v2", "recordId": "r2", "member": False}])
 
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.execute_query = execute_query
@@ -314,8 +320,8 @@ async def test_arango_asks_no_member_and_raises_when_a_bounded_read_is_cut() -> 
 @pytest.mark.asyncio
 async def test_arango_asks_members_too_of_a_connector_the_seam_marks() -> None:
     async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
-        return [{"appWide": True, "userKey": "key-1", "rows": [
-            {"virtualRecordId": "v1", "recordId": "r1", "member": True}, {"virtualRecordId": "v2", "recordId": "r2", "member": True}]}]
+        return _arango_rows(True, [
+            {"virtualRecordId": "v1", "recordId": "r1", "member": True}, {"virtualRecordId": "v2", "recordId": "r2", "member": True}])
 
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.execute_query = execute_query
@@ -342,7 +348,7 @@ async def test_an_arango_pinned_read_finds_its_records_by_the_virtual_record_id_
         sent.append(query)
         if refused and hint in query:
             raise _Refused("forced index hint refused")
-        return [{"appWide": False, "rows": [{"virtualRecordId": "v1", "recordId": "r1"}]}]
+        return _arango_rows(False, [{"virtualRecordId": "v1", "recordId": "r1"}])
 
     provider = ArangoHTTPProvider(MagicMock(), MagicMock())
     provider.execute_query = execute_query
