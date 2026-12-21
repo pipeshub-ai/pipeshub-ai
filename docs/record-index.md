@@ -55,6 +55,21 @@ refused where the stored fence is as new or newer):
 exist, reads each back, re-reads the graph, and gives a record up to three rounds; whatever is still wrong ends on the stale
 marker, and a marker that does not land raises. The writers are on by default (`permissions.mode.SCOPE_FIELDS_ON`, a constant).
 
+### Rolling upgrade
+
+The release that turns the writers on runs, during a rolling upgrade, beside processes of the previous release. Those processes
+track no structural change, and nothing tells the new ones when the last of them has stopped. So the sweep's first pass can
+finish while an old process still moves records without marking the connector stale. While the filter mode is `legacy` (the
+default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads:
+
+- Switch a connector, or the deployment, to `scopes` only after the rollout has finished and no pod of the previous release is
+  running.
+- Do not set `ACL_FILTER_MODE=scopes` in the same upgrade that brings this release.
+- If you did either, wait for the rollout to finish. Then set `ACL_SCOPE_GENERATION` above the current generation and restart
+  the services. Every stamp of an older generation is stale, so each connector waits for a new pass before its stamps are read.
+
+Scoped search still checks every hit against the graph, so until you recover, a stale stamp costs recall, never access.
+
 ## Backends
 
 `IVectorDBService.record_index()` returns the backend's index, or None. Capabilities: `exact_count`, `facets` (exact
