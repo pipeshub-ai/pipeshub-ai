@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import { StorageContainer } from '../../../../src/modules/storage/container/storage.container'
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
+import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
 import { envGuard } from '../../../helpers/env-guard'
 
 describe('StorageContainer', () => {
@@ -381,6 +382,31 @@ describe('StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas', () => {
 
   it('treats no storage config yet as local', async () => {
     expect((await run('2', null)).calledOnce).to.be.true
+  })
+
+  it('reads the storage settings through the replica reader a boot hook sets', async () => {
+    setStorageReplicaProblemReader(async () => null)
+    try {
+      expect((await run('3', null)).called).to.be.false
+    } finally {
+      setStorageReplicaProblemReader()
+    }
+  })
+
+  it('logs the replacement reader\'s problem as a warning while every replica shares the one folder', async () => {
+    process.env.PIPESHUB_LOCAL_STORAGE_DIR = '/data/pipeshub/local-storage'
+    process.env.PIPESHUB_LOCAL_STORAGE_SHARED = 'true'
+    setStorageReplicaProblemReader(async () => 'a problem the reader found')
+    try {
+      const error = sinon.stub()
+      const warn = sinon.stub()
+      ;(StorageContainer as any).logger = { error, warn }
+      await StorageContainer.warnIfLocalStorageIsSplitAcrossReplicas({ get: sinon.stub().resolves(null) } as any)
+      expect(error.called).to.be.false
+      expect(warn.calledOnceWith('a problem the reader found')).to.be.true
+    } finally {
+      setStorageReplicaProblemReader()
+    }
   })
 
   it('stays quiet for S3, Azure or a single replica', async () => {

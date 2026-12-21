@@ -5,7 +5,7 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, Request, Response } from 'express';
+import express, { Express, NextFunction, Request, Response } from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
 import cors from 'cors';
@@ -51,14 +51,18 @@ import { registerOAuthTokenService } from './libs/services/oauth-token-service.p
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
+  HEADER_CHANNEL,
+  injectRequestHeaders,
   runWithRequestContext,
   newSystemRoot,
 } from './libs/context/request-context';
 import {
-  metricsMiddleware,
-  startOrgMetricsRefresh,
-  startTelemetry,
-} from './libs/services/telemetry/telemetry-runtime';
+  loadPlugins,
+  pluginHttpMiddlewares,
+  pluginRouters,
+  shutdownPlugins,
+  startPlugins,
+} from './libs/plugins';
 import {
   configureEnvelopeFromSecret,
   configureInbox,
@@ -88,11 +92,7 @@ import {
 import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
-import { createProcessMetricsServer } from './libs/services/telemetry/process-metrics';
-import {
-  telemetryOffMessage,
-  isTelemetryEnabled,
-} from './libs/services/telemetry/telemetry-impl';
+import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
 import { enforceDataEdition } from './libs/config/data-edition';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
@@ -143,6 +143,7 @@ import { installOrgLifecycle } from './libs/org-lifecycle';
 import type { EditionContainers } from './libs/edition/edition-boot';
 import { setSeatGuard } from './libs/edition/seat-guard';
 import { setSignInGate } from './libs/edition/sign-in-gate';
+import { setStorageReplicaProblemReader } from './modules/storage/utils/replicas';
 import { NotificationContainer } from './modules/notification/container/notification.container';
 import { NotificationConsumer } from './modules/notification/service/notification.consumer';
 import { MailConsumer } from './modules/mail/services/mail.consumer';
@@ -160,11 +161,7 @@ import { DesktopProxySocketGateway } from './modules/desktop_proxy/socket/deskto
 import { DesktopProxyContainer } from './modules/desktop_proxy/container/desktop-proxy.container';
 import { createDesktopProxyRouter } from './modules/desktop_proxy/routes/desktop-proxy.routes';
 import { registerDesktopPresence } from './libs/services/desktop-presence.provider';
-import {
-  createInternalRouteGuard,
-  parseTrustedCidrs,
-  resolveInternalRouteMode,
-} from './libs/middlewares/internal-route-guard.middleware';
+import { createInternalRouteGuardFromEnv } from './libs/middlewares/internal-route-guard.middleware';
 import {
   createGlobalRateLimiter,
   createSlackEventsRateLimiter,
@@ -448,6 +445,9 @@ export class Application {
       this.logger = new Logger(loggerConfig);
       installOrgLifecycle({ orgLifecycleHook, scopedTokenGuard });
 
+      // Before any container: plug-ins listen for what start-up announces.
+      await loadPlugins();
+
       // Import REDIS_PROVIDER_MODULE (R10) before any container -- and
       // therefore any RedisService/RedisDistributedKeyValueStore/streams
       // client -- resolves REDIS_MODE against the provider registry. An EE
@@ -520,6 +520,8 @@ export class Application {
         );
       // TODO: Initialize Logger separately and not in token manager
 
+      // Before the storage container: its start-up replica check and /health must read the saved settings alike.
+      setStorageReplicaProblemReader(editionBoot.storageReplicaProblemReader);
       this.storageServiceContainer = await StorageContainer.initialize(
         configurationManagerConfig,
         appConfig,
@@ -641,14 +643,7 @@ export class Application {
       this.setupApiDocs();
       this.configureErrorHandling();
 
-      if (isTelemetryEnabled()) {
-        startTelemetry(
-          KeyValueStoreService.getInstance(configurationManagerConfig),
-        );
-        startOrgMetricsRefresh(this.logger);
-      } else {
-        this.logger.info(telemetryOffMessage);
-      }
+      await startPlugins();
 
       // Domain events are written to the outbox by whoever makes the change;
       // this is what actually delivers them. Without it running, events queue
@@ -870,19 +865,7 @@ export class Application {
     // Before the rate limiter (which skips /internal/ paths) and every router.
     // `deny` (any case) refuses public requests, `log` records them; unset is `deny`;
     // an unknown value warns at boot and denies.
-    this.app.use(
-      createInternalRouteGuard(
-        this.logger,
-        resolveInternalRouteMode(
-          process.env.INTERNAL_ROUTES_PUBLIC_ACCESS,
-          this.logger,
-        ),
-        parseTrustedCidrs(
-          process.env.INTERNAL_ROUTES_TRUSTED_CIDRS,
-          this.logger,
-        ),
-      ),
-    );
+    this.app.use(createInternalRouteGuardFromEnv(this.logger, process.env));
 
     // Liveness: no I/O, no auth, and ahead of the rate limiter, so a probe is
     // never throttled and never waits on a store. Dependency state is on
@@ -903,8 +886,8 @@ export class Application {
         appConfig.scopedJwtSecret,
       ),
     );
-    if (isTelemetryEnabled()) {
-      this.app.use(metricsMiddleware());
+    for (const middleware of pluginHttpMiddlewares()) {
+      this.app.use(middleware);
     }
     // Registered after the rate limiter: a rejection ends the request through
     // next(error), which skips every later middleware, so these requests would
@@ -1124,6 +1107,9 @@ export class Application {
     );
 
     editionBoot.mountRoutes(this.app, this.editionContainers());
+    for (const { path: mountPath, router } of pluginRouters()) {
+      this.app.use(mountPath, router);
+    }
 
     this.app.use(
       '/api/v1/artifacts',
@@ -1535,6 +1521,9 @@ export class Application {
           error: err instanceof Error ? err.message : String(err),
         });
       }
+      // After the drain, so the last requests are counted; before the
+      // containers go, while a plug-in can still reach what it started with.
+      await shutdownPlugins();
       // After the drain: an in-flight /mail/emails/sendEmail request may still be
       // queued on this pool, and close() fails queued messages.
       try {
@@ -1652,6 +1641,7 @@ export class Application {
    */
   async preInitMigration(): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
+    await loadPlugins();
     const configurationManagerConfig = loadConfigurationManagerConfig();
 
     if (
@@ -1707,6 +1697,13 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Logs name this route's caller slack; usage classification still reads only the client headers.
+      (req: Request, _res: Response, next: NextFunction) => {
+        req.headers[HEADER_CHANNEL] = 'slack';
+        next();
+      },
+      // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
+      requestContextMiddleware,
       createSlackEventsRateLimiter(
         this.logger,
         slackEventsRateLimitPerMinute(),
@@ -1725,7 +1722,8 @@ export class Application {
             port: slackBotPort,
             path: '/slack/events',
             method: req.method,
-            headers: req.headers,
+            // The sanitised root id, not the caller's raw header.
+            headers: { ...req.headers, ...injectRequestHeaders() },
           },
           (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);

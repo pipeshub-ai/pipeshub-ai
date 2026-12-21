@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import pytest
@@ -97,7 +97,7 @@ def test_the_message_names_the_command_and_adds_a_model_it_does_not_fetch_by_def
         assert prefetch.missing_model_message(repo).endswith(prefetch.PREFETCH_COMMAND)
 
 
-def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclings_models() -> None:
+def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclings_models(hub) -> None:
     with (
         patch("huggingface_hub.snapshot_download") as snapshot,
         patch("huggingface_hub.hf_hub_download") as single,
@@ -118,7 +118,7 @@ def test_fetch_downloads_the_pinned_revisions_the_int8_reranker_files_and_doclin
     docling.assert_called_once_with()
 
 
-def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
+def test_a_repository_without_modules_json_does_not_fail_the_fetch(hub) -> None:
     from huggingface_hub.errors import EntryNotFoundError
 
     def single(repo: str, name: str, **_k: object) -> str:
@@ -132,6 +132,113 @@ def test_a_repository_without_modules_json_does_not_fail_the_fetch() -> None:
         patch("app.modules.parsers.pdf.docling_models.fetch"),
     ):
         prefetch.fetch(("org/plain",))
+
+
+def _fetch_offline_fakes() -> tuple[Any, Any, Any]:
+    return (
+        patch("huggingface_hub.snapshot_download"),
+        patch("huggingface_hub.hf_hub_download"),
+        patch("app.modules.parsers.pdf.docling_models.fetch"),
+    )
+
+
+def _main_ref(hub: Path, repo: str) -> Path:
+    return hub / f"models--{repo.replace('/', '--')}" / "refs" / "main"
+
+
+def test_the_fetch_points_main_at_each_pinned_revision_it_stored(hub) -> None:
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    for repo, revision in prefetch.PINNED_REVISIONS.items():
+        assert _main_ref(hub, repo).read_text() == revision
+
+
+def test_cloud_mode_finds_the_fetched_embedder_without_the_hub(hub) -> None:
+    """Cloud mode loads ``main``; after a fetch it resolves to the pinned snapshot, as a baked image's does."""
+    _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION, ST_FILES)
+    assert prefetch._cached(PRIVATE_MODE_EMBEDDING_MODEL, None, "modules.json") is None
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    assert prefetch.pinned_revision(PRIVATE_MODE_EMBEDDING_MODEL) is None
+    assert prefetch._cached(PRIVATE_MODE_EMBEDDING_MODEL, None, "modules.json")
+
+
+def test_the_fetch_keeps_a_main_the_cache_already_has(hub) -> None:
+    newer = "b" * 40
+    _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).parent.mkdir(parents=True)
+    _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).write_text(newer)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    assert _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).read_text() == newer
+
+
+def test_a_ref_write_cut_short_leaves_no_main_and_the_next_fetch_writes_it(hub, monkeypatch) -> None:
+    """An empty or half-written ``main`` would pass the next fetch's "already there" check and never be repaired."""
+    from pathlib import Path as RealPath
+
+    write = RealPath.write_text
+
+    def cut_short(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.touch()
+        raise OSError("no space left on device")
+
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        with monkeypatch.context() as patched:
+            patched.setattr(RealPath, "write_text", cut_short)
+            with pytest.raises(OSError, match="no space"):
+                prefetch.fetch()
+        ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+        assert list(ref.parent.iterdir()) == []
+        monkeypatch.setattr(RealPath, "write_text", write)
+        prefetch.fetch()
+    assert ref.read_text() == PRIVATE_MODE_EMBEDDING_REVISION
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
+def test_a_main_published_between_the_check_and_the_write_is_kept(hub, monkeypatch) -> None:
+    """A hub download into the same cache can publish ``main`` after the fetch saw none: the fetch must not replace it."""
+    from pathlib import Path as RealPath
+
+    newer = "b" * 40
+    write = RealPath.write_text
+
+    def published_meanwhile(self: RealPath, data: str, *a: object, **k: object) -> int:
+        self.with_name("main").write_bytes(newer.encode())
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", published_meanwhile)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+    ref = _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL)
+    assert ref.read_text() == newer
+    assert [p.name for p in ref.parent.iterdir()] == ["main"]
+
+
+def test_each_ref_write_uses_a_file_name_of_its_own(hub, monkeypatch) -> None:
+    """Two fetches into one cache (two containers, the same process id in each) must not write the same aside file: the
+    second would truncate the one the first already linked as ``main``."""
+    from pathlib import Path as RealPath
+
+    names: list[str] = []
+    write = RealPath.write_text
+
+    def recorded(self: RealPath, data: str, *a: object, **k: object) -> int:
+        names.append(self.name)
+        return write(self, data, *a, **k)
+
+    monkeypatch.setattr(RealPath, "write_text", recorded)
+    snapshot, single, docling = _fetch_offline_fakes()
+    with snapshot, single, docling:
+        prefetch.fetch()
+        _main_ref(hub, PRIVATE_MODE_EMBEDDING_MODEL).unlink()
+        prefetch.fetch()
+    assert len(names) >= 2
+    assert len(set(names)) == len(names)
 
 
 # A sentence-transformers snapshot as the hub serves it: the transformer at the root, then pooling and normalize.

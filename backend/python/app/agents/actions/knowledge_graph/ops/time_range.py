@@ -22,6 +22,7 @@ from datetime import MINYEAR, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops import INVALID_CALL
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
 from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
@@ -373,3 +374,11 @@ def time_range_to_kh_filters(
             "lte": time_range.get("source_updated_before_ms"),
         }
     return created_at, updated_at
+
+
+def records_only(
+    created_at: dict[str, int | None] | None, updated_at: dict[str, int | None] | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The listing's date windows held to records alone: apps, record groups and folders stay listed whatever their own
+    dates, so an old folder holding records inside the dates can still be opened."""
+    return tuple({**w, KH_DATES_RECORDS_ONLY: True} if w else w for w in (created_at, updated_at))  # type: ignore[return-value]

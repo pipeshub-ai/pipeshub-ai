@@ -36,6 +36,7 @@ import os
 import posixpath
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Final
 
@@ -144,6 +145,30 @@ def _snapshot(repo: str, revision: str | None, *, local_files_only: bool) -> str
     return snapshot_download(repo, revision=revision, ignore_patterns=IGNORE_PATTERNS, local_files_only=local_files_only)
 
 
+def _keep_main(repo: str, revision: str) -> None:
+    """Point ``repo``'s ``main`` at ``revision`` when the cache has no ``main`` yet. A snapshot fetched by commit writes
+    no ref, and cloud mode loads ``main`` (``pinned_revision`` is ``None`` there), so with hub downloads off it could
+    not find the model this fetch just stored. A ``main`` already in the cache is left as it is."""
+    from huggingface_hub import constants
+    from huggingface_hub.file_download import repo_folder_name
+
+    ref = Path(constants.HF_HUB_CACHE) / repo_folder_name(repo_id=repo, repo_type="model") / "refs" / "main"
+    if ref.exists():
+        return
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    # Written aside, then linked: ``main`` appears whole or not at all (a write cut short would leave an empty ref the
+    # next fetch takes for a real one), and never over a ``main`` a download published since the check above.
+    # A name of its own per call: process ids repeat across containers that share the cache, and a second writer to the
+    # same name would truncate the file the first has already linked as ``main``.
+    aside = ref.with_name(f".main.{uuid.uuid4().hex}")
+    try:
+        aside.write_text(revision)
+        with contextlib.suppress(FileExistsError):
+            os.link(aside, ref)
+    finally:
+        aside.unlink(missing_ok=True)
+
+
 def fetch(extra_models: tuple[str, ...] = ()) -> None:
     """Download every Private-mode model (and ``extra_models``, at their current revision) into the cache."""
     from huggingface_hub import hf_hub_download
@@ -153,6 +178,7 @@ def fetch(extra_models: tuple[str, ...] = ()) -> None:
 
     for repo, revision in PINNED_REVISIONS.items():
         _snapshot(repo, revision, local_files_only=False)
+        _keep_main(repo, revision)
     for name in _RERANKER_INT8:
         hf_hub_download(_RERANKER, name, revision=_RERANKER_REVISION)
     for repo in extra_models:

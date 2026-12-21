@@ -271,7 +271,9 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         return f"{self._namespaced_prefix()}:kb:{org_id}:{kb_id}"
 
     def _app_connector_key(self, org_id: str, connector_id: str) -> str:
-        return f"{self._namespaced_prefix()}:capp:{org_id}:{connector_id}"
+        # ``c``: the entry holds an app-level connector's candidates by record id (``_get_all_virtual_ids_for_connector``), which each
+        # request verifies and decides; an entry of an earlier form is never read as one.
+        return f"{self._namespaced_prefix()}:capp:c:{org_id}:{connector_id}"
 
     def _user_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:cusr:{org_id}:{connector_id}"
@@ -301,6 +303,15 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
             self._user_connector_key(org_id, connector_id), user_id, loader,
             self._connector_epoch_key(org_id, connector_id),
         )
+
+    async def peek_kb(self, org_id: str, kb_id: str) -> dict[str, str] | None:
+        return await self._read(self._kb_key(org_id, kb_id), None) if self.enabled else None
+
+    async def peek_app_connector(self, org_id: str, connector_id: str) -> dict[str, str] | None:
+        return await self._read(self._app_connector_key(org_id, connector_id), None) if self.enabled else None
+
+    async def peek_user_connector(self, org_id: str, connector_id: str, user_id: str) -> dict[str, str] | None:
+        return await self._read(self._user_connector_key(org_id, connector_id), user_id) if self.enabled else None
 
     async def _get_or_compute(
         self, key: str, field: str | None, loader: Loader, epoch_key: str | None = None

@@ -42,6 +42,11 @@ import {
   type RunCommand,
 } from '../domain/commands';
 import { responseSink, writeSseHead } from './sse';
+import {
+  checkTurnDates,
+  TURN_DATE_KEYS,
+  turnDatesOf,
+} from '../../../libs/validators/turn-dates';
 import { formatSseFrame } from '../projection/frames';
 import { SURFACE_HEADER } from './surface-header';
 import { turnKeptOnClassicLoop } from './classic-turn-mark';
@@ -76,6 +81,7 @@ const RUN_INPUT_FIELDS = [
   'currentTime',
   'includeRetrievalContext',
   'keywordSearchBudget',
+  ...TURN_DATE_KEYS,
 ] as const;
 
 const ATTACHMENT_FIELDS = [
@@ -149,6 +155,8 @@ export const LEGACY_ONLY_FIELDS: Readonly<Record<string, string>> = {
     "an answer to today's loop's parked approval card; a durable run's approvals resume through its interaction",
   codeVectorScope:
     "an experiment read only by today's loop's semantic search (which of a code file's points it may return); a durable run does not carry it",
+  noSources:
+    "a project question with every project source off searches only the project's own files; only today's loop applies that to the project's scope, and a durable run would search the whole project",
 };
 
 /** How the durable route takes a body field; undefined: it does not know the field, so the turn stays on legacy. */
@@ -334,7 +342,9 @@ export function chatTurnInput(
   picked['chatMode'] ??= kind === 'chat' ? 'quick' : 'auto';
   const parsed = (
     turn === 'regenerate' ? regenerateInputSchema : runInputSchema
-  ).safeParse(picked);
+  )
+    .superRefine(checkTurnDates)
+    .safeParse(picked);
   if (!parsed.success) return null;
   const input = parsed.data;
   return {
@@ -377,6 +387,7 @@ export function chatTurnInput(
     ...(input.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    ...turnDatesOf(input),
   };
 }
 

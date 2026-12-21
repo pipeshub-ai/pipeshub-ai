@@ -514,6 +514,7 @@ async def test_a_new_org_whose_setting_differs_is_read_once_and_holds_back_no_ot
     assert settings.reads.count("org-0") == 1
 
 
+@pytest.mark.timeout(240)  # the mixed case takes 57-60 s on the slower CI runners, right at the job's 60 s limit
 @pytest.mark.parametrize("mixed", [True, False])
 async def test_ten_thousand_orgs_cost_no_setting_reads_and_a_few_graph_calls_a_tick_once_settled(mixed: bool) -> None:
     """Counted, not timed (a busy host makes any wall-clock bound flaky). Before: every org's setting read one after

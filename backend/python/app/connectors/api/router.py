@@ -38,7 +38,7 @@ from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from app import edition_services
+from app import edition_services, platform_events
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -163,7 +163,9 @@ from app.connectors.core.registry.connector_registry import (
     ConnectorRegistry,
 )
 from app.connectors.core.registry.filters import (
+    FilterCollection,
     FilterOptionsResponse,
+    FilterSettingsUnavailableError,
     SyncFilterKey,
     sync_filter_operator_problems,
     sync_filter_selection_problems,
@@ -309,9 +311,11 @@ from app.utils.content_tag import (
 from app.utils.credential_refresh_log import token_endpoint_error_class
 from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
+from app.utils.email_domain import domain_from_email
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_once
@@ -337,6 +341,7 @@ from app.utils.oauth_errors import authorization_error_class, authorization_erro
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.render_budget import FETCH_MAX_CHARS
+from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
@@ -1783,6 +1788,50 @@ def _require_filter_sections_are_objects(filters: object) -> None:
             )
 
 
+def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
+    """Whether a strict filter load (``read_saved_filters``) would accept this entry rather than stop the sync."""
+    if "operator" not in entry or "type" not in entry:
+        return False
+    try:
+        FilterCollection.from_dict({name: entry}, strict=True)
+    except FilterSettingsUnavailableError:
+        return False
+    return True
+
+
+def _normalize_filter_sections(filters: object) -> None:
+    """Store an indexing filter where the loaders read it. Refusing the request instead would break callers the server
+    has always accepted.
+
+    The loaders skip a filter without ``operator`` or ``type`` (FilterCollection.from_dict; a strict loader refuses
+    it), and every indexing filter is a boolean: one sent with a boolean value and neither gets ``boolean`` / ``is``,
+    so a manual-indexing switch saved that way takes effect. Every loader reads only ``filters.<section>.values``: an
+    indexing filter beside ``values`` that the strict loader reads is moved into it (one already in ``values`` wins),
+    so the replaced section keeps it rather than dropping the saved filters, manual indexing among them. Any other
+    stays where it was sent and is ignored, as before: moved, it would stop a strict loader's sync. Sync filters are
+    stored as sent: moved, one would change the sync scope (and owe a full sync) or meet validation it never met.
+    Runs after ``_require_filter_sections_are_objects``.
+    """
+    if not isinstance(filters, dict):
+        return
+    section = filters.get("indexing")
+    if not isinstance(section, dict):
+        return
+    beside = [entry for name, entry in section.items() if name != "values"]
+    for entry in [*beside, *(section.get("values") or {}).values()]:
+        if isinstance(entry, dict) and isinstance(entry.get("value"), bool) and entry.get("type", "boolean") == "boolean":
+            entry.setdefault("type", "boolean")
+            entry.setdefault("operator", "is")
+    misplaced = [
+        name for name, entry in section.items()
+        if name != "values" and isinstance(entry, dict) and _strictly_readable(name, entry)
+    ]
+    if misplaced:
+        values = section["values"] = section.get("values") or {}
+        for name in misplaced:
+            values.setdefault(name, section.pop(name))
+
+
 def _saved_sync_values(config: object) -> dict[str, Any]:
     """A copy of the sync filter values saved in ``config``, taken before a save merges into it."""
     filters = config.get("filters") if isinstance(config, dict) else None
@@ -1791,31 +1840,46 @@ def _saved_sync_values(config: object) -> dict[str, Any]:
     return copy.deepcopy(values) if isinstance(values, dict) else {}
 
 
-def _require_valid_auth_config(connector_type: str, auth_config: dict[str, Any]) -> None:
-    """400 when the connector rejects the auth settings a save would store."""
+def _require_valid_auth_config(
+    connector_type: str, auth_config: dict[str, Any], *, scope: object = None, auth_type: object = None,
+) -> None:
+    """400 when the connector rejects the auth settings a save would store.
+
+    ``scope`` is the instance's, from the server's record or the validated create request,
+    never a field of the settings: it decides which addresses the settings may name. None
+    gets the strict rule. ``auth_type`` is the one the instance gets (the create request's),
+    never a field of the settings: it picks which checks run."""
     connector_cls = ConnectorFactory.get_connector_class(connector_type.replace(" ", ""))
     if connector_cls is None:
         return
-    problems = connector_cls.auth_config_problems(auth_config)
+    if isinstance(auth_type, str) and auth_type.strip():
+        auth_config = {**auth_config, "authType": auth_type}
+    problems = connector_cls.auth_config_problems(auth_config, public_only=public_only_for_scope(scope))
     if problems:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problems[0])
 
 
 async def _owe_full_sync(
     connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, is_admin: bool, logger: logging.Logger,  # noqa: FBT001
+    *, indexing_changed: bool = False,
 ) -> None:
     """Record that the next sync must be a full one, before the filters that make it so are saved.
 
     Written first, so a failure here refuses the save and a retry still sees the change; written after, a failed write would leave the new
-    filters stored with no sync owed, and the retry (which compares equal values) would never write it.
+    filters stored with no sync owed, and the retry (which compares equal values) would never write it. An indexing filter change stamps
+    ``INDEXING_FILTERS_CHANGED_AT`` here too, for the same reason: the full sync de-indexes only with it. The stamp is a cut-off (records
+    indexed before it), so stamping before the save is safe, and the caller's update after the save moves it to the save's time.
 
     The caller writes it once more in its instance update after the save. The route checks ``isActive`` only once, so an enable racing
     the save can start a sync that sees this flag, clears it and reads the old filters; the second write keeps a full sync owed for
     the new ones. At worst a run that already read the new filters runs full once more.
     """
+    updates: dict[str, object] = {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+    if indexing_changed:
+        updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = get_epoch_timestamp_in_ms()
     owed = await connector_registry.update_connector_instance(
         connector_id=connector_id,
-        updates={ConnectorStateKeys.PENDING_FULL_SYNC: True},
+        updates=updates,
         user_id=user_id,
         org_id=org_id,
         is_admin=is_admin,
@@ -3579,6 +3643,9 @@ async def reindex_single_record(
                 # A single file: clear any terminal status so the consumer's COMPLETED gate does not skip the event (promoted
                 # to QUEUED once published). Only after the checks above, so a refused reindex leaves the record as it was.
                 await graph_provider.update_indexing_status_for_record_ids([record_id], ProgressStatus.NOT_STARTED.value)
+                if isinstance(event_data.get("payload"), dict):
+                    # Someone asked for this one file: its indexing outcome is reported to registered listeners.
+                    event_data["payload"]["recordEvents"] = True
             event_published = False
             if event_data and request_body and request_body.get("force") is True:
                 mark_user_forced_reindex(event_data)
@@ -3657,7 +3724,7 @@ async def get_connector_stats_endpoint(
             request, graph_provider, connector_registry, connector_id, org_id
         )
 
-        result = await connector_stats(graph_provider, org_id, connector_id)
+        result = await connector_stats(graph_provider, org_id, connector_id, request.state.user.get("userId"))
         if result["success"]:
              return {"success": True, "data": result["data"]}
         else:
@@ -5948,12 +6015,12 @@ async def create_connector_instance(
             )
 
         if config and isinstance(config.get(OAuthConfigKeys.AUTH), dict):
-            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH])
+            _require_valid_auth_config(connector_type, config[OAuthConfigKeys.AUTH], scope=scope, auth_type=selected_auth_type)
         # Before the instance exists, so a refused save leaves nothing behind.
         # The auth type the instance gets is the body's, not a field of its auth section.
         create_auth = _auth_section(config)
         _reject_auth_the_connector_refuses(
-            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None,
+            connector_type, {**create_auth, "authType": selected_auth_type} if create_auth else None, None, scope=scope,
         )
         # Filters can arrive with the new connector too: the same Exclude Paths admission as on every save (a new connector
         # has no stored value, so every entry is judged).
@@ -6648,6 +6715,7 @@ async def update_connector_instance_auth_config(
         )
         _reject_auth_the_connector_refuses(
             connector_type, auth_config_raw, _auth_section(cast(object, existing_config)), instance.get("authType"),
+            scope=instance.get("scope"),
         )
         _refuse_kept_secret_for_new_address(
             auth_config_raw, _auth_section(cast(object, existing_config)), secret_auth_fields,
@@ -6723,7 +6791,7 @@ async def update_connector_instance_auth_config(
         if auth_type:
             merged_auth_config["authType"] = auth_type
 
-        _require_valid_auth_config(connector_type, merged_auth_config)
+        _require_valid_auth_config(connector_type, merged_auth_config, scope=instance.get("scope"))
         new_config[OAuthConfigKeys.AUTH] = merged_auth_config
         if connector_type:
             merged_auth_config["connectorType"] = connector_type
@@ -6906,6 +6974,7 @@ async def update_connector_instance_filters_sync_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
 
         # Validation: Connector must be disabled
         if instance.get("isActive"):
@@ -6970,7 +7039,9 @@ async def update_connector_instance_filters_sync_config(
         needs_full_resync = code_filters_need_full_sync(existing_config, new_config) or indexing_changed
         secret_auth_fields = await _secret_auth_field_names(connector_registry, instance.get("type", ""))
         if needs_full_resync:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=indexing_changed,
+            )
         # Save configuration
         if not await config_service.set_config(config_path, new_config, raise_on_error=True):
             logger.error(f"Failed to save filters-sync config for instance {connector_id}")
@@ -7084,6 +7155,7 @@ async def update_connector_instance_config(
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
         _require_filter_sections_are_objects(body.get("filters"))
+        _normalize_filter_sections(body.get("filters"))
         if "auth" in body:
             _require_auth_is_object(body["auth"])
         secret_auth_fields = await _secret_auth_field_names(connector_registry, connector_type)
@@ -7178,7 +7250,7 @@ async def update_connector_instance_config(
         if auth_updated:
             _reject_auth_the_connector_refuses(
                 connector_type, _auth_section(cast(object, body)), _auth_section(cast(object, existing_config)),
-                instance.get("authType"),
+                instance.get("authType"), scope=instance.get("scope"),
             )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
         if isinstance((body.get("filters") or {}).get("sync"), dict):
@@ -7192,7 +7264,7 @@ async def update_connector_instance_config(
         )
 
         if auth_updated and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
-            _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH])
+            _require_valid_auth_config(connector_type, new_config[OAuthConfigKeys.AUTH], scope=instance.get("scope"))
         if auth_updated and connector_type and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
             new_config[OAuthConfigKeys.AUTH]["connectorType"] = connector_type
         if auth_updated and instance.get("scope") and isinstance(new_config.get(OAuthConfigKeys.AUTH), dict):
@@ -7416,9 +7488,16 @@ async def update_connector_instance_config(
             new_config["oauth"] = None
 
         # This route saves filters too: the same rule as the filters route decides whether the next sync is a full one.
-        full_sync_owed = isinstance(body.get("filters"), dict) and code_filters_need_full_sync(existing_config, new_config)
+        saves_filters = isinstance(body.get("filters"), dict)
+        # An indexing change applies to records already synced only when they are synced again, as on the filters route.
+        indexing_changed = saves_filters and indexing_filters_changed(
+            ((existing_config or {}).get("filters") or {}).get("indexing"), (new_config.get("filters") or {}).get("indexing")
+        )
+        full_sync_owed = saves_filters and (code_filters_need_full_sync(existing_config, new_config) or indexing_changed)
         if full_sync_owed:
-            await _owe_full_sync(connector_registry, connector_id, user_id, org_id, is_admin, logger)
+            await _owe_full_sync(
+                connector_registry, connector_id, user_id, org_id, is_admin, logger, indexing_changed=bool(indexing_changed),
+            )
         # Save configuration
         signs_out = auth_credentials_changed
         config_saved = await config_service.set_config(config_path, new_config, raise_on_error=True)
@@ -7459,6 +7538,9 @@ async def update_connector_instance_config(
             }
         if full_sync_owed:
             updates[ConnectorStateKeys.PENDING_FULL_SYNC] = True  # Again, after the save: see _owe_full_sync.
+        if indexing_changed:
+            # The next full sync de-indexes what the new indexing filters leave out.
+            updates[ConnectorStateKeys.INDEXING_FILTERS_CHANGED_AT] = updates["updatedAtTimestamp"]
         updated_instance = await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
@@ -8716,7 +8798,7 @@ async def _fetch_filter_options_from_api(
             headers["Authorization"] = f"Bearer {token_or_credentials['token']}"
 
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("connector_source")) as session:
             async with session.get(endpoint, headers=headers) as response:
                 if response.status == HttpStatusCode.SUCCESS.value:
                     data = await response.json()
@@ -10192,6 +10274,15 @@ async def delete_connector_instance(
                 status_code=HttpStatusCode.CONFLICT.value,
                 detail="Connector deletion is already in progress"
             )
+        platform_events.emit(
+            "connector.removed",
+            org_id=org_id,
+            user_id=user_id,
+            email_domain=domain_from_email(request.state.user.get("email")),
+            connector=connector_type,
+            connector_id=connector_id,
+            request_id=current_request_id(),
+        )
 
         return JSONResponse(
             status_code=202,
@@ -10369,7 +10460,8 @@ def _auth_section(config: object) -> dict[str, Any]:
 
 
 def _auth_save_problem(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None,
+    *, scope: object = None,
 ) -> str | None:
     """What the connector has against saving ``auth`` over ``stored_auth`` (None while creating).
 
@@ -10384,7 +10476,7 @@ def _auth_save_problem(
     merged = {**(stored_auth or {}), **cast(dict[str, Any], auth)}
     if isinstance(auth_type, str) and auth_type.strip():
         merged["authType"] = auth_type
-    return connector_cls.auth_save_problem(merged, stored_auth)
+    return connector_cls.auth_save_problem(merged, stored_auth, public_only=public_only_for_scope(scope))
 
 
 async def _store_config_action_items(
@@ -10411,9 +10503,10 @@ async def _store_config_action_items(
 
 
 def _reject_auth_the_connector_refuses(
-    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None
+    connector_type: str, auth: object, stored_auth: dict[str, Any] | None, auth_type: object = None,
+    *, scope: object = None,
 ) -> None:
-    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, auth_type, scope=scope)
     if problem:
         raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail=problem)
 
@@ -10511,7 +10604,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     ):
         return ConnectionCheckResult(success=False, message=CREDENTIAL_REENTRY_MESSAGE).model_dump()
     # The save would refuse these settings anyway; the form says why before it tries.
-    problem = _auth_save_problem(connector_type, auth, stored_auth)
+    problem = _auth_save_problem(connector_type, auth, stored_auth, scope=scope)
     if problem:
         return ConnectionCheckResult(success=False, message=problem).model_dump()
     auth = {**(stored_auth or {}), **auth}
