@@ -82,7 +82,7 @@ if [[ $EUID -ne 0 ]] && \
               PIPESHUB_PG_METRICS PG_BACKUP_EXPORTER_PORT PIPESHUB_AI_MODE HF_TOKEN LOCAL_LLM_SLOTS LOCAL_LLM_CTX \
               LOCAL_LLM_THREADS LOCAL_LLM_GID LOCAL_LLM_API_KEY_FILE LOCAL_LLM_MODEL_FILE LOCAL_LLM_MODELS_DIR \
               LOCAL_LLM_MEMORY_LIMIT EMBEDDING_SERVER_RUNTIME EMBEDDING_SERVER_MAX_SEQ_LENGTH EMBEDDING_SERVER_RERANK_THREADS \
-              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER; do
+              EMBEDDING_SERVER_THREADS UPDATE_CHECK PIPESHUB_UPDATE_HELPER PIPESHUB_UPDATER_RUN; do
       [[ -n "${!_v+x}" ]] && _keep="${_keep:+$_keep,}$_v"
     done
     # With nothing set the call stays plain sudo, which needs no permission to keep variables.
@@ -3311,12 +3311,13 @@ fi
 # The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
 # asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
 # is off, and on --uninstall. Never fails the run: without it the notice shows the upgrade command instead.
-update_helper() { # args: [--remove]
+update_helper() { # args: [--remove | --remove-if-off] (default: set it up, or remove it when it is turned off)
   local helper="${SCRIPT_DIR}/scripts/pipeshub-updater.sh" mode="${1:---install}" v
   [[ -f "$helper" ]] || return 0
   for v in "${PIPESHUB_UPDATE_HELPER:-}" "${UPDATE_CHECK:-$(_unquote "$(_saved_env_val UPDATE_CHECK)")}"; do
     case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in off|false|0|no|disabled) mode=--remove ;; esac
   done
+  [[ "$mode" != --remove-if-off ]] || return 0
   if [[ "$mode" == --install ]]; then
     bash "$helper" --install || warn "One-click upgrades could not be set up; the update notice shows the upgrade command instead."
   else
@@ -5995,6 +5996,8 @@ upgrade_qdrant_storage_locked() {
     backup=""
     warn "Not enough free space in ${MONGO_BACKUP_DIR} for a copy of ${volume} (${need:-?} KiB); upgrading without one."
     warn "A failed step leaves the volume to re-index; stop now (Ctrl-C) to free space first."
+    # A one-click upgrade's confirmation did not cover going on without a copy.
+    [[ "${PIPESHUB_UPDATER_RUN:-}" != 1 ]] || die "Stopped: a one-click upgrade does not upgrade Qdrant without a backup; free space and run ./install.sh --upgrade. Nothing was changed."
     $FLAG_YES || { printf "\n  ${BOLD}Upgrade Qdrant without a backup? [y/N]: ${RESET}"; read -r reply; [[ "$reply" =~ ^[Yy] ]] || die "Stopped; nothing was changed."; }
   elif ! $FLAG_YES; then
     printf "\n  ${BOLD}Copy %s (%s MiB) to %s first? [Y/n]: ${RESET}" "$volume" "$(( need / 1024 ))" "$backup"
@@ -6889,7 +6892,8 @@ if app_service_is_running; then
   warn_container_outbound_connectivity
 fi
 
-if $CONTAINER_HEALTHY; then update_helper; fi
+# Set up only after a healthy start; turned off whatever happened.
+if $CONTAINER_HEALTHY; then update_helper; else update_helper --remove-if-off; fi
 
 # ==============================================================================
 # 17. FINAL STATUS BANNER
@@ -6972,3 +6976,5 @@ if $READY; then
 else
   printf "${BOLD}${YELLOW}%s${RESET}\n\n" "$(printf '━%.0s' {1..64})"
 fi
+# The one-click helper reports success only for an upgrade that came up healthy.
+if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]] && ! $CONTAINER_HEALTHY; then exit 1; fi

@@ -42,6 +42,8 @@ SYSTEMD_DIR="${PIPESHUB_SYSTEMD_DIR:-/etc/systemd/system}"
 LAUNCHD_DIR="${PIPESHUB_LAUNCHD_DIR:-${HOME:-}/Library/LaunchAgents}"
 # The app writes its request in one small write; a second lets a request created that instant finish landing.
 SETTLE_SECS="${PIPESHUB_UPDATER_SETTLE_SECS:-1}"
+# Kept below the app's STALE_RUN_MS (update-helper.utils.ts) with room to spare.
+HEARTBEAT_SECS="${PIPESHUB_UPDATER_HEARTBEAT_SECS:-300}"
 RELEASE_RE='^[0-9]+\.[0-9]+\.[0-9]+$'
 # One watcher per install folder.
 ID="$(printf '%s' "$COMPOSE_DIR" | cksum | cut -d' ' -f1)"
@@ -50,9 +52,17 @@ LABEL="ai.pipeshub.updater.${ID}"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-env_val() { # args: key -> its value in .env, unquoted
+# args: key -> its value in .env as install.sh reads it: an indented or `export` line counts, quotes and a ` # comment` go.
+env_val() {
+  local v
   [[ -f "$ENV_FILE" ]] || return 0
-  grep -E "^${1}=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\r\"'" || true
+  v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${1}=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '\r' || true)"
+  case "$v" in
+    \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
 }
 
 # Written whole, then renamed into place, so the app never reads half a file.
@@ -79,16 +89,18 @@ newer() {
   (( 10#$a3 > 10#$b3 ))
 }
 
-# The version label of the app image .env points at: release builds carry it, local builds leave it empty.
+# The version label of this install's running app container (release builds carry it, local builds leave it
+# empty). Not the image .env names: install.sh pins the new image before Compose replaces the container, so after
+# a failed upgrade .env can name a release that never started. -ef: the same folder, whatever symlinks lead to it.
 running_version() {
-  local ref image tag
-  ref="$(env_val PIPESHUB_APP_PINNED)"
-  if [[ -z "$ref" ]]; then
-    image="$(env_val PIPESHUB_IMAGE)"
-    tag="$(env_val IMAGE_TAG)"
-    ref="${image:-pipeshubai/pipeshub-ai}:${tag:-latest}"
-  fi
-  docker image inspect "$ref" --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null || true
+  local cid wd
+  for cid in $(docker ps -q --filter label=com.docker.compose.service=pipeshub-ai 2>/dev/null); do
+    wd="$(docker inspect "$cid" --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' 2>/dev/null)" || continue
+    if [[ -n "$wd" && "$wd" -ef "$COMPOSE_DIR" ]]; then
+      docker inspect "$cid" --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null || true
+      return 0
+    fi
+  done
 }
 
 # 0 when v$1 is a published release on GitHub: not a draft, not a pre-release.
@@ -109,6 +121,9 @@ take_request() {
   rm -rf "$TAKEN"
   mv -f "$f" "$TAKEN" 2>/dev/null || return 1
   if [[ -f "$TAKEN" && ! -L "$TAKEN" ]]; then
+    # The app creates the file, then writes it; a write that has not landed yet lands in the moved file.
+    local n=0
+    while [[ ! -s "$TAKEN" ]] && (( n++ < 5 )); do sleep 1; done
     head -c 32 "$TAKEN" | head -n 1 | tr -d ' \t\r\n' || true
   fi
   rm -rf "$TAKEN"
@@ -149,7 +164,7 @@ record_history() { # args: running release, IMAGE_TAG
 }
 
 handle() {
-  local v current tag target
+  local v current tag target hb rc
   [[ -d "$INBOX" && -d "$OUTBOX" ]] || return 0
   sleep "$SETTLE_SECS"
   # Another upgrade is running: its report stays, and the request waits in the inbox for the next run.
@@ -157,6 +172,10 @@ handle() {
   if ! v="$(take_request)"; then clear_inbox; return 0; fi
   clear_inbox
   [[ "$v" =~ $RELEASE_RE ]] || { report refused "" not-a-release; return 0; }
+  # Reported before the checks below (GitHub can be slow), so the app always has the request or a report to follow.
+  report running "$v" ""
+  # A local build upgrades by rebuilding this checkout, which is not the published release.
+  [[ "$(env_val IMAGE_SOURCE)" != local ]] || { report refused "$v" local-build; return 0; }
   current="$(running_version)"
   [[ "$current" =~ $RELEASE_RE ]] || { report refused "$v" unknown-current; return 0; }
   newer "$v" "$current" || { report refused "$v" not-newer; return 0; }
@@ -164,14 +183,22 @@ handle() {
   tag="$(env_val IMAGE_TAG)"
   case "$tag" in slim|*-slim) target="$v-slim" ;; *) target="$v" ;; esac
   record_history "$current" "$tag"
-  report running "$v" ""
   printf '\n== %s upgrade %s -> %s ==\n' "$(now)" "$current" "$target" >>"$LOG_FILE"
-  # install.sh sets the watcher up again at its end; PIPESHUB_UPDATER_RUN keeps it from restarting this very job.
+  # A fresh "running" every few minutes: the app reads a report that stops being renewed as a run that died.
+  ( while sleep "$HEARTBEAT_SECS"; do report running "$v" ""; done ) &
+  hb=$!
+  # install.sh sets the watcher up again at its end; PIPESHUB_UPDATER_RUN keeps it from restarting this very job,
+  # makes it exit non-zero when the app does not come up healthy, and stops it where it would ask before going on.
   if (cd "$COMPOSE_DIR" && PIPESHUB_UPDATER_RUN=1 ./install.sh --upgrade --version "$target" --yes) \
-      </dev/null >>"$LOG_FILE" 2>&1; then
-    report succeeded "$v" ""
-  else
+      </dev/null >>"$LOG_FILE" 2>&1; then rc=0; else rc=1; fi
+  kill "$hb" 2>/dev/null || true
+  wait "$hb" 2>/dev/null || true
+  if (( rc != 0 )); then
     report failed "$v" upgrade-failed
+  elif [[ "$(running_version)" != "$v" ]]; then
+    report failed "$v" not-running
+  else
+    report succeeded "$v" ""
   fi
 }
 
@@ -212,6 +239,10 @@ install_watcher() {
   local os="${PIPESHUB_UPDATER_OS:-$(uname -s)}"
   mkdir -p "$INBOX" "$OUTBOX"
   chmod 755 "$OUTBOX"
+  if [[ "$(env_val IMAGE_SOURCE)" == local ]]; then
+    remove_watcher
+    skip "this install builds the app from source; upgrade it by updating the checkout"
+  fi
   # Run by an upgrade this watcher started: reloading it now would stop that upgrade (launchd kills the job).
   if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]]; then write_outbox helper.json '{"protocol":1}'; return 0; fi
   # Unit files and plists name these paths as they are: no spaces, quotes or systemd specifiers.
@@ -249,6 +280,8 @@ install_watcher() {
 remove_watcher() {
   local os="${PIPESHUB_UPDATER_OS:-$(uname -s)}"
   rm -f "$OUTBOX/helper.json"
+  # A request left waiting is dropped too, so turning the helper back on never acts on an old click.
+  clear_inbox
   case "$os" in
     Linux)
       if [[ -f "$SYSTEMD_DIR/${UNIT}.path" ]]; then

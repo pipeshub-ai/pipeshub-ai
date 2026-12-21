@@ -2342,6 +2342,18 @@ describe('tokens_manager/routes/health.routes', () => {
       }
       expect(request.called).to.be.false
     })
+
+    it('answers 409 when another request lands first, and passes other write failures on', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade')
+      request.rejects(Object.assign(new Error('exists'), { code: 'EEXIST' }))
+      expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(ConflictError)
+      request.rejects(Object.assign(new Error('read-only'), { code: 'EROFS' }))
+      const { error } = await call({ version: '1.4.0' })
+      expect(error).to.not.be.instanceOf(ConflictError)
+      expect((error as NodeJS.ErrnoException).code).to.equal('EROFS')
+    })
   })
 
   describe('GET /vector-db/memory', () => {

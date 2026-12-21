@@ -169,6 +169,44 @@ describe('UpdateBanner', () => {
       }
     });
 
+    it('keeps asking through the restart while an upgrade runs', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        api.get
+          .mockResolvedValueOnce({ data: status({ oneClick: { ...ready, report: { state: 'running', version: '1.4.0' } } }) })
+          .mockRejectedValueOnce(new Error('restarting'))
+          .mockResolvedValue({ data: status({ oneClick: { ...ready, report: { state: 'failed', version: '1.4.0' } } }) });
+        show();
+        expect(await screen.findByText(/Upgrading to 1\.4\.0/)).toBeTruthy();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(api.get).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(await screen.findByText(/nothing was rolled back/)).toBeTruthy();
+        expect(api.get).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('offers no second request while the first is on its way', async () => {
+      api.get.mockResolvedValue({ data: status({ oneClick: ready }) });
+      let land: (v: unknown) => void = () => {};
+      api.post.mockReturnValue(new Promise((resolve) => { land = resolve; }));
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'Upgrade now' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Upgrade to 1.4.0' }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole('button', { name: 'Upgrade now' })).toBeNull();
+      land({ data: { requested: '1.4.0' } });
+      expect(await screen.findByRole('button', { name: 'Upgrade now' })).toBeTruthy();
+    });
+
+    it('follows a running upgrade even after a newer release is offered', async () => {
+      api.get.mockResolvedValue({ data: status({ oneClick: { ...ready, report: { state: 'running', version: '1.3.5' } } }) });
+      show();
+      expect(await screen.findByText(/Upgrading to 1\.3\.5/)).toBeTruthy();
+    });
+
     it('ignores a report about another release', async () => {
       api.get.mockResolvedValue({ data: status({ oneClick: { ...ready, report: { state: 'failed', version: '1.3.5' } } }) });
       show();

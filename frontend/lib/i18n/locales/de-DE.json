@@ -11873,7 +11873,7 @@
     "cancel": "Abbrechen",
     "requested": "Upgrade auf {{latest}} angefordert. Warten auf den Upgrade-Helfer auf dem Server…",
     "upgrading": "Upgrade auf {{latest}} läuft. PipesHub startet in wenigen Minuten neu, und diese Seite verbindet sich von selbst wieder.",
-    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Sehen Sie in .pipeshub-upgrade.log im Installationsordner nach, oder kehren Sie mit ./rollback.sh zurück.",
+    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Lesen Sie .pipeshub-upgrade.log im Installationsordner, bevor Sie zurückkehren: Dort stehen die zuvor laufende Version und der Fehler.",
     "upgradeRefused": "Der Upgrade-Helfer auf dem Server hat das Upgrade auf {{latest}} abgelehnt.",
     "requestFailed": "Das Upgrade konnte nicht angefordert werden. Versuchen Sie es erneut, oder führen Sie stattdessen den Upgrade-Befehl aus."
   }

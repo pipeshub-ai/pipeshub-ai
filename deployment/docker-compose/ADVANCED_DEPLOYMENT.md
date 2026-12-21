@@ -213,10 +213,12 @@ When a newer release is out, admins see an update notice with the upgrade comman
 How it works:
 
 1. The admin clicks **Upgrade now** and confirms. The app writes only the release number into `updates/inbox/` next to `docker-compose.yml`. That folder is the only one the app can write to on the host.
-2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the running image. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
-3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. The full output goes to `.pipeshub-upgrade.log`.
+2. The helper (`scripts/pipeshub-updater.sh`) wakes up. On Linux, systemd starts it; on macOS, a launchd agent does. It checks that the number is a published release on GitHub (not a draft or pre-release) and is newer than the release the app container is running. Then it runs `./install.sh --upgrade --version X.Y.Z --yes`, with `-slim` added on a slim install: the same upgrade you would type.
+3. It reports progress in `updates/outbox/`, which the app can read but not change, and the notice shows it. It reports success only when the installer finished, the app came up healthy and the app container runs the new release. The full output goes to `.pipeshub-upgrade.log`.
 
-Nothing is rolled back automatically. A release can change stored data when it upgrades, and `./rollback.sh` tells you when going back is unsafe. If an upgrade fails, the notice says so. Read the log, then decide whether to run `./rollback.sh`. Before upgrading, the helper records the running release in `.pipeshub-image-history`, so `./rollback.sh` with no argument returns to it.
+The helper stops, and leaves the upgrade to you, where the installer would otherwise ask before going on: when there is no room to copy the Qdrant storage before a Qdrant upgrade. An install that builds the app from source (`IMAGE_SOURCE=local`) never gets the helper: upgrade it by updating the checkout.
+
+Nothing is rolled back automatically. A release can change stored data when it upgrades, so going back is a decision for a person. If an upgrade fails, the notice says so. Read `.pipeshub-upgrade.log` first: each attempt starts with a line naming the release that was running and the one it was upgrading to, and the lines after it say what went wrong. A failure before the new release started can leave the old one running, with nothing to go back from. Going back changes the code, not the data: if the new release already rewrote stored records, restore a backup instead. In a clone of the repository, `./rollback.sh` goes back to the release the helper recorded in `.pipeshub-image-history`, and checks the older image before it does. An install made with the one-line `curl` installer has no `rollback.sh`; there, run `./install.sh --upgrade --version <the release that was running>` (add `-slim` on a slim install).
 
 Where it is set up (the installer does this after a healthy start, and prints whether it did):
 
@@ -226,7 +228,7 @@ Where it is set up (the installer does this after a healthy start, and prints wh
 | macOS | the install folder is not under Documents, Desktop or Downloads (macOS keeps background helpers out of those) | the user who ran `install.sh` |
 | Windows (WSL), others | not yet | |
 
-Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. `./install.sh --uninstall` removes it.
+Anywhere it is not set up, the notice shows the command to run instead. To turn it off, run `PIPESHUB_UPDATE_HELPER=off ./install.sh --upgrade`; `UPDATE_CHECK=off` turns it off together with the notice. Either takes effect even when that run's start-up is not healthy, and a request still waiting is dropped. `./install.sh --uninstall` removes it.
 
 ### Legacy compose file: secrets are required
 

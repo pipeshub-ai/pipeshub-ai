@@ -441,7 +441,15 @@ export function createHealthRouter(
         if (oneClick.requested || oneClick.report?.state === 'running') {
           throw new ConflictError('An upgrade is already under way.');
         }
-        await requestUpgrade(version);
+        // Another admin's request landed between the check above and this exclusive create.
+        try {
+          await requestUpgrade(version);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new ConflictError('An upgrade is already under way.');
+          }
+          throw error;
+        }
         res.status(202).json({ requested: version });
       } catch (error) {
         next(error);

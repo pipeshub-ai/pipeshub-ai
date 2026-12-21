@@ -23,8 +23,9 @@ refute() { # args: name haystack needle
 }
 
 # A fresh install folder with the helper, a stub installer and stub docker/curl on PATH.
-# FAKE_RUNNING: the running image's version label. FAKE_RELEASE: GitHub's answer (empty: 404).
-# FAKE_INSTALL_EXIT: the stub installer's exit code.
+# FAKE_RUNNING: the running app container's version label. FAKE_RELEASE: GitHub's answer (empty: 404).
+# FAKE_INSTALL_EXIT: the stub installer's exit code. FAKE_STAYS: set, the installer leaves the old container
+# running. FAKE_INSTALL_SLEEP: seconds the installer takes.
 setup() { # args: IMAGE_TAG
   WORK="$(mktemp -d "$TMP_ROOT/install.XXXXXX")"
   mkdir -p "$WORK/scripts" "$WORK/updates/inbox" "$WORK/updates/outbox" "$WORK/bin"
@@ -34,13 +35,24 @@ setup() { # args: IMAGE_TAG
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$(dirname "$0")/install.args"
 printf 'run=%s\n' "${PIPESHUB_UPDATER_RUN:-}" >>"$(dirname "$0")/install.args"
+if [[ -n "${FAKE_INSTALL_SLEEP:-}" ]]; then
+  rm -f "$(dirname "$0")/updates/outbox/status.json"; sleep "$FAKE_INSTALL_SLEEP"
+  cp "$(dirname "$0")/updates/outbox/status.json" "$(dirname "$0")/install.saw" 2>/dev/null
+fi
+[[ -n "${FAKE_STAYS:-}" ]] || printf '%s\n' "${3%-slim}" >"$(dirname "$0")/running.version"
 exit "${FAKE_INSTALL_EXIT:-0}"
 EOF
   chmod +x "$WORK/install.sh"
   cat >"$WORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FAKE_LOG"
-[[ "$1 $2" == "image inspect" ]] && printf '%s\n' "${FAKE_RUNNING:-}"
+case "$*" in
+  "ps -q --filter label=com.docker.compose.service=pipeshub-ai") printf 'other\nmine\n' ;;
+  "inspect other "*working_dir*) printf '/somewhere/else\n' ;;
+  "inspect mine "*working_dir*) printf '%s\n' "$FAKE_WORK" ;;
+  "inspect mine "*image.version*)
+    if [[ -f "$FAKE_WORK/running.version" ]]; then cat "$FAKE_WORK/running.version"; else printf '%s\n' "${FAKE_RUNNING:-}"; fi ;;
+esac
 EOF
   cat >"$WORK/bin/curl" <<'EOF'
 #!/usr/bin/env bash
@@ -49,7 +61,8 @@ printf 'curl %s\n' "$*" >>"$FAKE_LOG"
 printf '%s' "$FAKE_RELEASE"
 EOF
   chmod +x "$WORK/bin/docker" "$WORK/bin/curl"
-  export FAKE_LOG="$WORK/fake.log" FAKE_RUNNING=1.3.0 FAKE_INSTALL_EXIT=0 PIPESHUB_UPDATER_SETTLE_SECS=0
+  export FAKE_LOG="$WORK/fake.log" FAKE_WORK="$WORK" FAKE_RUNNING=1.3.0 FAKE_INSTALL_EXIT=0 PIPESHUB_UPDATER_SETTLE_SECS=0
+  unset FAKE_STAYS FAKE_INSTALL_SLEEP
   export FAKE_RELEASE='{"tag_name": "v1.4.0", "draft": false, "prerelease": false}'
   : >"$FAKE_LOG"
 }
@@ -105,6 +118,33 @@ export FAKE_RUNNING=""
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "a local build (no version label) is never upgraded" "$(status)" '"reason":"unknown-current"'
+setup slim
+printf 'IMAGE_SOURCE=local\nIMAGE_TAG=slim\n' >"$WORK/.env"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "nor is one built from source, version label or not" "$(status)" '"reason":"local-build"'
+[[ -z "$(args)" ]] && pass "and the installer never ran" || fail "and the installer never ran"
+
+echo "== the release that runs is the running container's, not the one .env names"
+setup slim
+printf 'IMAGE_TAG=slim\nPIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.4.0-slim\n' >"$WORK/.env"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "after an upgrade that died once .env was pinned, a retry still runs" "$(args)" "--version 1.4.0-slim"
+check "it reads only this install's container" "$(cat "$FAKE_LOG")" "inspect mine"
+setup slim
+printf '  export IMAGE_TAG="slim" # small image\n' >"$WORK/.env"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "an exported, quoted IMAGE_TAG is read as install.sh reads it" "$(args)" "--version 1.4.0-slim"
+
+echo "== a request whose text has not landed yet is waited for"
+setup slim
+: >"$WORK/updates/inbox/request"
+( sleep 1; printf '1.4.0\n' >>"$WORK/.pipeshub-upgrade-request" ) &
+run >/dev/null
+wait
+check "it runs once the text arrives" "$(args)" "--version 1.4.0-slim"
 
 echo "== the app cannot point the helper at other files"
 setup slim
@@ -159,6 +199,20 @@ check "failed, with the reason" "$(status)" '"state":"failed","version":"1.4.0",
 [[ "$(grep -c -- '--upgrade' "$WORK/install.args")" == 1 ]] && pass "the installer ran once: no automatic rollback" \
   || fail "the installer ran once: no automatic rollback"
 check "the log names the upgrade" "$(cat "$WORK/.pipeshub-upgrade.log")" "upgrade 1.3.0 -> 1.4.0-slim"
+setup slim
+export FAKE_STAYS=1
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "an installer that exits 0 with the old release still running is a failure" "$(status)" '"state":"failed","version":"1.4.0","reason":"not-running"'
+
+echo "== a long upgrade keeps reporting"
+setup slim
+export FAKE_INSTALL_SLEEP=3 PIPESHUB_UPDATER_HEARTBEAT_SECS=1
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+unset PIPESHUB_UPDATER_HEARTBEAT_SECS
+check "the helper renews its running report while the installer works" "$(cat "$WORK/install.saw" 2>/dev/null)" '"state":"running","version":"1.4.0"'
+check "and the last word is the outcome" "$(status)" '"state":"succeeded"'
 
 echo "== setting up the watcher"
 setup slim
@@ -180,6 +234,18 @@ refute "an upgrade the watcher started never reloads it (that would stop the upg
 HOME="$TMP_ROOT/home" PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --remove >/dev/null
 [[ -z "$(ls "$WORK/agents")" && ! -e "$WORK/updates/outbox/helper.json" ]] && pass "--remove takes the agent and the marker away" \
   || fail "--remove takes the agent and the marker away"
+setup slim
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --remove >/dev/null
+[[ ! -e "$WORK/updates/inbox/request" ]] && pass "and drops a waiting request, so turning it on again never acts on an old click" \
+  || fail "and drops a waiting request, so turning it on again never acts on an old click"
+
+setup slim
+printf 'IMAGE_SOURCE=local\n' >"$WORK/.env"
+printf '{"protocol":1}\n' >"$WORK/updates/outbox/helper.json"
+out="$(PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install)"
+check "an install built from source is skipped, with the reason" "$out" "builds the app from source"
+[[ ! -e "$WORK/updates/outbox/helper.json" ]] && pass "and a helper set up before is taken away" || fail "and a helper set up before is taken away"
 
 setup slim
 out="$(HOME="$TMP_ROOT/home-docs" PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" bash -c '

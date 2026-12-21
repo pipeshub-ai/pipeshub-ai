@@ -11873,7 +11873,7 @@
     "cancel": "Cancel",
     "requested": "Upgrade to {{latest}} requested. Waiting for the upgrade helper on the server…",
     "upgrading": "Upgrading to {{latest}}. PipesHub restarts in a few minutes, and this page reconnects on its own.",
-    "upgradeFailed": "The upgrade to {{latest}} failed, and nothing was rolled back. See .pipeshub-upgrade.log in the install folder, or go back with ./rollback.sh.",
+    "upgradeFailed": "The upgrade to {{latest}} failed, and nothing was rolled back. Read .pipeshub-upgrade.log in the install folder before going back: it names the release that was running and what went wrong.",
     "upgradeRefused": "The server's upgrade helper refused the upgrade to {{latest}}.",
     "requestFailed": "The upgrade could not be requested. Try again, or run the upgrade command instead."
   }

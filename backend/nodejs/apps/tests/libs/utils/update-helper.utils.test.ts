@@ -47,10 +47,10 @@ describe('update-helper.utils', () => {
     expect((await oneClickUpgrade(dir, now)).report).to.equal(null)
   })
 
-  it('reads a run that stopped reporting for three hours as failed', () => {
-    const report = parseReport({ state: 'running', version: '1.4.0', reason: '', updatedAt: '2026-12-20T08:30:00Z' }, now)
+  it('reads a run whose heartbeat stopped for 15 minutes as failed, however long it has run', () => {
+    const report = parseReport({ state: 'running', version: '1.4.0', reason: '', updatedAt: '2026-12-20T11:44:00Z' }, now)
     expect(report).to.include({ state: 'failed', reason: 'stopped-reporting' })
-    expect(parseReport({ state: 'running', version: '1.4.0', reason: '', updatedAt: '2026-12-20T11:30:00Z' }, now))
+    expect(parseReport({ state: 'running', version: '1.4.0', reason: '', updatedAt: '2026-12-20T11:50:00Z' }, now))
       .to.include({ state: 'running' })
   })
 

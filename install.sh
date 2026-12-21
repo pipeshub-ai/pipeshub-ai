@@ -129,7 +129,7 @@ scripts/local-ai-model.sh 43658905de27380bf9055a63adbee996f2f0848169c6e9fffe03cd
 scripts/local-ai-model.sh 42bc9aa5e0815fffcf825f129d08938ad6f3eba4b8181da495a69bdbc4d45ab2
 scripts/local-ai-model.sh 24fac88a3fcb5f3958499fb220c16c39fb31464a0efc931f601134b6db6d95db
 scripts/local-ai-model.sh 90af47570c9a73edb1b5db794f47dc83f25439db01e564f321b3c63700756144
-scripts/pipeshub-updater.sh 889c2d14becc6f9fc2fcc272ba9aa0cb7f867b0b120633bbafca7006d0e797f7
+scripts/pipeshub-updater.sh 8b18556bc017f4fc74b6e13da3380b638d49323dac2679f1313bd8cac2f7cfbd
 "
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1

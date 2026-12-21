@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import NextLink from 'next/link';
 import useSWR from 'swr';
 import { useTranslation } from 'react-i18next';
@@ -53,15 +53,29 @@ const readDismissed = (): string | null => {
 export function UpdateBanner() {
   const { t } = useTranslation();
   const isAdmin = useUserStore(selectIsAdmin) === true;
+  const busyRef = useRef(false);
   const { data, mutate } = useSWR(isAdmin ? [SWR_NS.updateStatus] : null, fetchStatus, {
     ...SWR_POLICY.list30s,
     refreshInterval: (d?: UpdateStatus) => (busy(d) ? 10_000 : 0),
+    // Below the 10 s poll: list30s's 30 s would answer two polls in three from the last response.
+    dedupingInterval: 5_000,
+    // SWR stops interval refreshes after an error, and the restart mid-upgrade fails a request or two: keep
+    // asking every 10 s while an upgrade is under way, and not otherwise.
+    shouldRetryOnError: true,
+    onErrorRetry: (_error, _key, _config, revalidate, { retryCount }) => {
+      if (busyRef.current) setTimeout(() => void revalidate({ retryCount }), 10_000);
+    },
   });
+  useEffect(() => {
+    busyRef.current = busy(data);
+  }, [data]);
   const [dismissed, setDismissed] = useState(readDismissed);
   const [showSteps, setShowSteps] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [requestFailed, setRequestFailed] = useState(false);
+  // From the click until the status refresh: the cached status still reads idle, so no second request meanwhile.
+  const [submitting, setSubmitting] = useState(false);
 
   const latest = data?.updateAvailable ? data.latest : null;
   if (!isAdmin || !latest || dismissed === latest.version) return null;
@@ -79,19 +93,25 @@ export function UpdateBanner() {
   const upgrade = async () => {
     setConfirming(false);
     setRequestFailed(false);
+    setSubmitting(true);
     try {
       await apiClient.post('/api/v1/health/updates/upgrade', { version: latest.version }, { suppressErrorToast: true });
     } catch {
       setRequestFailed(true);
     }
-    await mutate();
+    try {
+      await mutate();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const oneClick = data?.oneClick;
+  // A finished report counts only for the release on offer; a running one is shown whatever newer release appeared.
   const report = oneClick?.report?.version === latest.version ? oneClick.report : null;
   let progress: string | null = null;
   if (oneClick?.requested) progress = t('updateNotice.requested', { latest: latest.version });
-  else if (report?.state === 'running') progress = t('updateNotice.upgrading', { latest: latest.version });
+  else if (oneClick?.report?.state === 'running') progress = t('updateNotice.upgrading', { latest: oneClick.report.version });
   else if (report?.state === 'failed') progress = t('updateNotice.upgradeFailed', { latest: latest.version });
   else if (report?.state === 'refused') progress = t('updateNotice.upgradeRefused', { latest: latest.version });
 
@@ -131,7 +151,7 @@ export function UpdateBanner() {
             <Flex align="center" gap="2" mt="2" wrap="wrap" data-testid="update-one-click">
               {progress !== null && <Text size="2">{progress}</Text>}
               {requestFailed && <Text size="2">{t('updateNotice.requestFailed')}</Text>}
-              {!busy(data) && !confirming && (
+              {!busy(data) && !submitting && !confirming && (
                 <Button size="1" className="touch-hit" onClick={() => setConfirming(true)}>
                   {t('updateNotice.upgradeNow')}
                 </Button>

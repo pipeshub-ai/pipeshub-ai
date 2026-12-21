@@ -8,8 +8,9 @@ import path from 'path';
 export const UPDATES_DIR =
   process.env.PIPESHUB_UPDATES_DIR ?? '/pipeshub-updates';
 export const HELPER_PROTOCOL = 1;
-// A run longer than this ended without reporting (the host restarted mid-upgrade).
-const STALE_RUN_MS = 3 * 60 * 60 * 1000;
+// The helper renews its "running" report every 5 minutes (HEARTBEAT_SECS in pipeshub-updater.sh); one silent
+// for three times that ended without reporting (the host restarted mid-upgrade).
+const STALE_RUN_MS = 15 * 60 * 1000;
 const RELEASE = /^\d+\.\d+\.\d+$/;
 const STATES = ['running', 'succeeded', 'failed', 'refused'] as const;
 

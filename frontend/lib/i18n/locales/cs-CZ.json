@@ -12293,7 +12293,7 @@
     "cancel": "Zrušit",
     "requested": "Aktualizace na {{latest}} je vyžádána. Čeká se na pomocníka pro aktualizace na serveru…",
     "upgrading": "Probíhá aktualizace na {{latest}}. PipesHub se za několik minut restartuje a tato stránka se znovu připojí sama.",
-    "upgradeFailed": "Aktualizace na {{latest}} selhala a nic nebylo vráceno zpět. Podívejte se do souboru .pipeshub-upgrade.log ve složce instalace, nebo se vraťte pomocí ./rollback.sh.",
+    "upgradeFailed": "Aktualizace na {{latest}} selhala a nic nebylo vráceno zpět. Než se vrátíte k předchozí verzi, přečtěte si soubor .pipeshub-upgrade.log ve složce instalace: uvádí, která verze běžela a co se pokazilo.",
     "upgradeRefused": "Pomocník pro aktualizace na serveru aktualizaci na {{latest}} odmítl.",
     "requestFailed": "Aktualizaci se nepodařilo vyžádat. Zkuste to znovu, nebo místo toho spusťte příkaz pro aktualizaci."
   }

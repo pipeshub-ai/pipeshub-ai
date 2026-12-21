@@ -12083,7 +12083,7 @@
     "cancel": "Cancelar",
     "requested": "Actualización a {{latest}} solicitada. Esperando al asistente de actualización del servidor…",
     "upgrading": "Actualizando a {{latest}}. PipesHub se reiniciará en unos minutos y esta página se volverá a conectar sola.",
-    "upgradeFailed": "La actualización a {{latest}} ha fallado y no se ha revertido nada. Consulta .pipeshub-upgrade.log en la carpeta de instalación o vuelve atrás con ./rollback.sh.",
+    "upgradeFailed": "La actualización a {{latest}} ha fallado y no se ha revertido nada. Lee .pipeshub-upgrade.log en la carpeta de instalación antes de volver atrás: indica la versión que estaba en marcha y qué ha fallado.",
     "upgradeRefused": "El asistente de actualización del servidor ha rechazado la actualización a {{latest}}.",
     "requestFailed": "No se ha podido solicitar la actualización. Inténtalo de nuevo o ejecuta el comando de actualización."
   }

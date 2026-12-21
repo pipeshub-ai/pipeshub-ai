@@ -33211,7 +33211,7 @@ paths:
                       report:
                         type: object
                         nullable: true
-                        description: The helper's last report; a run silent for three hours reads as `failed`
+                        description: The helper's last report; a `running` report not renewed for 15 minutes reads as `failed`
                         required: [state, version, reason, updatedAt]
                         properties:
                           state:
@@ -33258,10 +33258,12 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [version]
               properties:
                 version:
                   type: string
+                  pattern: '^\d+\.\d+\.\d+$'
                   example: 1.4.0
       responses:
         '202':
