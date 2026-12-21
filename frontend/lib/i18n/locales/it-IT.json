@@ -6017,7 +6017,9 @@
         "previewCut": "Vengono mostrati i primi 200 KB. Scarica il file per vederlo tutto.",
         "previewError": "Impossibile aprire il file",
         "removeTitle": "Eliminare {{path}}?",
-        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono."
+        "removeBody": "{{path}} verrà rimosso dalla skill. Le versioni precedenti nella cronologia della skill lo mantengono.",
+        "downloadWarnTitle": "Scaricare {{path}}?",
+        "downloadAnyway": "Scarica"
       },
       "versions": {
         "empty": "Ancora nessuna cronologia delle versioni.",
@@ -6045,6 +6047,7 @@
         "preview": "Anteprima",
         "previewError": "Impossibile visualizzare l'anteprima di questa skill",
         "confirmImport": "Importa skill",
+        "confirmWithoutRefused": "Importa senza questi file",
         "source": "Origine: {{source}}",
         "nameHint": "Minuscolo in kebab-case. Modificalo se il nome originale è già quello di una skill integrata (ad esempio pptx).",
         "nameInvalid": "Il nome deve contenere lettere minuscole, numeri e trattini singoli.",
@@ -6052,10 +6055,9 @@
         "resourceCount_one": "{{count}} risorsa",
         "resourceCount_other": "{{count}} risorse",
         "resourceCount_many": "{{count}} risorse",
-        "skippedBinary_one": "{{count}} file non è stato importato. Vedi gli avvisi.",
-        "skippedBinary_other": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "skippedBinary_many": "{{count}} file non sono stati importati. Vedi gli avvisi.",
-        "filesLabel": "File nel pacchetto"
+        "filesLabel": "File nel pacchetto",
+        "refusedTitle": "File che non è possibile importare",
+        "refusedNote": "Non viene importato nulla a meno che tu non importi la skill senza questi file."
       },
       "candidates": {
         "title": "Skill candidate in attesa",
@@ -6088,16 +6090,29 @@
         "sampleArguments": "Argomenti di esempio",
         "tryIt": "Provalo",
         "saveFirst": "Salva le modifiche per provarle.",
-        "share": "Chi può usarlo",
-        "shareDescription": "Un comando condiviso appare nel menu / di tutti coloro con cui è condiviso, con il nome dell'autore.",
-        "sharePersonal": "Solo tu",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Tutti nella tua organizzazione",
-        "shareError": "Salvato, ma non è stato possibile condividere il comando. Riprova.",
         "problemShadowed": "Nascosto dal comando integrato /{{name}}. Rinominalo per usarlo.",
         "shadowedTitle": "Alcuni comandi sono nascosti da comandi integrati",
         "shadowedBody": "PipesHub ora ha comandi integrati con questi nomi, quindi viene eseguito quello integrato. Rinominali per usarli:",
         "shadowedDismiss": "Ho capito"
+      },
+      "sharing": {
+        "title": "Condividi {{name}}",
+        "share": "Condividi",
+        "owner": "Proprietario",
+        "editor": "Editor",
+        "editorDescription": "Può modificarne contenuto e file",
+        "viewer": "Lettore",
+        "viewerDescription": "Può leggerla e usarla",
+        "org": "Tutti nella tua organizzazione",
+        "orgDescription": "Consente a tutti nell'organizzazione di trovare e usare questa skill.",
+        "orgOff": "Nessun accesso",
+        "orgError": "Impossibile modificare l'accesso dell'organizzazione. Riprova.",
+        "sharedBy": "Condivisa da {{author}} · {{role}}",
+        "formerMember": "un ex membro",
+        "viewerReadOnly": "Condivisa con te da {{author}} per leggerla e usarla. Solo il proprietario o un editor può modificarla.",
+        "editorNotice": "Condivisa con te da {{author}} come editor. Solo il proprietario può condividerla o eliminarla.",
+        "filterAll": "Tutte",
+        "filterShared": "Condivise con me"
       },
       "scan": {
         "findingsTitle": "Cosa ha trovato lo scanner",
