@@ -367,6 +367,8 @@ class TestAbstractMethodInventory:
         "get_recent_record_keys",
         "get_record_query_rows",
         "get_role_carriers",
+        "get_connector_declarations",
+        "set_connector_declaration",
         "backfill_role_carriers",
         "get_record_people",
         "get_records_people_summary",

@@ -31,6 +31,7 @@ from app.connectors.core.base.connector.connector_service import (
     connector_sync_lock,
     dispose_connector,
     note_sync_started,
+    publish_connector_declaration,
 )
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
@@ -1280,6 +1281,8 @@ async def run_sync_task(
         )
         _heartbeats.add(heartbeat)
         heartbeat.add_done_callback(_heartbeats.discard)
+        # Each run states what this build writes, so a reader never judges records by an older build's declaration.
+        await publish_connector_declaration(connector, graph_provider)
         # A resync asked for before this run began is served by it. Left set, the
         # flag handed the finalizer a request that was already satisfied, and
         # the connector synced twice back to back. Except a full sync owed to an

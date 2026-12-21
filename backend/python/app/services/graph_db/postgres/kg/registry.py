@@ -27,6 +27,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_update_nodes": (PROJECTED, ""),
     "batch_upsert_app_users": (PROJECTED, ""),
     "set_directory_link": (PROJECTED, ""),
+    "set_connector_declaration": (NO_PROJECTION, "a connector's declaration of what its records carry: kg holds no field of it"),
     "batch_upsert_node_relations": (NO_PROJECTION, _CODE),
     "batch_upsert_nodes": (PROJECTED, ""),
     "batch_upsert_records": (PROJECTED, ""),

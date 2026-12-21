@@ -340,6 +340,52 @@ level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
 
+## Connector declarations
+
+An absent edge or property cannot tell "this record has no assignee" from "this source never stores an
+assignee", or "no sub-items" from "this source keeps a sprint's issues in a property, not under it". Each
+connector instance therefore declares what it writes, and the engine reads that declaration instead of
+guessing from the graph.
+
+- **The type** is `ConnectorDeclaration` in
+  `app/connectors/core/interfaces/connector/declaration.py`. Per record type it holds the person roles
+  (`entityRelations` edge types) the connector writes, roles it declares not applicable with the closest
+  role there is, normalised fields filled from named source fields (`derived_from`, in the order the
+  connector reads them: the first is the primary), source values stored as no value, and how the members
+  of a root record are stored: `parent_child` (PARENT_CHILD edges), `link:<relation>` (one record link,
+  one hop, in a declared direction) or `property:<property>` (the members' stored property holds the
+  root's external id or name).
+- **Two numbers.** `schema` is the shape of the stored document; a reader that does not know it treats
+  the connector as undeclared. `version` is the connector's mapping; every role, field and membership
+  records the version that last changed it (`since`), so a mapping change marks only what it changed.
+  A declaration describes only what the connector writes today.
+- **Validation** (`ConnectorDeclaration.validate`) refuses a role that is not a person role, a field the
+  field registry does not have or that does not apply to the record type, a membership kind the
+  contract does not have, a link relation that is not a record link (PARENT_CHILD is its own kind), a
+  property no registered field stores, a part declared twice, and a declaration past
+  `MAX_DECLARATION_BYTES`.
+- **Written by the connector.** `BaseConnector.connector_declaration()` returns it (None declares nothing
+  and leaves what is stored); the base class stores it on the connector's node at setup
+  (`init_connector`), at the start of each sync run, and when a connector calls `publish_declaration`
+  after it learns part of it from the source (a Jira site's story point fields). The write is one
+  conditional update that writes nothing when the text is unchanged, and a failure never stops setup or
+  the sync.
+- **Keyed by connector id**, never by connector type: two Jira sites have different field ids.
+- **Schema only, readable by every user of the connector.** A declaration holds record types, roles,
+  mechanisms, registered field names, source field ids and names, no-value tokens and versions; never a
+  record, a record id, a value a record holds, a count, a person or a container name. The stored form
+  admits no other key (`parse_declaration` reads a document with one as undeclared) and its free text is
+  bounded (`MAX_NAME_CHARS`).
+- **Read** with one `get_connector_declarations(org_id, app_ids)` call for every connector in scope,
+  filtered by `orgId` in the store, then `parse_declaration` for each. A reader passes only connector ids
+  already in the asker's scope, never one a client supplied. A declaration this build cannot read
+  (another schema, a key outside the schema, a part the registries do not know) reads as undeclared; a
+  failed read raises `GraphQueryError` and is never read as undeclared, since undeclared changes which
+  default answers.
+
+Adding a declaration to a connector: return it from `connector_declaration`, keep it to what the
+connector writes, and pin it with a test (the Jira and Linear tests are the reference).
+
 ## Added conditions and aggregates
 
 `record_query/extensions.py` is an internal extension hook, subject to
@@ -713,4 +759,5 @@ request's `KnowledgeGraphPolicy` turns record query off there whatever the
 Labs flag says, so `find_records` is never offered where every call of it
 would fail, and the merged listing tools stay as they are. A person's nodes
 (`get_person_nodes`, one person per email) are served on all three stores,
-so search and the person listings behave the same everywhere.
+so search and the person listings behave the same everywhere. Connector declarations (`get_connector_declarations`,
+`set_connector_declaration`) are served on all three stores too.

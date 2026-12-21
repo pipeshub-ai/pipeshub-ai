@@ -37,6 +37,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] Composed content (tickets, threads, CRM objects) streams as `MimeTypes.BLOCKS`; each comment carries its own link.
 - [ ] Content that arrives later (a comment, an attachment, a transcript) changes the parent's revision or is its own record, so the next sync indexes it.
 - [ ] Links between records, and people on a record (assignee, reporter, creator, mentions), are emitted through `related_external_records` and the ticket/message people fields ([02-low-level-design.md](./docs/connectors/02-low-level-design.md)).
+- [ ] A connector that writes work records (tickets, projects, sprints, releases) returns `connector_declaration()`: per record type, the person roles it writes, roles the source does not have, how the members of each root type are stored, and the source fields behind a normalised field. It says only what the connector writes, keyed per instance where the source differs per site, passes `ConnectorDeclaration.validate()`, and a unit test pins it. A change to what the connector writes raises its `version` and the changed part's `since`. ([docs/record-query.md](./docs/record-query.md), "Connector declarations")
 
 ## 4. Streaming and preview
 

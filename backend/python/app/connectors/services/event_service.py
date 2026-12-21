@@ -22,6 +22,7 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
+    init_connector,
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -741,7 +742,7 @@ class EventService:
                 self.logger.error(f"Failed to create {connector_name} connector")
                 return False
 
-            is_initialized = await connector.init()
+            is_initialized = await init_connector(connector)
 
             if not is_initialized:
                 self.logger.error(f"Failed to initialize {connector_name} connector (init returned False). Not storing in container.")

@@ -254,6 +254,7 @@ CLASSIFICATION: dict[str, str] = {
     **dict.fromkeys(["batch_create_edges", "create_edges_if_absent", "batch_upsert_node_relations", "ensure_app_membership", "ensure_team_app_edge",
                      "upsert_authenticated_as", "set_directory_link", "link_record_to_group", "batch_update_team_member_roles", "update_edge", "update_user_sync_state",
                      "batch_create_entity_relations", "replace_record_entity_relations"], "edge"),
+    "set_connector_declaration": "targeted",     # one string on the app node, validated by the connector before it is written
     "create_named_entities_if_absent": "create", "replace_named_entity_values": "replace",
     **dict.fromkeys(["schedule_named_entity_persist_retry", "schedule_named_entity_reextract", "schedule_named_entity_reproject"], "create"),
     **dict.fromkeys(["add_named_entity_aliases", "mark_orphan_named_entities"], "targeted"),
@@ -283,7 +284,7 @@ CLASSIFICATION: dict[str, str] = {
 }
 #: Targeted writers whose every value comes from a typed argument that no schema narrows (a count, a free string, a constant), so no caller
 #: input can be invalid; they are classified for completeness and exercised only by the valid-path matrix where that is cheap.
-TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time",   # the due time is a typed argument; the others' fields are constants or typed
+TYPED_ONLY = {"update_queued_duplicates_status", "set_owed_due_time", "set_connector_declaration",   # the due time is a typed argument; the others' fields are constants or typed
               "stage_state_followers_cas",   # its fields come from typed arguments and constants, validated when the copies are written
               "restore_records", "record_purge_failure", "retag_push_record", "claim_push_record", "take_back_kept_record_group",
               "update_kb_permission",      # its role is checked against OWNER/WRITER/READER first and its timestamps are generated

@@ -13,6 +13,7 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     dispose_connector,
+    init_connector,
 )
 
 # from app.connectors.core.interfaces.data_store.data_store_provider import DataStoreProvider
@@ -405,7 +406,7 @@ class ConnectorFactory:
 
         if connector:
             try:
-                success = await connector.init()
+                success = await init_connector(connector)
                 if not success:
                     logger.error(
                         f"Failed to initialize {name} {connector_id} connector"

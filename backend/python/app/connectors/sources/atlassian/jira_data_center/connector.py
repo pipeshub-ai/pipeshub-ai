@@ -60,6 +60,7 @@ from app.connectors.core.base.error.stream_errors import (
 )
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -118,6 +119,7 @@ from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
     is_inconclusive_status,
 )
+from app.connectors.sources.atlassian.jira.declaration import jira_declaration
 from app.connectors.sources.atlassian.jira.work_fields import (
     WORK_SYSTEM_FIELDS,
     WorkFieldIds,
@@ -1141,6 +1143,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             own_email, own_key = await self._read_own_account()
             await self._read_server_version()
             await self._discover_work_field_ids()
+            # The field list just read names the story point fields the declaration cites.
+            await self.publish_declaration()
 
             # Load sync and indexing filters (loaded in run_sync to ensure latest values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -3547,6 +3551,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 self._note_work_field_ids(fields_list)
         except Exception as e:
             self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return jira_declaration(self._work_field_ids)
 
     def _note_work_field_ids(self, fields_list: list[Any]) -> None:
         self._work_field_ids = work_field_ids(fields_list)
