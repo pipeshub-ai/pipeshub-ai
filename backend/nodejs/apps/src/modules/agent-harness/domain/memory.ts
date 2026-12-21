@@ -108,6 +108,12 @@ export const preconditionOf = (
 ): MemoryPrecondition =>
   typeof expected === 'string' ? { status: expected } : (expected ?? {});
 
+/** The fields a `MemoryStore` write sets: an undefined one is left as stored. */
+export const definedOf = <T extends object>(change: T): Partial<T> =>
+  Object.fromEntries(
+    Object.entries(change).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
+
 /** Whether `entry` is the current version of what it says: not replaced by an accepted correction. */
 export const isCurrent = (entry: MemoryEntry): boolean =>
   (entry.supersededBy ?? null) === null;

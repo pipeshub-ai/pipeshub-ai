@@ -1,6 +1,8 @@
 import {
+  definedOf,
   MemoryEntry,
   MemoryPrecondition,
+  MemoryStatus,
   preconditionOf,
 } from '../../../../modules/agent-harness/domain/memory';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
@@ -10,6 +12,7 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  ReplacedMemory,
 } from '../../../../modules/agent-harness/ports/memory-store';
 import { Params } from '../../pg-util';
 import { crossOrgUnit } from '../pg-documents/ambient';
@@ -125,9 +128,6 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     change: MemoryChange,
     expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
-    const set = Object.fromEntries(
-      Object.entries(change).filter(([, value]) => value !== undefined),
-    );
     const { status, current } = preconditionOf(expected);
     return orgOrJobsUnit(
       undefined,
@@ -140,9 +140,62 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           WHERE org_id = $1 AND memory_id = $2 AND ($4::text IS NULL OR status = $4)
             AND (NOT $5::boolean OR superseded_by IS NULL)
           RETURNING doc`,
-          [orgId, memoryId, docParam(set), status ?? null, current === true],
+          [
+            orgId,
+            memoryId,
+            docParam(definedOf(change)),
+            status ?? null,
+            current === true,
+          ],
         );
         return rows[0] === undefined ? null : entryOf(rows[0].doc);
+      },
+    );
+  }
+
+  updateCorrection(
+    orgId: string,
+    memoryId: string,
+    change: MemoryChange,
+    expected: MemoryStatus,
+    replaced: ReplacedMemory,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        // Locked first, so two corrections of one memory go one after the other.
+        const { rowCount: moves } = await k.query(
+          `/* pipeshub:harness.memories_lock_replaced */ SELECT 1 FROM harness.memories
+            WHERE org_id = $1 AND memory_id = $2
+              AND CASE WHEN $4::boolean THEN status = 'accepted' AND superseded_by IS NULL ELSE superseded_by = $3 END
+            FOR UPDATE`,
+          [orgId, replaced.memoryId, memoryId, replaced.retire],
+        );
+        if (replaced.retire && moves !== 1) return 'replaced_changed';
+        const { rows } = await k.query<{ doc: unknown }>(
+          `/* pipeshub:harness.memories_update_correction */ UPDATE harness.memories SET doc = doc || $3::jsonb
+            WHERE org_id = $1 AND memory_id = $2 AND status = $4 RETURNING doc`,
+          [orgId, memoryId, docParam(definedOf(change)), expected],
+        );
+        if (rows[0] === undefined) return null;
+        if (moves === 1) {
+          await k.query(
+            `/* pipeshub:harness.memories_move_replaced */ UPDATE harness.memories SET doc = doc || $3::jsonb
+              WHERE org_id = $1 AND memory_id = $2`,
+            [
+              orgId,
+              replaced.memoryId,
+              docParam({
+                supersededBy: replaced.retire ? memoryId : null,
+                updatedAt: change.updatedAt,
+              }),
+            ],
+          );
+        }
+        return entryOf(rows[0].doc);
       },
     );
   }

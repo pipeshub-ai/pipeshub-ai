@@ -1,8 +1,10 @@
 import { idOperator } from '../../id-filter-guard/mongo';
 import type { QueryFilter } from 'mongoose';
 import {
+  definedOf,
   MemoryEntry,
   MemoryPrecondition,
+  MemoryStatus,
   preconditionOf,
 } from '../../../../modules/agent-harness/domain/memory';
 import {
@@ -11,7 +13,9 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  ReplacedMemory,
 } from '../../../../modules/agent-harness/ports/memory-store';
+import { inMongoTransaction } from '../durable-transaction/mongo';
 import { AgentMemoryModel, MemoryDocument } from './schema/memory.schema';
 import { AgentMemoryTombstoneModel } from './schema/memory-tombstone.schema';
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
@@ -94,9 +98,6 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     change: MemoryChange,
     expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
-    const set = Object.fromEntries(
-      Object.entries(change).filter(([, value]) => value !== undefined),
-    );
     const { status, current } = preconditionOf(expected);
     const updated = await AgentMemoryModel.findOneAndUpdate(
       {
@@ -104,10 +105,50 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
         ...(status !== undefined ? { status } : {}),
         ...(current === true ? { supersededBy: null } : {}),
       },
-      { $set: set },
+      { $set: definedOf(change) },
       { returnDocument: 'after' },
     ).lean();
     return updated === null ? null : entryOf(updated);
+  }
+
+  updateCorrection(
+    orgId: string,
+    memoryId: string,
+    change: MemoryChange,
+    expected: MemoryStatus,
+    replaced: ReplacedMemory,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    return inMongoTransaction(async (session) => {
+      const _id = documentId(orgId, replaced.memoryId);
+      const old = await AgentMemoryModel.findOne(
+        replaced.retire
+          ? { _id, status: 'accepted', supersededBy: null }
+          : { _id, supersededBy: memoryId },
+        { _id: 1 },
+        { session },
+      ).lean();
+      if (replaced.retire && old === null) return 'replaced_changed';
+      const updated = await AgentMemoryModel.findOneAndUpdate(
+        { _id: documentId(orgId, memoryId), status: expected },
+        { $set: definedOf(change) },
+        { returnDocument: 'after', session },
+      ).lean();
+      if (updated === null) return null;
+      // Two corrections of one memory both read it as current: this write conflicts, so one of them runs again.
+      if (old !== null) {
+        await AgentMemoryModel.updateOne(
+          { _id },
+          {
+            $set: {
+              supersededBy: replaced.retire ? memoryId : null,
+              updatedAt: change.updatedAt,
+            },
+          },
+          { session },
+        );
+      }
+      return entryOf(updated);
+    });
   }
 
   async delete(

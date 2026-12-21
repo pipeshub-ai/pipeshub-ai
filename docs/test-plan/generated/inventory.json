@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4622,
- "claimedTests": 50714,
+ "claimedTests": 50718,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10015,14 +10015,14 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 253,
+   "tests": 257,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
     "unit": 20
    },
    "testsByLevel": {
-    "contract": 19,
+    "contract": 23,
     "integration": 5,
     "unit": 229
    },
@@ -10116,7 +10116,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 19
+     "tests": 23
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",

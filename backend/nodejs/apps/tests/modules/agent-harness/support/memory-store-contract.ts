@@ -175,6 +175,65 @@ export function describeMemoryStoreContract(
       expect((await store.get(entry.orgId, entry.memoryId))?.supersededBy).to.equal(winners[0]?.supersededBy);
     });
 
+    describe('updateCorrection: the correction and the memory it replaces move together, or neither does', () => {
+      const pair = async () => {
+        const old = memoryFixture();
+        const fix = memoryFixture({ status: 'pending', replaces: old.memoryId });
+        await store.propose(old);
+        await store.propose(fix);
+        return { old, fix };
+      };
+      const accept = (fix: MemoryEntry, memoryId: string, at = 80) =>
+        store.updateCorrection(fix.orgId, fix.memoryId, { status: 'accepted', updatedAt: at }, 'pending', { memoryId, retire: true });
+
+      it('accepts and retires, and gives the old memory back', async () => {
+        const { old, fix } = await pair();
+        expect(await accept(fix, old.memoryId)).to.deep.include({ memoryId: fix.memoryId, status: 'accepted', updatedAt: 80 });
+        expect(await store.get(old.orgId, old.memoryId)).to.deep.include({ supersededBy: fix.memoryId, updatedAt: 80 });
+        const back = await store.updateCorrection(fix.orgId, fix.memoryId, { status: 'proposed', updatedAt: 81 }, 'accepted', {
+          memoryId: old.memoryId,
+          retire: false,
+        });
+        expect(back).to.deep.include({ status: 'proposed' });
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal(null);
+      });
+
+      it('writes nothing when the old memory was replaced, is not accepted or is gone', async () => {
+        const { old, fix } = await pair();
+        const waiting = memoryFixture({ status: 'proposed' });
+        await store.propose(waiting);
+        await store.update(old.orgId, old.memoryId, { supersededBy: 'mem_first', updatedAt: 50 });
+        for (const memoryId of [old.memoryId, waiting.memoryId, 'mem_missing']) {
+          expect(await accept(fix, memoryId)).to.equal('replaced_changed');
+        }
+        expect((await store.get(fix.orgId, fix.memoryId))?.status).to.equal('pending');
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal('mem_first');
+      });
+
+      it('writes nothing when the correction moved on, and gives back only what that correction retired', async () => {
+        const { old, fix } = await pair();
+        await store.update(fix.orgId, fix.memoryId, { status: 'proposed', updatedAt: 60 });
+        expect(await accept(fix, old.memoryId)).to.equal(null);
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy ?? null).to.equal(null);
+        await store.update(old.orgId, old.memoryId, { supersededBy: 'mem_other', updatedAt: 61 });
+        await store.updateCorrection(fix.orgId, fix.memoryId, { updatedAt: 62 }, 'proposed', { memoryId: old.memoryId, retire: false });
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal('mem_other');
+      });
+
+      it('corrections of one memory accepted at once: one is, and the others change nothing', async () => {
+        const { old, fix } = await pair();
+        const others = [1, 2, 3].map(() => memoryFixture({ status: 'pending', replaces: old.memoryId }));
+        for (const other of others) await store.propose(other);
+        const all = [fix, ...others];
+        const results = await Promise.all(all.map((entry) => accept(entry, old.memoryId)));
+        expect(results.filter((r) => r === 'replaced_changed')).to.have.length(3);
+        const winner = results.find((r) => r !== 'replaced_changed') as MemoryEntry;
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal(winner.memoryId);
+        const statuses = (await store.byIds(old.orgId, all.map((e) => e.memoryId))).map((e) => e.status).sort();
+        expect(statuses).to.deep.equal(['accepted', 'pending', 'pending', 'pending']);
+      });
+    });
+
     it('a held correction keeps its reason and the version it names, and clears them', async () => {
       const entry = memoryFixture({ status: 'accepted' });
       await store.propose(entry);

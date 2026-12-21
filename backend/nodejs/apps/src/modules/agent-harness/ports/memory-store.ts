@@ -37,6 +37,12 @@ export interface MemoryChange {
   updatedAt: number;
 }
 
+/** The memory a correction replaces, and whether the correction now retires it or gives it back. */
+export interface ReplacedMemory {
+  memoryId: string;
+  retire: boolean;
+}
+
 /** A run whose proposals still wait for its ending to settle them. */
 export interface PendingRun {
   orgId: string;
@@ -67,6 +73,19 @@ export interface MemoryStore {
     change: MemoryChange,
     expected?: MemoryStatus | MemoryPrecondition,
   ): Promise<MemoryEntry | null>;
+  /**
+   * Applies `change` to a correction and moves the memory it replaces with it, both or neither. `retire`: the
+   * replaced memory is superseded by the correction, only while it is still accepted and current; otherwise
+   * `replaced_changed`, nothing written. Not `retire`: it is current again if the correction had retired it. Null
+   * when the correction is gone or no longer has the status `expected`, nothing written.
+   */
+  updateCorrection(
+    orgId: string,
+    memoryId: string,
+    change: MemoryChange,
+    expected: MemoryStatus,
+    replaced: ReplacedMemory,
+  ): Promise<MemoryEntry | 'replaced_changed' | null>;
   /**
    * Deletes the memory and, transitively, the memories it superseded (FIX-R2 C2): a superseded memory
    * lives only as its correction's history, so it never outlives it or becomes current again.

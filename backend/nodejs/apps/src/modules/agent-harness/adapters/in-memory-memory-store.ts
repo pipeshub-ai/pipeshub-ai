@@ -1,8 +1,10 @@
 /* eslint-disable @typescript-eslint/require-await -- This deterministic adapter implements the asynchronous store port without I/O. */
 import {
+  definedOf,
   isCurrent,
   MemoryEntry,
   MemoryPrecondition,
+  MemoryStatus,
   newestFirst,
   preconditionOf,
 } from '../domain/memory';
@@ -13,6 +15,7 @@ import {
   MemoryFilter,
   MemoryStore,
   PendingRun,
+  ReplacedMemory,
 } from '../ports/memory-store';
 
 const key = (orgId: string, memoryId: string): string =>
@@ -131,11 +134,35 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     if (current === true && !isCurrent(stored)) return null;
     const updated: MemoryEntry = {
       ...stored,
-      ...Object.fromEntries(
-        Object.entries(change).filter(([, value]) => value !== undefined),
-      ),
+      ...definedOf(change),
     };
     this.entries.set(key(orgId, memoryId), copy(updated));
+    return copy(updated);
+  }
+
+  async updateCorrection(
+    orgId: string,
+    memoryId: string,
+    change: MemoryChange,
+    expected: MemoryStatus,
+    replaced: ReplacedMemory,
+  ): Promise<MemoryEntry | 'replaced_changed' | null> {
+    const old = this.entries.get(key(orgId, replaced.memoryId));
+    const moves = replaced.retire
+      ? old?.status === 'accepted' && isCurrent(old)
+      : old?.supersededBy === memoryId;
+    if (replaced.retire && !moves) return 'replaced_changed';
+    const stored = this.entries.get(key(orgId, memoryId));
+    if (stored?.status !== expected) return null;
+    const updated = { ...stored, ...definedOf(change) };
+    this.entries.set(key(orgId, memoryId), copy(updated));
+    if (old !== undefined && moves) {
+      this.entries.set(key(orgId, replaced.memoryId), {
+        ...old,
+        supersededBy: replaced.retire ? memoryId : null,
+        updatedAt: change.updatedAt,
+      });
+    }
     return copy(updated);
   }
 
