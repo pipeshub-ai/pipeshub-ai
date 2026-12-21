@@ -13,6 +13,7 @@ import pytest
 
 from app.core import org_context as oc
 from app.services.vector_db.membership import sync_vector_membership
+from app.services.vector_db.scope_backfill import ConnectorBusy
 from app.services.vector_db.scope_rewrite import ScopeRewriteJob
 from tests.support.in_memory_record_index import InMemoryRecordIndex
 
@@ -197,13 +198,17 @@ async def test_concurrent_syncs_rewrites_and_full_pass_with_revokes_mid_write(se
             for _ in range(4):
                 if queue:
                     await commit(env, (queue.pop(0),))
-                await asyncio.gather(
+                outcomes = await asyncio.gather(
                     *(env.job.run_connector(ORG, a) for a in env.apps),
                     *(job2.run_connector(ORG, a) for a in env.apps),
                     *(env.backfill.run_connector(ORG, a, restart=True) for a in env.apps),
                     *(sync_vector_membership(env.vdb, env.loaded.locator, env.graph, v, log) for v in env.loaded.records),
                     return_exceptions=True,
                 )
+                # Gathered so that one worker's failure does not cancel the others mid-write; a failure is still a failure. Only the
+                # back-fill's refusal of a connector another worker holds is contention, not an error.
+                unexpected = [o for o in outcomes if isinstance(o, BaseException) and not isinstance(o, ConnectorBusy)]
+                assert not unexpected, (seed, [f"{type(o).__name__}: {o}" for o in unexpected[:3]])
     finally:
         env.before_write = None
         env.vdb.index.before_write = None

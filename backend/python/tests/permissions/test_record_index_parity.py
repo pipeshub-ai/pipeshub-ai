@@ -155,13 +155,18 @@ async def check_rewrite_steps(make: Any, name: str) -> None:
         apps = [a for a in env.apps if env.pending(a.removeprefix(PREFIX))]
         for app in apps:
             run = asyncio.create_task(job.run_connector(ORG, app))
+            audited = []
             for step in REWRITE_STEPS:
                 if not await held_at(run, steps, step):
                     break
                 await audit_both(env, seen, f"{change.kind}: at {step}")
+                audited.append(step)
                 await steps.allow(step, 1_000)
             await steps.free()
-            await run
+            result = await run
+            # Every change here registers subtree roots (`structural`), so its rewrite runs and each step is audited. A rewrite that handed
+            # itself to the full pass, or skipped a step, would otherwise pass: the settle below recovers through the back-fill.
+            assert result.state == "done" and tuple(audited) == REWRITE_STEPS, (change, app, result.state, audited)
         await env.settle()
         await audit_both(env, seen, f"{change.kind}: settled")
         assert not await env.problems(), change

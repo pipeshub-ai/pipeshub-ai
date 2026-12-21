@@ -94,6 +94,10 @@ class _Index:
         self.pending_calls = pending_calls
         self.ensured = 0
         self.fences: list[int] = []
+        self.scope_writes: list[tuple[dict[str, Any], int | None]] = []
+        self.scope_write_pending = False
+        #: run inside `upsert` before the documents land (a change, and its whole rewrite, between the second structure read and the insert)
+        self.on_upsert: Any = None
 
     async def ensure_collection(self) -> None:
         self.ensured += 1
@@ -101,11 +105,22 @@ class _Index:
     async def upsert(self, documents: list[Any], *, fence: int) -> WriteOutcome:
         self.calls += 1
         self.fences.append(fence)
+        if self.on_upsert is not None:
+            self.on_upsert()
         if self.calls in self.pending_calls:
             return WriteOutcome(completed=False, status="wait_timeout")
         for d in documents:
             self.docs[d.record_id] = d
         return WriteOutcome(completed=True, written=len(documents), status="completed")
+
+    async def write_scope(self, org_id: str, payloads: dict[str, dict[str, Any]], *, fence: int | None) -> WriteOutcome:
+        self.scope_writes.append((dict(payloads), fence))
+        if self.scope_write_pending:
+            return WriteOutcome(completed=False, status="wait_timeout")
+        for record_id, payload in payloads.items():
+            if record_id in self.docs:
+                self.docs[record_id].access = {**self.docs[record_id].access, **payload}
+        return WriteOutcome(completed=True, written=len(payloads), status="completed")
 
     async def delete(self, org_id: str, record_ids: list[str]) -> WriteOutcome:
         for r in record_ids:
@@ -347,3 +362,35 @@ def test_an_app_document_that_cannot_say_what_changed_gives_the_stale_marker_nev
     index = _Index()
     _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
     assert _stamps(index) == {"r0": "stale"}
+
+
+@pytest.mark.parametrize("change", [{"scopeProjectionGeneration": 4}, {"scopeProjectionUnsafe": 99}, {"scopeProjectionPendingRoots": '{"r0": 4}'},
+                                    {"scopeProjectionGeneration": "x"}],
+                         ids=["generation_moved", "unsafe_mark_written", "root_registered", "generation_unreadable"])
+def test_a_change_that_commits_after_the_second_structure_read_and_before_the_insert_leaves_the_page_stale(change: dict[str, Any]) -> None:
+    """Both structure reads agree, then a change commits (and its rewrite, which finds no document yet, finishes) before the insert lands:
+    the inserted stamps were computed before the change and nothing else will redo them, so the page ends on the stale marker."""
+    graph = _Graph([_doc("r0"), _doc("r1")])
+    index, checkpoints = _Index(), InMemoryCheckpointStore()
+    index.on_upsert = lambda: graph.apps["jira-1"].update(change)
+    report = _run(RecordIndexBackfill(graph, index, checkpoints, projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert report.status is RunStatus.DONE and _stamps(index) == {"r0": "stale", "r1": "stale"}
+    assert report.unsettled == 2
+    assert [fence for _, fence in index.scope_writes] == [None]      # the marker lands over whatever fence is stored
+
+
+def test_a_page_whose_stale_marker_is_still_applying_is_written_again_and_the_checkpoint_stays() -> None:
+    graph = _Graph([_doc("r0")])
+    index, checkpoints = _Index(), InMemoryCheckpointStore()
+    index.on_upsert = lambda: graph.apps["jira-1"].update({"scopeProjectionGeneration": 4})
+    index.scope_write_pending = True
+    report = _run(RecordIndexBackfill(graph, index, checkpoints, projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert report.status is RunStatus.WRITE_PENDING
+    assert _run(checkpoints.load(ORG, "jira-1")) == {}
+
+
+def test_a_page_the_structure_held_still_through_the_insert_keeps_its_trusted_stamps_and_writes_no_marker() -> None:
+    graph = _Graph([_doc("r0")])
+    index = _Index()
+    _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
+    assert _stamps(index) == {"r0": "container"} and index.scope_writes == []

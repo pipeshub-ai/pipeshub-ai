@@ -159,6 +159,9 @@ class _Client:
         self.created: list[dict] = []
         self.version = version
         self.held: set[str] = set()
+        #: the stored ``scopeFence`` of each point that is there once the write has run (a concurrent insert that won is another writer's fence)
+        self.stored: dict[str, int] = {}
+        self.retrieves: list[dict[str, Any]] = []
 
     async def info(self) -> Any:  # noqa: ANN401
         if not self.version:
@@ -169,6 +172,9 @@ class _Client:
         self.created.append(kw)
 
     async def retrieve(self, *, ids: list[str], **kw: Any) -> list[Any]:  # noqa: ANN401
+        self.retrieves.append({"ids": ids, **kw})
+        if kw.get("with_payload"):
+            return [type("P", (), {"id": i, "payload": {"scopeFence": self.stored[i]}})() for i in ids if i in self.stored]
         return [type("P", (), {"id": i})() for i in ids if i in self.held]
 
 
@@ -298,3 +304,46 @@ def _exists(value: bool) -> Any:  # noqa: ANN401
         return value
 
     return exists
+
+
+def test_a_document_another_writer_inserted_first_still_takes_this_writers_attributes() -> None:
+    """Both writers found the document absent; the other one's insert landed first, so `insert_only` kept its document. This write's
+    attributes still land (its scope part does not: it belongs to the writer that inserted), and only then is the write completed."""
+    service = _Service("completed")
+    pid = qri.point_id("org", "r1")
+    service.client.stored[pid] = 7      # the other writer's fence
+    doc = _doc()
+    doc.access = {"scopeStamp": "container", "connectorIds": ["jira-1"]}
+    outcome = asyncio.run(qri.QdrantRecordIndex(service).upsert([doc], fence=9))  # type: ignore[arg-type]
+    assert outcome.completed and outcome.written == 1
+    first, second = (r[2]["operations"] for r in service.client.http.client.requests)
+    assert first[0]["upsert"]["update_mode"] == "insert_only"
+    (attributes,) = second
+    assert attributes["set_payload"]["points"] == [pid] and attributes["set_payload"]["payload"]["attr_kw"] == ["status=DONE"]
+    assert not {"scopeStamp", "connectorIds", "scopeFence"} & set(attributes["set_payload"]["payload"])
+
+
+def test_a_document_this_write_inserted_is_read_back_once_and_written_once() -> None:
+    service = _Service("completed")
+    pid = qri.point_id("org", "r1")
+    service.client.stored[pid] = 9      # this write's own insert landed
+    assert asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()], fence=9)).completed  # type: ignore[arg-type]
+    assert len(service.client.http.client.requests) == 1 and len(service.client.retrieves) == 2
+
+
+def test_the_attributes_of_a_lost_insert_still_applying_leave_the_write_not_completed() -> None:
+    service = _Service("completed")
+    service.client.stored[qri.point_id("org", "r1")] = 7
+    index = qri.QdrantRecordIndex(service)  # type: ignore[arg-type]
+    http = service.client.http.client
+    real = http.request
+
+    async def second_times_out(**kw: Any) -> Any:  # noqa: ANN401
+        answer = await real(**kw)
+        if len(http.requests) == 2:
+            return {"result": [{"status": "wait_timeout"}]}
+        return answer
+
+    http.request = second_times_out
+    outcome = asyncio.run(index.upsert([_doc()], fence=9))
+    assert not outcome.completed and outcome.written == 0

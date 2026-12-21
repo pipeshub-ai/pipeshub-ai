@@ -672,8 +672,10 @@ async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_genera
 ) -> None:
     """Scope fields on (the default): each write of the limit bumps the connector's structure generation in its own
     transaction (stamps computed before it are stale), then marks the knowledge-hub stamps changed and drops the
-    search cache's access lists."""
+    search cache's access lists. A graph store with no stamp graph (PostgreSQL) computes no stamp, so its writes keep
+    no generation: the refreshes still run there."""
     from app.config.constants.arangodb import AccessLimit, PermissionModel
+    from app.services.permissions.mode import graph_serves_scope_fields
     from app.services.permissions.structure_generation import structure_generation_of
 
     monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
@@ -697,7 +699,10 @@ async def test_with_stamps_on_setting_and_lifting_the_limit_each_move_the_genera
         await sync.processor.clear_access_limit(sync.connector_id, PermissionModel.RECORD_LEVEL)
         lifted = structure_generation_of(await _app_doc(sync))
 
-    assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    if graph_serves_scope_fields(sync.graph):
+        assert before is not None and limited == before + 1 and lifted == limited + 1, (before, limited, lifted)
+    else:
+        assert before == limited == lifted, (before, limited, lifted)
     assert marks == [sync.connector_id, sync.connector_id]
     assert drops.await_count == 2
     assert await _readable(sync, sync.bob) == set(NAMES), "lifted: the stored grants decide again"

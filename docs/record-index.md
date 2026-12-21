@@ -39,13 +39,17 @@ refused where the stored fence is as new or newer):
 - **Insert (the seqlock).** The backfill reads the connector's structure generation, unsafe mark and pending roots before it
   reads a page from the graph and again after; if they moved, cannot be read, or a root is pending, the page's new documents
   get the stale marker (`legacy`, version 0) instead of the stamp it read. A document already there keeps its scope part.
+  It reads them a third time once the insert has landed: a change that committed in between, whose rewrite found no
+  document yet, puts the page's documents on the stale marker before the checkpoint moves. A document another writer
+  inserted first keeps that writer's scope part and takes this write's attributes.
 - **Rewrite.** `ScopeRewriteJob` stamps the documents of a rewritten subtree after its vector points, under the same epoch
   checks, reads them back, and leaves the root pending if any did not end exact. A change that names no structure but
   changes a named stamp keeps the root too.
 - **Back-fill.** Each page of `ScopeBackfill` stamps the page's documents as well.
 - **Sweep.** `ScopeSweep` (every 300 s in the indexing service) back-fills a connector never back-filled for this
   version and generation, up to 60 s of pages per pass, and then stamps the documents of current connectors that carry no stamp
-  of this version and generation (`unstamped_ids`, 2,000 per pass), under the connector's lease.
+  of this version and generation (`unstamped_ids`, 2,000 per pass), under the connector's lease. A connector whose step
+  failed, that one included, is not tried again until its backoff has passed.
 
 `RecordIndexScope` (`app/modules/record_index/scope_target.py`) is the one writer: per record it writes only documents that
 exist, reads each back, re-reads the graph, and gives a record up to three rounds; whatever is still wrong ends on the stale

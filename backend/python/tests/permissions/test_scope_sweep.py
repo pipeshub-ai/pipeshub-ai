@@ -347,3 +347,27 @@ async def test_the_indexing_service_builds_its_sweep_with_a_loop_share() -> None
     from app.modules.indexing import scope_sweep_loop
 
     assert "pacer=LoopShare(" in inspect.getsource(scope_sweep_loop.run_scope_sweep_loop)
+
+
+async def test_a_current_connector_whose_record_index_stamping_fails_backs_off_too() -> None:
+    """Nothing is pending and the connector is current; only its record index documents are left, and stamping them fails. The wait holds for
+    that step like any other: no second attempt inside it."""
+    from tests.support.in_memory_record_index import InMemoryRecordIndex
+
+    env, sweep, clock = await swept()
+    sweep._index = InMemoryRecordIndex()
+    assert row(await sweep.run_once(ORG)).action == "idle" and not env.graph.app_docs[APP].get(SWEEP_KEY)
+    calls = []
+
+    async def unstamped_ids(*args: Any, **kwargs: Any) -> list[str]:
+        calls.append(args)
+        raise ConnectionError("index down")
+
+    sweep._index.unstamped_ids = unstamped_ids      # type: ignore[method-assign]
+    assert row(await sweep.run_once(ORG)).action == "failed"
+    state = read_state(env.graph.app_docs[APP][SWEEP_KEY])
+    assert state.failures == 1 and state.retry_at == int(clock.now) + BACKOFF_FIRST_SECONDS
+    assert row(await sweep.run_once(ORG)).action == "waiting" and len(calls) == 1      # inside the wait: not tried again
+    clock.now += BACKOFF_FIRST_SECONDS + 1
+    assert row(await sweep.run_once(ORG)).action == "failed" and len(calls) == 2
+    assert read_state(env.graph.app_docs[APP][SWEEP_KEY]).failures == 2

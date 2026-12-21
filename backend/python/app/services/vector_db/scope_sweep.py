@@ -13,8 +13,8 @@ For each connector that has something to do, in this order, each step on its own
    changed or had a root pending, `record_index.backfill`): up to `DOCUMENTS_PER_PASS` of them stamped under the connector's lease. Until then
    they are undecided, which the graph admits, never hidden.
 
-A connector that fails is recorded on its app document (`SWEEP_KEY`: failures, the error, when to try again) and retried after a wait that doubles
-up to an hour; the others go on. A failure never reaches the caller and never touches a sync: nothing here runs in a sync, and a connector that
+A connector that fails, in any step, is recorded on its app document (`SWEEP_KEY`: failures, the error, when to try again) and not tried again until
+a wait that doubles up to an hour has passed; the others go on. A failure never reaches the caller and never touches a sync: nothing here runs in a sync, and a connector that
 fails for ever costs one attempt an hour and shows in the operator view (`scope_view`). `sweep_forever` is the loop the indexing service runs (when the
 scope fields are on) and the command runs with `--interval`; several replicas may run it, since every step is a compare-and-set or under the connector's lease.
 """
@@ -133,9 +133,11 @@ class ScopeSweep:
             if app.get("status") == APP_STATUS_DELETING:      # the delete owns its records and the app document: nothing here writes to either
                 return SweepRow(connector_id, "deleting")
             state = read_state(app.get(SWEEP_KEY))
-            work = self._has_work(app)
-            if work and state.retry_at > self._clock():
+            # Whichever step failed, the record index documents' included: a connector with nothing else left would otherwise be tried
+            # again every pass. Asking first whether documents are left would read the index the wait is keeping this pass away from.
+            if state.retry_at > self._clock():
                 return SweepRow(connector_id, "waiting", f"{state.failures} failure(s), next try in {int(state.retry_at - self._clock())} s: {state.error}")
+            work = self._has_work(app)
             row = await self._work(org_id, connector_id) if work else SweepRow(connector_id, "idle")
             if row.action in ("done", "recovered", "full_pass", "idle"):
                 stamped = await self._documents(org_id, connector_id)

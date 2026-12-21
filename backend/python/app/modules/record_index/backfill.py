@@ -18,7 +18,9 @@ they were computed, or a subtree is being rewritten, and every document of the p
 inserted on the stale marker (undecided: the graph admits it) until the sweep stamps
 it. The scope part is written only when a document is inserted: a document that is
 already there takes its attributes, and keeps the scope part the scope jobs own
-(`RecordIndex.upsert`).
+(`RecordIndex.upsert`). The structure is read a third time once the insert has landed:
+a change that committed before it, and whose rewrite found no document yet to restamp,
+puts the page's documents on the stale marker before the checkpoint moves.
 """
 
 from __future__ import annotations
@@ -105,6 +107,12 @@ def _version(row: dict[str, Any], doc: dict[str, Any] | None) -> int:
     return 0
 
 
+def _settled(before: tuple[int | None, object, bool] | None, after: tuple[int | None, object, bool] | None) -> bool:
+    """Whether stamps computed between the two structure reads are trusted: both read, the same generation and unsafe mark, no root pending."""
+    return (before is not None and after is not None and before[0] == after[0] and same_mark(before[1], after[1])
+            and not before[2] and not after[2])
+
+
 class RecordIndexBackfill:
     def __init__(
         self, graph_provider: Any, index: RecordIndex, checkpoints: CheckpointStore, *,  # noqa: ANN401
@@ -181,6 +189,7 @@ class RecordIndexBackfill:
         live = [str(r["_key"]) for r in own if not r.get("isDeleted")]
         gone = [str(r["_key"]) for r in own if r.get("isDeleted")]
         documents: list[RecordIndexDocument] = []
+        trusted = False
         before, fence = await self._structure(connector_id), self._now()
         if live:
             # Without raise_on_error a failed read answers [], which reads as every live record deleted.
@@ -189,8 +198,8 @@ class RecordIndexBackfill:
             rows = await self._graph.get_record_query_rows(org_id, record_ids=live, pushdown={})
             access = await resolve_access(self._graph, org_id, list(docs.values()), projector=self._projector,
                                           correlation_id=cid)
-            after = await self._structure(connector_id)
-            if before is None or after is None or before[0] != after[0] or not same_mark(before[1], after[1]) or before[2] or after[2]:
+            trusted = _settled(before, await self._structure(connector_id))
+            if not trusted:
                 marker = ScopeFields.stale().to_payload()
                 for key in access.payloads:
                     access.payloads[key] = {**access.payloads[key], **marker}
@@ -210,6 +219,13 @@ class RecordIndexBackfill:
         written = await self._index.upsert(documents, fence=fence)
         if not written.completed:
             return False
+        if documents and trusted and not _settled(before, await self._structure(connector_id)):
+            # A change that committed after the second read, with a rewrite that finished before these documents existed, found nothing to
+            # restamp: they hold stamps computed before it, and nothing else will redo them. The marker lands over any fence.
+            marked = await self._index.write_scope(org_id, {d.record_id: ScopeFields.stale().to_payload() for d in documents}, fence=None)
+            if not marked.completed:
+                return False
+            report.unsettled += len(documents)
         removed = await self._index.delete(org_id, sorted(set(gone)))
         if not removed.completed:
             return False
