@@ -245,7 +245,11 @@ def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:
 
 # The source reader is kept only as a cross-check of the inventory until it is deleted (#8323). Every admin route
 # one finds and the other does not is listed here with why; anything else fails.
-_SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = {}
+_SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = {
+    (method, f"/api/v1/data-explorer{path}"): "the router adds each route through a helper whose path is a variable"
+    for method, path in (("GET", "/status"), ("POST", "/session"), ("POST", "/graph/schema"),
+                         ("POST", "/graph/search"), ("POST", "/graph/node"), ("POST", "/graph/expand"))
+}
 
 
 def test_the_source_reader_and_the_inventory_agree_on_admin_routes() -> None:

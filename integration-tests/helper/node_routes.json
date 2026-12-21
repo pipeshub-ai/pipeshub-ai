@@ -4326,6 +4326,72 @@
   },
   {
    "method": "POST",
+   "path": "/api/v1/data-explorer/graph/expand",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/data-explorer/graph/node",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/data-explorer/graph/schema",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/data-explorer/graph/search",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/data-explorer/session",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/data-explorer/status",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
    "path": "/api/v1/desktop/internal/local-fs/content",
    "middleware": [
     "scopedTokenValidator",
