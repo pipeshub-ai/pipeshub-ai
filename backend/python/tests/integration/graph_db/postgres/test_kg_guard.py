@@ -42,14 +42,14 @@ def _functions(tree: ast.Module) -> list[ast.AST]:
     return out
 
 
-def writers_in_source() -> dict[str, str]:
+def writers_in_source(package: Path | None = None) -> dict[str, str]:
     """name -> file of every public function in the provider package that writes graph.nodes or graph.edges: in its own source, in a private helper or a module-level SQL text it
     uses. A call into another public method stops the walk there: that method is the one classified."""
     sources: dict[str, tuple[str, str]] = {}
     consts: set[str] = set()
     refs: dict[str, set[str]] = {}
     public: dict[str, str] = {}
-    for f in sorted(Path(pgpkg.__file__).parent.glob("*.py")):
+    for f in sorted((package or Path(pgpkg.__file__).parent).glob("*.py")):
         src = f.read_text()
         tree = ast.parse(src)
         for node in tree.body:
@@ -77,6 +77,24 @@ def test_the_registry_lists_every_writer_of_the_provider() -> None:
     found = writers_in_source()
     assert sorted(set(found) - set(WRITERS)) == [], "a provider method writes the graph and is not classified in kg/registry.py"
     assert sorted(set(WRITERS) - set(found)) == [], "the registry names a method that no longer writes the graph"
+
+
+def test_a_writer_of_another_graph_table_is_not_a_graph_writer(tmp_path) -> None:
+    """The registry lists what the run-time hook checks (graph.nodes and graph.edges), so a method that writes only another graph table, such as the
+    deletion log, is neither found nor listed; listing one fails the test above as a method that writes nothing the guard sees."""
+    (tmp_path / "planted.py").write_text(
+        '_LOG = "DELETE FROM graph.deletion_log WHERE org_id = $1"\n'
+        '_EDGES = "DELETE FROM graph.edges WHERE org_id = $1"\n'
+        "class Planted:\n"
+        "    async def trim_the_log(self, tx):\n"
+        "        await tx.execute('INSERT INTO graph.deletion_log (org_id, scope, deleted_at) VALUES ($1, $2, $3)')\n"
+        "    async def purge_the_log(self, tx):\n"
+        "        await tx.execute(_LOG)\n"
+        "    async def add_a_node(self, tx):\n"
+        "        await tx.execute('INSERT INTO graph.nodes (org_id, coll, id, doc) VALUES ($1, $2, $3, $4)')\n"
+        "    async def drop_edges(self, tx):\n"
+        "        await tx.execute(_EDGES)\n")
+    assert sorted(writers_in_source(tmp_path)) == ["add_a_node", "drop_edges"]
 
 
 def test_a_method_that_projects_nothing_says_why() -> None:
@@ -107,8 +125,16 @@ class RogueInTxn(PgBase):
         await self._q(lambda tx: tx.execute("/* pipeshub:test.update_node */ UPDATE graph.nodes SET doc = doc WHERE org_id = $1 AND coll = 'persons'", org), transaction, write=True)
 
 
+class LogOnly(PgBase):
+    """A method that writes only the deletion log, which the registry does not list."""
+
+    async def trim_the_log(self, org: str) -> None:
+        await self._q(lambda tx: tx.execute("/* pipeshub:test.trim_log */ DELETE FROM graph.deletion_log WHERE org_id = $1", org), None, write=True)
+
+
 instrument_writers(Rogue)
 instrument_writers(RogueInTxn)
+instrument_writers(LogOnly)
 
 
 async def test_an_unclassified_writer_raises_in_strict_mode(pg_db, monkeypatch) -> None:
@@ -125,6 +151,13 @@ async def test_an_unclassified_writer_raises_in_strict_mode(pg_db, monkeypatch) 
                 await rogue.sneak_a_node_in(org, transaction=tid)                # attribution survives the transaction's own task
         finally:
             await rogue.rollback_transaction(tid)
+
+
+async def test_an_unlisted_writer_of_the_deletion_log_passes_in_strict_mode(pg_db, monkeypatch) -> None:
+    monkeypatch.setenv("PG_KG_GUARD", "strict")
+    org = new_org()
+    with ctx(org):
+        await LogOnly(None, pg_db).trim_the_log(org)
 
 
 async def test_outside_the_provider_a_graph_write_is_logged_and_refused_only_in_strict_mode(pg_db, monkeypatch, caplog) -> None:
