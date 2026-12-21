@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTests": 50708,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13862,7 +13862,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2602,
+   "tests": 2603,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13879,7 +13879,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2279
+    "unit": 2280
    },
    "markers": {
     "docker": 63,
@@ -14161,7 +14161,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_instructions.py",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_port_contracts.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21031,
+   "tests": 21040,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20859
    },
    "markers": {
     "ai_agents": 6,
@@ -21141,7 +21141,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_prompt_builder.py",
      "level": "unit",
      "markers": [],
-     "tests": 114
+     "tests": 117
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_prompt_invariants.py",
@@ -21387,7 +21387,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_sub_agent_prompt_user_context.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_tool_adapter.py",
@@ -21543,7 +21543,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_prefix_stability.py",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/prompt_cache/test_registry.py",
@@ -21773,7 +21773,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_compact_prompt.py",
      "level": "unit",
      "markers": [],
-     "tests": 25
+     "tests": 26
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_context_pipeline_scenarios.py",
@@ -22055,7 +22055,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_internal_search_prompt.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_policy.py",
