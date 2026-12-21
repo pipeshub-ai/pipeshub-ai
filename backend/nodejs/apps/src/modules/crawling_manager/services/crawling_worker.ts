@@ -77,6 +77,9 @@ export class CrawlingWorkerService {
       bindLogContext({
         connector_id: job.data.connectorId,
         connector_type: job.data.connector,
+        ...(job.data.requestId && {
+          caused_by_request_id: job.data.requestId,
+        }),
       });
       const started = Date.now();
       // BullMQ counts the attempts already made; each retry is its own run with its own line.
