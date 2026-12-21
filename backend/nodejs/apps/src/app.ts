@@ -5,9 +5,10 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, Request, Response } from 'express';
+import express, { Express, NextFunction, Request, Response } from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import cors from 'cors';
 import { corsOptions } from './libs/middlewares/cors.options';
 import http from 'http';
@@ -51,8 +52,12 @@ import { registerOAuthTokenService } from './libs/services/oauth-token-service.p
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
+  HEADER_CHANNEL,
+  HEADER_REQUEST_ID,
+  injectRequestHeaders,
   runWithRequestContext,
   newSystemRoot,
+  sanitizeRootId,
 } from './libs/context/request-context';
 import {
   loadPlugins,
@@ -1695,6 +1700,18 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Logs name this route's caller slack; usage classification still reads only the client headers.
+      // Slack sends no request id: a person's message starts the work, so it gets a user-initiated `web-` id.
+      (req: Request, _res: Response, next: NextFunction) => {
+        req.headers[HEADER_CHANNEL] = 'slack';
+        if (!sanitizeRootId(req.get(HEADER_REQUEST_ID))) {
+          req.headers[HEADER_REQUEST_ID] =
+            `web-${randomUUID().replace(/-/g, '')}`;
+        }
+        next();
+      },
+      // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
+      requestContextMiddleware,
       createSlackEventsRateLimiter(
         this.logger,
         slackEventsRateLimitPerMinute(),
@@ -1713,7 +1730,8 @@ export class Application {
             port: slackBotPort,
             path: '/slack/events',
             method: req.method,
-            headers: req.headers,
+            // The sanitised root id, not the caller's raw header.
+            headers: { ...req.headers, ...injectRequestHeaders() },
           },
           (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);

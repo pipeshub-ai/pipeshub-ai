@@ -34,6 +34,7 @@ from app.config.constants.service import (
 from app.services.artifact_registry.versioning import resolve_storage_version
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 from .models import (
     RecordAccessDeniedError,
@@ -207,7 +208,7 @@ class ConnectorBackedContentStrategy:
         if version is not None:
             url = f"{url}?version={version}"
 
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = inject_request_headers({"Authorization": f"Bearer {token}"})
 
         async def _do_fetch(http: aiohttp.ClientSession) -> bytes:
             async with http.get(url, headers=headers, timeout=_REQUEST_TIMEOUT) as resp:

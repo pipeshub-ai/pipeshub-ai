@@ -2128,7 +2128,7 @@ class TestHelpers:
 
         assert record.indexing_status == "QUEUED"
 
-    def test_group_filter_allows_all_when_unset(self, zendesk_connector) -> None:
+    def test_group_filter_allows_all_mode(self, zendesk_connector) -> None:
         zendesk_connector.sync_filters = None
         assert zendesk_connector._is_group_allowed_by_filter("7") is True
 

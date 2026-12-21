@@ -2,6 +2,7 @@ import asyncio
 import base64
 import concurrent.futures
 import contextlib
+import contextvars
 import errno
 import functools
 import json
@@ -1359,7 +1360,7 @@ class BlobStorage(Transformer):
         # would stall the loop from a thread too, and there it would allocate the
         # record from the thread's malloc arena, which the process can't reuse.
         work = asyncio.get_running_loop().run_in_executor(
-            _DECODE_EXECUTOR, self._decompressed_payload, data
+            _DECODE_EXECUTOR, contextvars.copy_context().run, self._decompressed_payload, data
         )
         released = abandoned = False
 

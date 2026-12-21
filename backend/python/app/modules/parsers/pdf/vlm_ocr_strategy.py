@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import contextvars
 import logging
 import os
 import re
@@ -1005,7 +1006,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
             return None
 
         loop = asyncio.get_running_loop()
-        fut = loop.run_in_executor(None, open_and_hand_over)
+        fut = loop.run_in_executor(None, contextvars.copy_context().run, open_and_hand_over)
         try:
             opened = await asyncio.shield(fut)
         except asyncio.CancelledError:
