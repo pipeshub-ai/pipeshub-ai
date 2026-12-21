@@ -434,8 +434,7 @@
     "inboxUnread": "Posta in arrivo, {{count}} non letti",
     "inboxTooltip": "Posta in arrivo: cosa è successo e cosa richiede la tua attenzione",
     "home": "Home",
-    "needsYou": "Richiede te",
-    "jobs": "Job",
+    "tasks": "Attività",
     "jobsWorkingAria_one": "{{count}} job in corso",
     "jobsWorkingAria_other": "{{count}} job in corso",
     "jobsWorkingAria_many": "{{count}} job in corso"
@@ -517,7 +516,8 @@
       "titleAgent": "{{name}} ha condiviso una chat con un agente con te",
       "body": "Ora puoi aprire \"{{chat}}\".",
       "bodyNoTitle": "Ora puoi aprirla da \"{{place}}\".",
-      "someone": "Un collega"
+      "someone": "Un collega",
+      "open": "Apri chat"
     },
     "loadFailed": "Impossibile caricare le notifiche",
     "updateFailed": "Impossibile aggiornare la notifica",
@@ -601,7 +601,11 @@
     "sortDescending": "Decrescente",
     "otherMembers": "Altri membri",
     "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
-    "authorsMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
+    "authorsMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre.",
+    "modifier": "Ultima modifica di",
+    "modifiers": "Ultimi editor",
+    "modifiersNone": "Nessuna persona che ha modificato per ultima corrisponde. Digita più del nome.",
+    "modifiersLimit": "Puoi filtrare per al massimo {{max}} persone. Vengono usate solo le prime {{max}}."
   },
   "form": {
     "leaveBlankToKeep": "Lascia vuoto per mantenere il valore esistente.",
@@ -793,7 +797,8 @@
     "redo": "Ripeti",
     "discard": "Scarta",
     "showDetails": "Mostra dettagli",
-    "clearAll": "Cancella tutto"
+    "clearAll": "Cancella tutto",
+    "discardChanges": "Scarta modifiche"
   },
   "units": {
     "bytes": "Byte",
@@ -890,6 +895,7 @@
     "emptyCollection": "Questa raccolta è vuota",
     "addFirstItem": "Aggiungi il primo elemento per iniziare",
     "folderEmpty": "Questa cartella è vuota",
+    "emptyPageMore": "Nessun elemento in questa pagina. Potrebbero essercene altri.",
     "itemStats": "Hai {{collections}} raccolte e {{files}} file in questa cartella della raccolta",
     "searchPlaceholder": "es.: Documenti vendite",
     "searchMinChars": "Per la ricerca servono almeno 2 caratteri",
@@ -899,6 +905,7 @@
     "noRecords": "Nessun record trovato",
     "collectionsLoadFailed": "Non è stato possibile caricare le tue raccolte. Controlla la connessione, poi seleziona {{action}}.",
     "searchEmptyHint": "Non è stato trovato ciò che stai cercando. Prova a cercare qualcos'altro.",
+    "filtersUnread": "Alcuni filtri non si sono potuti ancora verificare. Questo elenco si carica non appena è possibile, oppure cancella i filtri per vedere tutto.",
     "adjustFiltersHint": "Seleziona un'origine diversa o modifica i filtri",
     "addFromCollectionsHint": "Puoi aggiungere i file o le cartelle aziendali dalle Raccolte",
     "addFilesHint": "Aggiungi i tuoi file o cartelle",
@@ -983,7 +990,9 @@
     "uploadExtrasNotice": "Indicizza prima questi file",
     "uploadExtrasNoticeEnterprise": "La scelta dei caricamenti da indicizzare per primi fa parte dell'Enterprise Edition.",
     "replaceFileWrongType": "Scegli un file .{{extension}} per sostituire questo.",
-    "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri."
+    "authorFilterEmptyHint": "Nessun contenuto degli autori scelti corrisponde a questi filtri. Scegli altri autori o cancella i filtri.",
+    "modifierFilterEmptyHint": "Nessun contenuto modificato per ultimo dalle persone scelte corrisponde a questi filtri. Scegli altre persone o cancella i filtri.",
+    "peopleFilterEmptyHint": "Nessun contenuto corrisponde insieme a questi autori e a questi ultimi editor. Cambia la scelta o cancella i filtri."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2341,7 +2350,7 @@
       "buttonWithCount_one": "Filtri, {{count}} impostato",
       "buttonWithCount_other": "Filtri, {{count}} impostati",
       "buttonWithCount_many": "Filtri, {{count}} impostati",
-      "tooltip": "Filtri: rispondi solo in base agli autori che scegli",
+      "tooltip": "Filtri: rispondi solo in base alle persone e alle date che scegli",
       "title": "Rispondi solo in base a",
       "helper": "Si applica alla tua prossima domanda e resta finché non lo rimuovi.",
       "author": "Autore",
@@ -2356,24 +2365,47 @@
       "setCount_other": "{{count}} impostati",
       "setCount_many": "{{count}} impostati",
       "peopleMinChars": "Digita almeno 2 lettere per trovare persone.",
-      "peopleNone": "Nessun autore corrispondente",
-      "peopleError": "Impossibile caricare le persone. Riprova.",
+      "peopleNone": "Nessuna persona corrisponde. Scrivi più del nome.",
+      "peopleTypeMore": "Nessuna persona corrisponde. Scrivi almeno 3 lettere per cercare una parte del nome.",
+      "peopleError": "Impossibile caricare le persone.",
       "unnamedPerson": "Persona senza nome",
       "otherPeople": "Persone",
-      "peopleLimit_one": "Puoi scegliere al massimo {{count}} autore.",
-      "peopleLimit_other": "Puoi scegliere al massimo {{count}} autori.",
-      "peopleLimit_many": "Puoi scegliere al massimo {{count}} autori.",
       "searchPeople": "Cerca persone",
       "groupPeople": "Persone",
       "cleared": "Filtri cancellati",
-      "clearedDescription": "La tua prossima domanda non è più limitata per autore.",
+      "clearedDescription": "La tua prossima domanda non è più limitata per persona o data.",
       "removeChip": "Rimuovi {{name}}",
       "selectedCount_one": "{{count}} selezionato",
       "selectedCount_other": "{{count}} selezionati",
       "selectedCount_many": "{{count}} selezionati",
       "groupOtherMembers": "Altri membri",
       "otherMembersNote": "Non ci sono contributi recenti di queste persone nei contenuti a cui puoi accedere qui.",
-      "peopleMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre."
+      "peopleMore": "Sono mostrate le prime {{count}} persone. Digita un nome per trovarne altre.",
+      "dateCreated": "Data di creazione",
+      "dateModified": "Ultimo aggiornamento",
+      "dateRange": "da {{from}} a {{to}}",
+      "noEditorNote": "Le fonti che non registrano chi le ha modificate per ultimo vengono escluse finché Ultima modifica di è impostato.",
+      "peopleLimit_one": "Puoi scegliere fino a {{count}} persone.",
+      "peopleLimit_other": "Puoi scegliere fino a {{count}} persone.",
+      "anyone": "Chiunque",
+      "anyDate": "Qualsiasi data",
+      "anyValue": "Qualsiasi",
+      "valueAndMore_one": "{{first}} e altri {{count}}",
+      "valueAndMore_other": "{{first}} e altri {{count}}",
+      "backToFilters": "Torna ai filtri",
+      "showAll": "Mostra tutto in {{kind}}",
+      "clearDate": "Cancella data",
+      "searchIn": "Cerca in {{kind}}",
+      "tryAgain": "Riprova",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Data",
+      "dateOp_on": "il",
+      "dateOp_before": "prima del",
+      "dateOp_after": "dopo il",
+      "dateRefused": "Questo filtro data non può essere usato. Modificalo o rimuovilo e invia di nuovo.",
+      "dateRefusedFuture": "Una data non può iniziare nel futuro. Scegli oggi o un giorno precedente e invia di nuovo.",
+      "peopleLimit_many": "Puoi scegliere fino a {{count}} persone.",
+      "valueAndMore_many": "{{first}} e altri {{count}}"
     },
     "quickFilters": {
       "tab": "Filtri rapidi",
@@ -2519,7 +2551,8 @@
         "pending": "In attesa",
         "expired": "Scaduto",
         "deactivated": "Disattivato",
-        "blocked": "Bloccato"
+        "blocked": "Bloccato",
+        "inactive": "Inattivo"
       },
       "invite": {
         "title": "Invita utenti",
@@ -3570,7 +3603,7 @@
           "CAPS_TOO_LOW": "I server dei modelli locali sono troppo piccoli per questa modalità.",
           "SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "PRIVATE_ENDPOINTS_BLOCKED": "La policy degli endpoint dei modelli blocca gli indirizzi di rete privati.",
-          "BELOW_DEPLOYMENT_FLOOR": "Questo deployment è impostato su una modalità Privata, quindi questa modalità non può essere scelta."
+          "BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi qui non si possono scegliere i Modelli cloud. Solo chi gestisce il server può cambiarlo."
         },
         "liveness": {
           "live": "Immediato",
@@ -3587,7 +3620,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Le modalità private non sono attive per questo deployment.",
           "AI_MODE_CONTRACT_MISMATCH": "Le impostazioni delle modalità del server sono cambiate. Ricarica la pagina e riprova.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo deployment non consente quella modalità.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Questo server è stato installato per richiedere una modalità Privata, quindi qui non si possono scegliere i Modelli cloud. Solo chi gestisce il server può cambiarlo.",
           "AI_MODE_CARD_BLOCKED": "Questa modalità non può ancora essere scelta.",
           "AI_MODE_SETTINGS_LOCKED": "Le impostazioni dei modelli AI di questa area di lavoro sono gestite altrove e qui sono di sola lettura.",
           "AI_MODE_DIFF_CHANGED": "Le impostazioni dei modelli AI sono cambiate dopo questa anteprima. Esamina le modifiche aggiornate e conferma di nuovo.",
@@ -3705,7 +3738,8 @@
             "keepMax": "Risultati conservati",
             "sparseList": "Elenchi di ricerca per parole chiave"
           }
-        }
+        },
+        "howToChange": "Come cambiarlo"
       },
       "locality": {
         "label": "In esecuzione su questa rete (locale)",
@@ -4297,6 +4331,7 @@
         "saveSuccessDescription": "Puoi modificare il limite in futuro",
         "languageSaveSuccess": "Lingua delle risposte salvata",
         "languageSaveSuccessDescription": "Le nuove risposte la useranno dal prossimo messaggio",
+        "saveWarning": "Salvato, con un avviso",
         "saveError": "Impossibile aggiornare le impostazioni di Labs",
         "discardSuccess": "Modifiche scartate",
         "discardSuccessDescription": "Le tue modifiche sono state annullate"
@@ -4721,6 +4756,9 @@
             "retrying": "Nuovo tentativo",
             "failed": "Non riuscito",
             "too_large": "Troppo grande",
+            "partial": "Creato in parte",
+            "waiting_on_memory": "In attesa di memoria",
+            "deferred_disk": "In attesa di spazio su disco",
             "unknown": "Sconosciuto"
           }
         },
@@ -5482,6 +5520,8 @@
         "apiToken": "Token API",
         "credentialsHeading": "Credenziali (facoltative)",
         "credentialsHint": "Aggiungile ora oppure accedi in seguito dalla pagina del server.",
+        "credentialsHeadingRequired": "Credenziali",
+        "credentialsHintRequired": "Sono necessarie per salvare questo server.",
         "multiEnvIncomplete": "Compila tutte le variabili d'ambiente richieste oppure lasciale tutte vuote per connetterti in seguito.",
         "oauthPairRequired": "Inserisci sia il client ID sia il client secret, oppure lasciali entrambi vuoti.",
         "timeoutsHeading": "Timeout",
@@ -5715,6 +5755,12 @@
         "addedSignIn": "{{name}} è stato aggiunto. Accedi dall'elenco per usarne gli strumenti.",
         "emptyBuilder": "Ancora nessun server MCP. Aggiungine uno per dare a questo agente strumenti da app come Linear, Slack o GitHub.",
         "noAddedMatch": "Nessuno dei tuoi server corrisponde."
+      },
+      "authModes": {
+        "none": "Nessuna autenticazione",
+        "apiToken": "Token API",
+        "oauth": "OAuth 2.0",
+        "headers": "Intestazione personalizzata"
       }
     },
     "bots": {
@@ -6264,7 +6310,20 @@
         "title": "La ricerca web non è ancora configurata.",
         "description": "Scegli un provider qui sotto per attivarla. Fino ad allora, le persone della tua organizzazione non possono cercare sul web in chat."
       },
-      "loadError": "Impossibile caricare le impostazioni di ricerca web."
+      "loadError": "Impossibile caricare le impostazioni di ricerca web.",
+      "providersHeading": "Provider di ricerca web",
+      "providersSubtitle": "Configura i provider che preferisci, poi scegline uno come predefinito",
+      "providerDescriptions": {
+        "duckduckgo": "Gratuito, senza chiave API",
+        "serper": "API veloce di Google Search con un piano gratuito generoso",
+        "tavily": "API di ricerca ottimizzata per l'AI",
+        "exa": "API di ricerca web neurale",
+        "brave": "Indice web indipendente con una propria API",
+        "searxng": "Metamotore di ricerca self-hosted, senza chiave API",
+        "firecrawl": "Cerca e legge le pagine, anche sui siti ricchi di JavaScript",
+        "keenable": "API di ricerca web; funziona senza chiave, con una chiave i limiti di richieste aumentano",
+        "crawl4ai": "Lettore di pagine self-hosted per siti ricchi di JavaScript"
+      }
     },
     "profile": {
       "subtitle": "Gestisci qui tutti i dettagli del tuo profilo personale",
@@ -8430,6 +8489,12 @@
       "mismatch": "Le password non corrispondono."
     }
   },
+  "dateRangePicker": {
+    "on": "Il",
+    "before": "Prima",
+    "after": "Dopo",
+    "between": "Tra"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} selezionati",
     "is": "è",
@@ -8613,6 +8678,9 @@
       "building": "Il grafo è in costruzione, quindi ciò che vedi potrebbe essere incompleto.",
       "retrying": "La costruzione del grafo ha riscontrato un problema e sta riprovando.",
       "failed": "L'ultima costruzione del grafo non è riuscita, quindi questa vista potrebbe non essere aggiornata.",
+      "partial": "Una parte del grafo è ancora in costruzione; alcuni collegamenti potrebbero mancare.",
+      "waiting_on_memory": "Il grafo è in attesa di memoria sull'host, quindi ciò che vedi potrebbe essere incompleto.",
+      "deferred_disk": "Il grafo è in attesa di spazio su disco sull'host, quindi ciò che vedi potrebbe essere incompleto.",
       "unknown": "Impossibile leggere lo stato di questo grafo."
     },
     "empty": {
@@ -12011,5 +12079,17 @@
       "hideDetails": "Nascondi dettagli",
       "showDetails": "Mostra dettagli"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} è disponibile. Stai usando la {{current}}.",
+    "whatsNew": "Novità",
+    "howToUpgrade": "Come aggiornare",
+    "hideSteps": "Nascondi passaggi",
+    "comparePlans": "Confronta i piani",
+    "composeSteps": "Prima fai un backup dei dati. Poi esegui questo comando nella cartella che contiene install.sh:",
+    "copy": "Copia",
+    "copied": "Copiato",
+    "otherInstalls": "Hai installato in un altro modo, ad esempio con Helm? Segui i passaggi di aggiornamento nelle note di rilascio.",
+    "dismiss": "Chiudi"
   }
 }

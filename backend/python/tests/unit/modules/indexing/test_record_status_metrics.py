@@ -5,19 +5,20 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app import platform_events
 from app.core.org_context import current_or_system
 from app.modules.indexing import record_status_metrics as rsm
-from app.telemetry import ops_exporter as ox
+from app.plugins.telemetry import ops_exporter as ox
 from app.utils import error_class
 from app.utils.logger import log_record_fields
 from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Mapping
 
 LOG = logging.getLogger("record-status-metrics-test")
 SECRET = "SENTINEL-driver-text"
@@ -69,8 +70,19 @@ async def _run(graph: _Graph, rounds: int, *, should_run=lambda: True, seen=None
         if len(waits) == rounds:
             raise asyncio.CancelledError
 
-    with pytest.raises(asyncio.CancelledError):
-        await rsm.refresh_record_status(graph, LOG, should_run, clock=graph.clock, sleep=sleep)  # type: ignore[arg-type]
+    def counted(_name: str, payload: Mapping[str, Any]) -> None:
+        # The exporter's listener, on the loop's own clock.
+        if payload["records_by_status"] is None:
+            ox.set_record_status_counts(None)
+        else:
+            ox.set_record_status_counts(payload["records_by_status"], fresh_until=payload["fresh_until"], clock=graph.clock)
+
+    unsubscribe = platform_events.on(rsm.COUNTED, counted)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await rsm.refresh_record_status(graph, LOG, should_run, clock=graph.clock, sleep=sleep)  # type: ignore[arg-type]
+    finally:
+        unsubscribe()
     return waits
 
 

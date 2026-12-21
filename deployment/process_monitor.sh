@@ -505,6 +505,11 @@ cleanup_parsing_role() {
 run_parsing_role() {
     log "=== Parsing role starting ==="
     trap cleanup_parsing_role SIGTERM SIGINT SIGQUIT
+    # A parse pod converts, so Docling loads its models before it answers: the pod's memory is then what the parsing
+    # service's memory guard reads, not what the first PDF will add.
+    export DOCLING_PRELOAD_MODELS="${DOCLING_PRELOAD_MODELS:-true}"
+    # DOCX, PPTX and Markdown convert in a worker that exits when idle, so the parsing process never imports docling.
+    export LOCAL_DOCLING_RECYCLED="${LOCAL_DOCLING_RECYCLED:-true}"
     start_docling
     spawn_parsing
     # Docling is waited for too: a parse pod that cannot reach it would take parses and fail them.

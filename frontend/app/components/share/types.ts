@@ -41,6 +41,8 @@ export interface SharedMember {
   role: ShareRole;
   isOwner: boolean;
   isCurrentUser: boolean;
+  /** Nobody can change or remove this member here (a collection's creator): the row has no role menu. */
+  isLocked?: boolean;
 }
 
 /** An item selected in the search input (before submission) */
@@ -77,6 +79,8 @@ export interface ShareUser {
   email?: string;
   avatarUrl?: string;
   isInOrg: boolean;
+  /** False for a deactivated user (set where the list comes from the users API). */
+  isActive?: boolean;
 }
 
 /** For the SharedAvatarStack component */

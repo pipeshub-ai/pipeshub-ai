@@ -424,7 +424,9 @@ class ConfigLoad(Component):
         super().__init__()
         self.a = ConfigurationService(log, EncryptedKeyValueStore(log))
         self.b = ConfigurationService(log, EncryptedKeyValueStore(log))
-        self.key = f"/services/connectors/fault{uuid.uuid4().hex[:8]}/setting"
+        # A key the store holds as plain JSON, so every ``set_config`` of it is a plain overwrite. Under a path the store encrypts,
+        # a store may treat the key as write-once, and the load would then never get an acknowledged write after the first.
+        self.key = f"/services/janitor/fault{uuid.uuid4().hex[:8]}/setting"
         self.acked = 0              # the last value a write of ``a`` returned for
         self.tried = 0              # the last value ``a`` tried to write
 

@@ -109,7 +109,9 @@ RUN npm run build && \
 
 # tsc does not emit .hbs, and emailTemplates.ts reads them from ${process.cwd()}/src
 # at runtime, so every template under src is staged here with its path kept.
-RUN mkdir -p /app/templates && cd src && find . -name '*.hbs' -exec cp --parents {} /app/templates/ \;
+# The same goes for the API reference a plug-in brings (openapi-overlay.yaml in
+# its directory).
+RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plugins/*/openapi-overlay.yaml' \) -exec cp --parents {} /app/templates/ \;
 
 # -----------------------------------------------------------------------------
 # Stage 2: Frontend Build (Next.js in `frontend/`)
@@ -267,9 +269,10 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # What this image can run, for the installer and the chart to choose by (an image without the label predates them all
 # and gets the upstream layout): the sandbox broker and egress proxy, SECRET_KEY read from a file, the agent harness,
 # the engine image build files under /app/engine-src, the Private AI modes (model calls held to local models), and the
-# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed).
+# shallow /health/live route of the parsing service (the chart probes liveness there only when the capability is listed),
+# and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

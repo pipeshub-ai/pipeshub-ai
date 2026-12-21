@@ -179,6 +179,8 @@ async def stream_content(
     record_id: str | None = None,
     file_name: str | None = None,
     connector: str | None = None,
+    *,
+    public_only: bool = True,
 ) -> AsyncGenerator[bytes, None]:
     # Validate that signed_url is actually a string, not a coroutine
     if not isinstance(signed_url, str):
@@ -214,11 +216,18 @@ async def stream_content(
         # No total limit: it would cut off a large file that is still downloading.
         timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=60)
 
-        # The URL comes from the source, whose address a user chose: it gets the deployment's
-        # rule for such hosts. Presigned URLs must be used exactly as generated.
+        # The URL comes from the source, whose address a user chose. A personal connector
+        # (public_only, the default) reaches public addresses only; a team connector gets the
+        # deployment's rule for such hosts. Presigned URLs must be used exactly as generated.
         from app.connectors.sources.web.address_guard import create_guarded_session
 
-        async with create_guarded_session(allow_private=not private_addresses_blocked(), timeout=timeout) as session:
+        # WEB_CONNECTOR_ALLOWED_HOSTS is an operator's list for the Web connector; it never
+        # opens a private address to a personal connector.
+        async with create_guarded_session(
+            allow_private=not public_only and not private_addresses_blocked(),
+            operator_hosts=not public_only,
+            timeout=timeout,
+        ) as session:
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature
             async with session.get(
@@ -864,6 +873,7 @@ async def call_aiter_llm_stream_simple(
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            report_unresolved=True,
         )
         yield {
             "event": "complete",

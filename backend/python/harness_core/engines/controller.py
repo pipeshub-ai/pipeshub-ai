@@ -118,7 +118,12 @@ from harness_core.engines.input_staging import (
     not_placed,
     not_waiting,
 )
-from harness_core.engines.isolation import isolation_refusal
+from harness_core.engines.isolation import (
+    GVISOR_MIN_RELEASE,
+    engine_modes,
+    gvisor_release_verdict,
+    isolation_refusal,
+)
 from harness_core.engines.native import NativeTape, RecordsNative
 from harness_core.engines.native_policy import POLICY_CHECK_TOOL
 from harness_core.engines.outcome.faults import fault_of
@@ -182,7 +187,11 @@ from harness_core.sandbox.errors import (
     memory_limit_text,
 )
 from harness_core.sandbox.pool import WarmShape, shape_of
-from harness_core.sandbox.ports import hold_sandbox_flow, memory_exhausted
+from harness_core.sandbox.ports import (
+    broker_gvisor_release,
+    hold_sandbox_flow,
+    memory_exhausted,
+)
 from harness_core.sandbox.streams import collect
 from harness_core.sandbox.tar import put_files
 from harness_core.sandbox.types import (
@@ -1609,7 +1618,7 @@ class EngineController:
         log = self._log.bind(**run.correlation(), fence=run.fence)
         adapter, image = self._admit(run, log)
         health = await self._broker.health()
-        mode = self._admit_mode(run, log)
+        mode = self._admit_mode(run, health, log)
         self._admit_image(run, health, log)
         image_pin = self._image_pin(run, health, log)
         bundles = await self._resolve_skills(run, log)
@@ -1801,13 +1810,25 @@ class EngineController:
             raise self._refused(log, EngineImageNotConfigured("no sandbox image for this engine version"))
         return adapter, image
 
-    def _admit_mode(self, run: EngineRunContext, log: HarnessLog) -> RuntimeMode:
+    def _admit_mode(self, run: EngineRunContext, health: BrokerHealth, log: HarnessLog) -> RuntimeMode:
         """The runtime the run gets, read after this turn's ``health``, which refreshes the broker client's modes: gVisor
         installed on a running host is used at the next turn, not after a restart. Not ``health.modes``: under failover
         that holds only the providers that answered, while a provider that missed the check keeps its modes and acquire
-        still tries it."""
-        mode = engine_mode(self._broker.modes(), run.profile.isolation_min)
+        still tries it. gVisor counts only at a release the floor admits (``engine_modes``): one below it, inside a
+        known-bad range or of an unknown release is refused on a production install and passed over under the dev
+        override."""
+        offered = self._broker.modes()
+        release = broker_gvisor_release(self._broker, health)
+        modes = engine_modes(offered, release)
+        mode = engine_mode(modes, run.profile.isolation_min)
         if mode is None:
+            if RuntimeMode.GVISOR in offered and RuntimeMode.GVISOR not in modes:
+                log.warning(
+                    "engine.gvisor_release_refused",
+                    runscRelease=release or "unknown",
+                    verdict=gvisor_release_verdict(release),
+                    minRelease=GVISOR_MIN_RELEASE,
+                )
             raise self._refused(log, isolation_refusal(run.profile.isolation_min))
         return mode
 

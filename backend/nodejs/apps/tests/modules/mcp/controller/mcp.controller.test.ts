@@ -4,7 +4,8 @@ import sinon from 'sinon'
 import { createMockRequest, createMockResponse, createMockNext, createAuthenticatedRequest } from '../../../helpers/mock-request'
 import { createMockAppConfig } from '../../../helpers/fixtures/config.fixture'
 import { Logger } from '../../../../src/libs/services/logger.service'
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer'
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { isMcpRelay, MCP_RELAY_HEADER, relayKey } from '../../../../src/libs/middlewares/mcp-relay'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
@@ -109,6 +110,8 @@ describe('MCP Controller — handleMCPRequest', () => {
   // Activation events
   // =========================================================================
   describe('activation events', () => {
+    useTelemetryPlugin()
+
     // `clientInfo` is what the server reports once it has accepted initialize.
     const arm = (clientInfo?: { name: string; version: string }) => {
       mcpServerExports.createMCPServer = sinon.stub().returns({
@@ -1700,6 +1703,25 @@ describe('MCP Controller — handleMCPRequest', () => {
 
     afterEach(() => {
       oauthScopesExports.requiredOAuthScopes = origRequired
+    })
+
+    it('serves no tool the server extension point adds, while a tool it changes stays', async () => {
+      const edition = require('../../../../src/edition')
+      const stub = sinon.stub(edition, 'extendMcpServer').callsFake(async (server: any) => {
+        server._registeredTools.pipeshub_search.changed = true
+        server._registeredTools.added_tool = { remove: () => { removed.push('added_tool') } }
+      })
+      try {
+        await handleMCPRequest(appConfig)(
+          createMockRequest({ user: sessionUser, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }),
+          policyRes(),
+          createMockNext(),
+        )
+        expect(stub.calledOnce).to.equal(true)
+        expect(removed).to.deep.equal(['added_tool'])
+      } finally {
+        stub.restore()
+      }
     })
 
     it('changes nothing with the defaults: same scopes, chat actions, no chat override, no tool removed', async () => {

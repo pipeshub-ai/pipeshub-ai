@@ -22,9 +22,11 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace, push }),
 }));
 
-vi.mock('@/config', () => ({
+vi.mock('@/config', async () => ({
   useAuthStore: (fn: (s: object) => unknown) => fn({ isHydrated: true, setTokens, setUser }),
   GuestGuard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  // The page alone: the slot shows nothing. The usage notice has its own tests (usage-notice/__tests__).
+  useSignUpNotice: (await import('../sign-up-notice')).useNoSignUpNotice,
 }));
 
 vi.mock('@/lib/api/org-exists-public', () => ({
@@ -193,35 +195,11 @@ describe('SignUpPage', () => {
     expect(await screen.findByText(en.auth.signUp.errors.emailAlreadyExists)).toBeTruthy();
   });
 
-  it('says what telemetry shares and passes "Don\'t email me" to the sign-up when telemetry is on', async () => {
-    getOrgExists.mockResolvedValue({ exists: false, telemetry: true });
+  it('sends no opt-out when the edition shows no notice', async () => {
     signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
 
     await signUpThroughTheForm(() => {
-      expect(screen.getByText(en.auth.signUp.telemetryNotice)).toBeTruthy();
-      fireEvent.click(screen.getByRole('checkbox', { name: en.auth.signUp.telemetryOptOut }));
-    });
-
-    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
-  });
-
-  it('shows the telemetry notice when the deployment could not be asked whether it records telemetry', async () => {
-    getOrgExists.mockRejectedValue(new Error('network'));
-    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
-
-    await signUpThroughTheForm(() => {
-      expect(screen.getByText(en.auth.signUp.telemetryNotice)).toBeTruthy();
-      fireEvent.click(screen.getByRole('checkbox', { name: en.auth.signUp.telemetryOptOut }));
-    });
-
-    await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: true })));
-  });
-
-  it('shows no telemetry notice and sends no opt-out when the deployment records no telemetry', async () => {
-    signInWithPassword.mockResolvedValue({ accessToken: 'access', refreshToken: 'refresh' });
-
-    await signUpThroughTheForm(() => {
-      expect(screen.queryByText(en.auth.signUp.telemetryNotice)).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
     });
 
     await waitFor(() => expect(signUp).toHaveBeenCalledWith(expect.objectContaining({ contactOptOut: false })));

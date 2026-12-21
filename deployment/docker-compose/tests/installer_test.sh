@@ -398,6 +398,7 @@ check "reconfigure keeps the private-address switch" "$inner" 'get_existing_val 
 check "the private-address switch is written to .env" "$inner" 'optional_env_line PIPESHUB_BLOCK_PRIVATE_ADDRESSES'
 check "reconfigure keeps the page-fetch proxy switch" "$inner" 'get_existing_val PIPESHUB_WEB_FETCH_VIA_PROXY'
 check "the page-fetch proxy switch is written to .env" "$inner" 'optional_env_line PIPESHUB_WEB_FETCH_VIA_PROXY'
+check "the page-render switch in .env reaches the app" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'WEB_FETCH_RENDER_JS=${WEB_FETCH_RENDER_JS:-}'
 # The installer reads .env at load time (ARANGO_MEMORY_LIMIT_WAS), so every helper that read uses must be
 # defined above that line: replay the file's function definitions in order up to it, then the line itself.
 _load_env="$(mktemp)"
@@ -626,12 +627,13 @@ stop_block="$(awk '/if \$FLAG_STOP; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_
 check "stop enables all profiles" "$stop_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
 uninstall_profiles_block="$(awk '/if \$FLAG_UNINSTALL; then/{g=1} g{print} g&&/^fi/{exit}' "$INNER_INSTALLER")"
 check "uninstall enables all profiles" "$uninstall_profiles_block" 'COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"'
-# The list is every profile a Compose file the installer runs names (build files are for development only).
+# The list is every profile a Compose file the installer runs names (build files are for development only), and otel,
+# the edge collector's profile, whose overlay Compose file is not in this repository.
 _all_profiles="$(sed -n 's/^ALL_COMPOSE_PROFILES="\(.*\)"$/\1/p' "$INNER_INSTALLER" | tr ',' '\n' | sort -u)"
-_compose_profiles="$(for f in "$COMPOSE_DIR"/docker-compose*.yml; do
+_compose_profiles="$({ for f in "$COMPOSE_DIR"/docker-compose*.yml; do
     [[ "$(basename "$f")" == docker-compose.build.* ]] && continue
     sed -n 's/^ *profiles: *\[\(.*\)\].*/\1/p' "$f"
-  done | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
+  done; echo otel; } | tr ',' '\n' | tr -d ' "' | sed '/^$/d' | sort -u)"
 check_exact "stop and uninstall enable every profile of the Compose files" "$_all_profiles" "$_compose_profiles"
 check "stop removes orphans" "$stop_block" "down --remove-orphans"
 check "stop uses COMPOSE_PROJECT_NAME from .env" "$stop_block" 'PROJECT_NAME="$(resolve_project_name)"'
@@ -710,14 +712,21 @@ eval "$(extract_fn derive_compose_profiles "$INNER_INSTALLER")"
 eval "$(extract_fn opt_in_profiles "$INNER_INSTALLER")"
 _saved_env_val() { :; }
 eval "$(extract_fn _unquote "$INNER_INSTALLER")"
+eval "$(extract_fn env_assignments "$INNER_INSTALLER")"
+eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+eval "$(extract_fn env_unquoted "$INNER_INSTALLER")"
+eval "$(extract_fn env_copy_left "$INNER_INSTALLER")"
 eval "$(extract_fn persist_env_var "$INNER_INSTALLER")"
+eval "$(extract_fn env_file_set "$INNER_INSTALLER")"
 
 # The sandbox profile pairs with SANDBOX_MODE (broker, or docker while it
 # migrates); the plan step sets it before this runs (sandbox_plane_test.sh).
-dp() { DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
+dp() { ENV_FILE="${ENV_FILE:-/nonexistent}" DATA_STORE="$1" KV_STORE_TYPE="$2" MESSAGE_BROKER="$3" SANDBOX_MODE="${4-broker}" derive_compose_profiles; }
 check "arango + kafka + redis kv" "$(dp arangodb redis kafka)" "graph-arango,broker-kafka,sandbox"
 check "neo4j + redis + redis (slim)" "$(dp neo4j redis redis)" "graph-neo4j,sandbox"
 check "eval omits sandbox" "$(DEPLOY_TYPE=eval dp neo4j redis redis '')" "graph-neo4j"
+check "the edge collector runs on OTEL_COLLECTOR_ENABLED=1 alone" "$(OTEL_CHOICE=1 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker,otel"
+check_exact "and not on 0" "$(OTEL_CHOICE=0 dp neo4j redis redis)" "graph-neo4j,sandbox,sandbox-broker"
 check "neo4j + etcd + kafka (full custom)" "$(dp neo4j etcd kafka)" "graph-neo4j,kv-etcd,broker-kafka,sandbox"
 [[ -z "$(DEPLOY_TYPE=eval dp '' '' '' '')" ]] && pass "eval all-unset derives empty" || fail "eval all-unset derives empty"
 check "all-unset still includes sandbox" "$(dp '' '' '')" "sandbox"
@@ -742,6 +751,192 @@ echo "== In-tree installer: persist_env_var replaces in place =="
   printf 'SECRET_KEY=abc\n' >"$ENV_FILE"
   persist_env_var COMPOSE_PROFILES "graph-neo4j"
   check "missing key appended" "$(cat "$ENV_FILE")" "COMPOSE_PROFILES=graph-neo4j"
+  # Lines inside a quoted value are its text: only the hint outside it is replaced, and the value still sources.
+  printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' '# COMPOSE_PROFILES=hint' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "only the hint outside a quoted value is replaced" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'NOTE="a' '# COMPOSE_PROFILES=x' 'COMPOSE_PROFILES=y' 'export COMPOSE_PROFILES=z"' 'COMPOSE_PROFILES=graph-neo4j')"
+  # A value over several lines is replaced whole: none of its later lines is left behind.
+  printf '%s\n' 'A=1' 'export COMPOSE_PROFILES="x' 'y"' 'B=2' >"$ENV_FILE"
+  persist_env_var COMPOSE_PROFILES "graph-neo4j"
+  check_exact "a value over several lines is replaced whole" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'COMPOSE_PROFILES=graph-neo4j' 'B=2')"
+  # A quoted value that never closes: the run stops and nothing is written.
+  printf '%s\n' 'A=1' 'COMPOSE_PROFILES="x' 'y' >"$ENV_FILE"; cp "$ENV_FILE" "$ENV_FILE.before"
+  out="$(die() { echo "DIE $*"; exit 1; }; persist_env_var COMPOSE_PROFILES "graph-neo4j")"; rc=$?
+  check_exact "a quoted value that never closes stops the save" "$rc" "1"
+  check "and says why" "$out" "a quoted value that never closes"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$ENV_FILE.before" && echo same)" "same"
+  # A save writes in place (same inode) and leaves no copy of .env behind.
+  printf '%s\n' 'SECRET_KEY=s3cr3t' 'COMPOSE_PROFILES=x' >"$ENV_FILE"; chmod 644 "$ENV_FILE"; inode="$(stat -c %i "$ENV_FILE")"
+  persist_env_var COMPOSE_PROFILES y
+  check_exact "a save keeps the file's inode" "$(stat -c %i "$ENV_FILE")" "$inode"
+  check_exact "and leaves no copy beside it" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # A write cut short (a full disk, an interrupt) that is put back: .env is whole again, so no copy is kept, and the
+  # run stops saying so, never with a value.
+  cp -p "$ENV_FILE" "$TMP_ROOT/env_persist_before"
+  out="$(die() { echo "DIE $*"; exit 1; }
+    cat() { if [[ "${1:-}" == "$ENV_FILE.pipeshub-previous" ]]; then command cat "$@"; else printf 'PARTIAL'; return 1; fi; }
+    persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a write cut short stops the save" "$rc" "1"
+  check "and says .env was left unchanged" "$out" "${ENV_FILE} was left unchanged"
+  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  check_exact "and .env is put back as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no copy is kept" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # The copy cannot be put back either: it is kept, private and whole, and the run stops naming it.
+  out="$(die() { echo "DIE $*"; exit 1; }; cat() { printf 'PARTIAL'; return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a write that cannot be put back stops the save" "$rc" "1"
+  check "and names the copy" "$out" "$ENV_FILE.pipeshub-previous"
+  check_exact "which is whole" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  command cp -p "$TMP_ROOT/env_persist_before" "$ENV_FILE"; rm -f "${ENV_FILE:?}.pipeshub-previous"
+  # The copy cannot be made (a full disk): the save stops before .env is touched, and no partial copy is left.
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var COMPOSE_PROFILES z)"; rc=$?
+  check_exact "a copy that cannot be made stops the save" "$rc" "1"
+  check_exact "before .env is touched" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_persist_before" && echo same)" "same"
+  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+)
+
+echo "== In-tree installer: a save put back after a failed write leaves the engines recovery working =="
+(
+  for fn in _unquote get_existing_val env_unquoted engines_set_env engines_recover_after_move; do eval "$(extract_fn "$fn" "$INNER_INSTALLER")"; done
+  ENV_FILE="$TMP_ROOT/env_recover"; LOG="$TMP_ROOT/recover.log"; : >"$LOG"
+  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'PIPESHUB_ENGINES=on' >"$ENV_FILE"
+  # The first write fails and is put back; the run dies and the EXIT trap restarts the app with engines off.
+  (
+    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cat() { if [[ "${1:-}" != "$ENV_FILE.pipeshub-previous" && ! -e "$TMP_ROOT/recover.failed" ]]; then : >"$TMP_ROOT/recover.failed"; printf 'PARTIAL'; return 1; fi; command cat "$@"; }
+    trap engines_recover_after_move EXIT
+    persist_env_var SANDBOX_MODE broker
+  ) >/dev/null 2>&1
+  check "the app is restarted after the failed save" "$(cat "$LOG")" "compose up -d --no-deps pipeshub-ai"
+  check_exact "with engines off in .env" "$(grep -E '^(HARNESS_ENGINE_RUNS|PIPESHUB_ENGINES)=' "$ENV_FILE" | tr '\n' ' ')" "HARNESS_ENGINE_RUNS=false PIPESHUB_ENGINES=off "
+  check_exact "and no copy is left" "$([[ -e "$ENV_FILE.pipeshub-previous" ]] && echo left || echo none)" "none"
+  # The write and its put-back both fail: .env is partial and the copy is the only whole file. The recovery neither
+  # saves (which would copy the partial .env over it) nor restarts the app on the partial .env; it says what to do.
+  printf '%s\n' 'SANDBOX_MODE=broker' 'HARNESS_ENGINE_RUNS=true' 'SECRET_KEY=s3cr3t' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  cp "$ENV_FILE" "$TMP_ROOT/env_recover_before"; : >"$LOG"
+  out="$(
+    info() { :; }; warn() { :; }; error() { echo "x $*"; }; die() { error "$*"; exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cat() { printf 'PARTIAL'; return 1; }
+    trap engines_recover_after_move EXIT
+    persist_env_var SANDBOX_MODE broker
+  )"; rc=$?
+  check_exact "a put-back that fails ends the run non-zero" "$([[ "$rc" != 0 ]] && echo failed)" "failed"
+  check_exact "the copy keeps the whole .env" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and stays private" "$(stat -c %a "$ENV_FILE.pipeshub-previous" 2>/dev/null)" "600"
+  check_exact "the recovery writes nothing to .env" "$(command cat "$ENV_FILE")" "PARTIAL"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  check "it says to compare the two files" "$out" "Compare the two files"
+  check "and how to go on" "$out" "--disable-engines"
+  check_exact "never with a value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+  # A copy that cannot be made inside the recovery's save must not take the existing copy with it.
+  : >"$LOG"
+  (
+    info() { :; }; warn() { :; }; error() { :; }; die() { exit 1; }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    cp() { return 1; }
+    trap engines_recover_after_move EXIT
+    exit 1
+  ) >/dev/null 2>&1
+  check_exact "a failing copy in the recovery keeps the existing copy" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+  check_exact "and starts nothing" "$(command cat "$LOG")" ""
+  out="$(die() { echo "DIE $*"; exit 1; }; cp() { return 1; }; persist_env_var SANDBOX_MODE broker)"; rc=$?
+  check_exact "a save with a copy present stops" "$rc" "1"
+  check "before touching it, saying what to do" "$out" "Compare the two files"
+  check_exact "and the copy is kept" "$(cmp -s "$ENV_FILE.pipeshub-previous" "$TMP_ROOT/env_recover_before" && echo same)" "same"
+)
+
+echo "== In-tree installer: a copy left by a save that could not be put back stops the run before .env is read =="
+(
+  work="$TMP_ROOT/leftover-copy"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  printf '%s\n' 'COMPOSE_PROJECT_NAME=testproj' 'SECRET_KEY=s3cr3t' >"$work/.env"
+  printf '%s\n' 'COMPOSE_PROJECT_NAME=testproj' 'SECRET_KEY=s3cr3t-whole' >"$work/.env.pipeshub-previous"
+  cp -p "$work/.env" "$work/env.before"; cp -p "$work/.env.pipeshub-previous" "$work/copy.before"
+  for args in "--reconfigure --yes --print-env-only" "--upgrade"; do
+    # shellcheck disable=SC2086
+    out="$(cd "$work" && bash ./install.sh $args </dev/null 2>&1)"; rc=$?
+    check_exact "$args with a leftover copy stops" "$([[ "$rc" != 0 ]] && echo stopped)" "stopped"
+    check "and says to compare the two files" "$out" "Compare the two files"
+    check "naming the copy" "$out" "$work/.env.pipeshub-previous"
+    check_exact "but no value" "$(grep -c 's3cr3t' <<<"$out")" "0"
+    check_exact "and .env is not changed" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
+    check_exact "nor the copy" "$(cmp -s "$work/.env.pipeshub-previous" "$work/copy.before" && echo same)" "same"
+  done
+)
+
+echo "== In-tree installer: env_file_set replaces only a real assignment =="
+(
+  ENV_FILE="$TMP_ROOT/env_pin"
+  printf '%s\n' 'A=1' 'export PIPESHUB_APP_PINNED=old' 'B=2' >"$ENV_FILE"; chmod 644 "$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an exported pin is replaced, one line left" "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$ENV_FILE")" "1"
+  check_exact "with the new value" "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "the file stays private" "$(stat -c %a "$ENV_FILE")" "600"
+  check_exact "and the shell's copy follows" "$PIPESHUB_APP_PINNED" "new"
+  # Lines inside a quoted value are its text: the value stays whole and the real pin is written once.
+  printf '%s\n' 'NOTE="a' 'PIPESHUB_APP_PINNED=y' 'export PIPESHUB_APP_PINNED=x"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a quoted value holding pin-like lines is left intact" \
+    "$(env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s" "$NOTE" "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE" 2>/dev/null)" \
+    "a"$'\nPIPESHUB_APP_PINNED=y\nexport PIPESHUB_APP_PINNED=x|new'
+  check_exact "and the real pin is written once" "$(grep -cx 'PIPESHUB_APP_PINNED=new' "$ENV_FILE")" "1"
+  # A pin whose quoted value runs over several lines is replaced whole.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED="x' 'y"' 'B=2' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a pin over several lines is replaced whole, in place" "$(cat "$ENV_FILE")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new' 'B=2')"
+  # A longer key that starts with the pin's name is another key; each plain duplicate of the pin gets the new value.
+  printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=old' 'PIPESHUB_APP_PINNED=older' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a longer key is untouched and every duplicate takes the new value" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'PIPESHUB_APP_PINNED_X=keep' 'PIPESHUB_APP_PINNED=new' 'PIPESHUB_APP_PINNED=new')"
+  # A CRLF line is still the pin's assignment: replaced, and the other CRLF lines are kept as they were.
+  printf 'A=1\r\nPIPESHUB_APP_PINNED=old\r\nB=2\r\n' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a CRLF pin line is replaced" "$(od -An -c "$ENV_FILE" | tr -s ' \n' ' ')" "$(printf 'A=1\r\nPIPESHUB_APP_PINNED=new\nB=2\r\n' | od -An -c | tr -s ' \n' ' ')"
+  # An indented assignment is one to `. .env` and Compose too: every copy takes the new pin, and none wins stale.
+  printf '%s\n' 'PIPESHUB_APP_PINNED=old' '  PIPESHUB_APP_PINNED=older' $'\texport PIPESHUB_APP_PINNED=oldest' >"$ENV_FILE"
+  eval "$(extract_fn get_existing_val "$INNER_INSTALLER")"
+  check_exact "an indented assignment is read as \`. .env\` reads it, the last one winning" "$(get_existing_val PIPESHUB_APP_PINNED x)" "oldest"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an indented older pin does not win when .env is sourced" \
+    "$(env -i bash -c 'set -a; . "$1"; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE")" "new"
+  check_exact "and no copy keeps an old value" "$(grep -c 'old' "$ENV_FILE")" "0"
+  # An indented line that opens a quoted value: the lines inside it are its text, never the pin.
+  printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a value opened on an indented line keeps its lines" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' '  NOTE="a' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=new')"
+  # Escaped quotes as `. .env` reads them: `\"` and `\\` inside double quotes do not end the value, a backslash in single
+  # quotes is plain text.
+  printf '%s\n' 'NOTE="a\"b' 'export PIPESHUB_APP_PINNED=inside' 'end"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an escaped quote does not end the value, whose lines are kept" "$(cat "$ENV_FILE")" \
+    "$(printf '%s\n' 'NOTE="a\"b' 'export PIPESHUB_APP_PINNED=inside' 'end"' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "and .env sources to the new pin" "$(env -i bash -c 'set -a; . "$1" || exit 1; printf %s "$PIPESHUB_APP_PINNED"' _ "$ENV_FILE" 2>/dev/null)" "new"
+  printf '%s\n' 'NOTE="a\\' 'PIPESHUB_APP_PINNED=inside"' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "an escaped backslash does not end the value" "$(sed -n 2p "$ENV_FILE")" 'PIPESHUB_APP_PINNED=inside"'
+  printf '%s\n' "NOTE='a\\'" 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"
+  env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a backslash in single quotes escapes nothing" "$(cat "$ENV_FILE")" "$(printf '%s\n' "NOTE='a\\'" 'PIPESHUB_APP_PINNED=new')"
+  # A symlinked .env stays a symlink: the pin is written to its target, which is private.
+  printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=old' >"$TMP_ROOT/env_pin_target"; chmod 644 "$TMP_ROOT/env_pin_target"
+  ln -sfn "$TMP_ROOT/env_pin_target" "$TMP_ROOT/env_pin_link"
+  ENV_FILE="$TMP_ROOT/env_pin_link" env_file_set PIPESHUB_APP_PINNED new
+  check_exact "a symlinked .env stays a symlink" "$([[ -L "$TMP_ROOT/env_pin_link" ]] && echo link)" "link"
+  check_exact "and its target holds the new pin" "$(cat "$TMP_ROOT/env_pin_target")" "$(printf '%s\n' 'A=1' 'PIPESHUB_APP_PINNED=new')"
+  check_exact "and the target is private" "$(stat -c %a "$TMP_ROOT/env_pin_target")" "600"
+  # A quoted value that never closes: the run stops, names the file and key, and nothing is written.
+  printf '%s\n' 'A=1' 'NOTE="s3cr3t-value' 'PIPESHUB_APP_PINNED=old' >"$ENV_FILE"; chmod 600 "$ENV_FILE"; cp -p "$ENV_FILE" "$TMP_ROOT/env_pin_before"
+  out="$(die() { echo "DIE $*"; exit 1; }; env_file_set PIPESHUB_APP_PINNED new)"; rc=$?
+  check_exact "a quoted value that never closes stops the pin" "$rc" "1"
+  check "and names the file and key" "$out" "${ENV_FILE} has a quoted value that never closes, so PIPESHUB_APP_PINNED"
+  check_exact "but not the value" "$(grep -c 's3cr3t-value' <<<"$out")" "0"
+  check_exact "and leaves the file as it was" "$(cmp -s "$ENV_FILE" "$TMP_ROOT/env_pin_before" && echo same)" "same"
 )
 
 echo "== In-tree installer: the opt-in postgres profiles =="
@@ -914,6 +1109,58 @@ check ".env writer lists all ten PG passwords" "$(grep -cE "^PG_[A-Z]*_PASSWORD=
   status=0; out="$(cd "$work" && PIPESHUB_PG_METRICS=maybe bash ./install.sh --yes --print-env-only 2>&1)" || status=$?
   [[ $status -ne 0 ]] && pass "a value other than on or off is refused" || fail "a value other than on or off is refused"
   check "the refusal names the variable" "$out" "PIPESHUB_PG_METRICS must be on or off"
+)
+
+# The edge collector's switch: the caller's value wins over the saved one, either way, and is saved, so a later run (or the
+# --upgrade a --print-env-only run hands over to) without it in the shell keeps the same profile.
+(
+  # Without --upgrade the installer checks the host first and stops below 4 CPU cores, before .env is written.
+  cores="$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)"
+  if (( cores > 0 && cores < 4 )); then pass "the otel switch cases (skipped: ${cores} CPU cores, the installer needs 4)"; exit 0; fi
+  work="$TMP_ROOT/otel-switch"; mkdir -p "$work"
+  cp "$INNER_INSTALLER" "$work/install.sh"
+  cp "$COMPOSE_DIR/docker-compose.yml" "$COMPOSE_DIR/env.template" "$work/"
+  # A stub docker, as in the upgrade cases below: the host's real one (or none) must not decide what the installer does.
+  nodocker="$work/nodocker"; mkdir -p "$nodocker"
+  printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$nodocker/docker"; chmod +x "$nodocker/docker"
+  export PIPESHUB_IMAGE_CAPABILITIES="sandbox-broker,secret-key-file,agent-harness"
+  base='IMAGE_TAG=0.6.0-slim\nSECRET_KEY=abc\nAPP_PORT=3000\nPROJECT_NAME=testproj\nDATA_STORE=neo4j\nCOMPOSE_PROFILES=graph-neo4j,sandbox\n'
+  profiles() { printf ',%s,' "$(grep '^COMPOSE_PROFILES=' "$work/.env" | cut -d= -f2-)"; }
+  run() { (cd "$work" && env -u OTEL_COLLECTOR_ENABLED PATH="$nodocker:$PATH" "$@" bash ./install.sh $mode --yes --print-env-only >/dev/null 2>&1 </dev/null) \
+    || fail "the installer exits 0 (${*:-unset} ${mode:-on reuse})"; }
+  for mode in "" --reconfigure; do
+    printf "${base}OTEL_COLLECTOR_ENABLED=0\n" >"$work/.env"
+    run OTEL_COLLECTOR_ENABLED=1
+    check "a shell 1 over a saved 0 adds otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    check_exact "and saves 1, once ${mode:-on reuse}" "$(grep -c '^OTEL_COLLECTOR_ENABLED=1$' "$work/.env"):$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "1:1"
+    run
+    check "the next run without it keeps otel ${mode:-on reuse}" "$(profiles)" ",otel,"
+    run OTEL_COLLECTOR_ENABLED=0
+    [[ "$(profiles)" != *",otel,"* ]] && pass "a shell 0 over a saved 1 drops otel ${mode:-on reuse}" || fail "a shell 0 over a saved 1 drops otel ${mode:-on reuse}"
+    check_exact "and saves 0 ${mode:-on reuse}" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=0"
+    run
+    [[ "$(profiles)" != *",otel,"* ]] && pass "the next run without it keeps otel off ${mode:-on reuse}" || fail "the next run without it keeps otel off ${mode:-on reuse}"
+  done
+  printf "$base" >"$work/.env"; mode=""
+  run
+  [[ "$(profiles)" != *",otel,"* && "$(grep -c '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" == 0 ]] \
+    && pass "unset in the shell and .env: no otel, nothing saved" || fail "unset in the shell and .env: no otel, nothing saved"
+  # A fresh install whose PIPESHUB_ENV_EXTRA sets the switch: the profile follows it on that same run.
+  rm -f "$work/.env"; printf 'OTEL_COLLECTOR_ENABLED=1\n' >"$work/extra.env"
+  run PIPESHUB_ENV_EXTRA="$work/extra.env"
+  check "OTEL_COLLECTOR_ENABLED=1 from PIPESHUB_ENV_EXTRA adds otel on the first run" "$(profiles)" ",otel,"
+  # Exported empty is no choice: a saved 1 survives a --reconfigure.
+  printf "${base}OTEL_COLLECTOR_ENABLED=1\n" >"$work/.env"; mode=--reconfigure
+  run OTEL_COLLECTOR_ENABLED=
+  check "an empty OTEL_COLLECTOR_ENABLED keeps a saved 1 across --reconfigure" "$(profiles)" ",otel,"
+  check_exact "and in .env" "$(grep '^OTEL_COLLECTOR_ENABLED=' "$work/.env")" "OTEL_COLLECTOR_ENABLED=1"
+  mode=""
+  # A saved switch is read as the rest of the installer reads .env: an `export` line, indented, quoted.
+  for line in 'export OTEL_COLLECTOR_ENABLED=1' '  OTEL_COLLECTOR_ENABLED="1"' "OTEL_COLLECTOR_ENABLED='1'"; do
+    printf "${base}%s\n" "$line" >"$work/.env"
+    run
+    check "a saved [${line}] adds otel" "$(profiles)" ",otel,"
+  done
 )
 
 # The exporters' host ports: a port another program holds moves to the next free one (saved); a saved or own port is kept.
@@ -1150,6 +1397,220 @@ check "the sudo re-exec keeps an exported monitoring password" "$_kept" "PG_MONI
     check_exact "--upgrade with a ${q}-quoted PIPESHUB_IMAGE exits 0" "$rc" "0"
     check "the app image is read without quotes (${q})" "$(cat "$work/docker.log")" " registry.internal:5000/pipeshubai/pipeshub-ai:0.6.0-slim "
   done
+  # A repository given to a run that reuses .env is the one checked and saved; re-reading .env does not swap the saved one back.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a newly given PIPESHUB_IMAGE exits 0" "$rc" "0"
+  check "the new repository is the image checked" "$(cat "$work/docker.log")" " registry.internal:5000/new/app:0.6.0-slim "
+  check_exact "the old repository is not used" "$(grep -c 'old/app' "$work/docker.log")" "0"
+  check_exact "the new repository is saved in .env" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  # A digest pinned in the old repository would still be the image Compose starts, so it goes with the repository.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade with a new repository over a pinned old one exits 0" "$rc" "0"
+  check_exact "the old repository's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1)
+  check_exact "the same repository given again changes nothing more" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  # An engine-only command restarts the app and exits before the save: a new repository there is refused, not run unsaved.
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" \
+    "PIPESHUB_IMAGE=registry.internal:5000/old/app" >"$work/.env"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag with a new repository is refused" "$rc" "1"
+    check "$flag names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    check_exact "$flag leaves the saved repository" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/old/app"
+  done
+  # A .env with no PIPESHUB_IMAGE line runs the default repository: naming that one is no change, so nothing is refused or cleared.
+  default_repo="$(sed -n 's/^DEFAULT_APP_IMAGE_REPO="\(.*\)"$/\1/p' "$work/install.sh")"
+  default_pin="${default_repo}@sha256:$(printf 'c%.0s' {1..64})"
+  printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "PIPESHUB_APP_PINNED=$default_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default repository over no saved line exits 0" "$rc" "0"
+  check_exact "the default repository named is not a change" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+  check_exact "and its pin is kept" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$default_pin"
+  for flag in --disable-engines --enable-engines; do
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+    check_exact "$flag naming the default repository is not refused as a change" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+  done
+  # An `export` line is the saved repository too (`. .env` and Compose read it): naming it again is no change.
+  old_pin="registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})"
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+      "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming the exported repository again exits 0 (${saved})" "$rc" "0"
+    check_exact "the exported repository named again is not a change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+    check_exact "and its pin is kept (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+    for flag in --disable-engines --enable-engines; do
+      # A fresh .env each run, so an earlier run's save cannot have rewritten the `export` line as a plain one.
+      printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+        "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "$saved" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the exported repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+    done
+  done
+  # The default repository named over an exported mirror is a change: refused where it cannot be saved, and the pin goes.
+  exported=("IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
+    "MONGO_PASSWORD=m" "COMPOSE_PROFILES=graph-neo4j" "COMPOSE_PROJECT_NAME=testproj" "export PIPESHUB_IMAGE=registry.internal:5000/old/app")
+  for flag in --disable-engines --enable-engines; do
+    printf '%s\n' "${exported[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$flag naming the default over an exported mirror is refused" "$rc" "1"
+    check "$flag over an exported mirror names the way to change both" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+  done
+  printf '%s\n' "${exported[@]}" "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE="$default_repo" PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade naming the default over an exported mirror exits 0" "$rc" "0"
+  check "the default over an exported mirror is a change" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> ${default_repo}"
+  check_exact "and the mirror's pin is cleared" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+  # A run given no repository checks the one an `export` line saved, the one `. .env` and Compose use.
+  for saved in 'export PIPESHUB_IMAGE=registry.internal:5000/old/app' 'export PIPESHUB_IMAGE="registry.internal:5000/old/app"'; do
+    printf '%s\n' "${exported[@]:0:7}" "$saved" >"$work/.env"
+    : >"$work/docker.log"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade over an exported repository exits 0 (${saved})" "$rc" "0"
+    check "the exported repository is the image checked (${saved})" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+    check_exact "the default repository is not checked (${saved})" "$(grep -c "${default_repo}:" "$work/docker.log")" "0"
+    # --reconfigure rewrites .env from the start-up value, so that read must see the `export` line too, or the mirror is lost.
+    printf '%s\n' "${exported[@]:0:7}" "$saved" >"$work/.env"
+    : >"$work/docker.log"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--reconfigure over an exported repository exits 0 (${saved})" "$rc" "0"
+    check "--reconfigure checks the exported repository (${saved})" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:"
+    check_exact "--reconfigure does not check the default repository (${saved})" "$(grep -c "${default_repo}:" "$work/docker.log")" "0"
+    check_exact "the rewritten .env sources to the exported repository (${saved})" \
+      "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
+  done
+  # A line inside a quoted value is no assignment to `. .env`, Compose or env_assignments: never the repository.
+  for mode in --reconfigure --upgrade; do
+    printf '%s\n' "${exported[@]}" 'HAND_NOTE="first line' 'PIPESHUB_IMAGE=decoy.example/app' 'last line"' >"$work/.env"
+    : >"$work/docker.log"
+    args=(--upgrade --print-env-only); [[ "$mode" == --reconfigure ]] && args=(--reconfigure --yes --print-env-only)
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh "${args[@]}" </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "$mode over a decoy line in a quoted value exits 0" "$rc" "0"
+    check "$mode checks the saved repository, not the decoy" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:"
+    check_exact "$mode never checks the decoy" "$(grep -c 'decoy.example' "$work/docker.log")" "0"
+    check_exact "after $mode .env sources to the saved repository" \
+      "$(env -i bash -c 'set -a; . "$1"; printf %s "${PIPESHUB_IMAGE:-}"' _ "$work/.env" 2>/dev/null)" "registry.internal:5000/old/app"
+  done
+  # A repository built from another .env value is checked as `. .env` and Compose expand it.
+  printf '%s\n' "${exported[@]:0:7}" "REGISTRY=registry.internal:5000" 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' >"$work/.env"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository built from \${REGISTRY} exits 0" "$rc" "0"
+  check "--upgrade checks the expanded repository" "$(cat "$work/docker.log")" " registry.internal:5000/old/app:0.6.0-slim "
+  check_exact "--upgrade never checks the unexpanded name" "$(grep -cF '${REGISTRY}' "$work/docker.log")" "0"
+  # --reconfigure cannot write that line back so that it means the same: it stops, pulling nothing, with .env as it was.
+  cp "$work/.env" "$work/env.before"
+  : >"$work/docker.log"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --reconfigure --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--reconfigure over a repository built from \${REGISTRY} is refused" "$rc" "1"
+  check "and names the key" "$(cat "$work/out.txt")" "PIPESHUB_IMAGE cannot be written to"
+  check_exact "and pulls or starts nothing" "$(grep -cE ' (pull|up) ' "$work/docker.log")" "0"
+  check_exact "and leaves .env as it was" "$(cmp -s "$work/.env" "$work/env.before" && echo same)" "same"
+  # The saved repository is compared as `. .env` expands it, which is what Compose runs: that one given again, in its
+  # expanded form, is no change; another one still is, and its save replaces the `export` line.
+  image_lines() { grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"; }
+  for saved in 'export PIPESHUB_IMAGE=${REGISTRY}/old/app' 'export PIPESHUB_IMAGE="${REGISTRY}/old/app"'; do
+    reg_env=("${exported[@]:0:7}" "REGISTRY=registry.internal:5000" "$saved" "PIPESHUB_APP_PINNED=$old_pin")
+    for args in "--upgrade --print-env-only" "--yes --print-env-only"; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh $args </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$args naming the expanded saved repository exits 0 (${saved})" "$rc" "0"
+      check_exact "$args naming the expanded saved repository is no change (${saved})" "$(grep -c 'Image repository:' "$work/out.txt")" "0"
+      check_exact "$args keeps the pin (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED=$old_pin"
+      check_exact "$args writes no second repository line (${saved})" "$(image_lines)" "1"
+    done
+    for flag in --disable-engines --enable-engines; do
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/old/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1)
+      check_exact "$flag naming the expanded saved repository is not refused (${saved})" "$(grep -c 'Changing the app image' "$work/out.txt")" "0"
+      printf '%s\n' "${reg_env[@]}" >"$work/.env"
+      (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+        DOCKER_LOG="$work/docker.log" bash ./install.sh "$flag" </dev/null >"$work/out.txt" 2>&1); rc=$?
+      check_exact "$flag naming another repository over \${REGISTRY} is refused (${saved})" "$rc" "1"
+      check "$flag over \${REGISTRY} names the way to change both (${saved})" "$(cat "$work/out.txt")" "Changing the app image (PIPESHUB_IMAGE) needs a run that starts the app"
+    done
+    printf '%s\n' "${reg_env[@]}" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "--upgrade naming another repository over \${REGISTRY} exits 0 (${saved})" "$rc" "0"
+    check "the change names the expanded repositories (${saved})" "$(cat "$work/out.txt")" "Image repository: registry.internal:5000/old/app -> registry.internal:5000/new/app"
+    check_exact "and the pin is cleared (${saved})" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" "PIPESHUB_APP_PINNED="
+    check_exact "and the export line is replaced, not joined by a second (${saved})" "$(image_lines):$(grep -E '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env")" \
+      "1:PIPESHUB_IMAGE=registry.internal:5000/new/app"
+  done
+  # A line inside a quoted value is that value's text, whatever it looks like: a save leaves it, or .env no longer sources.
+  sourced() { env -i bash -c 'set -a; . "$1" || exit 1; printf "%s|%s|%s" "${COMPOSE_PROJECT_NAME:-}" "${PIPESHUB_IMAGE:-}" "$HAND_NOTE"' _ "$work/.env" 2>/dev/null; }
+  for closing in 'export COMPOSE_PROJECT_NAME=inside"' 'COMPOSE_PROJECT_NAME=inside"'; do
+    printf '%s\n' "${exported[@]:0:7}" 'HAND_NOTE="first line' "$closing" >"$work/.env"
+    (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+      DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+    check_exact "a reuse over a quoted value ending in '${closing}' exits 0" "$rc" "0"
+    check_exact "and .env still sources, the value intact (${closing})" "$(sourced)" "testproj||first line"$'\n'"${closing%\"}"
+    check_exact "and the project name is written once (${closing})" "$(grep -c '^COMPOSE_PROJECT_NAME=testproj$' "$work/.env")" "1"
+  done
+  printf '%s\n' "${exported[@]:0:7}" "PIPESHUB_IMAGE=registry.internal:5000/old/app" 'HAND_NOTE="first line' 'export PIPESHUB_IMAGE=evil"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade changing the repository beside a quoted value ending in 'export PIPESHUB_IMAGE=evil\"' exits 0" "$rc" "0"
+  check_exact "and .env still sources, with the new repository and the value intact" "$(sourced)" "testproj|registry.internal:5000/new/app|first line"$'\nexport PIPESHUB_IMAGE=evil'
+  check_exact "and the real repository line is the one replaced" "$(grep -c '^PIPESHUB_IMAGE=registry.internal:5000/new/app$' "$work/.env"):$(grep -c 'old/app' "$work/.env")" "1:0"
+  check_exact "and the closing line is untouched" "$(grep -cx 'export PIPESHUB_IMAGE=evil"' "$work/.env")" "1"
+  # A saved line whose quoted value runs over several lines is replaced whole, its later lines with it.
+  printf '%s\n' "${exported[@]:0:7}" 'export PIPESHUB_IMAGE="registry.internal:5000/old/app' 'note"' "PIPESHUB_APP_PINNED=$old_pin" >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_IMAGE=registry.internal:5000/new/app PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --upgrade --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "--upgrade over a repository line quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources to the new repository" "$(sourced)" "testproj|registry.internal:5000/new/app|"
+  check_exact "and holds one repository line, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_IMAGE=' "$work/.env"):$(grep -cx 'note"' "$work/.env")" "1:0"
+  printf '%s\n' "${exported[@]:0:5}" "${exported[6]}" 'export COMPOSE_PROFILES="graph-neo4j' 'sandbox"' >"$work/.env"
+  (cd "$work" && env -u PIPESHUB_IMAGE -u PIPESHUB_IMAGE_CAPABILITIES PATH="$work/bin:$PATH" \
+    DOCKER_LOG="$work/docker.log" bash ./install.sh --yes --print-env-only </dev/null >"$work/out.txt" 2>&1); rc=$?
+  check_exact "a reuse over profiles quoted over two lines exits 0" "$rc" "0"
+  check_exact "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$work/.env" 2>/dev/null)" "ok"
+  check_exact "and the profiles are written once, none of the old value left" \
+    "$(grep -cE '^(export[[:space:]]+)?COMPOSE_PROFILES=' "$work/.env"):$(grep -cx 'sandbox"' "$work/.env")" "1:0"
+  # A launch pins the new repository's digest after the old pin was queued to be cleared: the save must keep the new digest.
+  (
+    for fn in env_file_set env_assignments persist_env_var pin_release_images persist_requested_image_source; do extract_fn "$fn" "$work/install.sh"; done >"$work/pin-fns.sh"
+    . "$work/pin-fns.sh"
+    image_verify_mode() { echo off; }; warn() { :; }
+    pin_release_image() { printf '%s@sha256:%s' "$2" "$(printf 'd%.0s' {1..64})"; }
+    ENV_FILE="$work/.env"; _APP_IMAGE="registry.internal:5000/new/app:0.6.0-slim"; _SANDBOX_IMAGE=""
+    printf '%s\n' "PIPESHUB_IMAGE=registry.internal:5000/old/app" "PIPESHUB_APP_PINNED=registry.internal:5000/old/app@sha256:$(printf 'a%.0s' {1..64})" >"$ENV_FILE"
+    _REQUESTED_SOURCE_VARS=("PIPESHUB_IMAGE=registry.internal:5000/new/app" PIPESHUB_APP_PINNED=)
+    pin_release_images true false >/dev/null 2>&1
+    persist_requested_image_source
+  )
+  check_exact "a launch that changes the repository saves the new digest" "$(grep '^PIPESHUB_APP_PINNED=' "$work/.env")" \
+    "PIPESHUB_APP_PINNED=registry.internal:5000/new/app:0.6.0-slim@sha256:$(printf 'd%.0s' {1..64})"
+  check_exact "and the new repository with it" "$(grep '^PIPESHUB_IMAGE=' "$work/.env")" "PIPESHUB_IMAGE=registry.internal:5000/new/app"
   # The command printed to start PipesHub, pasted into a shell, hands Compose an overrides path with a space as one file.
   printf 'services: {}\n' >"$work/my extra.yml"
   printf '%s\n' "IMAGE_TAG=0.6.0-slim" "SECRET_KEY=abcdefghijklmnopqrstuvwxyz0123456789" "DATA_STORE=neo4j" "NEO4J_PASSWORD=n" \
@@ -1223,7 +1684,8 @@ check "PIPESHUB_NO_PULL=yes skips the refresh" "$(should_pull_image false false 
 check "refresh target honours the pinned tag" "$inner" '_APP_IMAGE="${APP_IMAGE_REPO}:${IMAGE_TAG:-latest}"'
 
 # Downstream builds: image repository and extra compose files.
-check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}"'
+check "app image repository defaults to pipeshubai/pipeshub-ai" "$inner" 'DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"'
+check "and PIPESHUB_IMAGE replaces the default" "$inner" 'APP_IMAGE_REPO="${PIPESHUB_IMAGE:-$DEFAULT_APP_IMAGE_REPO}"'
 check "compose app image follows PIPESHUB_IMAGE" "$(cat "$REPO_ROOT/deployment/docker-compose/docker-compose.yml")" 'image: ${PIPESHUB_APP_PINNED:-${PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai}:${IMAGE_TAG:-latest}}'
 check "extra compose files are read from PIPESHUB_COMPOSE_OVERRIDES" "$inner" 'read -r -a _compose_overrides <<< "$PIPESHUB_COMPOSE_OVERRIDES"'
 check "image and overrides are saved in .env" "$inner" 'printf '"'"'PIPESHUB_COMPOSE_OVERRIDES=%s\n'"'"' "$PIPESHUB_COMPOSE_OVERRIDES" >> "$ENV_FILE"'
@@ -1275,8 +1737,11 @@ mkdir -p "$BI_REPO"
     && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m two
 )
 BI_HEAD="$(git -C "$BI_REPO" rev-parse HEAD)"
-check "version is the newest release tag, without the v" \
-  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.3]"
+check "a commit after the release tag has no version" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[]"
+git -C "$BI_REPO" tag v1.2.4
+check "version is the release tag on HEAD, without the v" \
+  "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$APP_VERSION]")" "[1.2.4]"
 check "commit is the full HEAD SHA" \
   "$(unset APP_VERSION GIT_COMMIT; export_build_info "$BI_REPO"; echo "[$GIT_COMMIT]")" "[$BI_HEAD]"
 check "values already in the environment win" \

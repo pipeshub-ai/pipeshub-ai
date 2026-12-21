@@ -25,6 +25,7 @@ import os
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from app import platform_events
 from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kg.writers import KgWriter
@@ -319,7 +320,7 @@ async def decide_sks(tx: Tx, org: str, facts: dict[int, Fact | None], sks: Itera
         if mine and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
             again = await _by_classes(tx, org, facts, mine, access_sql.grants_of(access))
             if n := sum(sk not in again[v] for v, got in (("admit", j.admit), ("deny", j.deny), ("walk", j.walk)) for sk in got if sk in mine):
-                kg_read.ROOT_FACTS.inc("differ", value=n)
+                platform_events.emit("knowledge_graph.root_facts.looked_up", result="differ", count=n)
                 logger.warning("kg.root_facts.class_differ", extra={"differences": n})
         need = {sk: c for sk, c in need.items() if sk not in mine}
     if need:
@@ -365,11 +366,11 @@ async def root_facts(tx: Tx, org: str, app_sk: int, epoch: int, slow: list[int],
     every_class = old.classes if got_classes is None else got_classes if old.classes is None else kg_read.merge_index(old.classes, got_classes)
     facts = RootFacts(every_chain, every_judge, every_class)
     grew = bool(got_chains or got_judges or got_classes)
-    kg_read.ROOT_FACTS.inc("miss" if kept is None else "partial" if grew else "hit")
+    platform_events.emit("knowledge_graph.root_facts.looked_up", result="miss" if kept is None else "partial" if grew else "hit", count=1)
     if kept is not None and os.environ.get("PG_KG_ROOT_FACTS_VALIDATE") == "1":
         await _validate(tx, org, app_sk, kept, [sk for sk in slow if sk in kept.chains], [s for s in refs if s in kept.judges])
     if again and (kept is None or grew) and not kg_read.ROOT_FACTS_KEPT.keep((org, app_sk), epoch, facts):
-        kg_read.ROOT_FACTS.inc("full")
+        platform_events.emit("knowledge_graph.root_facts.looked_up", result="full", count=1)
     return facts, refs
 
 
@@ -390,11 +391,10 @@ async def _classes(tx: Tx, org: str, epoch: int, ids: set[int]) -> ClassIndex | 
 
 async def _validate(tx: Tx, org: str, app_sk: int, kept: RootFacts, slow: list[int], refs: list[int]) -> int:
     """Read again what ``kept`` answered for the slow grants ``slow``, the judges ``refs``, in the same snapshot, and count every entry that differs."""
-    from app.services.graph_db.postgres.kg import read as kg_read
     fresh_chains = await chains(tx, org, app_sk, slow)
     fresh_judges = await judge_facts(tx, org, refs) if refs else {}
     n = (sum(kept.chains[sk] != v for sk, v in fresh_chains.items()) + sum(kept.judges[sk] != v for sk, v in fresh_judges.items()))
     if n:
-        kg_read.ROOT_FACTS.inc("differ", value=n)
+        platform_events.emit("knowledge_graph.root_facts.looked_up", result="differ", count=n)
         logger.warning("kg.root_facts.differ", extra={"app_sk": app_sk, "differences": n})
     return n

@@ -161,6 +161,16 @@ export const jwtGeneratorForForgotPasswordLink = (
   return { passwordResetToken, mailAuthToken };
 };
 
+/** The token a password reset link carries. */
+export const resetLinkToken = (
+  userEmail: string,
+  userId: string,
+  orgId: string,
+  scopedJwtSecret: string,
+): string =>
+  jwtGeneratorForForgotPasswordLink(userEmail, userId, orgId, scopedJwtSecret)
+    .passwordResetToken;
+
 export const jwtGeneratorForNewAccountPassword = (
   userEmail: string,
   userId: string,

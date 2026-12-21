@@ -1,0 +1,128 @@
+{
+  "/tools/knowledgegraph/find_co_mentioned_entities": {
+    "description": "sha256:a9fa5797fb394a00e4b00fc205a60b3e8089c72318ef409bb4758dc14fc6bed0",
+    "display_name": "sha256:332d13ad867312abd7518ea2d51a317db3b5b2b623bd53db41ea5d2e8eca146a",
+    "method": "sha256:a022df8ad4d369749dd8480a31b3e30f9e2fc298489f3c32163f6378b797c8c9",
+    "parameters": "sha256:fc87422cf09ac7d6030b84befe774906b200d61bc033081b1baab32565974a08",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:55eabd9e38de05e00c4fa45f7142b7a3105b26f538672bbff77a4bfb9f7ef09e",
+    "signature": "sha256:f50cb98aba8d81b09fc1a37c5caeb6b869ee290cc68a04d2d378c7bfed325d7c"
+  },
+  "/tools/knowledgegraph/find_records": {
+    "description": "sha256:0375e14b7b27f725249ada039b9ecb6399f60ce3b791408835232c273b8e75a1",
+    "display_name": "sha256:cbbb9b42208ce8450866fb41c258da6ef0177bda9318c5566595caa73347c540",
+    "method": "sha256:d3053b042de263df0f6d364673b7d3c35edb7d2550ebeaf961b7e749fd0dd75d",
+    "parameters": "sha256:51135ab14557287874297e1f69d8ebb8a8514840dc365f015fb2cb6340f61d6e",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:303db2be2d9cfc3a0cb162d3a322a66211d6c4c751ac6f9a05740288d7b8bb10",
+    "signature": "sha256:6f640b7220a0b2fe154fb2e3de440990f89f0acd0e3d3d728c093cc4abc850bb"
+  },
+  "/tools/knowledgegraph/find_records_by_entity": {
+    "description": "sha256:8f01d4aaa5de09efb47ed2fe4140502e07e9f4445de3f1c306bc5cd780fce1d4",
+    "display_name": "sha256:cb8d0a31365435c485297f3c02c27257eea90c4c61668834a433eaa1fce43a1e",
+    "method": "sha256:20237214f6382efd4c618df254cb2b0e38b51ca2312b4a3e0f0d062ec93f230b",
+    "parameters": "sha256:e74848441c5167cef80dc614b39c26987af63bf0dee7bab26b864bfd17e2d25a",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:82ee0073c2e6336988aa7afdac52a79b7c4bb24d1d3c95012d111c79d228ab99",
+    "signature": "sha256:30555f28bf6cbf25ad5c9cda6e4145706dd96934dc3c64ba3711d99c00499648"
+  },
+  "/tools/knowledgegraph/find_records_by_person": {
+    "description": "sha256:0491cf308d3c81c6b7623d372162a86fde6eebf4ceb46663d465396151714e5e",
+    "display_name": "sha256:b05b7a239640e24c2582cc9977f683de6df1949ee910f6e64e1a95e18fd26d74",
+    "method": "sha256:d071cf3157c23de9daee74ee6b65a8d6ff6dd0ff8ef808cc15dced8a40316d45",
+    "parameters": "sha256:d656854a093d25fd29c32a678ee694410159c93c73e83913aed2ce110a10be1c",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:e96811864ca2f7cc85719170af16041b807849f98ab5a8d7d71d8b0d4b8b7387",
+    "signature": "sha256:3e6bd551db20fda2124613592fdc1d0624df9e06fd84824588133cb9573465e3"
+  },
+  "/tools/knowledgegraph/find_records_by_value": {
+    "description": "sha256:591219a90e8d467571e6df82ad963e4d6e125ebd4f94fb5567ccae1d610d8393",
+    "display_name": "sha256:4fb5186986129e3efd6d950e0ac4617323e3cd1fdb7dfcc36beb6e25379bc7d0",
+    "method": "sha256:c7653e090e13f4bdc42f214cc6bc622cc6f0ccdc882b43e4a65b21126967f525",
+    "parameters": "sha256:b35f71ecece0a9fc4f13d65e905f74490cc41285c4345549365ded7731a1f1c9",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:0f6f51a5ab8ee3f2c473000b1a38b4ba8071c75cf2214608d868bc8479717f60",
+    "signature": "sha256:fa63e115ee8ea8d928aedc9a152444344a9ea9c1b12d485b25c8682e9be49477"
+  },
+  "/tools/knowledgegraph/list_files": {
+    "description": "sha256:15de7d6d340a9ae8ace35e130682ef596a48cf2b7cd98017c338a3f265ddf4f8",
+    "display_name": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "method": "sha256:bbaf13574b961ba9d1e2718556e2cd9e125c28ebaad9b7ae3734a21ae3e666f0",
+    "parameters": "sha256:86d470758267b3f469496958cdb450f0f746f1c15eb0844393b9af39bbe20c9d",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:d4e05904674e5e45e760899344b33eb90a7b97eca0d80a11bc48b54f12b2dbf4",
+    "signature": "sha256:afc1c743394e291a24bedf607c0acb812b99baa5bef524bc78c8ce234e803c1a"
+  },
+  "/tools/knowledgegraph/lookup_record": {
+    "description": "sha256:3fee76b7521eec4cba58f7d8ca314fbd4cde013efbb3822b8e96797b6df6119f",
+    "display_name": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "method": "sha256:d72b28630ed20616fe7e21acf1d774121d13bd3ad9f6424e2a7fe15c789dd84c",
+    "parameters": "sha256:cee7432c6ce23153085459f81cd5a6d9118b2047503ff5088a92eaaa7b7fd49e",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:0c8db0773c876839826d17b20d60a3d7788befae3e34aeadb782d6d246efc92d",
+    "signature": "sha256:a45bdb745b0b076bc970029f73570a1e9cc71d7c1dbb3a640a87d0d178cb30bc"
+  },
+  "/tools/knowledgegraph/navigate": {
+    "description": "sha256:73d82301d8e686772b480b40a787d8f1f4af14595fa7cb79095c61cb8643858e",
+    "display_name": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "method": "sha256:5c3374f812f8f9f8bafd73f7f850a76a16b736e52390d80e4aa7a7436b93e3e1",
+    "parameters": "sha256:fb75a3a02ac88e1d916fd5e5d0a6e4c8c3a1fc41024fe53cd75b8c0600ff210e",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:e9c515b4b37a4b275a2e590677d08b07b3021a7ee3a360681c9d81a70af34ecb",
+    "signature": "sha256:f347c4fba0a02d812e5ff91b60665c665662c816d2369ecbde6680b0fa7cfaf5"
+  },
+  "/tools/knowledgegraph/search": {
+    "description": "sha256:a9dbebdc18e07adca58618af42cc67d4e4835ac5c299bd003f76c1118a6dfe2a",
+    "display_name": "sha256:f3eda586146df7beb1beaf1a350d3524ecd8d6304da0ef801dcf08a66b38c803",
+    "method": "sha256:6ad21f9d2ea182f9fe66f7791944c3bfa4eb4281c1609ca95e82a89c65e6a413",
+    "parameters": "sha256:d81e4e6007a739f0b1b30827fc8b9f444431305165f6fc7b3dc5d2e45a0f278c",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:6fa84c2a93727cf4032f00563d9c48515b21d65cc85f2fe307399492aa4a9f06",
+    "signature": "sha256:71636cce3e40245559a5119a6873275a8c6ef9d364b2066ecc67b57ed3af1368"
+  },
+  "/tools/knowledgegraph/search_by_entities": {
+    "description": "sha256:f7d1bbd79e3b51b6001c8a567608a30ff6bd41e30cf41a558b9e9c8be4a71ea6",
+    "display_name": "sha256:269bcdcd2608f2b8ef7440b6073bdd722445b7468e7784481e8cb5cce24a4b5a",
+    "method": "sha256:9cccc6f4501f57541482e76b5365b41d247193ee1b5bc7b29c04417d6c853a69",
+    "parameters": "sha256:7a5fa86cd4f082f170ac56c84dd5bdac591cd07bb52af7ad696b2bcce69237cd",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:285c63a2ad412862e2b8b1bf725f5294780de28543c275f03dfb4f2f9253505f",
+    "signature": "sha256:fa95e20f33bb17e0c64cd42ff315d35859077dd9132d9ff9d66c9611e8093abd"
+  },
+  "/tools/knowledgegraph/search_entities": {
+    "description": "sha256:4644cf0bc988f75068c05f9ff642b997e30dcfe2844097945cca65877a5c4e6a",
+    "display_name": "sha256:32d401fb15e152dd3b473f685609078c990c479a350f78ff917c3cde15b67a41",
+    "method": "sha256:a0ee67f340dc4cadf18996b3db9797d92b9914761f31f400d63df0e7a7eb5182",
+    "parameters": "sha256:bfd71a3343a98f7c20ba1dbe20581940df880e97a8aeb4df88ac84cb1273850c",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:8ec1d5592e067186ee4432a8edfdc156b3be34ac9b11e9d8581d7e2a6b87de36",
+    "signature": "sha256:d3c01d4a13c68eee6264121de6f4634db1180fbd024797841203e77582beb12c"
+  },
+  "/tools/knowledgegraph/search_timeline": {
+    "description": "sha256:158596b1893f4413eccb25c0847e6b0fa7e2978c3f07837bd8145a2b356303f4",
+    "display_name": "sha256:81cbabb9b31124e53faa294c295ef01a997c4dddf114dc8475f2f911c9cfc694",
+    "method": "sha256:388539f2a99f595cf9e2465853cd2847f87ce918fee2fa13d129b19e86313914",
+    "parameters": "sha256:e44f3c516ff10f3c0d07d11cc1fa4d223a76f882ddb7a1ec998fd8a65583e0bb",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:a3380617f3bb7487f5a9fed7821ea438f73a9ae3dc33149440712acc6c128181",
+    "signature": "sha256:187a28908f1b6d652a4239cf36fc84fe64235694f5284d695d1236d764d0fe64"
+  },
+  "/tools/knowledgegraph/summarize": {
+    "description": "sha256:80a3f309251b89a0085676507519867cc2fdaece65cfa7780afd6c9cdd468356",
+    "display_name": "sha256:c66f2325fc8d43f0db37b90395201a2fc91362d6779ab74c0c5040d477afce50",
+    "method": "sha256:e58fac0b4b9c0f29b3d224da119dff5f6517a40d139faf92e309705b98bd410a",
+    "parameters": "sha256:82320650bcf04e862dea69fff732399cb6bf59e4b0e5c5b2896cad58931385dd",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:de3ac22014f404d92c5830c5d7a83d0b91b1604bd35462deed8b50f21623ec7f",
+    "signature": "sha256:d4bf851558a7edad1093c99b460b5cb957b87088be953062653df377ca22415a"
+  },
+  "/tools/knowledgehub/list_files": {
+    "description": "sha256:b90510c6240c61822d3954414b3f31e91b76d190ba578b6924552ef88089761d",
+    "display_name": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "method": "sha256:bbaf13574b961ba9d1e2718556e2cd9e125c28ebaad9b7ae3734a21ae3e666f0",
+    "parameters": "sha256:d86b44223345569b086125ff9203679ef2f40755c59c9e2bf0f15b81022c6f8a",
+    "result_schema": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "short_description": "sha256:a070efd386fab3bab200b90e4903936114000e5c7c7374f61afce96e3caa43df",
+    "signature": "sha256:87ea5f87867b6940f94ee51680a63963b51aee890baffc836d295bbbea6679db"
+  }
+}

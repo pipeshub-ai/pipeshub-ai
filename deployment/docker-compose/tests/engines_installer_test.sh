@@ -306,7 +306,10 @@ if [[ "$1" == compose ]]; then
             # Every start of the app, in order, with what it ran with.
             grep '^HARNESS_ENGINE_RUNS=' "$STATE/cenv.$cid" >>"$STATE/app-starts" ;;
           sandbox-broker)
-            printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" >"$STATE/cenv.$cid" ;;
+            echo "${PIPESHUB_APP_PINNED:-}" >"$STATE/broker-image"
+            printf 'HARNESS_ENGINE_IMAGE_REGISTRY=%s\nSANDBOX_RUNSC_RELEASE=%s\n' \
+              "$(envval HARNESS_ENGINE_IMAGE_REGISTRY "$envfile" "")" "${SANDBOX_RUNSC_RELEASE-$(envval SANDBOX_RUNSC_RELEASE "$envfile" "")}" \
+              >"$STATE/cenv.$cid" ;;
           docker-socket-proxy)
             printf 'DOCKER_PROXY_TOKEN=%s\n' "$(envval DOCKER_PROXY_TOKEN "$envfile" "")" >"$STATE/cenv.$cid" ;;
         esac
@@ -333,6 +336,9 @@ case "$1" in
       *Health*)
         if [[ "$cid" == c-sandbox-broker && -n "${BROKER_HEALTH:-}" ]]; then echo "$BROKER_HEALTH"; else echo healthy; fi ;;
       *Config.Image*) cat "$STATE/cimage.$cid" 2>/dev/null ;;
+      *'{{.Image}}'*) echo "sha256:$cid" ;;
+      # BROKER_CAPS: the capabilities label of the running broker's image (default: one that checks the gVisor release).
+      *ai.pipeshub.capabilities*) [[ "$cid" != c-sandbox-broker ]] || echo "${BROKER_CAPS-sandbox-broker,gvisor-release-floor}" ;;
       *Config.Env*)
         # FAIL_INSPECT_FROM=<service>@<n>: reading that service's environment fails from the n-th time on.
         if [[ "${FAIL_INSPECT_FROM:-}" == "${cid#c-}@"* ]]; then
@@ -437,7 +443,8 @@ EOF
   chmod +x "$STATE/node-bin/node"
   # Nothing in these tests may need root: a sudo that is called fails loudly.
   printf '#!/bin/sh\necho "sudo $*" >>"$DOCKER_LOG"\nexit 1\n' >"$bin/sudo"
-  printf '#!/bin/sh\necho "runsc version release-20261005.0"\n' >"$bin/runsc"
+  # RUNSC_RELEASE: the gVisor release this runsc reports (the release floor's minimum unless a case says otherwise).
+  printf '#!/bin/sh\necho "runsc version release-${RUNSC_RELEASE:-20261130.0}"\n' >"$bin/runsc"
   chmod +x "$bin/docker" "$bin/curl" "$bin/python3" "$bin/sudo" "$bin/runsc"
 }
 
@@ -504,6 +511,7 @@ EOF
     awk -v s="$svc" '$1 == s {print $2}' "$STATE/config_images" >"$STATE/cimage.c-$svc"
   done <"$STATE/config_images"
   printf 'HARNESS_ENGINE_RUNS=false\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  printf 'SANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 }
 
 # What a full --upgrade run needs beyond the engine steps: a strong SECRET_KEY, a bind address, a free port.
@@ -1132,7 +1140,7 @@ new_install registry-change curl
 printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
 printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
   >"$STATE/cenv.c-pipeshub-ai"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
 RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
 run_install --enable-engines
@@ -1152,13 +1160,73 @@ RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org")
 run_install --enable-engines
 RUN_ENV=()
 eq "with a healthy broker the new registry turns engines on" "$RC" "0"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=old\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=old\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 : >"$DOCKER_LOG"
 RUN_ENV=("UNREACHABLE=github.com,pypi.org,registry.npmjs.org" BROKER_HEALTH=unhealthy)
 run_install --enable-engines
 RUN_ENV=()
 lacks "a broker that is unhealthy after its restart: refused" "$RC" "0"
 lacks "and the app is not restarted" "$(ups)" "pipeshub-ai"
+
+echo "== EN-27b the gVisor release floor: an affected runsc refuses engines; a new release restarts the broker =="
+new_install runsc-affected repo
+printf 'SANDBOX_RUNSC_RELEASE=20261109.0\n' >"$STATE/cenv.c-sandbox-broker"
+cp "$WORK/.env" "$TMP_ROOT/env.before"
+# Docker's runsc is one this installer did not put there (a package's, say): it is not replaced.
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor")
+run_install --enable-engines
+lacks "--enable-engines on gVisor 20261109.0: refused (non-zero exit)" "$RC" "0"
+contains "naming the release and the escape range" "$OUT" \
+  "Coding engines: Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2, releases with a published sandbox escape to the host"
+contains "and what to do" "$OUT" "Upgrade runsc to 20261130.0 or later"
+contains "and that engines stay as they were" "$OUT" "Coding engines stay as they were."
+lacks "the runsc it did not install is not replaced" "$(cat "$CURL_LOG")" "gvisor"
+eq ".env is unchanged" "$(cmp -s "$WORK/.env" "$TMP_ROOT/env.before" && echo same)" "same"
+eq "nothing is built" "$(cat "$BUILD_LOG")" ""
+eq "nothing is started or restarted: the broker already reports that release" "$(ups)" ""
+# A broker started on 20261130.0 whose runsc was then replaced by an affected one would stamp new sandboxes 20261130.0.
+for args in "--enable-engines" "--upgrade --no-pull"; do
+  new_install runsc-downgraded repo
+  upgrade_ready
+  printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >>"$WORK/.env"
+  printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+  # shellcheck disable=SC2086
+  run_install $args
+  lacks "$args, broker on 20261130.0, runsc now 20261109.0: refused" "$RC" "0"
+  eq "and only the broker is recreated" "$(ups)" "-d --no-deps sandbox-broker"
+  eq "on the image it runs" "$(cat "$STATE/broker-image")" "sha256:c-sandbox-broker"
+  contains "reporting the refused release" "$(cat "$STATE/cenv.c-sandbox-broker")" "SANDBOX_RUNSC_RELEASE=20261109.0"
+  eq "which .env records" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$WORK/.env")" "1"
+  contains "saying so" "$OUT" "Only the sandbox broker was restarted"
+done
+# A broker from before the release floor ignores SANDBOX_RUNSC_RELEASE: restarting it would not stop engines on gVisor.
+new_install runsc-pregate-broker repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\n' >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" BROKER_CAPS=sandbox-broker)
+run_install --enable-engines
+lacks "a broker image without gvisor-release-floor on 20261109.0: refused" "$RC" "0"
+contains "and the broker is stopped" "$(cat "$DOCKER_LOG")" "stop sandbox-broker"
+eq "not restarted" "$(ups)" ""
+contains "saying why" "$OUT" "Only the sandbox broker was stopped: its image does not check the gVisor release"
+RUN_ENV=()
+: >"$DOCKER_LOG"
+RUN_ENV=(RUNSC_RELEASE=20261109.0 PIPESHUB_GVISOR_BIN_DIR="$TMP_ROOT/installer-gvisor" PIPESHUB_ENGINES_WITHOUT_GVISOR=true)
+run_install --enable-engines
+RUN_ENV=()
+eq "the dev/test override goes on" "$RC" "0"
+contains "with a warning" "$OUT" "coding engines run on hardened runc instead"
+new_install runsc-upgraded repo
+printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nSANDBOX_RUNSC_RELEASE=20261109.0\n' >>"$WORK/.env"
+printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\n' >"$STATE/cenv.c-pipeshub-ai"
+printf 'SANDBOX_RUNSC_RELEASE=20261109.0\n' >"$STATE/cenv.c-sandbox-broker"
+printf '%s\n' "$OPENCODE_IMAGE" "$CODEX_IMAGE" >"$STATE/images"
+run_install --enable-engines
+eq "after runsc is upgraded by hand, --enable-engines exits 0" "$RC" "0"
+eq "the new release is recorded" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261130.0$' "$WORK/.env")" "1"
+contains "the broker restarts to report it" "$(ups)" "-d --no-deps sandbox-broker"
+contains "and the broker has it" "$(cat "$STATE/cenv.c-sandbox-broker")" "SANDBOX_RUNSC_RELEASE=20261130.0"
 
 echo "== EN-28 --upgrade --enable-engines reads the allowlist from the app image it launches =="
 new_install pin-sync repo
@@ -1169,6 +1237,15 @@ eq "exits 0" "$RC" "0"
 lacks "the previous pin is neither read nor launched" "$(cat "$DOCKER_LOG")" "sha256:0ld"
 contains "the allowlist comes from the image the new pin names" "$(cat "$DOCKER_LOG")" \
   "docker run --rm -i --pull=never --network none --entrypoint python $APP_IMAGE"
+# A pin saved as `export KEY=` is the pin: the launch replaces it instead of writing a second line beside it.
+new_install pin-exported repo
+upgrade_ready
+echo "export PIPESHUB_APP_PINNED=pipeshubai/pipeshub-ai:1.3.0@sha256:0ld" >>"$WORK/.env"
+run_install --upgrade --no-pull
+eq "an --upgrade over an exported pin exits 0" "$RC" "0"
+eq "and leaves one pin line, not the old one" \
+  "$(grep -cE '^(export[[:space:]]+)?PIPESHUB_APP_PINNED=' "$WORK/.env"):$(grep -c 'sha256:0ld' "$WORK/.env")" "1:0"
+eq "and .env still sources" "$(env -i bash -c 'set -a; . "$1" && echo ok' _ "$WORK/.env" 2>/dev/null)" "ok"
 
 echo "== EN-29 a stopped data store is guarded too =="
 new_install stopped-store repo
@@ -1358,7 +1435,7 @@ new_install proxy-and-registry curl
 printf 'PIPESHUB_ENGINES=on\nHARNESS_ENGINE_RUNS=true\nHARNESS_ENGINE_IMAGE_REGISTRY=%s\n' "$REG2" >>"$WORK/.env"
 printf 'HARNESS_ENGINE_RUNS=true\nSANDBOX_MODE=broker\nAGENT_HARNESS_WORKER_ENABLED=true\nHARNESS_ENGINE_IMAGE_REGISTRY=\n' \
   >"$STATE/cenv.c-pipeshub-ai"
-printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\n' >"$STATE/cenv.c-sandbox-broker"
+printf 'HARNESS_ENGINE_IMAGE_REGISTRY=\nSANDBOX_RUNSC_RELEASE=20261130.0\n' >"$STATE/cenv.c-sandbox-broker"
 printf 'DOCKER_PROXY_TOKEN=apptoken\n' >"$STATE/cenv.c-docker-socket-proxy"
 printf '%s\n' "$REG2/$OPENCODE_IMAGE" "$REG2/$CODEX_IMAGE" >"$STATE/images"
 : >"$DOCKER_LOG"

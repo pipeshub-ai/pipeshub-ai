@@ -146,6 +146,7 @@ from app.harness.labels import (
 )
 from app.harness.mcp_hub.settings import hub_enabled as mcp_hub_enabled
 from app.harness.memory_asks import memory_asks
+from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.presentation import PipesHubPresenter
 from app.harness.quarantine import bind_summarizer
 from app.harness.reconcile import build_reconcile_hooks
@@ -173,7 +174,6 @@ from app.services.featureflag.platform_settings import (
     is_scheduled_runs_on,
 )
 from app.services.rate_budget import priority_for_run_kind, rate_priority_for_class
-from app.telemetry.modules.harness_gateway_metrics import READ_CACHE_METRICS
 from app.utils.run_model_scope import hold_run_model_scope
 from harness_core import bindings
 from harness_core.activity import BoundedCommandActivity
@@ -1213,6 +1213,46 @@ class RunTools:
     workspace: RunCodeWorkspace | None = None
 
 
+async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, log: HarnessLog | None = None) -> RunContext:
+    """``run`` without the asker's own skills when others read its answer (the edition's ``reads_own_skills``, as the
+    loop's skill manager reads it): admission pins the person's offer without knowing who reads the answer, so such a
+    pin is withheld here, not lost. A skill that no longer holds for the person stays, and the run still reports it."""
+    if not run.skills:
+        return run
+    from app.modules.agents.chat_extension import get_chat_extension
+
+    if get_chat_extension().reads_own_skills(env.context):
+        return run
+    from app.agents.agent_loop.skills.bundle_source import SKILL_READER_IDENTITY
+    from app.agents.agent_loop.skills.graph_store import GraphSkillStore
+    from app.agents.agent_loop.skills.offer import skill_viewers
+
+    store = GraphSkillStore(env.context.graph_provider, run.org_id, SKILL_READER_IDENTITY)
+    agent_key = run.agent.agent_key if run.agent is not None else None
+    viewers = skill_viewers(env.context)
+
+    async def own(name: str) -> bool:
+        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
+        so it is theirs when they wrote it."""
+        if not await store.in_force(name, agent_key, viewers):
+            return False
+        if agent_key is None:
+            return await store.created_by(name) in {v for v in viewers if v}
+        return not await store.in_force(name, agent_key)
+
+    withheld = {name for name in run.skills if await own(name)}
+    if not withheld:
+        return run
+    if log is not None:
+        log.info("run.skills_withheld", skills=sorted(withheld), reason="read_by_others")
+    return run.model_copy(
+        update={
+            "skills": tuple(name for name in run.skills if name not in withheld),
+            "skill_digests": {name: d for name, d in run.skill_digests.items() if name not in withheld},
+        }
+    )
+
+
 async def load_run_tools(
     services: RunServices,
     container: RunContainer,
@@ -1235,6 +1275,7 @@ async def load_run_tools(
     it mounts its pinned skills rather than reading them through the loop's skill tools, so the skills source's
     catalog is not what it uses. The item load holds its pinned skills to their pins as it does the loop's.
     """
+    run = await without_room_withheld_skills(env, run, log)
     registry = ToolRegistry()
     # Before the sources load: a connector toolset's calls spend the vendor budget at the run's priority (G-31): its
     # class as the claim named it (G-45), else as its run kind gives it.
@@ -1583,7 +1624,7 @@ def _shape(
             ReadScope(run.org_id, run.actor_id or "", run.run_id),
             cacheable_reads(effects, catalog.provenance()),
             log=log,
-            metrics=READ_CACHE_METRICS,
+            metrics=read_cache_metrics(),
             executor="loop",
         ),
     )

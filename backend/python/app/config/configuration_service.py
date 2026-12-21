@@ -1,10 +1,14 @@
 # src/config/configuration_service.py
 import asyncio
+import ipaddress
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
+from urllib.parse import urlsplit, urlunsplit
 
 import dotenv
 from cachetools import LRUCache, TTLCache
@@ -23,6 +27,7 @@ from app.utils.encryption.component_key import (
     process_cipher_key,
 )
 from app.utils.encryption.encryption_service import EncryptionService
+from app.utils.logging_fields import log_event
 
 _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
@@ -30,10 +35,138 @@ _ = dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 # Every process drops nothing for it: no value is stored under it.
 CHANGE_HEARTBEAT_KEY = "/system/config-change-heartbeat"
 
+# The keys ``get_config`` was asked for in this context while ``recording_reads`` is open.
+_recorded_reads: ContextVar[set[str] | None] = ContextVar("config_recorded_reads", default=None)
+
+
+class recording_reads:
+    """The keys every ``get_config`` in this context asks for (cache hits included) until the block ends: what an
+    answer computed from them depends on, so a change notification for one of them says the answer may have changed."""
+
+    def __enter__(self) -> set[str]:
+        self._keys: set[str] = set()
+        self._token = _recorded_reads.set(self._keys)
+        return self._keys
+
+    def __exit__(self, *_exc: object) -> None:
+        _recorded_reads.reset(self._token)
+
+
 # Upper bound on how long close() waits for the watch thread to hand over the
 # Pub/Sub state lock before giving up and cancelling anyway.
 _PUBSUB_LOCK_TIMEOUT_SECONDS = 5.0
 
+
+#: The endpoints document is written by the Node app with the address it listens on from its own pod ("http://localhost:3001").
+#: A pod that runs no Node (a parsing pod) reads the same document and would call itself; the chart gives such a pod the
+#: application Service's address in this variable, and these entries follow it. Pods that run Node leave it unset.
+#: A value the configuration store holds (a JSON document, or a scalar from the environment fallback).
+ConfigValue = str | int | float | bool | dict | list | None
+
+NODE_ENDPOINT_ENV = "PIPESHUB_NODE_ENDPOINT"
+NODE_SERVED_ENDPOINTS = ("nodejs", "iam", "cm", "storage", "es", "tokenBackend")
+
+
+_METADATA_ADDRESSES = frozenset({ipaddress.ip_address("fd00:ec2::254")})
+_DNS_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+
+
+def _refusal_reason(raw: str) -> str | None:
+    """Why *raw* is not an acceptable http(s) origin, or None when it is. The text never quotes the value (it may hold a password)."""
+    # urlsplit drops tabs and newlines and trims spaces, so it would accept a string it did not parse as given.
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in raw):
+        return "it contains whitespace or a control character"
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port  # raises on a port that is not 0-65535
+    except ValueError:
+        return "it is not a valid URL or its port is out of range"
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "it is not an http(s) URL with a host"
+    if "@" in parts.netloc:
+        return "it carries user information"
+    if parts.query or parts.fragment or "?" in raw or "#" in raw:
+        return "it carries a query or fragment"
+    if parts.path.strip("/"):
+        return "it carries a path"
+    if parts.netloc.endswith(":"):
+        return "it has an empty port"
+    host = parts.hostname
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A name. A strict check: dotted labels of letters, digits and hyphens, and a last label that is not a number
+        # (the resolver reads "2852039166", "0x7f.0.0.1" and "127.1" as IPv4 addresses, which this parser would not see).
+        labels = host.rstrip(".").split(".")
+        if not all(_DNS_LABEL.match(label) for label in labels) or len(host) > 253:
+            return "its host is not a valid name or address"
+        if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9A-Fa-f]*", labels[-1]):
+            return "its host is a non-canonical IP address form"
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id:
+        # A zone makes the address compare unequal to its unscoped form, so the metadata check below would miss it; the
+        # chart refuses a zone too.
+        return "its IPv6 host carries a zone"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_link_local or address.is_unspecified or address.is_multicast or address in _METADATA_ADDRESSES:
+        return "its host is a link-local, unspecified, multicast or metadata address"
+    return None
+
+
+def _acceptable_node_endpoint(raw: str) -> bool:
+    return _refusal_reason(raw) is None
+
+
+def node_endpoint_override(logger: logging.Logger | None = None, announced: set[tuple[str, str]] | None = None) -> str | None:
+    """The address in ``PIPESHUB_NODE_ENDPOINT``; None when it is unset, or not an acceptable origin (warned about).
+
+    *announced* is the caller's record of what it has already logged: a refused value is warned about once, and an
+    accepted one is named once (its host, so an operator can see where the pod sends its Node calls)."""
+    raw = os.environ.get(NODE_ENDPOINT_ENV, "").strip()
+    if not raw:
+        return None
+    reason = _refusal_reason(raw)
+    if reason is not None:
+        if logger is not None and (announced is None or ("refused", raw) not in announced):
+            if announced is not None:
+                announced.add(("refused", raw))
+            # The reason is fixed text; the refused value may hold credentials and is never logged.
+            log_event(logger, "node_endpoint.override_refused", level=logging.WARNING, variable=NODE_ENDPOINT_ENV, reason=reason)
+        return None
+    url = raw.rstrip("/")
+    if logger is not None and announced is not None and ("used", url) not in announced:
+        announced.add(("used", url))
+        log_event(logger, "node_endpoint.override_used", variable=NODE_ENDPOINT_ENV, endpoint_host=urlsplit(url).netloc)
+    return url
+
+
+def _origin(url: str) -> tuple[str, str, int] | None:
+    """(scheme, host, port) of an http(s) URL without user information; None for anything else."""
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        return None
+    return parts.scheme, parts.hostname.lower(), port or (443 if parts.scheme == "https" else 80)
+
+
+def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
+    """A copy of the endpoints document with the Node-served entries at ``url`` (the argument may be a cache entry)."""
+    if document is not None and not isinstance(document, dict):
+        return document
+    merged = {k: dict(v) if isinstance(v, dict) else v for k, v in (document or {}).items()}
+    for name in NODE_SERVED_ENDPOINTS:
+        entry = merged.get(name)
+        merged[name] = {**(entry if isinstance(entry, dict) else {}), "endpoint": url}
+    return merged
+
+
+
+# How stale the cached endpoints document may be when rewrite_node_served_url compares a signed URL's origin with it.
+_STORED_ORIGIN_MAX_AGE_S = 60.0
 
 class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
@@ -110,7 +243,51 @@ class ConfigurationService:
 
         self.logger.debug("✅ ConfigurationService initialized successfully")
 
-    async def get_config(self, key: str, default: str | int | float | bool | dict | list | None = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> str | int | float | bool | dict | list | None:
+    async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
+        """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
+        value = await self._get_config_stored(
+            key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
+        )
+        if key == config_node_constants.ENDPOINTS.value and getattr(self, "_sealed_endpoints_in", None) is None:
+            url = node_endpoint_override(self.logger, self._announced())
+            if url is not None:
+                return with_node_endpoint(value, url)
+        return value
+
+    def _announced(self) -> set[tuple[str, str]]:
+        announced: set[tuple[str, str]] | None = getattr(self, "_node_override_announced", None)
+        if announced is None:
+            announced = self._node_override_announced = set()
+        return announced
+
+    async def rewrite_node_served_url(self, url: str) -> str:
+        """*url* with its origin replaced by ``PIPESHUB_NODE_ENDPOINT`` when, and only when, it is the origin the Node app
+        itself signs file URLs with: the *stored* ``storage`` endpoint (``http://localhost:3001`` on local storage).
+
+        A pod that runs no Node would otherwise PUT and GET its own loopback. A URL on any other origin (an S3 or Azure
+        URL, or a host an attacker put in a reply) is returned unchanged, and nothing here follows a host it was not
+        configured with: the target is the operator's override, the trigger is the stored value."""
+        if getattr(self, "_sealed_endpoints_in", None) is not None:
+            return url
+        override = node_endpoint_override()
+        if override is None:
+            return url
+        # Bounded in age: a missed invalidation must not keep comparing against an old storage origin.
+        stored = await self._get_config_stored(
+            config_node_constants.ENDPOINTS.value, None, use_cache=True, max_age_seconds=_STORED_ORIGIN_MAX_AGE_S,
+        )
+        entry = stored.get("storage") if isinstance(stored, dict) else None
+        signed_with = entry.get("endpoint") if isinstance(entry, dict) else None
+        wanted = _origin(signed_with) if isinstance(signed_with, str) else None
+        if wanted is None or _origin(url) != wanted or _origin(override) == wanted:
+            return url
+        if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
+            return url  # urlsplit drops tabs and newlines and trims spaces: what it parses is not the string that was signed
+        parts, target = urlsplit(url), urlsplit(override)
+        # Rebuilt from parsed parts, never spliced by offset: only the origin changes.
+        return urlunsplit((target.scheme, target.netloc, parts.path, parts.query, parts.fragment))
+
+    async def _get_config_stored(self, key: str, default: ConfigValue = None, *, use_cache: bool = False, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get configuration value with LRU cache and environment variable fallback.
 
         `use_cache=True` is safe for org-level config: writes from any process
@@ -132,6 +309,8 @@ class ConfigurationService:
         bound covers the case where the subscription that delivers them died, for
         a key that is acted on (the artifact flags).
         """
+        if (recorded := _recorded_reads.get()) is not None:
+            recorded.add(key)
         sealed_in = getattr(self, "_sealed_endpoints_in", None)
         if sealed_in is not None and key == config_node_constants.ENDPOINTS.value:
             document = await self.get_config(
@@ -428,6 +607,11 @@ class ConfigurationService:
         """``listener(key)`` on every cross-process change notification (``__CLEAR_ALL__`` included)."""
         self._change_listeners.append(listener)
 
+    def remove_change_listener(self, listener: Callable[[str], None]) -> None:
+        """Stop calling ``listener``; a no-op for one never added. The list is replaced, not changed in place, so a
+        notification being delivered on the watch thread meanwhile finishes over the listeners it started with."""
+        self._change_listeners = [added for added in self._change_listeners if added is not listener]
+
     def cached_at(self, key: str) -> float | None:
         """When the cached value of ``key`` was read from the store (monotonic seconds); None when none is cached."""
         with self._cache_lock:
@@ -442,7 +626,10 @@ class ConfigurationService:
     async def publish_change_heartbeat(self) -> None:
         """Publish a notification no value stands behind, so every subscribed process, this one included, sees its
         subscription deliver (``change_feed_seen_at``). Never raises."""
-        await self._publish_cache_invalidation(CHANGE_HEARTBEAT_KEY)
+        try:
+            await self.store.publish_heartbeat(CHANGE_HEARTBEAT_KEY)
+        except Exception as e:
+            self.logger.warning("Failed to publish the change heartbeat: %s", str(e))
 
     def _log_safe(self, msg: str, level: str = "info") -> None:
         """Log a message, suppressing errors from closed file handles during shutdown."""
