@@ -3,6 +3,7 @@ import { getUserRepository } from '../../../libs/repositories/user';
 import { MailProducer } from '../../mail/services/mail.producer';
 import { MailEventType } from '../../mail/types/mail-event.types';
 import { EmailTemplateType } from '../../mail/middlewares/types';
+import { isServiceAccountEmail } from '../../user_management/constants/service-account.constants';
 import type {
   EmailDispatchInput,
   INotificationEmailDispatcher,
@@ -64,6 +65,8 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
       }
       // An address the caller captured before the account was removed: the lookup below skips removed accounts.
       const captured = intent['toEmail'];
+      // A service account's address is made up: nothing sent there arrives.
+      if (typeof captured === 'string' && isServiceAccountEmail(captured)) return;
       const email =
         typeof captured === 'string' && captured !== ''
           ? captured

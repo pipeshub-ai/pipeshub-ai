@@ -47,6 +47,8 @@ SCAN_COUNT = 500
 NOTICE_TTL_SECONDS = 30 * 24 * 3600
 # How long a notice claim stays pending while its send is in flight; it lapses if the sender never confirms.
 PENDING_CLAIM_SECONDS = 300
+# A provider that keeps going on and off hold mails the admins about one episode a day; the inbox notices keep coming.
+MAIL_QUIET_SECONDS = 24 * 3600
 _PENDING, _SENT = "pending", "sent"
 
 # Removes an index entry only while it still holds the value the caller read: a newer hold episode noted at the
@@ -189,6 +191,19 @@ class HoldKeeper:
         value = await self._fleet.client().get(self._claim_key(episode, edge))
         return value is not None and _s(value) == _SENT
 
+    async def _may_mail(self, entry: HoldEntry, edge: str) -> bool:
+        """Whether this notice is also mailed. A release is mailed only for an episode whose hold was."""
+        client = self._fleet.client()
+        mailed = self._claim_key(entry.episode, "mailed")
+        if edge == "release":
+            return bool(await client.exists(mailed))
+        quiet = self._fleet.key(f"pipeshub:notice:{{hold:{entry.pk}:{entry.cls}}}:quiet")
+        # A retry of the episode that took the day's mail keeps it.
+        if not await client.set(quiet, entry.episode, nx=True, ex=MAIL_QUIET_SECONDS) and _s(await client.get(quiet)) != entry.episode:
+            return False
+        await client.set(mailed, _SENT, ex=NOTICE_TTL_SECONDS)
+        return True
+
     async def _notify(self, entry: HoldEntry, edge: str) -> None:
         if self._sender is None:
             return
@@ -200,7 +215,8 @@ class HoldKeeper:
             return
         sent = False
         try:
-            sent = await self._sender(notice_document(entry, edge, now_ms=self._clock_ms()))
+            mail = await self._may_mail(entry, edge)
+            sent = await self._sender(notice_document(entry, edge, now_ms=self._clock_ms(), mail=mail))
         except asyncio.CancelledError:
             await asyncio.shield(client.delete(claim))
             raise
@@ -266,7 +282,7 @@ def _scope_of(key: str, prefix: str, suffix: str) -> str | None:
 _HOLD_EMAIL = "indexing.providerHoldEmail"
 
 
-def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, Any]:
+def notice_document(entry: HoldEntry, edge: str, *, now_ms: int, mail: bool = True) -> dict[str, Any]:
     """The notification document of a hold (``enter``) or its release. No credential, no provider key digest."""
     entering = edge == "enter"
     size = "large" if entry.cls == "l" else "small"
@@ -299,7 +315,7 @@ def notice_document(entry: HoldEntry, edge: str, *, now_ms: int) -> dict[str, An
         "isDeleted": False,
     }
     # The inbox notice is long live; its email is new and has its own switch.
-    if event_is_live(_HOLD_EMAIL, shadow=False):
+    if mail and event_is_live(_HOLD_EMAIL, shadow=False):
         document["emailIntent"] = {"template": _HOLD_EMAIL, "title": document["title"], "message": document["message"]}
     return document
 
