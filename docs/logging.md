@@ -482,7 +482,9 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   `attempts_exhausted` (dead-lettered before running again), `no_handler`, `cancelled`. A rejected envelope is ERROR with no stack:
   most codes are our own configuration (a key rotation, a backlog older than the age limit), and each drops every message on the topic.
 - A handler logs its own failure once (`entity_event.failed`, `entity_event.step_failed` with `step`, `message.handler_failed`,
-  `ai_config.refresh_failed`) and raises; `message.end` does not repeat its text. A handler returns true when done or when the
+  `ai_config.refresh_failed`) at WARNING, as the message will be read again, and raises; `message.end` does not repeat its
+  text, except on the dead-letter line, which is the ERROR and carries it. PostgreSQL's `message.handler_failed` keeps its
+  class's level on the last attempt and for a failure that is never retried. A handler returns true when done or when the
   message is not for it (skipped at DEBUG), false only to ask for it again, and raises on failure, so the consumer's classifier
   decides: a terminal error (4xx, validation, `NonRetryableError` for a malformed message) is dead-lettered on its first delivery,
   a transient one is retried. The sync handler's connector build (an init event, or the lazy init that start, resync and
@@ -636,8 +638,11 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
 - A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
-  customer's own, so `llm_call.failed` and `structured_llm.failed` log it at ERROR the first time for the org within an hour
-  and at WARNING after (`error_class.model_key_level`): one alert per org and hour, which still catches a key of ours.
+  customer's own, so the lines that record a refused model call (`llm_call.failed`, `structured_llm.failed`, and in indexing
+  `document_classify.failed` and `document_extraction.failed`) log it at ERROR the first time for the org within an hour and
+  at WARNING after (`error_class.model_key_level`): one alert per org and hour, which still catches a key of ours. Table
+  enrichment and named-entity extraction raise it; their job's end line (`index.end` or `message.end`) is a WARNING until the
+  job is given up.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
