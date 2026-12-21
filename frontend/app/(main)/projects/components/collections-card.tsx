@@ -147,7 +147,8 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
           .filter(({ saved }) => saved?.connector === 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: shownName(saved),
+            name: saved?.name ?? '',
+            label: shownName(saved),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: 'KB',
           })),
@@ -161,7 +162,7 @@ export function CollectionsCard({ knowledgeScope, appliedFilters, canEdit, onCha
       (knowledgeScope?.kb ?? [])
         .map((id) => appliedFilters?.kb?.find((node) => node.id === id))
         .filter((node): node is AppliedFilterNode => Boolean(node?.unavailable) && !catalogById.has(node!.id))
-        .map((node) => ({ id: node.id, name: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || 'KB' })),
+        .map((node) => ({ id: node.id, name: node.name, label: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || 'KB' })),
     [knowledgeScope, appliedFilters, catalogById, shownName],
   );
 

@@ -114,6 +114,25 @@ describe('the Collections card', () => {
     expect(screen.queryByText(CANT_OPEN)).toBeNull();
     expect(shown()).not.toContain('folder-plans');
   });
+
+  it('never saves the loading label as its name, after a removal that failed', async () => {
+    const onChange = vi.fn();
+    const props = {
+      knowledgeScope: { apps: [], kb: ['kb-notes'], records: ['folder-plans'] },
+      appliedFilters: { ...applied, records: [{ id: 'folder-plans', name: '', nodeType: 'folder', connector: 'KB' }] },
+      canEdit: true,
+      onChange,
+    };
+    const view = render(<Theme><CollectionsCard {...props} /></Theme>);
+    await waitFor(() => expect(screen.getByText('Launch Notes')).toBeTruthy());
+    fireEvent.click(rowOf('Loading…'));
+    // The removal failed: the saved selection is back.
+    view.rerender(<Theme><CollectionsCard {...props} appliedFilters={{ ...props.appliedFilters }} /></Theme>);
+    fireEvent.click(rowOf('Launch Notes'));
+    const patch = onChange.mock.calls.at(-1)?.[0];
+    expect(patch.appliedFilters.records).toEqual([expect.objectContaining({ id: 'folder-plans', name: '' })]);
+    expect(JSON.stringify(useChatStore.getState())).not.toContain('Loading…');
+  });
 });
 
 describe('the Connectors card', () => {
@@ -143,5 +162,31 @@ describe('the Connectors card', () => {
     expect(screen.getByText(CANT_OPEN)).toBeTruthy();
     fireEvent.click(rowOf(CANT_OPEN));
     expect(onChange.mock.calls.at(-1)?.[0].knowledgeScope.apps).toEqual(['app-jira']);
+  });
+
+  it('never saves the loading label as a saved folder\'s name, after a removal that failed', async () => {
+    api.listCollectionsForChat.mockResolvedValue({
+      knowledgeBases: [{ id: 'app-jira', name: 'Jira', nodeType: 'app', connector: 'JIRA', hasChildren: true }],
+      nextCursor: null,
+    });
+    const onChange = vi.fn();
+    const props = {
+      knowledgeScope: { apps: ['app-jira'], kb: [], records: ['folder-epics'] },
+      appliedFilters: {
+        apps: [{ id: 'app-jira', name: 'Jira', nodeType: 'app', connector: 'JIRA' }],
+        kb: [],
+        records: [{ id: 'folder-epics', name: '', nodeType: 'folder', connector: 'JIRA' }],
+      },
+      canEdit: true,
+      onChange,
+    };
+    const view = render(<Theme><ConnectorsCard {...props} /></Theme>);
+    await waitFor(() => expect(screen.getByText('Jira')).toBeTruthy());
+    fireEvent.click(rowOf('Loading…'));
+    view.rerender(<Theme><ConnectorsCard {...props} appliedFilters={{ ...props.appliedFilters }} /></Theme>);
+    fireEvent.click(rowOf('Jira'));
+    const patch = onChange.mock.calls.at(-1)?.[0];
+    expect(patch.appliedFilters.records).toEqual([expect.objectContaining({ id: 'folder-epics', name: '' })]);
+    expect(JSON.stringify(useChatStore.getState())).not.toContain('Loading…');
   });
 });

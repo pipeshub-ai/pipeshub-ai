@@ -46,6 +46,8 @@ export interface KnowledgeTreeNode {
   placeUnknown?: boolean;
   /** Shown after the name, e.g. where a search result sits. */
   subtitle?: string;
+  /** Shown in place of an empty or unchecked `name` ("Loading…"); never cached or saved as the name. */
+  label?: string;
 }
 
 interface TreeSelectionProps {
@@ -813,6 +815,7 @@ export function KnowledgeTreeRoot({
   const isCollection = node.nodeType === 'app' && (node.connector ?? '').trim().toUpperCase() === 'KB';
   const appsPanel = appearance === 'apps-panel';
   const markSize = appsPanel ? 16 : 20;
+  const shownName = node.label ?? node.name;
 
   return (
     <Flex direction="column" gap="1" style={{ width: '100%', minWidth: 0 }}>
@@ -824,7 +827,7 @@ export function KnowledgeTreeRoot({
         role="presentation"
       >
         <ExpandArrow
-          name={node.name}
+          name={shownName}
           hasChildren={Boolean(node.hasChildren)}
           expanded={expanded}
           onToggle={() => {
@@ -832,7 +835,7 @@ export function KnowledgeTreeRoot({
             setEverExpanded(true);
           }}
         />
-        <NodeCheckbox name={node.name} selection={selection} />
+        <NodeCheckbox name={shownName} selection={selection} />
         <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
           {isCollection ? (
             <CollectionLeadingIcon sourceType="KB" size={markSize} />
@@ -849,7 +852,7 @@ export function KnowledgeTreeRoot({
           )}
         </span>
         <Text size="2" weight="medium" truncate style={{ color: 'var(--text-secondary)' }}>
-          {node.name}
+          {shownName}
         </Text>
       </Flex>
       {everExpanded ? (

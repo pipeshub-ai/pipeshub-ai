@@ -175,7 +175,8 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
           .filter(({ saved }) => saved?.connector !== 'KB')
           .map(({ id, saved }) => ({
             id,
-            name: shownName(saved),
+            name: saved?.name ?? '',
+            label: shownName(saved),
             nodeType: saved?.nodeType || BELOW_APPS[key],
             connector: saved?.connector ?? '',
           })),
@@ -189,7 +190,7 @@ export function ConnectorsCard({ knowledgeScope, appliedFilters, canEdit, onChan
       (knowledgeScope?.apps ?? [])
         .map((id) => appliedFilters?.apps?.find((node) => node.id === id))
         .filter((node): node is AppliedFilterNode => Boolean(node?.unavailable) && !catalogById.has(node!.id))
-        .map((node) => ({ id: node.id, name: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || '' })),
+        .map((node) => ({ id: node.id, name: node.name, label: shownName(node), nodeType: node.nodeType || 'app', connector: node.connector || '' })),
     [knowledgeScope, appliedFilters, catalogById, shownName],
   );
 
