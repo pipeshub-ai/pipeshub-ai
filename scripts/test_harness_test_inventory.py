@@ -250,6 +250,7 @@ class CheckTest(unittest.TestCase):
 
         done = self.check("--base", "HEAD^1")
 
+        self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("Nothing.", done.stdout)
         self.assertNotIn("::warning", done.stderr)
 
