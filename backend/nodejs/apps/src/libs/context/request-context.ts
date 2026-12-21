@@ -375,7 +375,7 @@ export function contextFromEnvelope(
   value: unknown,
   newRoot: () => string = newAnonRoot,
 ): RequestContextStore {
-  const env = (value ?? {}) as Record<string, unknown>;
+  const env = envelopeOf(value);
   const orgId = sanitizeRootId(envelopeString(env, ENVELOPE_ORG_ID));
   const channel = knownChannel(envelopeString(env, ENVELOPE_CHANNEL));
   return {
@@ -384,6 +384,25 @@ export function contextFromEnvelope(
     ...(orgId ? { orgId } : {}),
     ...(channel ? { originChannel: channel } : {}),
   };
+}
+
+/** The envelope: the value itself, or the JSON object a text message holds (see `injectEnvelopeText`). Read only. */
+function envelopeOf(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed)
+      )
+        return parsed as Record<string, unknown>;
+    } catch {
+      // not JSON: no envelope
+    }
+    return {};
+  }
+  return (value ?? {}) as Record<string, unknown>;
 }
 
 /** An envelope field is producer-supplied: anything but a string is ignored. */

@@ -318,6 +318,15 @@ describe('request-context', () => {
       });
     });
 
+    it('a consumer reads the id back from the text, and the value it hands on stays text', () => {
+      const text = runWithRequestContext({ rootId: 'web-row' }, () =>
+        injectEnvelopeText(JSON.stringify({ eventType: 'e', payload: {} })),
+      ) as string;
+      expect(contextFromEnvelope(text).rootId).to.equal('web-row');
+      expect(contextFromEnvelope('not json').rootId).to.match(/^anon-/);
+      expect(text).to.be.a('string');
+    });
+
     it('leaves text that is not a JSON object, a non-string, or text outside a context as it is', () => {
       runWithRequestContext({ rootId: 'web-row' }, () => {
         expect(injectEnvelopeText('not json')).to.equal('not json');
