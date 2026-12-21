@@ -347,11 +347,12 @@ def _host_shortfall(mem_limit: int | None, working_set_raw: int | None, mem_sour
     Counting the shortfall as used lets the governor brake on the host's
     headroom whenever that is the smaller one.
 
-    ``None`` when the host's ``MemAvailable`` cannot be read: nothing is added,
-    but that is not evidence the host has room again.
+    ``None`` when the comparison cannot be made: no cgroup reading (another
+    source, no limit, no working set) or no readable ``MemAvailable``. Nothing
+    is added then, and it is not evidence the host has room again.
     """
     if mem_source not in _CGROUP_MEMORY_SOURCES or mem_limit is None or working_set_raw is None:
-        return 0
+        return None
     available = _host_available_memory()
     if available is None:
         return None

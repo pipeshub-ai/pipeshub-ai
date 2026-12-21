@@ -132,6 +132,33 @@ def _pod_guard(limit: int, used: int, own: int, price: int) -> tuple[PodMemoryGu
 
 
 @pytest.mark.asyncio
+async def test_a_short_host_does_not_hide_the_parses_already_admitted() -> None:
+    from app.services.resource_governor.pod_memory import Full, Ticket
+
+    # 2 GiB settled of the pod's own, 5 GiB the host cannot give: the first 550 MiB parse fits, but it has allocated
+    # nothing yet, so the reading does not show it. The shortfall is added beside it, not instead of it.
+    guard, _ = _pod_guard(8 * GIB, 7 * GIB, 2 * GIB, 550 * MIB)
+    first = await guard.admit("pdf", 1, None)
+    assert isinstance(first, Ticket)
+    assert isinstance(await guard.admit("pdf", 1, None), Full)
+    first.release()
+
+
+@pytest.mark.asyncio
+async def test_a_miss_only_the_host_causes_never_lets_a_parse_run_alone() -> None:
+    from app.services.resource_governor.pod_memory import Full
+
+    # A quiet pod that holds the file on its own, behind a short host: refused for as long as the host is short. The
+    # five-minute rule that lets a measured parse run alone on a full pod is for the pod's own memory, not the host's.
+    guard, _ = _pod_guard(2560 * MIB, 2436 * MIB, 900 * MIB, 1450 * MIB)
+    clock = guard._clock
+    for _ in range(8):
+        assert isinstance(await guard.admit("pdf", 1, None), Full)
+        clock.advance(60)
+    assert guard.stats()["persistently_full"] is False
+
+
+@pytest.mark.asyncio
 async def test_a_short_host_never_makes_the_guard_refuse_a_file_for_good() -> None:
     from app.services.resource_governor.pod_memory import Full, NeverFits, Ticket
 

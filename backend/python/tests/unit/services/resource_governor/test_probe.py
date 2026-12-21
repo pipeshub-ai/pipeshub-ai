@@ -899,6 +899,29 @@ class TestHostMemoryShortfall:
 
         assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
 
+    def test_a_lost_cgroup_reading_is_not_the_host_recovering(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The other side of the comparison: the cgroup's working set goes unreadable (the probe may fall back to another
+        # source). Nothing can be compared, so nothing is said about the host.
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        def events() -> list[str]:
+            return [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()
+            (tmp_path / "memory.current").unlink()
+            sut.snapshot()
+            assert events() == ["resource_governor.host_memory_short"]
+            self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+            self._meminfo(tmp_path, monkeypatch, available_gib=20)
+            sut.snapshot()
+
+        assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+
     def test_a_peek_counts_the_shortfall_and_commits_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     ) -> None:

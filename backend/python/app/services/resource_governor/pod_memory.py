@@ -570,7 +570,8 @@ class PodMemoryGuard:
                 self._floor_seen = own_used if self._floor_seen is None else min(self._floor_seen, own_used)
             settled = self._settled
             fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
-            base = max(used, settled[0] + tickets) if fresh and settled is not None else used + tickets
+            # Settled usage is the pod's own: the host's shortfall now is added beside it, or it would hide the tickets.
+            base = max(used, settled[0] + tickets + (used - own_used)) if fresh and settled is not None else used + tickets
             occupied = base + model_term
             if attempt == 1 and quiet and loaded:
                 headroom = self._idle_headroom(limit)  # reclaim ran and nothing else runs: waiting would free nothing
@@ -603,6 +604,13 @@ class PodMemoryGuard:
             self._log_error("parse.refused_memory", reason="never_fits", limit_bytes=limit, min_limit_bytes=need)
             self._waiting_done(key, force=True)  # a final answer: the request is not coming back for its place
             return NeverFits(footprint, limit, need)
+        host_short = reading.used_bytes - reading.own
+        if quiet and loaded and reclaimed and host_short > 0 and occupied - host_short + footprint + idle_headroom <= limit:
+            # Only the host's shortfall stands in the way: the pod alone would hold the file. That is a wait for the host,
+            # not a pod that is full: it starts no five-minute timer, and the parse never runs alone past a short host.
+            self._note_waiting(key)
+            self._log_warn("parse.refused_memory", reason="host_short", footprint_bytes=footprint)
+            return Full(footprint, occupied, limit)
         if quiet and loaded and reclaimed:
             # The pod runs nothing, gave back what it could, and a freshly started pod of this size would hold the file:
             # waiting frees nothing more. A reclaim that did not finish may still be freeing an idle worker on another
@@ -728,7 +736,11 @@ class PodMemoryGuard:
                     generation = self._generation
                 settled = self._settled
                 fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
-                occupied = max(reading.used_bytes, settled[0] + others) if fresh and settled is not None else reading.used_bytes + others
+                host_short = reading.used_bytes - reading.own
+                occupied = (
+                    max(reading.used_bytes, settled[0] + others + host_short) if fresh and settled is not None
+                    else reading.used_bytes + others
+                )
                 if attempt == 1 and alone:
                     headroom = self._idle_headroom(reading.limit_bytes)
                 if occupied + extra_bytes + headroom <= reading.limit_bytes:
