@@ -24377,6 +24377,15 @@ components:
               properties:
                 configured:
                   type: boolean
+            llm:
+              type: object
+              additionalProperties: false
+              description: Present when the caller cannot set a chat model.
+              required:
+                - parentManaged
+              properties:
+                parentManaged:
+                  type: boolean
     GetModelsByTypeResponse:
       type: object
       additionalProperties: false
@@ -86608,6 +86617,9 @@ paths:
                   configured:
                     type: boolean
                     description: false when nothing is saved, a host, port or sender is missing, or email is turned off
+                  locked:
+                    type: boolean
+                    description: Present and true when email is not configured and the caller cannot set it
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
