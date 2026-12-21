@@ -181,6 +181,7 @@ def test_a_bracketed_tiny_url_in_the_prose_becomes_one_citation(normalize, schem
         "See docs.ref1.xyz, a subdomain.",  # inside a longer host
         "See xref1.xyz, part of a word.",
         "See ref1.xyz.example.com, a longer host.",
+        "See ref1.xyzabc, another name.",
         "See ref1.xyz/path, a path below it.",
         "The redirect went to https://ref1.xyz already.",
         "Ask for ?next=ref1.xyz in a query.",

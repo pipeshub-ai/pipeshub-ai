@@ -51,6 +51,8 @@ _BLOCK_LABEL = re.compile(r"\[\d+\|(ref\d+)\]")
 _REF_LINK = re.compile(r"(?P<space>[ \t]?)\[(?P<label>[^\[\]]*)\]\((?P<target>ref\d+|https?://ref\d+\.xyz/?)\)")
 _URL_LINK = re.compile(r"\[(?P<label>[^\[\]]*)\]\((?P<target>https?://[^)\s\[]+)\)")
 _MARKER = re.compile(r"(?P<space>[ \t]?)(?<![\w\]\[])\[\^?(?P<nums>\d{1,3}(?:[ \t]*,[ \t]*\^?\d{1,3})*)\](?![(:])")
+# What the answer page turns into a link by itself.
+_LINKS_ITSELF = re.compile(r"https?://|www\.", re.IGNORECASE)
 _DEFINITION = re.compile(r"^[ \t]*(?:[-*][ \t]+)?\[\^?(?P<num>\d{1,3})\]:?[ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
 _NUMBERED = re.compile(r"^[ \t]*(?P<num>\d{1,3})[.)][ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
 _BULLET = re.compile(r"^[ \t]*[-*][ \t]+(?P<body>\S(?:.*\S)?)[ \t\r]*$")
@@ -342,8 +344,10 @@ def rewrite_engine_citations(text: str, read: ReadRecords, *, known: frozenset[s
             return f"{match.group('space')}[{match.group('label')}]({ref})"
         counts.dropped += 1
         counts.dropped_refs += 1
-        # Words that name a ref would be read as a citation of it, by the answer pipeline or a parent run.
-        words = "" if refs_in(match.group("label")) else dead_link_text(match.group("label"), written)
+        label = match.group("label")
+        # Words that name a ref would be read as a citation of it, by the answer pipeline or a parent run, and an
+        # address would still be a link, to a page nobody read.
+        words = "" if refs_in(label) or _LINKS_ITSELF.search(label) else dead_link_text(label, written)
         return words if not words or words.startswith(" ") else match.group("space") + words
 
     out = sub_in_order(_REF_LINK, out, keep)

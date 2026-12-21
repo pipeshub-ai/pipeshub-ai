@@ -111,7 +111,7 @@ _BARE_CITATION_NORMALIZE_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
     rf'|(https?://{_TINY_URL}/?){_TINY_URL_END}'     # Grp 2: bare tiny URL, not the start of a longer one
     # Not the name of a tiny URL: a standalone one has its scheme by now, so one left is part of a longer host or path.
-    r'|\b(ref\d+)\b(?!\.xyz\b)'                     # Grp 3: bare refN token
+    r'|\b(ref\d+)\b(?!\.xyz)'                       # Grp 3: bare refN token
 )
 
 # Includes dead ids like ref444d5fad-… so a wrapped one is unwrapped and then

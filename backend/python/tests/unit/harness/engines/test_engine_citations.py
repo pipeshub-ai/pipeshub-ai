@@ -165,6 +165,14 @@ def test_ci_6_a_removed_link_leaves_its_words_and_no_label(
     assert (out.text, out.kept, out.dropped) == (after, 0, before.count("{}"))
 
 
+@pytest.mark.parametrize("label", ["https://example.com/page", "See HTTP://example.com", "www.example.com"])
+def test_ci_6_a_removed_link_whose_words_are_an_address_leaves_nothing_to_click(read: ReadRecords, label: str) -> None:
+    out = rewrite_engine_citations(f"Margins rose [{label}](ref9).", read)
+
+    assert out.text == "Margins rose."
+    assert out.dropped == 1
+
+
 @pytest.mark.parametrize("kept", ["[source](ref5)", "[1](ref5)", "[source](ref5) [2](ref5)"])
 def test_ci_6_words_already_written_before_a_kept_citation_are_not_repeated(read: ReadRecords, kept: str) -> None:
     out = rewrite(f"See the report {kept} [the report](ref9) first.", read)
