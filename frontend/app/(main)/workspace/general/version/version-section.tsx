@@ -1,21 +1,39 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Code, Flex, IconButton, Text, Tooltip } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsRow, SettingsSection } from '@/app/(main)/workspace/components';
+import { toastApiFailure } from '@/lib/api';
 import { useToastStore } from '@/lib/store/toast-store';
-import { shortCommit, useBuildInfo, useBuildInfoFor } from './build-info';
+import { shortCommit, useBuildInfo, useBuildInfoFor, type BuildInfoView } from './build-info';
 
 /** The version and commit this install runs, on General settings, for an admin to quote to support. */
 export function WorkspaceVersionSection() {
   const { t } = useTranslation();
-  const info = useBuildInfo();
+  const { info, readNow } = useBuildInfo();
   const addToast = useToastStore((s) => s.addToast);
+  // The short commit is shown; the whole one while it has focus, selected, so a keyboard user can copy it.
+  const [whole, setWhole] = useState(false);
+  const commitRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (whole && commitRef.current) window.getSelection()?.selectAllChildren(commitRef.current);
+  }, [whole]);
   if (!info) return null;
 
   const copy = async (): Promise<void> => {
-    const text = `${t(`workspace.general.version.product.${info.edition}`)} ${info.version ?? t('workspace.general.version.notSet')} (${info.commitId ?? t('workspace.general.version.notSet')})`;
+    let current: BuildInfoView | null;
+    try {
+      // Read again: the server may have been upgraded or rolled back since this page read it, and support needs the
+      // build running now. A read that fails copies nothing rather than the build read earlier.
+      current = await readNow();
+    } catch (error) {
+      toastApiFailure(error, t('workspace.general.version.copyFailed'));
+      return;
+    }
+    if (!current) return; // this build no longer shows its version: the section is gone with the answer
+    const text = `${t(`workspace.general.version.product.${current.edition}`)} ${current.version ?? t('workspace.general.version.notSet')} (${current.commitId ?? t('workspace.general.version.notSet')})`;
     try {
       await navigator.clipboard.writeText(text);
       addToast({ variant: 'success', title: t('workspace.general.version.copied') });
@@ -41,16 +59,20 @@ export function WorkspaceVersionSection() {
               <Text size="2">
                 <Text color="gray">{t('workspace.general.version.commit')}</Text>{' '}
                 {info.commitId ? (
-                  // The whole commit, for when the clipboard is refused: a click selects it, and so does reaching it
-                  // with Tab, so a keyboard user can copy it with the system shortcut.
-                  <Code
-                    variant="ghost"
-                    tabIndex={0}
-                    onFocus={(e) => window.getSelection()?.selectAllChildren(e.currentTarget)}
-                    style={{ wordBreak: 'break-all', userSelect: 'all' }}
-                  >
-                    {info.commitId}
-                  </Code>
+                  // For when the clipboard is refused: a click or Tab shows the whole commit, selected, to copy with the
+                  // system shortcut; hovering shows it too.
+                  <Tooltip content={info.commitId}>
+                    <Code
+                      ref={commitRef}
+                      variant="ghost"
+                      tabIndex={0}
+                      onFocus={() => setWhole(true)}
+                      onBlur={() => setWhole(false)}
+                      style={{ wordBreak: 'break-all', userSelect: 'all' }}
+                    >
+                      {whole ? info.commitId : shortCommit(info.commitId)}
+                    </Code>
+                  </Tooltip>
                 ) : (
                   <Text color="gray">{t('workspace.general.version.notSet')}</Text>
                 )}

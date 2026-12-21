@@ -2,7 +2,7 @@
 
 import useSWR from 'swr';
 import { apiClient } from '@/lib/api';
-import { SWR_NS } from '@/lib/api/swr-cache';
+import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { useEnterprisePrompt } from '@/lib/hooks/use-enterprise-prompt';
 
 /** `GET /api/v1/build-info`: what the image was built from. Either value is null when the build did not set it. */
@@ -28,20 +28,36 @@ async function fetchBuildInfo(): Promise<BuildInfoView | null> {
 /** A commit as people quote it: its first 10 characters. */
 export const shortCommit = (commitId: string): string => commitId.slice(0, 10);
 
+export interface BuildInfoSource {
+  /** `undefined` while unknown or unreadable, `null` when this build does not show it: both draw nothing. */
+  info: BuildInfoView | null | undefined;
+  /** The build the server answers for now, read again; what is shown is updated with it. */
+  readNow: () => Promise<BuildInfoView | null>;
+}
+
 /**
- * For admins only (the route answers admins only). `undefined` while unknown or unreadable, `null` when this build does
- * not show it: both draw nothing. A build never changes while the page is open, so it is read once.
+ * For admins only (the route answers admins only). Read again on a mount after 30 s and when the tab regains focus:
+ * a server upgraded or rolled back under an open page serves another build, and the page must not keep naming the old
+ * one as the one running.
  */
-export function useBuildInfo(): BuildInfoView | null | undefined {
-  return useBuildInfoFor(useEnterprisePrompt());
+export function useBuildInfoSource(isAdmin: boolean): BuildInfoSource {
+  const { data, error, mutate } = useSWR(isAdmin ? KEY : null, fetchBuildInfo, SWR_POLICY.list30s);
+  return {
+    info: error ? undefined : data,
+    readNow: async () => {
+      const fresh = await fetchBuildInfo();
+      await mutate(fresh, { revalidate: false });
+      return fresh;
+    },
+  };
+}
+
+/** The build info for the signed-in user, when they are an admin. */
+export function useBuildInfo(): BuildInfoSource {
+  return useBuildInfoSource(useEnterprisePrompt());
 }
 
 /** `useBuildInfo` for a caller that already knows whether the user is an admin (the settings sidebar does). */
 export function useBuildInfoFor(isAdmin: boolean): BuildInfoView | null | undefined {
-  const { data, error } = useSWR(isAdmin ? KEY : null, fetchBuildInfo, {
-    revalidateOnFocus: false,
-    revalidateIfStale: false,
-    shouldRetryOnError: false,
-  });
-  return error ? undefined : data;
+  return useBuildInfoSource(isAdmin).info;
 }

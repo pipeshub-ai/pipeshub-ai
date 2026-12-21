@@ -94,6 +94,7 @@ describe('GET /api/v1/build-info', () => {
     handlers[3]!(createMockRequest(), res, next);
     expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
     expect(res.json.called).to.equal(false);
+    expect(res.headers['Cache-Control']).to.equal('no-store');
   });
 
   it("this build's edition seam", () => {

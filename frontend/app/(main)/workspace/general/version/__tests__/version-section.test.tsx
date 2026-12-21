@@ -24,7 +24,11 @@ let isAdmin = true;
 vi.mock('@/lib/hooks/use-enterprise-prompt', () => ({ useEnterprisePrompt: () => isAdmin }));
 
 const get = vi.fn();
-vi.mock('@/lib/api', () => ({ apiClient: { get: (...a: unknown[]) => get(...a) } }));
+const toastApiFailure = vi.fn();
+vi.mock('@/lib/api', () => ({
+  apiClient: { get: (...a: unknown[]) => get(...a) },
+  toastApiFailure: (...a: unknown[]) => toastApiFailure(...a),
+}));
 
 const addToast = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
@@ -35,6 +39,7 @@ import { SidebarVersionLine, WorkspaceVersionSection } from '../version-section'
 
 const V = en.workspace.general.version;
 const FULL = 'e95035cfd1513cfd25615ad3a6eaa0d9795f6ea3';
+const NEXT = '7c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d';
 
 function renderFresh(node: React.ReactNode) {
   return render(
@@ -53,26 +58,31 @@ afterEach(() => {
   isAdmin = true;
   get.mockReset();
   addToast.mockReset();
+  toastApiFailure.mockReset();
 });
 
 describe('WorkspaceVersionSection', () => {
-  it('shows an admin the edition, the version and the whole commit, as selectable text', async () => {
+  it('shows an admin the edition, the version and the short commit', async () => {
     renderFresh(<WorkspaceVersionSection />);
     expect(await screen.findAllByText(V.title)).toHaveLength(2); // the section title and the row's label
     expect(screen.getByText(V.product.enterprise)).toBeTruthy();
     expect(screen.getByText('1.4.0')).toBeTruthy();
-    expect(screen.getByText(FULL)).toBeTruthy();
+    expect(screen.getByText(FULL.slice(0, 10))).toBeTruthy();
+    expect(screen.queryByText(FULL)).toBeNull();
     expect(get).toHaveBeenCalledWith('/api/v1/build-info', { suppressErrorToast: true });
   });
 
-  it('lets a keyboard user reach the whole commit and selects it, for when copying fails', async () => {
+  it('shows a keyboard user the whole commit, selected, for when copying fails, and the short one again after', async () => {
     renderFresh(<WorkspaceVersionSection />);
-    const commit = await screen.findByText(FULL);
+    const commit = await screen.findByText(FULL.slice(0, 10));
     expect(commit.tabIndex).toBe(0);
     // A label would replace the hash as what a screen reader announces on focus.
     expect(commit.getAttribute('aria-label')).toBeNull();
     fireEvent.focus(commit);
+    await waitFor(() => expect(commit.textContent).toBe(FULL));
     expect(window.getSelection()?.toString()).toBe(FULL);
+    fireEvent.blur(commit);
+    await waitFor(() => expect(commit.textContent).toBe(FULL.slice(0, 10)));
   });
 
   it('says "Not set" for a version the image was built without', async () => {
@@ -89,6 +99,30 @@ describe('WorkspaceVersionSection', () => {
     fireEvent.click(await screen.findByRole('button', { name: V.copy }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${V.product.enterprise} 1.4.0 (${FULL})`));
     expect(addToast).toHaveBeenCalledWith({ variant: 'success', title: V.copied });
+  });
+
+  it('copies the build the server answers for now, not the one this page read earlier', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    renderFresh(<WorkspaceVersionSection />);
+    const button = await screen.findByRole('button', { name: V.copy });
+    // The server is upgraded under the open page.
+    get.mockResolvedValue({ data: { edition: 'enterprise', version: '1.5.0', commitId: NEXT } });
+    fireEvent.click(button);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${V.product.enterprise} 1.5.0 (${NEXT})`));
+    expect(await screen.findByText(NEXT.slice(0, 10))).toBeTruthy(); // and the page shows it too
+  });
+
+  it('copies nothing when the build cannot be read again', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    renderFresh(<WorkspaceVersionSection />);
+    const button = await screen.findByRole('button', { name: V.copy });
+    const down = { statusCode: 503 };
+    get.mockRejectedValue(down);
+    fireEvent.click(button);
+    await waitFor(() => expect(toastApiFailure).toHaveBeenCalledWith(down, V.copyFailed));
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it('draws nothing and asks nothing for a member', () => {
@@ -111,6 +145,26 @@ describe('SidebarVersionLine', () => {
     renderFresh(<SidebarVersionLine isAdmin />);
     expect(await screen.findByText(`${V.product.enterprise} 1.4.0`)).toBeTruthy();
     expect(screen.getByText('e95035cfd1')).toBeTruthy();
+  });
+
+  it('reads the build again when the tab comes back after a while, so an upgrade under the open page shows', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), focusThrottleInterval: 0 }}>
+          <Theme>
+            <SidebarVersionLine isAdmin />
+          </Theme>
+        </SWRConfig>,
+      );
+      expect(await screen.findByText('e95035cfd1')).toBeTruthy();
+      get.mockResolvedValue({ data: { edition: 'enterprise', version: '1.5.0', commitId: NEXT } });
+      vi.advanceTimersByTime(31_000); // past the 30 s a read is reused for
+      window.dispatchEvent(new Event('focus'));
+      expect(await screen.findByText(NEXT.slice(0, 10))).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('asks nothing for someone the sidebar knows is not an admin', () => {

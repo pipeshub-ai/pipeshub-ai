@@ -41,6 +41,8 @@ export function createBuildInfoRouter(
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     (_req: Request, res: Response, next: NextFunction) => {
+      // Before the check: the 404 of an edition that does not offer it is not cached either.
+      res.setHeader('Cache-Control', 'no-store');
       if (!deps.offered()) {
         next(new NotFoundError('Not found'));
         return;
@@ -51,7 +53,6 @@ export function createBuildInfoRouter(
         version: build.version,
         commitId: build.commitId,
       };
-      res.setHeader('Cache-Control', 'no-store');
       res.status(200).json(view);
     },
   );
