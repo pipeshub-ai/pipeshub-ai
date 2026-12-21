@@ -3,6 +3,8 @@ block's page, slide, sheet, row and box as a citation's metadata names them."""
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from typing import TYPE_CHECKING
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -13,6 +15,7 @@ from app.api.routes import records as route
 from app.core.org_context import OrgContext, bind
 from app.models.blocks import BlockType
 from app.modules.demo_data import access as demo_access
+from app.utils.chat_helpers import get_enhanced_metadata
 from tests.unit.api.routes.test_records_read import _request
 
 if TYPE_CHECKING:
@@ -65,10 +68,13 @@ async def test_a_slide_block_answers_its_slide_page_box_and_text() -> None:
     }
 
 
-async def test_the_record_is_read_in_the_bound_org() -> None:
+async def test_the_record_is_read_in_the_bound_org_not_the_tokens() -> None:
     request, _, _ = _request()
+    # The token names another org than the one bound (o-1): the read must take the bound one.
+    request.state.user = {**request.state.user, "orgId": "o-token"}
     fetch = AsyncMock(return_value={"ok": True, "records": [_deck()]})
-    with patch.object(route, "_fetch_multiple_records_impl", fetch):
+    with patch.object(route, "_fetch_multiple_records_impl", fetch), \
+            patch.object(route, "_check_access", AsyncMock(return_value={"r-1"})):
         await route.get_block_position("r-1", request, 0)
     assert fetch.await_args.kwargs["org_id"] == "o-1"
     assert fetch.await_args.kwargs["accessible"] == {"r-1"}
@@ -90,10 +96,48 @@ async def test_no_access_is_the_404_a_missing_record_gets_and_nothing_is_read() 
 
 
 @pytest.mark.parametrize("record, index", [(None, 0), (_deck(), 2)])
-async def test_a_block_the_record_does_not_hold_is_a_404(record: dict | None, index: int) -> None:
+async def test_a_block_the_record_does_not_hold_is_the_same_404_as_a_refusal(record: dict | None, index: int) -> None:
     with pytest.raises(HTTPException) as err:
         await _position(record, index)
-    assert (err.value.status_code, err.value.detail) == (404, "Block not found")
+    assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+
+
+async def test_a_hidden_demo_record_is_the_same_404_and_nothing_is_read() -> None:
+    request, _, _ = _request()
+    fetch = AsyncMock()
+    with patch.object(demo_access, "is_hidden_demo_record", AsyncMock(return_value=True)), \
+            patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+        await route.get_block_position("r-1", request, 0)
+    assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+    fetch.assert_not_awaited()
+
+
+_MIXED = [
+    {"index": 0, "type": BlockType.TEXT.value, "data": "Dose is 5 mg", "citation_metadata": {"page_number": 2}},
+    {"index": 1, "type": BlockType.IMAGE.value, "data": {"uri": "data:image/png;base64,AAAA"}, "citation_metadata": {"page_number": 3}},
+    {"index": 2, "type": BlockType.TABLE_ROW.value,
+     "data": {"row_natural_language_text": "Lot 7", "row_number": 4, "sheet_name": "S2", "sheet_number": 2}},
+]
+
+
+@pytest.mark.parametrize(("index", "ext"), [(0, "pdf"), (1, "pdf"), (2, "xlsx")])
+async def test_only_position_fields_and_the_text_a_chat_citation_shows(index: int, ext: str) -> None:
+    record = {"id": "r-1", "virtual_record_id": "v", "extension": ext, "record_name": "private-name.pdf",
+              "weburl": "https://source/private", "mime_type": "application/pdf",
+              "block_containers": {"blocks": _MIXED, "block_groups": []}}
+    got = await _position(record, index)
+    assert set(got) <= {"recordId", "blockIndex", *route._POSITION_FIELDS.values()}
+    assert got.get("text", "") == get_enhanced_metadata(record, _MIXED[index], {"extension": ext})["blockText"]
+
+
+async def test_no_bound_org_is_a_500_not_a_read() -> None:
+    request, _, _ = _request()
+    fetch = AsyncMock()
+    with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+        # A fresh context: no org bound, as for a request the middleware never bound.
+        await asyncio.get_running_loop().create_task(route.get_block_position("r-1", request, 0), context=contextvars.Context())
+    assert err.value.status_code == 500
+    fetch.assert_not_awaited()
 
 
 async def test_a_failed_read_is_a_500_logged_once_without_its_text() -> None:

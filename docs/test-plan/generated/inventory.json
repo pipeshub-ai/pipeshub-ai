@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTestFiles": 4625,
+ "claimedTests": 50710,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3845
  },
  "components": [
   {
@@ -18082,15 +18082,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 985,
-   "tests": 21031,
+   "files": 986,
+   "tests": 21040,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 966
+    "unit": 967
    },
    "testsByLevel": {
     "contract": 93,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20859
    },
    "markers": {
     "ai_agents": 6,
@@ -23530,6 +23530,12 @@
      "tests": 21
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_record_block_position.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_records_read.py",
      "level": "unit",
      "markers": [],
@@ -24707,15 +24713,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 695,
-   "tests": 6777,
+   "files": 696,
+   "tests": 6780,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 614
+    "unit": 615
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6422
+    "unit": 6425
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27048,6 +27054,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
@@ -32349,21 +32361,21 @@
    "id": "ART",
    "name": "Artifacts and citations",
    "status": "built",
-   "files": 39,
-   "tests": 294,
+   "files": 40,
+   "tests": 297,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
     "e2e-browser": 3,
     "integration-docker": 1,
-    "unit": 31
+    "unit": 32
    },
    "testsByLevel": {
     "cohesion": 5,
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 248
+    "unit": 251
    },
    "markers": {
     "docker": 1
@@ -32552,6 +32564,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",

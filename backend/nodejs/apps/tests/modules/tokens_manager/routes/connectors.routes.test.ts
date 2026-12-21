@@ -1991,7 +1991,14 @@ describe('Connector Routes - handler coverage', () => {
         expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/4')
       })
 
-      for (const blockIndex of ['-1', '1.5', 'x']) {
+      it('passes a block index up to 2^31 - 1 through', async () => {
+        const exec = sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({ statusCode: 200, data: {} })
+        const error = await position({ recordId: 'rec-1', blockIndex: '2147483647' })
+        expect(error).to.be.null
+        expect(exec.firstCall.args[0]).to.equal('http://localhost:8000/api/v1/records/rec-1/blocks/2147483647')
+      })
+
+      for (const blockIndex of ['-1', '1.5', 'x', '2147483648']) {
         it(`refuses block index ${blockIndex} before any call`, async () => {
           const exec = sinon.stub(connectorUtils, 'executeConnectorCommand')
           const error = await position({ recordId: 'rec-1', blockIndex })

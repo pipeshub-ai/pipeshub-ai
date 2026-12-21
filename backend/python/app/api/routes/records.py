@@ -318,6 +318,9 @@ async def read_record_content(
         ) from exc
 
 
+# A block index is a signed 32-bit integer wherever it is stored or linked.
+MAX_BLOCK_INDEX = 2**31 - 1
+
 # What a block's position says, as a citation's metadata names it, and the name the route answers with.
 _POSITION_FIELDS = {
     "pageNum": "pageNum", "blockNum": "blockNum", "bounding_box": "boundingBox",
@@ -332,7 +335,7 @@ _POSITION_FIELDS = {
 async def get_block_position(
     record_id: str,
     request: Request,
-    block_index: int = Path(..., ge=0, le=10_000_000),
+    block_index: int = Path(..., ge=0, le=MAX_BLOCK_INDEX),
 ) -> dict[str, Any]:
     """Where a block sits in its record's file: page, slide, sheet and row, box, and its text.
 
@@ -365,6 +368,7 @@ async def get_block_position(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
     if meta is None:
-        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Block not found")
+        # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
     position = {out: meta[key] for key, out in _POSITION_FIELDS.items() if meta.get(key) not in (None, "", [None])}
     return {"recordId": record_id, "blockIndex": block_index, **position}

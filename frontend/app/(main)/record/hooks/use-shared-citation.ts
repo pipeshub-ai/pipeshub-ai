@@ -6,11 +6,15 @@ import type { PreviewCitation } from '@/app/components/file-preview/types';
 
 export const SHARED_CITATION_ID = 'shared-link';
 
+/** A block index is a signed 32-bit integer, as the server accepts it. */
+const MAX_BLOCK_INDEX = 2 ** 31 - 1;
+
 /** The block a citation link points at: `#blockIndex=N` (other fragment keys are ignored). */
 export function blockIndexFromHash(hash: string): number | null {
   const raw = new URLSearchParams(hash.replace(/^#/, '')).get('blockIndex');
-  if (raw === null || !/^\d{1,8}$/.test(raw)) return null;
-  return Number(raw);
+  if (raw === null || !/^\d{1,10}$/.test(raw)) return null;
+  const index = Number(raw);
+  return index <= MAX_BLOCK_INDEX ? index : null;
 }
 
 /** The block's position as a preview citation, so each renderer opens it as it opens a chat citation. */

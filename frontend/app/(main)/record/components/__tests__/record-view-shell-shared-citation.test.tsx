@@ -109,6 +109,9 @@ describe('blockIndexFromHash', () => {
     ['#:~:text=foo', null],
     ['#blockIndex=-1', null],
     ['#blockIndex=1e3', null],
+    ['#blockIndex=20971520', 20971520],
+    ['#blockIndex=2147483647', 2147483647],
+    ['#blockIndex=2147483648', null],
     ['', null],
   ])('%s -> %s', (hash, expected) => expect(blockIndexFromHash(hash)).toBe(expected));
 });

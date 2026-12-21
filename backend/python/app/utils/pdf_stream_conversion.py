@@ -41,6 +41,11 @@ CONVERTER_UNAVAILABLE = "converter_unavailable"
 CONVERSION_FAILED = "conversion_failed"
 CONVERSION_TIMED_OUT = "conversion_timed_out"
 
+# Hidden slides are exported too: a citation opens the PDF at page = slide number, and the parser
+# numbers hidden slides like any other, so each slide must keep its own page.
+_PRESENTATION_EXTENSIONS = frozenset({"ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp", "otp", "fodp", "sxi"})
+_PRESENTATION_PDF = 'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}'
+
 
 def _conversion_error(status: HttpStatusCode, reason_code: str, message: str) -> HTTPException:
     return HTTPException(
@@ -77,7 +82,7 @@ async def _run_soffice(file_path: str, temp_dir: str, *, timeout: float) -> tupl
         f"-env:UserInstallation={profile_uri}",
         "--headless",
         "--convert-to",
-        "pdf",
+        _PRESENTATION_PDF if Path(file_path).suffix.lower().lstrip(".") in _PRESENTATION_EXTENSIONS else "pdf",
         "--outdir",
         temp_dir,
         file_path,

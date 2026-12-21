@@ -1995,20 +1995,34 @@ export const getRecordContent =
 /** A block's position in its record's file, from the query service, behind its record-read gate. */
 export const getRecordBlockPosition =
   (appConfig: AppConfig) =>
-  async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
     try {
-      const { recordId, blockIndex } = req.params as { recordId: string; blockIndex: string };
+      const { recordId, blockIndex } = req.params as {
+        recordId: string;
+        blockIndex: string;
+      };
       const { userId, orgId } = req.user || {};
       if (!userId || !orgId) {
-        throw new UnauthorizedError('User not authenticated or missing organization ID');
+        throw new UnauthorizedError(
+          'User not authenticated or missing organization ID',
+        );
       }
       const response = await executeConnectorCommand(
         `${appConfig.aiBackend}/api/v1/records/${encodeURIComponent(recordId)}/blocks/${encodeURIComponent(blockIndex)}`,
         HttpMethod.GET,
         buildProxyHeaders(req),
       );
-      handleConnectorResponse(response, res, 'Getting block position', 'Block not found');
-    } catch (error: any) {
+      handleConnectorResponse(
+        response,
+        res,
+        'Getting block position',
+        'Record not found',
+      );
+    } catch (error: unknown) {
       next(handleBackendError(error, 'get block position'));
     }
   };

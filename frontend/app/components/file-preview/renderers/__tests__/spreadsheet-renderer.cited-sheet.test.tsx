@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import * as XLSX from 'xlsx';
 import '@/lib/__tests__/test-i18n';
@@ -11,9 +11,9 @@ import { SpreadsheetRenderer, citedSheet } from '../spreadsheet-renderer';
 import type { PreviewCitation } from '../../types';
 
 // Both sheets have a row 3; only the citation's sheet says which one it cites.
-function workbook(): ArrayBuffer {
+function workbook(names: string[] = ['Summary', 'Stock']): ArrayBuffer {
   const wb = XLSX.utils.book_new();
-  for (const name of ['Summary', 'Stock']) {
+  for (const name of names) {
     const rows = [['Item', 'Value'], ...[1, 2, 3, 4].map((n) => [`${name.toLowerCase()}-${n}`, n])];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name);
   }
@@ -52,6 +52,59 @@ describe('a spreadsheet citation opens on its own sheet', () => {
   it('as before when it says no sheet: the row on the shown sheet', async () => {
     await open({ id: 'c1', content: 'summary-2', paragraphNumbers: [3] });
     await waitFor(() => expect(screen.getByText('summary-2')).toBeTruthy());
+  });
+});
+
+describe('the reader moves between sheets while a citation is active', () => {
+  it('opens the cited sheet once, then another sheet stays open', async () => {
+    await open({ id: 'c1', content: 'summary-2', paragraphNumbers: [3], sheetName: 'Summary', sheetNum: 1 });
+    await waitFor(() => expect(screen.getByText('summary-2')).toBeTruthy());
+    fireEvent.click(screen.getByText('Stock'));
+    await waitFor(() => expect(screen.getByText('stock-2')).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screen.getByText('stock-2')).toBeTruthy();
+    expect(screen.queryByText('summary-2')).toBeNull();
+  });
+});
+
+describe('the same row number on several sheets', () => {
+  it('only the cited sheet marks its row', async () => {
+    const bytes = workbook(['Summary', 'Stock', 'Archive']);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
+    const citation = { id: 'c1', content: 'stock-2', paragraphNumbers: [3], sheetName: 'Stock', sheetNum: 2 };
+    const { container } = render(
+      <Theme>
+        <SpreadsheetRenderer fileUrl="blob:x" fileName="s.xlsx" citations={[citation]} activeCitationId={null} />
+      </Theme>,
+    );
+    await waitFor(() => expect(screen.getByText('summary-2')).toBeTruthy());
+    expect(container.querySelectorAll('tr[data-citation-id]').length).toBe(0);
+    fireEvent.click(screen.getByText('Stock'));
+    await waitFor(() => expect(screen.getByText('stock-2')).toBeTruthy());
+    const marked = container.querySelectorAll('tr[data-citation-id="c1"]');
+    expect(marked.length).toBe(1);
+    expect(marked[0].textContent).toContain('stock-2');
+    fireEvent.click(screen.getByText('Archive'));
+    await waitFor(() => expect(screen.getByText('archive-2')).toBeTruthy());
+    expect(container.querySelectorAll('tr[data-citation-id]').length).toBe(0);
+  });
+
+  it('two citations of the same row on two sheets: each sheet marks its own', async () => {
+    const bytes = workbook();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
+    const a = { id: 'a', content: 'summary-2', paragraphNumbers: [3], sheetName: 'Summary', sheetNum: 1 };
+    const b = { id: 'b', content: 'stock-2', paragraphNumbers: [3], sheetName: 'Stock', sheetNum: 2 };
+    const { container } = render(
+      <Theme>
+        <SpreadsheetRenderer fileUrl="blob:x" fileName="s.xlsx" citations={[a, b]} activeCitationId={null} />
+      </Theme>,
+    );
+    const ids = () => [...container.querySelectorAll('tr[data-citation-id]')].map((r) => r.getAttribute('data-citation-id'));
+    await waitFor(() => expect(screen.getByText('summary-2')).toBeTruthy());
+    expect(ids()).toEqual(['a']);
+    fireEvent.click(screen.getByText('Stock'));
+    await waitFor(() => expect(screen.getByText('stock-2')).toBeTruthy());
+    expect(ids()).toEqual(['b']);
   });
 });
 

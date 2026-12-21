@@ -71596,7 +71596,7 @@ paths:
           schema:
             type: integer
             minimum: 0
-            maximum: 10000000
+            maximum: 2147483647
       responses:
         '200':
           description: The block's position. A field is absent when the record's file type has no such position.

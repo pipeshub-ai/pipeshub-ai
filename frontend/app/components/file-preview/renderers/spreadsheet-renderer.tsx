@@ -331,6 +331,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // Abort any outstanding scroll-retry loop so a newer citation click doesn't
   // race with an older pending scroll.
   const scrollTokenRef = useRef(0);
+  // The citation click whose sheet was already opened; later sheet changes are the reader's own.
+  const sheetOpenedForRef = useRef<string | null>(null);
 
   // Backend block numbers for CSV files are 0-based while our __rowNum is
   // 1-based (Excel convention). Mirrors the old UI (excel-highlighter.tsx).
@@ -567,11 +569,16 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     const rowNum = citation.paragraphNumbers[0] + rowOffset;
 
     const targetSheet = citedSheet(citation, state.availableSheets) ?? findSheetForRow(rowNum);
+    const click = `${activeCitationId}\u0000${citationClickVersion ?? ''}`;
     if (targetSheet && targetSheet !== state.selectedSheet) {
-      // Switch sheet first — effect will re-run once selectedSheet updates
-      dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      // Open the cited sheet once per click; after that the reader may browse other sheets.
+      if (sheetOpenedForRef.current !== click) {
+        sheetOpenedForRef.current = click;
+        dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
+      }
       return;
     }
+    sheetOpenedForRef.current = click;
 
     applyHighlight(rowNum, activeCitationId);
     scrollToRow(rowNum);

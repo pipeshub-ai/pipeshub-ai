@@ -638,7 +638,7 @@ const getRecordBlockPositionSchema = z.object({
     recordId: z.string().min(1),
     blockIndex: z.preprocess(
       (arg) => (arg === '' ? undefined : Number(arg)),
-      z.number().check(integerCheck()).min(0).max(10_000_000),
+      z.number().check(integerCheck()).min(0).max(2 ** 31 - 1),
     ),
   }),
 });
@@ -1238,6 +1238,7 @@ export function createConnectorRouter(
    */
   router.get(
     '/record/:recordId/blocks/:blockIndex',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     ValidationMiddleware.validate(getRecordBlockPositionSchema),

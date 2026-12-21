@@ -98,3 +98,10 @@ def mark_slides(container: "BlocksContainer") -> "BlocksContainer":
         if meta is not None and meta.page_number is not None:
             meta.slide_number = meta.page_number
     return container
+
+
+def mark_slides_of_deck(doc: DoclingDocument, container: "BlocksContainer") -> "BlocksContainer":
+    """``mark_slides`` when Docling read ``doc`` as a deck (every deck reaches it as a PowerPoint file),
+    for a path that builds blocks without knowing the record's type."""
+    mimetype = getattr(getattr(doc, "origin", None), "mimetype", None) or ""
+    return mark_slides(container) if "presentation" in mimetype else container
