@@ -119,6 +119,12 @@ describe('Slack request id', () => {
       expect(seen[0]?.['x-request-id']).to.match(/^web-[0-9a-f]{32}$/)
     })
 
+    it('treats two empty ids, which arrive joined as ", ", as none', async () => {
+      await post(gateway, '{}', { 'x-request-id': ['', ''] as unknown as string })
+
+      expect(seen[0]?.['x-request-id']).to.match(/^web-[0-9a-f]{32}$/)
+    })
+
     it('keeps an id the caller already sent', async () => {
       await post(gateway, '{}', { 'x-request-id': 'web-abc123' })
 
