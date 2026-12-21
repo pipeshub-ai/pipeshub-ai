@@ -97,6 +97,18 @@ def model_key_level(error_class: str | None) -> int | None:
     return logging.ERROR if log_once(f"model_key:{bound_org_id() or '-'}", MODEL_KEY_REPEAT_S) else logging.WARNING
 
 
+def _model_key_refused(exc: BaseException) -> bool:
+    """A model provider refused the key somewhere in the chain: an OpenAI- or Anthropic-style 401/403 (LiteLLM's
+    subclass them), or the agent transport's."""
+    refusals = (*_types("openai", "AuthenticationError", "PermissionDeniedError"),
+                *_types("anthropic", "AuthenticationError", "PermissionDeniedError"))
+    transport = _types("harness_core.kernel.core.exceptions", "TransportError")
+    return any(
+        isinstance(link, refusals) or (isinstance(link, transport) and getattr(link, "status_code", None) in (401, 403))
+        for link in _chain(exc)
+    )
+
+
 def _status_class(status: int) -> str:
     if isinstance(status, bool) or status < 400:
         return "internal"
@@ -525,6 +537,8 @@ def log_failure(
     try:
         include_error_text = include_error_text and not _hides_text(exc)
         cls = error_class or classify_error(exc)
+        if level is None and cls == "misconfigured" and _model_key_refused(exc):
+            level = model_key_level(cls)  # every line of a refused model key, whichever call site writes it
         want = level if level is not None else level_for(cls)
         prior = _prior_level(exc)
         emitted = want if prior is None or want > prior else logging.DEBUG

@@ -640,13 +640,13 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
 - A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
-  customer's own, so the lines that record a refused model call (`llm_call.failed`, `structured_llm.failed`,
-  `grep_generation.failed`, and in indexing `document_classify.failed`, `document_extraction.failed`, `table_summary.failed`
-  and `vlm_ocr.page_failed`) log it at ERROR the first time for the org within an hour and
-  at WARNING after (`error_class.model_key_level`): one alert per org and hour in each process (the gate is
-  `log_once`'s, process-local; each service worker and replica keeps its own), which still catches a key of ours. Table
-  enrichment and named-entity extraction raise it; their job's end line (`index.end` or `message.end`) is a WARNING until the
-  job is given up.
+  customer's own, so every `log_failure` line whose exception chain holds a provider's refusal of the key (an OpenAI- or
+  Anthropic-style 401/403, LiteLLM's included, or the agent transport's `TransportError` 401/403) and that passes no
+  `level` is ERROR the first time for the org within an hour and WARNING after (`error_class.model_key_level`), whichever
+  call site writes it: `llm_call.failed`, `structured_llm.failed`, the parser, OCR, extraction and search lines alike. That is
+  one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
+  its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
+  keeps its ERROR every time.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
