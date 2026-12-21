@@ -5141,7 +5141,9 @@ export const search =
       // as starting a chat there, then the project's scope, which the request's
       // filters can only narrow. Without a projectId the search is unchanged.
       if (typeof body.projectId === 'string') {
+        // A search is never an agent's chat, so the agent refusal never applies here.
         const { project } = await resolveProjectLink(
+          { kind: 'assistant' },
           String(orgId),
           String(userId),
           { projectId: body.projectId },

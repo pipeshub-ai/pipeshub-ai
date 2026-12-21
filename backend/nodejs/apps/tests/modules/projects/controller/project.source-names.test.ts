@@ -14,7 +14,7 @@ import {
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { setConversationContext } from '../../../../src/modules/enterprise_search/services/conversation/http/conversation-context'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { keepSavedSourceNames } from '../../../../src/modules/projects/utils/saved-source-names'
 import { forgetSourceVerdicts } from '../../../../src/modules/projects/utils/source-names'
 import { updateProjectSchema, createProjectSchema } from '../../../../src/modules/projects/validators/project.validators'
@@ -147,12 +147,12 @@ const sources = (project: any) =>
 
 describe('project answers name only the sources the caller can open', () => {
   beforeEach(() => {
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     forgetSourceVerdicts()
   })
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     forgetSourceVerdicts()
   })
 
@@ -294,12 +294,12 @@ describe('project answers name only the sources the caller can open', () => {
 
 describe("a reader's verdicts stand while the access answer holds", () => {
   beforeEach(() => {
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     forgetSourceVerdicts()
   })
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     forgetSourceVerdicts()
   })
 
@@ -408,7 +408,7 @@ describe("a reader's verdicts stand while the access answer holds", () => {
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const first = await read(CHEN)
     expect(first['kb-board']).to.not.have.property('unavailable')
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     const second = await read(CHEN)
     expect(asked).to.equal(2)
     expect(second['kb-board']).to.deep.include({ name: '', unavailable: true })
@@ -475,7 +475,7 @@ describe('the spec says what a project answer and an update carry', () => {
     sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProject() })
     const r = res()
     await getProjectById(appConfig)(req(CHEN), r, sinon.stub() as never)
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     sinon.restore()
     for (const n of Object.values(sources(r.json.firstCall.args[0].project)) as any[]) {
       for (const key of Object.keys(n)) expect(Object.keys(node.properties), key).to.include(key)
