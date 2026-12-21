@@ -322,8 +322,8 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
             if line.startswith(("*", "//", "/*")):
                 continue
             args = _call_arguments(text, match.end() - 1)
-            literal = _STRING.match(args[0]) if args else None
-            if literal is not None or (args and args[0] in constants):
+            # The prefixes router_mounts reads: a single-quoted string or a string constant.
+            if args and (re.fullmatch(r"'[^']+'", args[0]) or args[0] in constants):
                 continue
             unread.update(_FACTORY_NAME.findall(",".join(args)))
             module = imported.get(args[0]) if match.group(0).startswith("ctx") and args else None
@@ -337,21 +337,39 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
 
 
 _TEMPLATE_PART = re.compile(r"\$\{[^}]*\}")
+_ANY = ("any",)  # any number of segments
+_ONE = ("one",)  # exactly one segment
 
 
-def _path_pattern(path: str | None) -> str:
-    """A regex for the paths an Express route path answers. A parameter or ``*`` stands for any segment(s), and so
-    does a ``${...}`` part of a template string; a path that cannot be read at all, or holds a regex group or an
-    optional part, stands for any path."""
-    if path is None or "(" in path or "?" in path:
-        return ".*"
-    literal_parts = _TEMPLATE_PART.split(path)
-    converted = []
-    for part in literal_parts:
-        part = re.escape(part)
-        part = re.sub(r"\\\*", ".*", part)
-        converted.append(re.sub(r":\w+", "[^/]+", part))
-    return ".*".join(converted)
+def _tokens(path: str | None) -> tuple[tuple[str, ...], ...]:
+    """An Express path as segments: a literal, a parameter (one segment of any value), or a part that may span any
+    number of them (``*``, a regex group, an optional part, a ``${...}`` of a template string). A path that cannot be
+    read at all is one such part."""
+    if path is None:
+        return (_ANY,)
+    tokens = []
+    for segment in _TEMPLATE_PART.sub("\0", path).split("/"):
+        if not segment:
+            continue
+        if any(mark in segment for mark in ("\0", "*", "(", "?")):
+            tokens.append(_ANY)
+        elif segment.startswith((":", "{")):
+            tokens.append(_ONE)
+        else:
+            tokens.append(("lit", segment))
+    return tuple(tokens)
+
+
+@functools.lru_cache(maxsize=4096)
+def _overlap(a: tuple[tuple[str, ...], ...], b: tuple[tuple[str, ...], ...]) -> bool:
+    """Whether some path matches both segment patterns."""
+    if a and a[0] == _ANY:
+        return _overlap(a[1:], b) or (bool(b) and _overlap(a, b[1:]))
+    if b and b[0] == _ANY:
+        return _overlap(a, b[1:]) or (bool(a) and _overlap(a[1:], b))
+    if not a or not b:
+        return not a and not b
+    return (a[0] == b[0] or _ONE in (a[0], b[0])) and _overlap(a[1:], b[1:])
 
 
 @functools.lru_cache(maxsize=8)
@@ -375,6 +393,8 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
                 children = _FACTORY_NAME.findall(",".join(args[1:]))
                 literal = _STRING.match(args[0]) if args else None
                 sub = literal.group(2) if literal else constants.get(args[0]) if args else None
+                if sub is not None and "${" in sub:
+                    sub = None
                 for child in children:
                     if sub is None:
                         unread.add(child)
@@ -420,19 +440,17 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
     ``path``. Any other route (its router has an unread mount or none, it is added outside a router factory, or its
     path is a name that is not a string constant) matches when it could be ``path`` under some prefix: its path is
-    ``/``, ``path`` ends with it, or it cannot be read. A parameter segment on either side matches any segment. What
-    the reader cannot pin down reads as served, never as gone.
+    ``/``, ``path`` ends with it, or it cannot be read. Paths are compared as patterns (``_tokens``): they match when
+    some path fits both, so a parameter on either side matches any one segment. What the reader cannot pin down reads
+    as served, never as gone.
     """
+    listed = _tokens(path)
     found: set[str] = set()
     for verb, own, pinned, source in _route_index(node_src):
         if verb not in ("all", method.lower()):
             continue
-        if pinned is not None:
-            tail = "(?:/.*)?" if own is None else "" if own == "/" else "/" + _path_pattern(own.lstrip("/"))
-            patterns = [_path_pattern(prefix.rstrip("/")) + tail for prefix in pinned]
-        else:
-            patterns = [".*" if own in (None, "/") else ".*" + _path_pattern("/" + own.lstrip("/"))]
-        if any(re.fullmatch(pattern, path) for pattern in patterns):
+        heads = [_tokens(prefix) for prefix in pinned] if pinned is not None else [(_ANY,)]
+        if any(_overlap(head + _tokens(own), listed) for head in heads):
             found.add(source)
     return sorted(found)
 

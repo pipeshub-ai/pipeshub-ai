@@ -281,6 +281,24 @@ _MAY_SERVE = {
           return router;
         }
     """),
+    "a fixed segment where the listed path has a parameter": ("DELETE", "/api/v1/users/:id", """
+        export function createUserRouter() {
+          const router = Router();
+          router.delete('/users/special', handler);
+          return router;
+        }
+    """),
+    "a router mounted at a read prefix and at a double-quoted one": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/value', handler);
+          return router;
+        }
+        export function mount(app) {
+          app.use('/api/v1/other', createSettingsRouter());
+          app.use("/api/v1/settings", createSettingsRouter());
+        }
+    """),
     "a path parameter where the route has a fixed segment": ("DELETE", "/api/v1/settings/value", """
         export function createSettingsRouter() {
           const router = Router();
@@ -865,6 +883,8 @@ def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() ->
     # Every listed row: a build that does not serve these routes still keeps the rule for the table's rows.
     rows = [r for r in LISTED_NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
     assert {r.method for r in rows} == {"GET", "POST"}
+    if not any(r in NODE_ADMIN_ROUTES for r in rows):
+        return  # a build that serves neither route has no probe to skip, and may not have the source either
     source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
     not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)
     assert not_available, "SAML_NOT_AVAILABLE is no longer a plain string in saml.routes.ts"
