@@ -1,4 +1,4 @@
-"""Pictures (PNG, JPEG, WebP, multi-page TIFF) read by the org's local OCR provider in a Private AI mode.
+"""Pictures (PNG, JPEG, WebP, GIF, BMP, multi-page TIFF) read by the org's local OCR provider in a Private AI mode.
 
 A picture becomes a PDF of one page per frame, in a parse worker, inside the same ``OCR_MAX_CONCURRENT`` slots as the
 reading and within the OCR jobs' memory budget (``OCR_MEMORY_MB`` of resident growth, checked between frames). The
@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
-from app.config.file_types import FILE_TYPES, Route, by_mime
+from app.config.file_types import FILE_TYPES, Route
 from app.modules.ocr.pipeline import _document_slot, _in_worker
 from app.modules.ocr.result import MEMORY_LIMIT
 
@@ -29,11 +29,11 @@ if TYPE_CHECKING:
     from app.modules.ocr.provider import OcrProvider
 
 # The picture types the local OCR route reads (file-type keys and extensions), from the file-type registry: the
-# raster types the image route takes (SVG is drawn, not scanned), and TIFF, whose frames are pages.
+# raster types the image route takes (SVG is drawn, not scanned). A TIFF's frames are its pages.
 OCR_IMAGE_TYPES: Final = frozenset(
     name
-    for file_type in (*(t for t in FILE_TYPES if t.route is Route.IMAGE and t.key != "svg"), by_mime("image/tiff"))
-    if file_type is not None
+    for file_type in FILE_TYPES
+    if file_type.route is Route.IMAGE and file_type.key != "svg"
     for name in (file_type.key, *file_type.extensions)
 )
 # Frame reasons that come from the caps rather than from reading.

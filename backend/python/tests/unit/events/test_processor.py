@@ -1523,6 +1523,28 @@ class TestProcessImageSuccess:
         assert events[0].event == "parsing_complete"
         assert events[1].event == "indexing_complete"
 
+    @pytest.mark.asyncio
+    async def test_the_image_is_decoded_off_the_event_loop(self) -> None:
+        """Decoding a picture (every frame of a TIFF) is CPU-bound, so it runs in a worker thread."""
+        import threading
+
+        proc, _, gp, _ = _make_processor()
+        gp.get_document.return_value = _base_record_dict(mimeType="image/tiff", recordType="FILE")
+        threads: list[int] = []
+        mock_parser = MagicMock()
+        mock_parser.parse_image.side_effect = lambda *_: threads.append(threading.get_ident()) or MagicMock()
+        proc.parsers["tiff"] = mock_parser
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": True})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": True}
+                with patch("app.events.processor.IndexingPipeline") as mock_pipeline:
+                    mock_pipeline.return_value = AsyncMock()
+                    await _collect(proc.process_image("rec-1", b"imgdata", "vr-1"))
+
+        assert threads and threads[0] != threading.get_ident()
+
 
 # ===========================================================================
 # Processor.process_image - additional paths (lines 145, 154-157, 165, 170)

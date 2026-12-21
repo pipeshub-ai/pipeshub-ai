@@ -210,12 +210,20 @@ def test_the_import_time_checks_catch_a_type_offered_to_repositories_that_is_not
         assert list(file_types._problems()) == [f"{broken.key}: offered to repositories, but not a repository-only type"]
 
 
+def _requeue_scope(version: int) -> set[str]:
+    """The extensions a re-queue from *version* takes back: those of a type made indexable or routed since (the re-queue
+    then looks at every refused record) and those ``EXTENSION_ADDED_IN`` names since."""
+    scope = file_types.requeue_extensions_since(version)
+    newer = {e for ft in _TYPES if max(ft.since, ft.route_since) > version for e in ft.extensions}
+    assert (scope is None) == bool(newer)
+    return newer | {ext for ext, added in file_types.EXTENSION_ADDED_IN.items() if added > version}
+
+
 def test_every_extension_the_gate_now_accepts_that_the_first_gate_refused_and_this_version_added_is_in_the_requeue_scope() -> None:
     """Every (extension, record type, mime) the first gate refused and today's accepts, for the types this version added."""
     from app.migrations.file_type_requeue import gate_v1
 
-    scope = file_types.requeue_extensions_since(4)
-    assert scope is not None
+    scope = _requeue_scope(4)
     changed = set()
     for ft in _TYPES:
         for ext in ft.extensions:
@@ -244,8 +252,7 @@ def test_every_cell_main_refused_at_registry_version_4_and_this_registry_accepts
     frozen = json.loads((Path(__file__).parent / "gate_v4_604662d1c7.json").read_text())
     mimes = sorted({cell.split("|")[1] for cell in frozen})
     assert len(mimes) == 13
-    scope = file_types.requeue_extensions_since(4)
-    assert scope is not None
+    scope = _requeue_scope(4)
     changed = set()
     for ext in sorted({e for ft in _TYPES for e in ft.extensions}):
         for mime in mimes:

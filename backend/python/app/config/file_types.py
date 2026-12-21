@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Final, Literal
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 6
+REGISTRY_VERSION: Final = 7
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
@@ -199,6 +199,9 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "image/jpg": _roles("gate", "parse", "ext_hint"),
     "image/webp": _GPT_X,
     "image/svg+xml": _GPT_X,
+    "image/gif": _GPT_X,
+    "image/bmp": _GPT_X,
+    "image/tiff": _GPT_X,
     "image/heic": _PARSE,
     "image/heif": _PARSE,
     "application/epub+zip": _roles("gate", "parse"),
@@ -483,6 +486,16 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/xml-svg"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
            file_mime_map=True, upload=True),
+    # Read as PNG (``ImageParser.parse_image``): vision models refuse these media types. A TIFF gives one image per frame.
+    _offer(key="gif", format="gif", extensions=("gif",), mimes=("image/gif",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=7, route_since=7),
+    _offer(key="bmp", format="bmp", extensions=("bmp",), mimes=("image/bmp",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           upload=True, since=7, route_since=7),
+    _offer(key="tiff", format="tiff", extensions=("tiff", "tif"), mimes=("image/tiff",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           upload=True, since=7, route_since=7),
     FileType(key="heic", format="heic", extensions=("heic",), mimes=("image/heic",),
              filter=FilterRole.OFFER_LEGACY, preview=True, legacy_parser=True, file_mime_map=True,
              upload=True),
@@ -665,10 +678,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("jpm", "image/jpm"),
     _stored("jxl", "image/jxl"),
     _stored("jxs", "image/jxs"),
-    FileType(key="gif", extensions=("gif",), mimes=("image/gif",), file_mime_map=True, upload=True),
-    _stored("bmp", "image/bmp"),
     _stored("ico", "image/x-icon"),
-    _stored("tiff", "image/tiff"),
     _stored("psd", "image/vnd.adobe.photoshop"),
     _stored("avif", "image/avif"),
     _stored("jxr", "image/jxr"),

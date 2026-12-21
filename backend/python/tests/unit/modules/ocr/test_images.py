@@ -170,7 +170,7 @@ def _event_processor(mode: str) -> EventProcessor:
     return ep
 
 
-@pytest.mark.parametrize("image_type", ["png", "jpeg", "jpg", "webp", "tiff"])
+@pytest.mark.parametrize("image_type", ["png", "jpeg", "jpg", "webp", "tiff", "gif", "bmp"])
 async def test_a_private_mode_reads_pictures_with_its_local_provider(image_type: str) -> None:
     from app.modules.ocr.cpu_chain import CpuOcrProvider
 
@@ -183,7 +183,7 @@ async def test_a_private_mode_reads_pictures_with_its_local_provider(image_type:
 
 
 def test_the_picture_types_come_from_the_file_type_registry() -> None:
-    assert images.OCR_IMAGE_TYPES == {"png", "jpg", "jpeg", "webp", "tiff"}
+    assert images.OCR_IMAGE_TYPES == {"png", "jpg", "jpeg", "webp", "gif", "bmp", "tiff", "tif"}
 
 
 @pytest.mark.parametrize(("mode", "image_type"), [("cloud", "png"), (None, "png"), ("cpu", "svg"), ("cpu", "heic")])

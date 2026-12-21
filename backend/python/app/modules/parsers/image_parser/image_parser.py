@@ -1,16 +1,26 @@
 import asyncio
 import base64
+import io
 import logging
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from app.config.file_types import FILE_TYPES, Route
 from app.exceptions.indexing_exceptions import DocumentProcessingError
+from app.modules.ocr.limits import limits_from_env
 from app.modules.parsers.image_parser import svg_core
+from app.modules.transformers.image_description import (
+    DEFAULT_MAX_IMAGES_PER_RECORD,
+    MAX_IMAGES_ENV_VAR,
+)
+from app.utils.env_utils import env_int
 from app.utils.image_utils import (
+    INDEX_IMAGE_LONG_EDGE_PX,
     INDEX_RECORD_IMAGE_BYTES,
     fit_image_for_index,
     get_extension_from_mimetype,
+    supported_mime_types,
 )
 from app.utils.public_http import (
     PublicFetchError,
@@ -26,7 +36,13 @@ try:
 except Exception:
     svg2png = None
 
-from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat
+from app.models.blocks import (
+    Block,
+    BlocksContainer,
+    BlockType,
+    CitationMetadata,
+    DataFormat,
+)
 
 VALID_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp','.svg']
 # Image URLs come from document bodies (uploads, synced mail, crawled pages), so a
@@ -36,7 +52,30 @@ VALID_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp','.svg']
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _IMAGE_FETCH_LIMITS = PublicFetchLimits(max_bytes=_MAX_IMAGE_BYTES, timeout_s=10.0)
 _MAX_PARALLEL_IMAGE_FETCHES = 4
+# Image-route types a vision model refuses as a data URI (GIF, BMP, TIFF): read with Pillow and sent as PNG.
+_READ_AS_PNG = frozenset(
+    ext
+    for ft in FILE_TYPES
+    if ft.route is Route.IMAGE and ft.key != "svg" and ft.canonical_mime not in supported_mime_types
+    for ext in ft.extensions
+)
 _logger = logging.getLogger(__name__)
+
+
+def _png_data_uri(frame: Any) -> str:  # noqa: ANN401 - a Pillow image, imported lazily
+    """``frame`` as a PNG data URI no larger than indexing keeps, in a mode a vision model reads."""
+    from PIL import Image
+
+    if frame.mode.startswith("I;16"):  # 16-bit greys: an 8-bit conversion clips them to white
+        frame = frame.convert("I").point(lambda v: v / 256).convert("L")
+    alpha = "A" in frame.mode or "transparency" in frame.info
+    # A copy in every case (the frame is the open TIFF, seeked); a bilevel scan becomes grey, so shrinking it keeps
+    # its text instead of dropping pixels.
+    ready = frame.convert("L" if frame.mode in ("1", "L") else "RGBA" if alpha else "RGB")
+    ready.thumbnail((INDEX_IMAGE_LONG_EDGE_PX, INDEX_IMAGE_LONG_EDGE_PX), Image.LANCZOS)
+    buffer = io.BytesIO()
+    ready.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 class ImageParser:
@@ -59,6 +98,19 @@ class ImageParser:
         )
 
     def parse_image(self, image_content: bytes, extension: str) -> BlocksContainer:
+        if extension.lower() in _READ_AS_PNG:
+            blocks = [
+                Block(
+                    index=i,
+                    type=BlockType.IMAGE.value,
+                    format=DataFormat.BASE64.value,
+                    data={"uri": uri},
+                    citation_metadata=CitationMetadata(page_number=page),
+                )
+                for i, (page, uri) in enumerate(self._frames_as_png(image_content))
+            ]
+            return BlocksContainer(blocks=blocks, block_groups=[])
+
         base64_encoded_content = base64.b64encode(image_content).decode("utf-8")
 
         # Handle SVG images by converting to PNG
@@ -85,6 +137,46 @@ class ImageParser:
             data={"uri": base64_image},
         )
         return BlocksContainer(blocks=[image_block], block_groups=[])
+
+    def _frames_as_png(self, content: bytes) -> list[tuple[int, str]]:
+        """Each frame of a TIFF (its pages), or the first frame of anything else, as (page number, data URI fitted for
+        indexing).
+
+        Frames stop at the number of images one record may have described, or once the record's image budget is
+        used. A frame whose header holds more pixels than a page may (``OCR_MAX_PAGE_MPIXELS``, as on the OCR route)
+        is skipped before it is decoded: a small file can decode to gigabytes. A damaged later frame keeps the frames
+        read before it; a picture with no frame read is a processing error."""
+        from PIL import Image, ImageSequence
+
+        cap = env_int(MAX_IMAGES_ENV_VAR, DEFAULT_MAX_IMAGES_PER_RECORD, lo=1, hi=1_000)
+        max_pixels = limits_from_env().max_page_mpixels * 1_000_000
+        frames: list[tuple[int, str]] = []
+        kept = page = 0
+        try:
+            with Image.open(io.BytesIO(content)) as image:
+                # A TIFF's frames are pages (scans, faxes); a GIF's are an animation, read by its first frame.
+                for page, frame in enumerate(ImageSequence.Iterator(image) if image.format == "TIFF" else (image,), 1):
+                    if len(frames) >= cap or kept >= INDEX_RECORD_IMAGE_BYTES:
+                        self.logger.info("Image has more frames than are kept; kept the first %d", len(frames))
+                        break
+                    if frame.width * frame.height > max_pixels:
+                        self.logger.warning("Image frame %d is over the page pixel cap; not read", page)
+                        continue
+                    uri = fit_image_for_index(_png_data_uri(frame))
+                    kept += len(uri)
+                    frames.append((page, uri))
+        except Exception as e:  # Pillow raises many types (OSError, SyntaxError, DecompressionBombError, ...)
+            if not frames:
+                raise DocumentProcessingError(
+                    "Could not read the image", details={"error": type(e).__name__},
+                ) from e
+            self.logger.warning(
+                "Image frame %d could not be read (%s); kept the %d frames before it", page, type(e).__name__,
+                len(frames),
+            )
+        if not frames:
+            raise DocumentProcessingError("No frame of the image is within the page pixel cap")
+        return frames
 
     @staticmethod
     def _is_valid_image_url(url: str) -> bool:
