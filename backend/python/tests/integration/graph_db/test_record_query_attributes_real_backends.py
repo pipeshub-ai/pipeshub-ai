@@ -36,7 +36,7 @@ from app.modules.attributes.definition import (
     AttributeType,
     Cardinality,
 )
-from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.engine import run_record_query
 from app.modules.retrieval.record_query.evaluate import evaluate_all
@@ -236,7 +236,7 @@ def _context(g: Graph) -> EntityAccessContext:
 
 
 async def _rows(g: Graph, names: list[str], binding: attr.AttributeBinding) -> list[dict[str, Any]]:
-    rows = await g.graph.get_record_query_rows(g.org, record_ids=[g.rid(n) for n in names], pushdown={})
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(n) for n in names]), pushdown={})
     return [attr.resolve_row(r, binding) for r in rows]
 
 

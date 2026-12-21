@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import spawn_in_request
-from app.modules.retrieval.entity_permissions import admitted_node_ids
+from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query.evaluate import (
@@ -178,11 +178,10 @@ async def reconcile(
         timeout_seconds=timeout, within=candidate_filters(context.row_scopes),
     )
     kept = [k.id for k in found.keys]
-    admitted = await admitted_node_ids(graph, context, kept)
-    ids = [i for i in kept if i in admitted]
+    proof = await admit(graph, context, kept)
     rows = await graph.get_record_query_rows(
-        context.org_id, record_ids=ids, pushdown=pushed, timeout_seconds=timeout,
-    ) if ids else []
+        context.org_id, admitted=proof, pushdown=pushed, timeout_seconds=timeout,
+    ) if proof.ids else []
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(
         graph, context.org_id, {str(r.get("connectorId") or "") for r in rows},
@@ -203,7 +202,7 @@ async def reconcile(
     by_connector = Counter(str(r.get("connectorName") or "?") for r in check.possible)
     logger.info(
         "record query %s recall: searched=%d outside=%d in_scope=%d admitted=%d possible=%d by_connector=%s "
-        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(ids),
+        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(proof.ids),
         len(check.possible), dict(by_connector), dict(kinds), (time.monotonic() - started) * 1000,
     )
     return check

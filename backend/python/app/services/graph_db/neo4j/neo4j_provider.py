@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown, PushedFacts
     from app.services.cache.interface import IAccessibleRecordsCache
     from app.services.graph_db.common.record_filter_spec import PeopleSpec
@@ -29879,11 +29880,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: AdmittedIds,
         pushdown: Pushdown,
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.get_record_query_rows`."""
+        admitted.check_org(org_id)
+        record_ids = list(admitted.ids)
         if not org_id or not record_ids:
             return []
         if not self.client:

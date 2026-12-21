@@ -48,7 +48,7 @@ from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.retrieval.entity_permissions import EntityAccessError
+from app.modules.retrieval.entity_permissions import EntityAccessError, admit
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
     FIELDS,
@@ -577,11 +577,15 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
 
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
-    """The rows of records search returned (already checked readable by the search), read as the record query reads rows."""
+    """The rows of records search returned, read as the record query reads rows. The search checked them, and they
+    pass the access check again here: a record fact is read only with its proof. A failed check raises."""
     if not ids:
         return {}
+    proof = await admit(state["graph_provider"], context, ids)
+    if not proof.ids:
+        return {}
     try:
-        rows = await state["graph_provider"].get_record_query_rows(context.org_id, record_ids=ids, pushdown={})
+        rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     except Exception:  # the ranking stands without rows; they are listed by id
         logger.warning("find_records text rows: read failed", exc_info=True)
         return {i: {"_key": i} for i in ids}

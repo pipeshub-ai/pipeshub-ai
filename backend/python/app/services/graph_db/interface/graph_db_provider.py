@@ -622,6 +622,7 @@ if TYPE_CHECKING:
         User,
     )
     from app.modules.named_entities.graph_ops import NamedEntityQuery
+    from app.modules.retrieval.entity_permissions import AdmittedIds
     from app.modules.retrieval.record_query.pushdown import Pushdown
     from app.services.graph_db.common.full_sync_unlink import FullSyncRemovalPlan
     from app.services.graph_db.common.record_filter_spec import RecordFilterSpec
@@ -10889,13 +10890,15 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         *,
-        record_ids: list[str],
+        admitted: "AdmittedIds",
         pushdown: "Pushdown",
         timeout_seconds: float | None = None,
     ) -> list[dict[str, Any]]:
-        """The record query rows of ``record_ids`` in ``org_id``, in no
+        """The record query rows of the ``admitted`` ids in ``org_id``, in no
         particular order; an id that is not a live record of the org is left
-        out. The caller has already decided access for every id.
+        out. ``admitted`` is the access check's proof (``entity_permissions.admit``):
+        the method takes no bare ids, so no record fact is read for a record the
+        check has not admitted. A ValueError when ``admitted`` is for another org.
 
         Each row is a dict:
           ``_key``, ``externalRecordId`` (the source's id), ``recordName``,

@@ -18,6 +18,7 @@ from app.modules.attributes.definition import (
     ClaimMethod,
     Visibility,
 )
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
@@ -108,7 +109,8 @@ class FakeProvider:
         capped = len(rows) > kw["scan_cap"]
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows[: kw["scan_cap"]]], capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.row_reads += 1
         by_id = {r["_key"]: r for r in self.rows}
         return [dict(by_id[i]) for i in record_ids if i in by_id]
@@ -128,6 +130,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in allowed)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 

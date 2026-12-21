@@ -86,6 +86,40 @@ the model: the find_records description, `describe`, the "unknown field"
 message, the record index and domain-pack aliases list `FIELDS` only, and
 only the exact name reaches an internal field.
 
+**Adding a field, a record type or a store fragment.** Each has one place
+to be registered; the engine gains no branch for one field, one record type
+or one connector.
+
+- A field is a `RecordField` in `record_fields.FIELDS`. Its `store` and
+  `property` say which node holds it; `row_key` names the key the record
+  query row carries it under when the providers rename the property (the
+  row's `createdAt` is `Record.sourceCreatedAtTimestamp`). The evaluator
+  (`evaluate.field_value`, through `stored_value`) and the agent's row view
+  (`engine.row_view`) read a field only through the registry, and a unit test
+  checks that each provider's row builds the key the registry names. Only a
+  derived field (`deal_outcome`, `resolution_days`) or one whose stored text
+  needs reading (`close_date`, `state_category`) has its own branch in
+  `field_value`.
+- A record type is a `RecordTypeSpec` in `record_types.RECORD_TYPES`: its
+  family (work or content) and the typed node it is stored with. Every set
+  of record types the fields and conditions use (`TICKET_TYPES`,
+  `PROJECT_TYPES`, `WORK_ITEM_TYPES`, `CONTENT_TYPES`, ...) is derived from
+  that table; a hand-written list of record types under `record_query/` or
+  in `record_fields.py` fails a unit test.
+- A store fragment (the text of one rule in Cypher, AQL or SQL) is a method
+  of the `RecordQueryFragments` protocol in
+  `app/services/graph_db/common/record_query_fragments.py`, built by each
+  dialect's builder. Every fragment method takes the asker's
+  `AccessPredicate` (keyword `access`, required, never defaulted) and builds
+  that predicate AND its rule, so no fragment can count, group or read
+  records past the access check; a unit test holds every method to it. A
+  store difference is a per-dialect constant there, never a store-name
+  branch in shared code. Existing inline fragments move there when a change
+  touches them.
+- No connector name appears in code under `record_query/` (a unit test reads
+  its string literals): a difference between sources is declared by the
+  connector or registered, never branched on by name.
+
 **List fields** (`labels`, `component`, `release`, `iteration`): `in`
 matches when any stored value is wanted, case-insensitively; a ticket
 carrying none is a miss, one stored before the property existed is unknown.
@@ -301,6 +335,44 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - The recall check's line: possible matches, or why it did not run, and
   the judge's verdicts on them (below).
 
+## Permissions
+
+A record the asker cannot read never reaches a total, a group, a value list, a
+row, a name or a note, on any route. How that holds:
+
+- **One authority.** The access check (`entity_permissions.admitted_node_ids`,
+  reached through `admit`) is the only code that says a user may read a
+  record. No query builder re-states the rule: a second copy is a second
+  place for a permission bug.
+- **Order: scan (keys), admit, decide, read.** The scan
+  (`get_record_query_candidates`) runs over records the asker may not read
+  and returns ids, sort keys and walk edges only. Each window of ids then
+  goes through the check, and only the admitted ids are read and evaluated;
+  every count, group and line is computed over those rows.
+- **A store may narrow before the check, never admit.** Pushed conditions
+  (record types, containers, state categories, list values, attributes, a
+  walk's roots) prune the scan. That is safe because the scan returns keys
+  only and the check runs on everything the scan returns: a wrong prune
+  costs recall, never access.
+- **Facts take the proof.** `entity_permissions.AdmittedIds` holds the ids the
+  check admitted for one asker in one org. Only `admit()` builds one, and
+  `AdmittedIds.for_system_job` for a job with no asker (the record index
+  backfill, which stores each record's access payload for every later read
+  to check). Every provider method and fragment that returns record facts
+  takes `admitted: AdmittedIds`, required, and no bare ids, and checks its
+  org. In `record_query_fragments.py` a key fragment builds part of a scan
+  and returns no property; a fact fragment takes the proof.
+- **Failure is an error.** A failed or timed-out grants read, check or scan
+  raises and the tool gives its fixed failure line, never an empty answer
+  and never "allowed". Ids not checked when the deadline passes are not
+  admitted.
+
+Unit tests read the source and fail the build on an `AdmittedIds` built
+outside `entity_permissions.py`, `for_system_job` outside its allowlist, a
+fact read under `record_query/` or the knowledge-graph tools without
+`admitted`, and a grant term in the fragment builders. **A new read of record
+facts takes `AdmittedIds`.**
+
 ## Provider contract
 
 Two calls. The engine scans once, decides access, then reads rows by id:
@@ -337,9 +409,10 @@ timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 - The query is built from fixed fragments with parameters; no caller text
   reaches Cypher or AQL.
 
-`get_record_query_rows(org_id, *, record_ids, pushdown, timeout_seconds)`
-returns the rows of ids the access check already admitted, read in windows
-of `WINDOW` ids. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
+`get_record_query_rows(org_id, *, admitted, pushdown, timeout_seconds)`
+returns the rows of the ids in `admitted`, the access check's proof
+(Permissions, below), read in windows of `WINDOW` ids; a proof for another
+org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordType`,
 `connectorName`, `connectorId`, `recordGroupId`, `webUrl`, created/updated
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
@@ -485,9 +558,9 @@ group.
   folders, a mail's attachments. No new edge, index or schema.
 - **What counts as inside.** Content only: files and folders, web, Confluence
   and SharePoint pages, SharePoint lists and libraries, Notion databases,
-  links and code files (`CONTENT_RECORD_TYPES`). A comment, message, ticket,
-  pull request or any other record below a page is not inside it, and the
-  walk does not pass through one.
+  links and code files (the content family, `record_types.CONTENT_TYPES`).
+  A comment, message, ticket, pull request or any other record below a page
+  is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
   cannot open reads as an id that names nothing, and no walk starts. The
   engine prunes the walk at every record the user cannot open, so a

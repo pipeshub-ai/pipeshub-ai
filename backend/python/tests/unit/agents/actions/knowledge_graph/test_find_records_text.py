@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.record_query.model import (
     TEXT_NESTED_MSG,
     PhraseCount,
@@ -128,7 +129,13 @@ async def test_text_alone_ranks_in_scope_without_a_count(world: dict[str, Any], 
     world["outcome"] = TextOutcome(ranked=["r9"], ranked_within=RankedWithin.SCOPE)
     state = _state_with_search()
     state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[{"_key": "r9", "recordName": "Refund policy"}])
+
+    async def admitted(provider: object, context: object, ids: list[str]) -> frozenset[str]:
+        return frozenset(ids)
+
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     ok, text = await op.execute_find_records(state, text={"about": "refund policy"})
+    assert state["graph_provider"].get_record_query_rows.call_args.kwargs["admitted"].ids == ("r9",)
     assert ok and world["matches"] is None
     world["engine"].assert_not_called()
     assert "Total:" not in text and op.RANKED_IN_SCOPE.format(about="refund policy") in text and "Refund policy" in text

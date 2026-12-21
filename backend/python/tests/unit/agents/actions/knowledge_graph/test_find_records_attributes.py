@@ -14,6 +14,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.modules.attributes.definition import AttributeType, Visibility
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
@@ -64,6 +65,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return ra.Catalog(attr.visible(EVERY, context.app_ids), EVERY)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     monkeypatch.setattr(op, "load_catalog", catalog)
     monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(return_value=CONTEXT))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
@@ -239,6 +241,7 @@ async def test_describe_by_name_shows_at_most_five_attributes_each_held_by_a_rea
         return ra.Catalog(attr.visible(every, context.app_ids), every)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     monkeypatch.setattr(op, "load_catalog", catalog)
     ok, text = await _find(world, describe=["region"])
     assert ok and len([ln for ln in text.splitlines() if ln.startswith("- Region")]) == 5
@@ -385,9 +388,10 @@ async def test_hidden_holders_newer_than_a_readable_one_never_change_the_answer_
     read: list[str] = []
     rows = provider.get_record_query_rows
 
-    async def counted(org_id: str, *, record_ids: list[str], **kw: Any) -> Any:  # noqa: ANN401
+    async def counted(org_id: str, *, admitted: Any, **kw: Any) -> Any:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         read.extend(record_ids)
-        return await rows(org_id, record_ids=record_ids, **kw)
+        return await rows(org_id, admitted=admitted, **kw)
 
     provider.get_record_query_rows = counted
 
@@ -628,5 +632,6 @@ async def test_a_holder_older_than_a_full_scan_of_records_that_hold_the_key_empt
 
     monkeypatch.setattr(op, "load_catalog", catalog)
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     ok, text = await _find(world, describe=["escalation tier"], limit=0)
     assert ok and "Escalation tier" in text and "Gold" in text and "No attribute named like" not in text

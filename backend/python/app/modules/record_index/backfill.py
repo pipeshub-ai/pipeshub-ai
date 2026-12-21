@@ -145,7 +145,13 @@ class RecordIndexBackfill:
             # Without raise_on_error a failed read answers [], which reads as every live record deleted.
             docs = {str(d.get("_key") or d.get("id")): d
                     for d in await self._graph.get_records_by_record_ids(live, org_id, raise_on_error=True)}
-            rows = await self._graph.get_record_query_rows(org_id, record_ids=live, pushdown={})
+            # Imported here: the access module pulls in the search stack, which this module's importers do not need.
+            from app.modules.retrieval.entity_permissions import AdmittedIds
+
+            # A backfill has no asker: the index stores each record's access payload and every read checks it.
+            rows = await self._graph.get_record_query_rows(
+                org_id, admitted=AdmittedIds.for_system_job(org_id, live), pushdown={},
+            )
             access = await resolve_access(self._graph, org_id, list(docs.values()), projector=self._projector,
                                           correlation_id=cid)
             report.legacy += len(access.legacy)

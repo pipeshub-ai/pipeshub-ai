@@ -24,9 +24,12 @@ from app.models.work_state import state_category_of
 from app.modules.attributes.canonical import Case, canonical_keyword, keyword_set
 from app.modules.retrieval.person_identity import group_people, person_key
 from app.modules.retrieval.record_fields import (
+    FIELDS,
+    INTERNAL_FIELDS,
     LIST_FIELDS,
     ROLE_EDGES,
     ROLE_OF_EDGE,
+    ROW_SECTIONS,
     SINGLE_PERSON_ROLES,
     FieldKind,
     RecordField,
@@ -104,10 +107,16 @@ def raw_status(row: Row) -> str:
                or NO_STATUS)
 
 
-_TICKET_LISTS = {"labels": "labels", "component": "components", "release": "fixVersions", "iteration": "iterations",
-                 "iteration_id": "iterationIds"}
-_PROJECT_KEYS = {"project_status": "status", "health": "health", "progress": "progress", "start_date": "startAt",
-                 "target_date": "targetAt", "completed": "completedAt"}
+def stored_value(row: Row, spec: RecordField) -> Any:  # noqa: ANN401 - as the provider returned it
+    """The value ``row`` carries for the stored field ``spec``, read where the
+    field registry says the row holds it; None when the record does not carry it.
+    A KeyError for a field no row part holds (an edge or a derived field)."""
+    if spec.store is Store.RECORD:
+        return row.get(spec.row_name)
+    section = ROW_SECTIONS.get(spec.store)
+    if section is None or spec.row_name is None:
+        raise KeyError(spec.name)
+    return (row.get(section) or {}).get(spec.row_name)
 
 
 def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a value, a number, a date or a list
@@ -116,18 +125,18 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
     key reads the row's resolved value (``attributes.resolve_row``)."""
     if is_attribute_key(name):
         return attr.value_of(row, name)
-    ticket, deal = row.get("ticket") or {}, row.get("deal") or {}
     if name == "deal_outcome":
+        deal = row.get("deal") or {}
         if not deal or deal.get("isClosed") is None:
             return None
         return "OPEN" if not deal["isClosed"] else ("WON" if deal.get("isWon") else "LOST")
     if name == "resolution_days":
-        resolved, created = ticket.get("resolvedAt"), row.get("createdAt")
+        resolved, created = stored_value(row, FIELDS["resolved"]), stored_value(row, FIELDS["created"])
         if resolved is None or created is None:
             return None
         return (day_start_ms(_iso(resolved)) - day_start_ms(_iso(created))) // _DAY_MS
     if name == "close_date":
-        close = deal.get("closeDate")
+        close = stored_value(row, FIELDS["close_date"])
         try:
             return day_start_ms(str(close)) if close else None
         except ValueError:
@@ -135,20 +144,15 @@ def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a valu
             return None
     if name == "state_category":
         return state_category(row)
-    if name in _TICKET_LISTS:
-        values = ticket.get(_TICKET_LISTS[name])
-        return None if values is None else [str(v) for v in values if v not in (None, "")]
-    if name in _PROJECT_KEYS:
-        return (row.get("project") or {}).get(_PROJECT_KEYS[name])
-    plain = {
-        "source": row.get("connectorName"), "record_type": row.get("recordType"),
-        "container": row.get("recordGroupId"), "created": row.get("createdAt"), "updated": row.get("updatedAt"),
-        "status": ticket.get("status"), "source_status": ticket.get("sourceStatus"),
-        "priority": ticket.get("priority"), "resolved": ticket.get("resolvedAt"), "due": ticket.get("dueAt"),
-        "item_type": ticket.get("type"), "milestone": ticket.get("milestone") or None,
-        "points": ticket.get("storyPoints"), "amount": deal.get("amount"),
-    }
-    return plain[name]
+    spec = INTERNAL_FIELDS.get(name) or FIELDS.get(name)
+    if spec is None:
+        raise KeyError(name)
+    value = stored_value(row, spec)
+    if spec.multi:
+        return None if value is None else [str(v) for v in value if v not in (None, "")]
+    if spec.blank_is_missing:
+        return value or None
+    return value
 
 
 def _iso(epoch_ms: int) -> str:
@@ -554,4 +558,4 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
 
 __all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
-           "field_value", "groups", "tally"]
+           "field_value", "groups", "stored_value", "tally"]

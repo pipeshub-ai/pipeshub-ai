@@ -11,6 +11,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_query as op
 from app.config.constants.arangodb import ProgressStatus
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -69,7 +70,8 @@ class StoreLike:
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows[: kw["scan_cap"]]],
                                 capped=len(rows) > kw["scan_cap"])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         by_id = {d["_key"]: d for d in self.docs}
         return [dict(by_id[i]) for i in record_ids if i in by_id]
 
@@ -82,6 +84,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in allowed)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 

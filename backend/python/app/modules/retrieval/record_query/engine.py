@@ -37,7 +37,9 @@ from app.modules.retrieval.entity_filters import (
 )
 from app.modules.retrieval.entity_permissions import (
     RECORD_GROUP_ENTITY_TYPE,
+    AdmittedIds,
     EntityAccessError,
+    admit,
     admitted_node_ids,
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
@@ -54,6 +56,7 @@ from app.modules.retrieval.record_query.evaluate import (
     is_work_item,
     raw_status,
     state_category,
+    stored_value,
     tally,
     unassigned,
 )
@@ -244,14 +247,13 @@ async def run_record_query(
                 break
             keys = todo[start:start + window]
             # A walked candidate was decided with the walk; one it does not reach is out.
-            admitted = (walk.members if walk is not None else
-                        await admitted_node_ids(graph_provider, context, (k.id for k in keys)))
-            ids = [k.id for k in keys if k.id in admitted]
+            proof = (_walked(walk).restrict(k.id for k in keys if k.id in walk.members) if walk is not None else
+                     await admit(graph_provider, context, (k.id for k in keys)))
             try:
                 rows = await graph_provider.get_record_query_rows(
-                    context.org_id, record_ids=ids, pushdown=pushed,
+                    context.org_id, admitted=proof, pushdown=pushed,
                     timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
-                ) if ids else []
+                ) if proof.ids else []
             except Exception as exc:
                 logger.debug("record query %s: rows failed at window %d", qid, start // window)
                 raise EntityAccessError("Record query failed") from exc
@@ -337,13 +339,12 @@ async def resolve_extensions(
     resolved = query.model_copy(deep=True)
 
     async def read_rows(ids: list[str]) -> list[Row]:
-        admitted = await admitted_node_ids(graph_provider, context, ids)
-        wanted = [i for i in ids if i in admitted]
+        proof = await admit(graph_provider, context, ids)
         try:
             return await graph_provider.get_record_query_rows(
-                context.org_id, record_ids=wanted, pushdown=Pushdown(),
+                context.org_id, admitted=proof, pushdown=Pushdown(),
                 timeout_seconds=timeout_seconds + _SERVER_GRACE_SECONDS,
-            ) if wanted else []
+            ) if proof.ids else []
         except Exception as exc:
             logger.debug("record query id=%s extension: row read failed", query_id)
             raise EntityAccessError("Record query failed") from exc
@@ -384,6 +385,14 @@ class HierarchyWalk:
     levels: dict[str, int]
     deeper: bool
     approximate: bool
+    # The access check's proof for the records the walk admitted; ``members`` is within it.
+    admitted: AdmittedIds | None = None
+
+
+def _walked(walk: HierarchyWalk) -> AdmittedIds:
+    if walk.admitted is None:
+        raise EntityAccessError("Record query walk was not checked")
+    return walk.admitted
 
 
 def prune_walk(roots: Iterable[str], edges: Iterable[WalkEdge], admitted: frozenset[str], depth: int) -> HierarchyWalk:
@@ -425,18 +434,19 @@ async def _walk(
         return None
     spec = cond.resolution.walk
     ids = sorted({e.id for e in found.walk})
-    admitted: set[str] = set()
+    proof = await admit(graph_provider, context, ())
     stopped = False
     for start in range(0, len(ids), window):
         if start and clock.monotonic() >= deadline:
             # Unchecked records are not admitted: the walk stops short, never wide.
             stopped = True
             break
-        admitted |= await admitted_node_ids(graph_provider, context, ids[start:start + window])
-    walk = prune_walk(spec.root_ids, found.walk, frozenset(admitted), spec.depth)
+        proof = proof.merged(await admit(graph_provider, context, ids[start:start + window]))
+    admitted = frozenset(proof.ids)
+    walk = prune_walk(spec.root_ids, found.walk, admitted, spec.depth)
     in_scope = {e.id for e in found.walk if e.connector_id in set(connector_ids)}
     walk = HierarchyWalk(walk.members, {n: lv for n, lv in walk.levels.items() if n in in_scope}, walk.deeper,
-                         approximate=found.walk_capped or stopped)
+                         approximate=found.walk_capped or stopped, admitted=proof.restrict(walk.members))
     cond.set_walk_members(walk.members)
     logger.debug("record query id=%s walk: walked=%d admitted=%d members=%d deeper=%s approximate=%s",
                  query_id, len(ids), len(admitted), len(walk.members), walk.deeper, walk.approximate)
@@ -750,26 +760,31 @@ def _percent(share: float | None) -> str | None:
 def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, Any]:
     """A row as the agent reads it: names, not ids, first; empty values left
     out. ``app_names`` (connector id to the app's name) names the source in a state category."""
-    ticket, deal, project = row.get("ticket") or {}, row.get("deal") or {}, row.get("project") or {}
+    project = row.get("project") or {}
     people: dict[str, list[str]] = {}
     for p in row.get("people") or []:
         role = ROLE_OF_EDGE.get(p["role"], p["role"].lower())
         people.setdefault(role, []).append(p.get("name") or p["id"])
+
+    def stored(name: str) -> Any:  # noqa: ANN401 - as the provider returned it
+        return stored_value(row, FIELDS[name])
+
     view = {
-        "title": row.get("recordName"), "type": row.get("recordType"), "item_type": ticket.get("type"),
-        "source": row.get("connectorName"),
-        "status": ticket.get("sourceStatus") or ticket.get("status") or project.get("status"),
-        "state_category": _state_category_view(row, app_names or {}), "priority": ticket.get("priority") or project.get("priority"),
-        "created": _day(row.get("createdAt")), "updated": _day(row.get("updatedAt")),
-        "resolved": _day(ticket.get("resolvedAt")),
-        "releases": ticket.get("fixVersions"), "milestone": ticket.get("milestone"),
-        "iterations": ticket.get("iterations"), "components": ticket.get("components"),
-        "labels": ticket.get("labels"), "points": ticket.get("storyPoints"),
-        "health": project.get("health"), "progress": _percent(project.get("progress")),
-        "lead": project.get("leadName"), "start_date": _day(project.get("startAt")),
-        "target_date": _day(project.get("targetAt")), "completed": _day(project.get("completedAt")),
-        "amount": deal.get("amount"),
-        "outcome": field_value(row, "deal_outcome"), "close_date": deal.get("closeDate"),
+        "title": row.get("recordName"), "type": stored("record_type"), "item_type": stored("item_type"),
+        "source": stored("source"),
+        "status": stored("source_status") or stored("status") or stored("project_status"),
+        # A project's priority and lead are shown but are not fields a query filters on.
+        "state_category": _state_category_view(row, app_names or {}), "priority": stored("priority") or project.get("priority"),
+        "created": _day(stored("created")), "updated": _day(stored("updated")),
+        "resolved": _day(stored("resolved")),
+        "releases": stored("release"), "milestone": stored("milestone"),
+        "iterations": stored("iteration"), "components": stored("component"),
+        "labels": stored("labels"), "points": stored("points"),
+        "health": stored("health"), "progress": _percent(stored("progress")),
+        "lead": project.get("leadName"), "start_date": _day(stored("start_date")),
+        "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),
+        "amount": stored("amount"),
+        "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
         # Bound attribute keys' resolved values; the tool shows them by label.
         "attributes": dict(row.get(attr.VALUES) or {}) or None,
         "people": {k: sorted(set(v)) for k, v in people.items()} or None,

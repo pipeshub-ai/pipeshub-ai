@@ -56,7 +56,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.work_state import state_category_of
-from app.modules.retrieval.entity_permissions import EntityAccessContext
+from app.modules.retrieval.entity_permissions import AdmittedIds, EntityAccessContext
 from app.modules.retrieval.record_fields import PERSON_EDGES, ROLE_EDGES
 from app.modules.retrieval.record_query import extensions
 from app.modules.retrieval.record_query.engine import NO_PERSON_ID, run_record_query
@@ -586,7 +586,7 @@ async def _all_windows(g: Graph, pushed: Pushdown, *, window: int = 2, scan_cap:
     rows: list[dict[str, Any]] = []
     for start in range(0, len(keys), window):
         ids = [k.id for k in keys[start:start + window]]
-        found = await g.graph.get_record_query_rows(g.org, record_ids=ids, pushdown=pushed, timeout_seconds=30)
+        found = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=pushed, timeout_seconds=30)
         by_id = {r["_key"]: r for r in found}
         assert len(found) == len(ids) and set(by_id) == set(ids)
         rows += [by_id[i] for i in ids]
@@ -762,11 +762,11 @@ async def test_the_scan_orders_keys_newest_first_with_the_time_it_orders_by(seed
 async def test_rows_are_read_only_for_this_orgs_live_records(seeded: Graph) -> None:
     g = seeded
     ids = [g.rid(n) for n in ("t1", "deleted", "foreign", "placeholder")] + ["no-such-record"]
-    rows = await g.graph.get_record_query_rows(g.org, record_ids=ids, pushdown=Pushdown())
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())
     # The placeholder is a live record of the org: the scan, not the read, leaves it out.
     assert sorted(r["_key"] for r in rows) == sorted([g.rid("t1"), g.rid("placeholder")])
-    assert await g.graph.get_record_query_rows(g.other, record_ids=[g.rid("foreign")], pushdown=Pushdown()) != []
-    assert await g.graph.get_record_query_rows(g.org, record_ids=[], pushdown=Pushdown()) == []
+    assert await g.graph.get_record_query_rows(g.other, admitted=AdmittedIds.for_system_job(g.other, [g.rid("foreign")]), pushdown=Pushdown()) != []
+    assert await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, []), pushdown=Pushdown()) == []
 
 
 async def test_the_scan_cap_bounds_the_candidates_and_says_so(seeded: Graph) -> None:
@@ -1266,7 +1266,7 @@ def _work_context(g: Graph) -> EntityAccessContext:
 
 async def test_work_item_and_project_rows_carry_their_state_category_lists_and_project(seeded: Graph) -> None:
     g = seeded
-    rows = await g.graph.get_record_query_rows(g.org, record_ids=[g.rid(n) for n in WORK_SPECS], pushdown=Pushdown())
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid(n) for n in WORK_SPECS]), pushdown=Pushdown())
     by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
     assert set(by_key) == set(WORK_SPECS)
     for name in ("w1", "w2", "w4"):
@@ -1329,7 +1329,7 @@ async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(se
         assert result.unknown == (unknown or {})
         return [r["record_id"].removeprefix(f"{g.org}-") for r in result.rows]
 
-    rows = await g.graph.get_record_query_rows(g.org, record_ids=[g.rid("w1"), g.rid("w3")], pushdown=Pushdown())
+    rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [g.rid("w1"), g.rid("w3")]), pushdown=Pushdown())
     by_key = {r["_key"].removeprefix(f"{g.org}-"): r for r in rows}
     assert by_key["w1"]["ticket"]["iterationIds"] == ["cycle-s2", "cycle-s1"]
     assert by_key["w3"]["ticket"]["iterationIds"] is None
@@ -1391,7 +1391,7 @@ async def test_pull_requests_carry_a_state_category_the_scan_prunes_and_the_eval
             {"id": old.id},
         )
     ids = [merged.id, dropped.id, old.id]
-    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(g.org, record_ids=ids, pushdown=Pushdown())}
+    rows = {r["_key"]: r for r in await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, ids), pushdown=Pushdown())}
     assert rows[merged.id]["pullRequest"] == {"status": "DONE", "stateCategory": "done"}
     assert rows[dropped.id]["pullRequest"]["stateCategory"] == "cancelled"
     assert rows[old.id]["pullRequest"] == {"status": "DONE", "stateCategory": None}
@@ -2064,7 +2064,7 @@ async def test_the_edges_a_query_decides_on_are_read_whole(seeded: Graph) -> Non
     ], C.RECORD_LINKS.value)
 
     async def row(pushed: Pushdown) -> dict[str, Any]:
-        rows = await g.graph.get_record_query_rows(g.org, record_ids=[wide], pushdown=pushed, timeout_seconds=30)
+        rows = await g.graph.get_record_query_rows(g.org, admitted=AdmittedIds.for_system_job(g.org, [wide]), pushdown=pushed, timeout_seconds=30)
         assert len(rows) == 1
         return rows[0]
 

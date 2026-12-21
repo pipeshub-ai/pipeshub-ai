@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import recall
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
@@ -50,7 +51,8 @@ class _Graph:
                 and ("sources" not in pushed or self.rows[k]["connectorName"] in pushed["sources"])]
         return RecordCandidates([CandidateKey(k, 1) for k in keys])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.reads.append(list(record_ids))
         return [dict(self.rows[i]) for i in record_ids]
 
@@ -62,7 +64,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     async def admitted(provider: object, context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
         return frozenset(k for k in keys if k in allowed)
 
-    monkeypatch.setattr(recall, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
