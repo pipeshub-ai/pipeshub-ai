@@ -3789,7 +3789,8 @@ export class MongoConversationRepository implements ConversationRepository {
     accessUpdate: Record<string, unknown>,
   ): Promise<boolean> {
     if (!validIds(session.id, session.orgId, session.projectId)) return false;
-    const accessUnset = accessUpdate.$unset as Record<string, unknown> | undefined;
+    const accessUnset = accessUpdate.$unset as
+      Record<string, unknown> | undefined;
     const accessInc = accessUpdate.$inc as Record<string, unknown> | undefined;
     const update = {
       ...accessUpdate,
