@@ -229,13 +229,15 @@ async def test_a_refused_model_key_alerts_once_and_the_next_documents_warn(small
 
 @pytest.mark.asyncio
 async def test_a_refused_model_key_on_every_page_pages_once_across_documents(small_12: bytes, caplog: pytest.LogCaptureFixture) -> None:
-    caplog.set_level(logging.DEBUG)
+    # Not DEBUG for every logger: pdfminer's debug output makes parsing the file far slower.
+    caplog.set_level(logging.WARNING)
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
     for _ in range(2):
         with fake_vlm({n: openai_error(401) for n in range(1, 5)}):
             await _processor(ai_config()).parse_document_with_page_ocr("x.pdf", small_12)
     errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
-    assert len(errors) == 1, errors
-    assert len([r for r in caplog.records if r.getMessage() == "page_ocr.all_pages_failed"]) == 2
+    assert errors == ["vlm_ocr.page_failed"]  # the first page of the first document; every later line warns
+    assert len([r for r in caplog.records if r.getMessage().startswith("VLM OCR could not read any")]) == 2
 
 
 @pytest.mark.asyncio
