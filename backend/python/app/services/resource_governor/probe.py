@@ -1019,10 +1019,16 @@ class SystemResourceProbe:
         try:
             cpu_quota = _resolve_cpu_quota()
             mem_limit, mem_working_set_raw, mem_source = _resolve_memory()
+            # The host's shortfall as ``snapshot`` counts it, so a look before the first sample brakes on a short host too. Its
+            # transition is not logged here: that is state, and a peek commits none.
+            host_short = _host_shortfall(mem_limit, mem_working_set_raw, mem_source)
+            if host_short and mem_working_set_raw is not None:
+                mem_working_set_raw += host_short
             return ResourceSnapshot(
                 cpu_quota=cpu_quota, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
-                mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
+                mem_working_set_raw_bytes=mem_working_set_raw, mem_host_short_bytes=host_short, mem_baseline_bytes=None,
+                source=f"mem={mem_source},peek",
             )
         except Exception as exc:
             from app.utils.error_class import (

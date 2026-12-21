@@ -6,6 +6,7 @@ real parsing logic without touching the actual host's cgroup.
 """
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,6 +17,7 @@ from app.services.resource_governor.probe import (
     BaselineMemoryTracker,
     SystemResourceProbe,
 )
+from tests.support.log_capture import logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -792,7 +794,7 @@ class TestHostMemoryShortfall:
     def test_host_short_of_cgroup_headroom_counts_as_used(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        # The saas-test freeze: a 27 GiB cgroup half used while the host has 2 GiB left.
+        # A 27 GiB cgroup half used while the host has 2 GiB left.
         self._cgroup(tmp_path, limit_gib=27, used_gib=14)
         self._meminfo(tmp_path, monkeypatch, available_gib=2)
 
@@ -871,3 +873,28 @@ class TestHostMemoryShortfall:
 
         events = [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
         assert events == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short").getMessage() == (
+            "resource_governor.host_memory_short"
+        )
+        assert logged_line(caplog.records, logging.INFO, "resource_governor.host_memory_short_cleared")
+
+    def test_a_peek_counts_the_shortfall_and_commits_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The look before the first sample (policy.startup_brake) and the committed-memory ledger read peek(): a short host
+        # must read as short there too, or a start on a short host admits against room the host does not have.
+        self._cgroup(tmp_path, limit_gib=8, used_gib=2)
+        self._meminfo(tmp_path, monkeypatch, available_gib=1)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            peeked = sut.peek()
+
+        assert peeked.mem_host_short_bytes == 5 * self.GIB
+        assert peeked.mem_working_set_raw_bytes == 7 * self.GIB
+        assert peeked.mem_working_set_bytes == 7 * self.GIB
+        assert peeked.mem_own_bytes == 2 * self.GIB
+        assert not [r for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()  # the transition is still the first sample's to log
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short")
