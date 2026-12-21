@@ -92,6 +92,24 @@ class TestSyncHealth:
 
         assert health.error_class == "forbidden" and health.problems == ["SharePoint groups of site HR: Forbidden (sanitized)"]
 
+    @pytest.mark.parametrize(("behind", "error_class"), [
+        (RuntimeError("stored users unreadable"), "internal"),  # the store behind source_accounts: ours
+        (_graph_error(403), "forbidden"),                       # SharePoint's own refusal keeps its class
+    ])
+    async def test_an_unreadable_permission_read_takes_the_class_of_what_failed(self, behind, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+
+        async def pages(_url: str, follow_next: bool = False) -> AsyncIterator[dict]:
+            raise behind
+            yield {}
+
+        connector._sharepoint_rest_pages = pages
+        assert await connector._get_role_assignment_grants("https://contoso/_api/web/roleassignments", "site") is None
+        connector._health.skipped("permissions of site HR", "unreadable", source=True)
+
+        assert connector._health.error_class == error_class
+
     def _assert_run_class(self, skipped: list, error_class: str) -> None:
         health = SyncHealth()
         for n, (error, source) in enumerate(skipped):

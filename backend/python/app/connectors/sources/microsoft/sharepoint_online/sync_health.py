@@ -27,15 +27,17 @@ class SyncHealth:
         the exception behind it (its class is taken) or ``source`` says the source's answer was the problem (a read
         that failed and was logged where it did, or a listing that came back cut or empty)."""
         self.problems.append(f"{what}: {error}")
-        if self.error_class == "internal":
-            return
         if cause is None and isinstance(error, BaseException):
             cause = error
-        if cause is not None:
-            cls = classify_error(cause)
-        else:
-            cls = "unavailable" if source else "internal"
-        if self.error_class is None or cls == "internal":
+        self._take(classify_error(cause) if cause is not None else ("unavailable" if source else "internal"))
+
+    def note(self, error: BaseException) -> None:
+        """A failure a reader turned into "unreadable" (None) before the part was skipped: the run takes its class, so
+        a store failure behind a SharePoint read stays ours. Records no part on its own."""
+        self._take(classify_error(error))
+
+    def _take(self, cls: str) -> None:
+        if self.error_class != "internal" and (self.error_class is None or cls == "internal"):
             self.error_class = cls
 
     @property

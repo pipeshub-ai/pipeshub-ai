@@ -582,6 +582,7 @@ class SharePointPermissionsMixin:
                 f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
                 f"and stored content keeps its access for this run: {e}"
             )
+            self._note_unreadable(e)
             return None
 
     async def _get_drive_sharepoint_ids(self, drive_id: str) -> object:
@@ -642,6 +643,11 @@ class SharePointPermissionsMixin:
         self._site_pages_scopes[site_id] = scope
         return scope
 
+    def _note_unreadable(self, error: BaseException) -> None:
+        """The callers skip the part as "unreadable": the run's class comes from what actually failed (the stored
+        users behind ``source_accounts`` are ours, a SharePoint refusal is the source's)."""
+        self._health.note(error)
+
     async def _get_role_assignment_grants(self, role_assignments_url: str, site_id: str) -> list[Permission] | None:
         """Grants from a SharePoint role assignments collection, or None when it, or the members of a
         group it names, can't be read."""
@@ -652,6 +658,7 @@ class SharePointPermissionsMixin:
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
             self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _role_assignments_to_permissions(self, assignments: list[dict], site_id: str) -> list[Permission]:
