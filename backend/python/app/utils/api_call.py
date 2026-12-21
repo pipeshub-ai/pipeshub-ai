@@ -112,17 +112,29 @@ async def _read_spooled(
     try:
         await sink.begin(declared)
         total = 0
-        async for chunk in response.content.iter_chunked(_LIMITED_READ_CHUNK):
+        chunks = response.content.iter_chunked(_LIMITED_READ_CHUNK).__aiter__()
+        while True:
+            # Held in memory (below the threshold, or a spool that could not be opened), the body keeps the overall
+            # limit, the wait for its next chunk and for its end included. A body in the spool file has none, so a large
+            # file from a slow but steady source finishes.
+            in_memory = deadline is not None and sink.handle is None
+            try:
+                if in_memory:
+                    async with asyncio.timeout_at(deadline):
+                        chunk = await anext(chunks)
+                else:
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                break
             total += len(chunk)
             if max_bytes is not None and total > max_bytes:
                 raise ResponseTooLargeError(max_bytes)
             if digest is not None:
                 await asyncio.to_thread(hashed.update, chunk)
-            await sink.write(chunk)
-            # Held in memory (below the threshold, or a spool that could not be opened): the overall limit still holds.
-            # A body in the spool file has none, so a large file from a slow but steady source finishes.
-            if deadline is not None and sink.handle is None and asyncio.get_running_loop().time() > deadline:
+            # Before the write, which may move the body to the spool file: past its limit it never gets there.
+            if in_memory and asyncio.get_running_loop().time() > deadline:  # type: ignore[operator]
                 raise TimeoutError
+            await sink.write(chunk)
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
         if digest is not None:

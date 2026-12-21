@@ -11,6 +11,7 @@ from tenacity import stop_after_attempt
 
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError, make_api_call
+from tests.support.settle import settle
 from tests.unit.services.messaging.spool_support import MIB, serve, spool, spool_files  # noqa: F401
 
 if TYPE_CHECKING:
@@ -501,3 +502,32 @@ async def test_a_large_body_the_spool_could_not_take_keeps_the_overall_limit(ser
     base = await serve.up()
     with pytest.raises(ApiCallTimedOut):
         await make_api_call(f"{base}/trickle", "t", spool_body=True)
+
+
+async def test_a_body_in_memory_is_cut_while_it_waits_for_its_end(serve, spool, monkeypatch) -> None:  # noqa: F811
+    """Every gap under the read limit, and the last bytes in before the overall limit: the wait for the end is held to
+    it too, so a body held in memory never comes back past it."""
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", 600.0)  # the read limit never ends this wait
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+    release = asyncio.Event()
+
+    async def late_end(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await response.prepare(request)
+        await response.write(b"t" * 1024)
+        await release.wait()  # the end comes only after the overall limit
+        await response.write_eof()
+        return response
+
+    serve.add("/late-end", late_end)
+    base = await serve.up()
+    try:
+        with pytest.raises(ApiCallTimedOut):
+            await settle(make_api_call(f"{base}/late-end", "t", spool_body=True))
+        assert not release.is_set(), "cut while the end was still to come"
+    finally:
+        release.set()
+    assert spool_files(spool) == []
