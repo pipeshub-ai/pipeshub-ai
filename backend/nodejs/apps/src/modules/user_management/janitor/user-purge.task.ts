@@ -10,7 +10,10 @@ import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
 import { getSemanticSearchRepository } from '../../../libs/repositories/semantic-search';
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
 import { docStore } from '../../../libs/repositories/store-select';
 import type { Tx, UnitOfWork } from '../../../libs/repositories/uow';
 import {
@@ -54,6 +57,8 @@ export interface PurgeResult {
   error?: string;
   /** The personal connectors it sent to deletion; handed back with the next request, so a delete that failed is told apart. */
   deleting?: string[];
+  /** The `requestedAt` of the request it answers; absent from an answer written before the service echoed it. */
+  requestedAt?: number;
 }
 
 /** What an edition changes about erasing a person; the default is the shared behaviour. */
@@ -91,8 +96,10 @@ export interface UserPurgeDeps {
   kv: Pick<KeyValueStoreService, 'get' | 'delete'>;
   orgs: () => Promise<string[]>;
   /** Stores the event for delivery, in `tx` when given. */
-  publish: (event: Event, tx?: Tx) => Promise<void>;
+  appendEvent: (event: Event, tx?: Tx) => Promise<void>;
   unitOfWork: () => UnitOfWork;
+  /** Whether a unit of work commits all its writes or none (false on a standalone MongoDB). */
+  atomicUnits: () => boolean;
   /** The stored heir while it is still a live, enabled admin of the org, else another one (`pickHeir`). */
   heirOf: (
     orgId: string,
@@ -129,7 +136,12 @@ export async function eraseUserDocs(
   // The admin chose to delete their data: shared projects go to the heir, private ones are deleted.
   if (user.purge?.deleteData && user.purge.heirUserId) {
     stillOurs();
-    await settleProjectsForDataDelete(orgId, userId, user.purge.heirUserId);
+    await settleProjectsForDataDelete(
+      orgId,
+      userId,
+      user.purge.heirUserId,
+      signal,
+    );
   }
   stillOurs();
   await getConversationRepository().softDeleteByOwner(
@@ -161,8 +173,9 @@ const defaultDeps = (
 ): UserPurgeDeps => ({
   kv,
   orgs: activeOrgIds,
-  publish: (event, tx) => appendEntityEvent(event, tx),
+  appendEvent: (event, tx) => appendEntityEvent(event, tx),
   unitOfWork: () => createUnitOfWork(isReplicaSet()),
+  atomicUnits: () => unitsAreAtomic(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
@@ -223,6 +236,7 @@ export function createUserPurgeTask(
     deletedAt: Date,
     heirUserId: string,
     dryRun: boolean,
+    requestedAt: number,
     connectorDeletes?: string[],
   ): Event => ({
     eventType: EventType.PurgeUserEvent,
@@ -234,6 +248,7 @@ export function createUserPurgeTask(
       heirUserId,
       deletedAt: deletedAt.getTime(),
       dryRun,
+      requestedAt,
       ...(connectorDeletes?.length ? { connectorDeletes } : {}),
       ...(user.purge?.deleteData ? { deleteData: true } : {}),
     },
@@ -241,41 +256,87 @@ export function createUserPurgeTask(
 
   /**
    * Stores the request and its event in one commit: a successor reads a request as sent only when its event was
-   * stored with it. False when the account is no longer removed at `deletedAt` (nothing is stored then).
+   * stored with it. False when the account is no longer removed at `deletedAt` (nothing is stored then). Where a unit
+   * cannot roll back (a standalone MongoDB), a request whose event failed to store is undone, only while it is still
+   * the stored one: otherwise the person would wait out a request that was never sent, and be charged an attempt for it.
    */
-  const request = (
-    user: UserDto,
-    deletedAt: Date,
-    state: UserPurgeState,
-    event: Event,
-  ): Promise<boolean> =>
-    deps.unitOfWork().run(async (tx) => {
-      if (
-        !(await deps
-          .users()
-          .setPurgeState(user.orgId, user._id, deletedAt, state, tx))
-      )
-        return false;
-      await deps.publish(event, tx);
-      return true;
-    });
-
-  /**
-   * The eligibility hook, asked with the batch's signal. A check still running when the runner gives up is charged to
-   * the person at once, before the runner saves the batch's attempts: a hook that keeps outrunning the deadline runs
-   * out of attempts for that person instead of holding back the rest of the organisation.
-   */
-  const eligible = (
+  const request = async (
     ctx: JanitorContext,
     user: UserDto,
-    item: string,
+    deletedAt: Date,
+    state: UserPurgeState & { requestedAt: number },
+    event: Event,
   ): Promise<boolean> => {
+    // Set inside the unit, which TypeScript does not follow into the catch below.
+    const unit = { stored: false };
+    try {
+      return await deps.unitOfWork().run(async (tx) => {
+        // The store can start the unit, or start it again, after the runner gave up on the batch.
+        ctx.signal?.throwIfAborted();
+        unit.stored = false;
+        if (
+          !(await deps
+            .users()
+            .setPurgeState(user.orgId, user._id, deletedAt, state, tx))
+        )
+          return false;
+        unit.stored = true;
+        await deps.appendEvent(event, tx);
+        return true;
+      });
+    } catch (error) {
+      if (unit.stored && !deps.atomicUnits())
+        await deps
+          .users()
+          .setPurgeState(
+            user.orgId,
+            user._id,
+            deletedAt,
+            user.purge ?? null,
+            undefined,
+            { whileRequestedAt: state.requestedAt },
+          )
+          .catch((undo: unknown) => {
+            ctx.logger.warn('user purge request not undone', {
+              orgId: user.orgId,
+              userId: user._id,
+              errorType: undo instanceof Error ? undo.name : typeof undo,
+            });
+          });
+      throw error;
+    }
+  };
+
+  /**
+   * One person's step. A step still running when the runner gives up is charged to the person at once, before the
+   * runner saves the batch's attempts: the next batch starts again at that person, so a person whose step keeps
+   * outrunning the deadline (a slow eligibility hook, an erase that never fits the budget) runs out of attempts and is
+   * passed over instead of holding back the rest of the organisation.
+   */
+  const charged = async <T>(
+    ctx: JanitorContext,
+    item: string,
+    step: () => Promise<T>,
+  ): Promise<T> => {
+    const signal = ctx.signal;
+    if (signal === undefined) return step();
+    signal.throwIfAborted();
+    const onAbort = (): void => ctx.attempts.fail(item);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await step();
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  };
+
+  /** The eligibility hook, asked with the batch's signal; it stops waiting for a hook once the runner gives up. */
+  const eligible = (ctx: JanitorContext, user: UserDto): Promise<boolean> => {
     const signal = ctx.signal;
     if (signal === undefined) return Promise.resolve(deps.hooks.eligible(user));
     signal.throwIfAborted();
     return new Promise<boolean>((resolve, reject) => {
       const onAbort = (): void => {
-        ctx.attempts.fail(item);
         reject(
           signal.reason instanceof Error
             ? signal.reason
@@ -325,12 +386,13 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
-      const event = purgeEvent(user, deletedAt, heir, ctx.task.dryRun);
+      const event = purgeEvent(user, deletedAt, heir, ctx.task.dryRun, now);
       if (ctx.task.dryRun) {
-        await deps.publish(event);
+        await deps.appendEvent(event);
         return 'waiting';
       }
       const requested = await request(
+        ctx,
         user,
         deletedAt,
         {
@@ -344,7 +406,15 @@ export function createUserPurgeTask(
       return requested ? 'waiting' : 'skipped';
     }
 
-    if (result?.state === 'done') {
+    // Every request of the person answers at the same key: an answer to an earlier request is no answer to this one.
+    const answer =
+      result &&
+      (result.requestedAt === undefined ||
+        result.requestedAt === purge.requestedAt)
+        ? result
+        : null;
+
+    if (answer?.state === 'done') {
       if (ctx.task.dryRun) return 'waiting';
       await deps.eraseDocs(user, deletedAt, ctx.signal);
       stillOurs();
@@ -357,7 +427,7 @@ export function createUserPurgeTask(
         ctx.logger.info('user purged', {
           orgId,
           userId,
-          counts: result.counts ?? {},
+          counts: answer.counts ?? {},
         });
       }
       stillOurs();
@@ -365,7 +435,7 @@ export function createUserPurgeTask(
       return 'deleted';
     }
 
-    if (result?.state === 'refused') {
+    if (answer?.state === 'refused') {
       ctx.logger.warn('user purge refused: the graph user is active again', {
         orgId,
         userId,
@@ -382,7 +452,7 @@ export function createUserPurgeTask(
     const gap =
       attempts >= MAX_FAST_ATTEMPTS
         ? DAY_MS
-        : result?.state === 'failed'
+        : answer?.state === 'failed'
           ? 0
           : resultWaitMs();
     if (now - purge.requestedAt < gap) return 'waiting';
@@ -392,12 +462,16 @@ export function createUserPurgeTask(
         orgId,
         userId,
         attempts,
-        lastError: result?.error ?? purge.lastError,
+        lastError: answer?.error ?? purge.lastError,
       });
     const heir = await deps.heirOf(orgId, userId, purge.heirUserId ?? null);
     if (!heir) return 'skipped';
     stillOurs();
-    const requested = await request(
+    // The answer stays where it is: the next request's answer replaces it, and until then it answers an earlier
+    // request. Deleting it could remove an answer to this request that arrived meanwhile, or, before this request
+    // commits, the connectors it hands back.
+    await request(
+      ctx,
       user,
       deletedAt,
       {
@@ -405,24 +479,19 @@ export function createUserPurgeTask(
         heirUserId: heir,
         requestedAt: now,
         attempts: attempts + 1,
-        ...(result?.error ? { lastError: result.error } : {}),
+        ...(answer?.error ? { lastError: answer.error } : {}),
       },
       purgeEvent(
         user,
         deletedAt,
         heir,
         false,
-        Array.isArray(result?.deleting)
-          ? result.deleting.map(String)
+        now,
+        Array.isArray(answer?.deleting)
+          ? answer.deleting.map(String)
           : undefined,
       ),
     );
-    // The answer goes only once the request that carries its connectors has committed: a batch stopped before that
-    // leaves it for the next one to send again.
-    if (requested && result) {
-      stillOurs();
-      await deps.kv.delete(key);
-    }
     return 'waiting';
   };
 
@@ -480,12 +549,10 @@ export function createUserPurgeTask(
             continue;
           }
           try {
-            // A hook that failed to answer is a failure of this person's step, not a "no": counted, and the page goes on.
-            if (!(await eligible(ctx, user, item))) {
-              result.skipped += 1;
-              continue;
-            }
-            const outcome = await advance(ctx, user);
+            const outcome = await charged(ctx, item, async () =>
+              // A hook that failed to answer is a failure of this person's step, not a "no": counted, and the page goes on.
+              (await eligible(ctx, user)) ? advance(ctx, user) : 'skipped',
+            );
             if (outcome === 'deleted') result.deleted += 1;
             if (outcome === 'skipped') result.skipped += 1;
           } catch (error) {

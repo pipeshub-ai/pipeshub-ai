@@ -1225,6 +1225,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await users.getAny(org, legacy._id)).to.equal(null);
     });
 
+    it('setPurgeState with whileRequestedAt writes only while that request is the stored one', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const at = (await users.markDeleted(org, u._id))!.deletedAt!;
+      const sent = 1_766_000_000_123;
+      expect(await users.setPurgeState(org, u._id, at, { requestedAt: sent, attempts: 2, heirUserId: 'h' })).to.equal(true);
+      expect(
+        await users.setPurgeState(org, u._id, at, { attempts: 1 }, undefined, { whileRequestedAt: sent + 1 }),
+      ).to.equal(false);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: sent, attempts: 2 });
+      expect(
+        await users.setPurgeState(org, u._id, at, { attempts: 1, heirUserId: 'h' }, undefined, { whileRequestedAt: sent }),
+      ).to.equal(true);
+      const back = (await users.getAny(org, u._id))!.purge;
+      expect(back).to.deep.include({ attempts: 1, heirUserId: 'h' });
+      expect(back?.requestedAt).to.equal(undefined);
+      // No stored request at all: nothing is undone either.
+      expect(await users.setPurgeState(org, u._id, at, null, undefined, { whileRequestedAt: sent })).to.equal(false);
+      expect(await users.setPurgeState(org, u._id, at, null, undefined, {})).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
+    });
+
     it('markDeleted with onlyMember removes a member, and leaves an admin exactly as it was', async () => {
       const org = await fx.newOrg();
       const actor = fx.newId();

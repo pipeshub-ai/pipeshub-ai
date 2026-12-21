@@ -1059,10 +1059,19 @@ export class MongoUserRepository implements UserRepository {
     deletedAt: Date,
     purge: UserPurgeState | null,
     tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean> {
     const session = sessionOf(tx);
     const res = await Users.updateOne(
-      { _id: id, orgId, isDeleted: true, deletedAt },
+      {
+        _id: id,
+        orgId,
+        isDeleted: true,
+        deletedAt,
+        ...(opts?.whileRequestedAt === undefined
+          ? {}
+          : { 'purge.requestedAt': opts.whileRequestedAt }),
+      },
       purge ? { $set: { purge } } : { $unset: { purge: '' } },
       session ? { session } : {},
     );

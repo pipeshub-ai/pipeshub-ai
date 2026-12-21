@@ -360,13 +360,17 @@ export interface UserRepository {
     limit: number,
     after?: { deletedAt: Date; id: string },
   ): Promise<UserDto[]>;
-  /** Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. */
+  /**
+   * Writes `purge` (null clears it) while the account is still removed at `deletedAt`; false when it is not. With
+   * `whileRequestedAt`, only while the stored request is still the one sent at that time.
+   */
   setPurgeState(
     orgId: string,
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
     tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(

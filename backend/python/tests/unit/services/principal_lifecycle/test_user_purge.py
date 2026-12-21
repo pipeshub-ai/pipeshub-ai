@@ -265,3 +265,19 @@ async def test_unstored_answer_raises(dirs: list) -> None:
     kv.set_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await _purge(_deps(_world(), kv))
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_answer_names_the_request_it_answers(dirs: list, fail: bool) -> None:
+    g, kv = _world(), FakeKv({})
+    if fail:
+        g.delete_nodes_and_edges = AsyncMock(side_effect=RuntimeError("store down"))  # type: ignore[method-assign]
+    result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin1", dry_run=False, requested_at=1766)
+    assert result["requestedAt"] == 1766
+    assert kv.keys[user_result_key(ORG, "u1")]["requestedAt"] == 1766
+
+
+async def test_answer_without_a_named_request_names_none(dirs: list) -> None:
+    kv = FakeKv({})
+    await _purge(_deps(_world(), kv))
+    assert "requestedAt" not in kv.keys[user_result_key(ORG, "u1")]

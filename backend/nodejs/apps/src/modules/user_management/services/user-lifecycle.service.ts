@@ -162,17 +162,21 @@ export const isSharedProject = (
 /**
  * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
  * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ * Once `signal` aborts no further project write starts.
  */
 export async function settleProjectsForDataDelete(
   orgId: string,
   userId: string,
   heirUserId: string,
+  signal?: AbortSignal,
 ): Promise<{ transferred: number; deleted: number }> {
   const owned = await ownedProjects(orgId, userId);
   const shared = owned.filter(isSharedProject).map((p) => p._id);
+  signal?.throwIfAborted();
   const transferred = await transferProjects(orgId, userId, heirUserId, shared);
   let deleted = 0;
   for (const p of owned.filter((x) => !isSharedProject(x))) {
+    signal?.throwIfAborted();
     if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
   }
   return { transferred: transferred.length, deleted };
