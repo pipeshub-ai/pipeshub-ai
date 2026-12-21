@@ -349,6 +349,24 @@ export function injectEnvelope<T extends Record<string, unknown>>(
 }
 
 /**
+ * A message sent as JSON text and unsigned, with `injectEnvelope`'s fields added inside the text (still text, so the wire
+ * format is unchanged): consumers read the request id from the body, not from broker headers. Anything else as it is.
+ */
+export function injectEnvelopeText(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return value;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
+    return value;
+  const stamped = injectEnvelope(parsed as Record<string, unknown>);
+  return stamped === parsed ? value : JSON.stringify(stamped);
+}
+
+/**
  * Build a consumer-side context from a broker envelope (mirrors Python
  * `context_from_envelope`). A message with no id gets a root from `newRoot`,
  * by default an `anon-` one — a propagation gap, not self-initiated machine work.

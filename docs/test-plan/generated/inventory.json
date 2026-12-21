@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50675,
+ "claimedTests": 50676,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -16682,7 +16682,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 470,
+   "tests": 471,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16697,7 +16697,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 397
+    "unit": 398
    },
    "markers": {
     "docker": 1
@@ -16771,7 +16771,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firer-faults.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firer.test.ts",
