@@ -668,8 +668,10 @@ class Record(StampedOnce):
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
-                # replace the keys of every other chunk. The upsert records the source version the values were read at.
-                base["sourceVersion"] = self.source_updated_at
+                # replace the keys of every other chunk. The upsert records the version its core fields were read at
+                # (the stamp chunk reads carry), not ``source_updated_at``: a connector holds that back to the last
+                # complete read until the claims land, and values read at that older version would then look current.
+                base["sourceVersion"] = self.updated_at or self.source_updated_at
             else:
                 base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base

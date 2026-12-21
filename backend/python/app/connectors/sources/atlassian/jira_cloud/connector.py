@@ -5695,6 +5695,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # read's time only once they are (`_process_new_records`), so a write that fails is read again.
             self._leave_changed(issue_record, existing_record)
             self._settle_after_dependents[issue_record.external_record_id] = updated_at
+        if entities.writes_claims(self.connector_name) and not self._attribute_fields_read:
+            # This sync asked Jira for no values, so no chunk-1 claims follow the upsert. Stored at this read's time the
+            # issue would be skipped as unchanged until it changes again; the retry list has the next sync read it first.
+            self._leave_changed(issue_record, existing_record, retry=True)
         return records, delete_ids, False
 
     def _leave_changed(self, issue_record: TicketRecord, existing_record: Record | None, *, retry: bool = False) -> None:
