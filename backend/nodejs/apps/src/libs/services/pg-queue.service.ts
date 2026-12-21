@@ -12,6 +12,7 @@ import {
 import {
   contextFromEnvelope,
   injectEnvelope,
+  injectEnvelopeText,
   runWithRequestContext,
 } from '../context/request-context';
 import {
@@ -145,7 +146,7 @@ function serializeValueWithTrace(value: unknown, topic: string): string {
     // Sent as an object only when signed: a text message that cannot be signed goes out as before.
     if (isSigned(signed)) return JSON.stringify(signed);
   }
-  return JSON.stringify(value);
+  return JSON.stringify(injectEnvelopeText(value));
 }
 
 export abstract class BasePgQueueProducerConnection implements IMessageProducer {
