@@ -273,6 +273,23 @@ def test_the_check_passes_on_a_full_cache_and_names_each_gap(hub, capsys) -> Non
     assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err
 
 
+def test_cache_holds_a_whole_snapshot_a_local_directory_and_nothing_else(hub, tmp_path) -> None:
+    """The embedding server asks this when an offline load fails: only a model that is not held is reported missing."""
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    _fill(hub)
+    assert prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40)
+    assert not prefetch.cache_holds("org/other", None)
+    (_snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION) / "model.safetensors").unlink()
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    # A model given as a directory is not fetched from the hub; a name the cache cannot look up is not held.
+    local = tmp_path / "local-model"
+    local.mkdir()
+    assert prefetch.cache_holds(str(local), None)
+    with patch.object(prefetch, "_loadable", side_effect=ValueError("not a repository name")):
+        assert not prefetch.cache_holds("not a repository name", None)
+
+
 def test_another_revision_in_the_cache_does_not_count(hub) -> None:
     _fill(hub)
     _cache(hub, PRIVATE_MODE_EMBEDDING_MODEL, "0" * 40, ST_FILES)

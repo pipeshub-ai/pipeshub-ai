@@ -263,6 +263,18 @@ def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> b
     return True
 
 
+def cache_holds(model_name: str, revision: str | None) -> bool:
+    """Whether ``model_name`` is on disk with every file sentence-transformers loads it from, at ``revision``: a
+    failed offline load of such a model is not a missing model. A local directory counts as held (nothing to fetch);
+    a name the cache cannot look up counts as not held. Reads the disk only."""
+    if os.path.isdir(model_name):
+        return True
+    try:
+        return _loadable(model_name, revision)
+    except Exception:
+        return False
+
+
 def missing(embedding_model: str | None = None) -> list[str]:
     """The Private-mode models the cache cannot serve offline, and ``embedding_model`` when it is not a pinned one
     (at the revision a plain fetch stores). Reads the disk only."""

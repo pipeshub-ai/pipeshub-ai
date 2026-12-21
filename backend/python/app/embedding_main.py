@@ -36,6 +36,7 @@ import app.utils.runtime_threads  # noqa: E402 - must precede all ML library imp
 from app.ai_mode.contract import InvalidAiModeEnv
 from app.ai_mode.prefetch import (
     PREFETCH_COMMAND,
+    cache_holds,
     missing_model_message,
     pinned_revision,
 )
@@ -513,8 +514,9 @@ class EncodeAbandoned(Exception):
 
 
 class ModelMissingOffline(RuntimeError):
-    """The model is not in the cache and hub downloads are off. Its text is ``missing_model_message``: the model's
-    name and the command that fetches it, never the input, so it is safe to answer with."""
+    """The model is not whole in the cache (``cache_holds``) and hub downloads are off. Its text is
+    ``missing_model_message``: the model's name and the command that fetches it, never the input, so it is safe to
+    answer with."""
 
 
 # The longest an encode waits for its member tokens; a wait is always bounded.
@@ -1204,8 +1206,21 @@ class ModelManager:
                     return model
                 except Exception as local_exc:
                     if hf_hub_offline():
+                        if cache_holds(model_name, load_kwargs.get("revision")):
+                            # Every file is on disk, so this is not a missing model (a bad config, no memory, ...):
+                            # fetching would not help. The caller logs it, as it does any other load failure.
+                            with self._download_status_lock:
+                                status.status = "failed"
+                                status.error = str(local_exc)
+                                status.updated_at = time.time()
+                            raise
                         # Never a download attempt: on an air-gapped host it can only fail, after a timeout.
-                        logger.error("ai_mode.model_missing", extra={"model": model_name, "fetch_command": PREFETCH_COMMAND})
+                        # The handler answers without logging, so the cause and its stack are kept on this line.
+                        logger.error(
+                            "ai_mode.model_missing",
+                            extra={"model": model_name, "fetch_command": PREFETCH_COMMAND},
+                            exc_info=local_exc,
+                        )
                         message = missing_model_message(model_name)
                         with self._download_status_lock:
                             status.status = "failed"
@@ -1829,8 +1844,8 @@ async def create_embeddings(
             headers={"Retry-After": str(EMBED_BACKPRESSURE_RETRY_AFTER_SECONDS)},
         ) from None
     except ModelMissingOffline as exc:
-        # Already logged where the load failed (ai_mode.model_missing). Still a 500, not a 503: clients retry a 503,
-        # and no retry helps until an operator fetches the model. The answer says how.
+        # Already logged where the load failed (ai_mode.model_missing, with the cause's stack). Still a 500, not a
+        # 503: clients retry a 503, and no retry helps until an operator fetches the model. The answer says how.
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Embedding failed for model=%s", request.model)

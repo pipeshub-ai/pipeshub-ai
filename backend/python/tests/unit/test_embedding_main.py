@@ -522,6 +522,47 @@ class TestModelManager:
         assert manager.get_download_status("remote-model").status == "failed"
 
     @pytest.mark.asyncio
+    async def test_a_missing_model_offline_logs_the_cause_of_the_failed_load(self, monkeypatch) -> None:
+        manager = ModelManager(device="cpu")
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        cause = OSError("not in cache")
+
+        with patch("sentence_transformers.SentenceTransformer", side_effect=cause):
+            with patch("app.embedding_main.cache_holds", return_value=False):
+                with patch("app.embedding_main.asyncio.to_thread", side_effect=_passthrough_to_thread):
+                    with patch("app.embedding_main.logger") as mock_logger:
+                        with pytest.raises(ModelMissingOffline):
+                            await manager.get_model("remote-model")
+
+        # The /v1/embeddings handler answers this error without logging, so this line is the only record of the cause.
+        (line,) = [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        assert line.kwargs["exc_info"] is cause
+        assert line.kwargs["extra"]["model"] == "remote-model"
+
+    @pytest.mark.asyncio
+    async def test_a_cached_model_that_fails_to_load_offline_is_not_reported_missing(self, monkeypatch) -> None:
+        manager = ModelManager(device="cpu")
+        monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+        cause = MemoryError("cannot allocate the weights")
+
+        with patch("sentence_transformers.SentenceTransformer", side_effect=cause):
+            with patch("app.embedding_main.cache_holds", return_value=True) as mock_holds:
+                with patch("app.embedding_main._download_with_progress") as mock_download:
+                    with patch("app.embedding_main.asyncio.to_thread", side_effect=_passthrough_to_thread):
+                        with patch("app.embedding_main.logger") as mock_logger:
+                            with pytest.raises(MemoryError) as raised:
+                                await manager.get_model("cached-model")
+
+        # The original error, for the generic handler: fetching a model that is already there would not help.
+        assert raised.value is cause
+        mock_holds.assert_called_once_with("cached-model", None)
+        mock_download.assert_not_called()
+        assert not [c for c in mock_logger.error.call_args_list if c.args[0] == "ai_mode.model_missing"]
+        status = manager.get_download_status("cached-model")
+        assert status.status == "failed"
+        assert "python -m app.ai_mode.prefetch" not in (status.error or "")
+
+    @pytest.mark.asyncio
     async def test_a_private_mode_loads_the_pinned_revision_from_the_cache_only(self, monkeypatch) -> None:
         from app.config.constants.ai_models import (
             PRIVATE_MODE_EMBEDDING_MODEL,
