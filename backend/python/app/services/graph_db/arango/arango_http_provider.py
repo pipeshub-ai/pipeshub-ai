@@ -30592,11 +30592,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     if len(rest) >= _APP_REACH_MIN:
                         reach = await self._app_reach(connector_id)
 
-                        def reached(row: dict) -> bool:
+                        def in_reach(row: dict) -> bool:
                             fact = facts.get(str(row["recordId"]), {})
                             return bool(fact.get("plain")) and any(p in reach for p in fact.get("parents") or ())
-                        members += [r for r in rest if reached(r)]
-                        rest = [r for r in rest if not reached(r)]
+                        members += [r for r in rest if in_reach(r)]
+                        rest = [r for r in rest if not in_reach(r)]
                 results = members + await self._admitted_rows(answer.get("userKey"), org_id, rest, access=access)
                 if cut and len(results) < limit:
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
