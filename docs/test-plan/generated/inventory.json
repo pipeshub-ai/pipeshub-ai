@@ -3,11 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
-<<<<<<< HEAD
- "claimedTests": 50678,
-=======
- "claimedTests": 50679,
->>>>>>> 89b80d501e (chore(test-plan): regenerate the test inventory for the citation and embed tests)
+ "claimedTests": 50680,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
