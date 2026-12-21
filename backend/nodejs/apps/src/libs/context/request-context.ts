@@ -35,6 +35,11 @@ export interface RequestContextStore {
   logFields?: LogContextFields;
   /** What kind of client sent the request, from its headers (see `classifyCaller`). */
   client?: CallerClient;
+  /**
+   * Set by `markRequestFailed`: the error class of a failure the response does not show in its status (a chat
+   * stream that answered 200, then failed). A tracing plug-in ends the request's span in error with it.
+   */
+  failure?: string;
 }
 
 export const HEADER_MCP_RELAY = 'x-pipeshub-mcp-relay';
@@ -178,6 +183,12 @@ export function bindLogContext(fields: LogContextFields): void {
   if (kept.length > 0) {
     ctx.logFields = { ...ctx.logFields, ...Object.fromEntries(kept) };
   }
+}
+
+/** Records that the in-flight request failed although its status may say otherwise (no-op without a context). */
+export function markRequestFailed(errorClass: string): void {
+  const ctx = storage.getStore();
+  if (ctx) ctx.failure = errorClass;
 }
 
 export function getOrgId(): string | undefined {
