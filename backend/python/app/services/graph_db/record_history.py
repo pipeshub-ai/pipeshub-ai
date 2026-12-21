@@ -74,14 +74,24 @@ def neo4j_bytes(encoded: str, hrev: int) -> bytes:
 
 
 def from_neo4j_bytes(value: bytes | bytearray) -> tuple[dict[str, Any], int]:
-    """The document an ``hBin`` holds, and its revision."""
+    """The document an ``hBin`` holds, and its revision. Anything that does not decode is :class:`UnreadableHistoryError`, with its
+    form: ``truncated`` (no full header), ``bad_revision`` (0: no write stores it), ``bad_payload`` (not zlib, not UTF-8, not
+    JSON or not an object) or ``unknown_format_byte``. Never a fallback to the ``hrev`` property: that read is the torn pair."""
+    if len(value) < 1 + _REVISION_BYTES:
+        raise UnreadableHistoryError("truncated")
+    if value[0] not in (_RAW, _ZLIB):
+        raise UnreadableHistoryError("unknown_format_byte")
     hrev = int.from_bytes(value[1:1 + _REVISION_BYTES], "big")
+    if hrev == 0:
+        raise UnreadableHistoryError("bad_revision")
     body = bytes(value[1 + _REVISION_BYTES:])
-    if value[0] == _ZLIB:
-        return json.loads(zlib.decompress(body)), hrev
-    if value[0] == _RAW:
-        return json.loads(body), hrev
-    raise UnreadableHistoryError("unknown_format_byte")
+    try:
+        doc = json.loads((zlib.decompress(body) if value[0] == _ZLIB else body).decode())
+    except (zlib.error, UnicodeDecodeError, ValueError) as e:
+        raise UnreadableHistoryError("bad_payload") from e
+    if not isinstance(doc, dict):
+        raise UnreadableHistoryError("bad_payload")
+    return doc, hrev
 
 
 def check_scope(scope: str, connector_id: str | None) -> None:

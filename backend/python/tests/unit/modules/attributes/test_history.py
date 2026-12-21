@@ -6,6 +6,7 @@ import asyncio
 import itertools
 import json
 import random
+import zlib
 from typing import Any
 
 import pytest
@@ -364,3 +365,32 @@ def test_cut_events_stay_dropped_after_the_document_shrinks(monkeypatch: pytest.
     # key b leaves the capture rule: the document has room again, and a replay of a's cut events must not refill it
     shrunk = remove_keys(doc, ["b"])
     assert merge(shrunk, events[:3], cov={"a": {"from": 0}}) == shrunk
+
+
+def _hbin(form: int, revision: int, payload: bytes) -> bytes:
+    return bytes([form]) + revision.to_bytes(8, "big") + payload
+
+
+@pytest.mark.parametrize(("stored", "form"), [
+    (b"", "truncated"),
+    (b"\x00\x00\x00", "truncated"),
+    (b"\x00" + (1).to_bytes(8, "big")[:7], "truncated"),
+    (_hbin(0, 0, b"{}"), "bad_revision"),
+    (_hbin(1, 0, zlib.compress(b"{}")), "bad_revision"),
+    (_hbin(1, 1, b"not zlib"), "bad_payload"),
+    (_hbin(1, 1, zlib.compress(b'{"events": [')[:-3]), "bad_payload"),
+    (_hbin(0, 1, b"\xff\xfe"), "bad_payload"),
+    (_hbin(0, 1, b"{not json"), "bad_payload"),
+    (_hbin(0, 1, b"[1, 2]"), "bad_payload"),
+    (_hbin(1, 1, zlib.compress(b'"text"')), "bad_payload"),
+    (_hbin(0, 1, b""), "bad_payload"),
+    (_hbin(2, 1, b"{}"), "unknown_format_byte"),
+    (_hbin(255, 1, b"{}"), "unknown_format_byte"),
+], ids=["empty", "short", "header_cut", "revision_0_raw", "revision_0_zlib", "zlib_garbage", "zlib_truncated", "not_utf8",
+        "not_json", "json_array", "json_string", "no_payload", "format_2", "format_255"])
+def test_every_hbin_that_does_not_decode_is_the_typed_error_with_its_form(stored: bytes, form: str) -> None:
+    from app.services.graph_db import record_history
+
+    with pytest.raises(record_history.UnreadableHistoryError) as raised:
+        record_history.from_neo4j_bytes(stored)
+    assert raised.value.form == form
