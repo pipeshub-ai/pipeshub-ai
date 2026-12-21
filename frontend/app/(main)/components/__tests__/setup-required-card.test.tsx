@@ -80,8 +80,12 @@ describe('SetupRequiredCard', () => {
   it('still says who can, beside a held question', () => {
     useSetupRequiredStore.getState().show(['llm'], { slotId: 's1', question: 'hi' });
     useSetupRequiredStore.getState().show(['embedding'], undefined, ['embedding']);
-    card();
+    card({ onAskAgain: () => true });
     expect(screen.getByText(`Your question is saved: “hi” ${i18n.t('setupRequired.embedding.lockedBody')}`, { exact: false })).toBeTruthy();
+    // That one done, the question still waits for its model: it is not offered to be asked yet.
+    act(() => useSetupRequiredStore.getState().resolve(['embedding']));
+    expect(screen.getByText(i18n.t('setupRequired.llm.title'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
   });
 
   it('SC-04 asks a held question again, once, and clears the card', () => {

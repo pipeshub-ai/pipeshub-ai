@@ -28,6 +28,8 @@ interface SetupRequiredState {
   /** Kinds in `missing` that this person cannot set, admin or not. */
   locked: SetupKind[];
   held: HeldQuestion | null;
+  /** What the held question was refused for and is not yet saved: a later refusal elsewhere must not lose it. */
+  heldNeeds: SetupKind[];
   /** The last refusal was the held question itself, so its card belongs to that chat, not to other pages. */
   fromChat: boolean;
   /** Mounted chat composers. While one is on screen the card sits above it; otherwise it floats. */
@@ -52,6 +54,7 @@ export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
   missing: [],
   locked: [],
   held: null,
+  heldNeeds: [],
   fromChat: false,
   composers: 0,
   panel: null,
@@ -61,11 +64,15 @@ export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
       missing: [...missing],
       locked: [...locked],
       held: held === undefined ? s.held : held,
+      heldNeeds: held === undefined ? s.heldNeeds : held ? [...missing] : [],
       fromChat: Boolean(held),
     })),
-  dismiss: () => set({ missing: [], locked: [], held: null, fromChat: false }),
+  dismiss: () => set({ missing: [], locked: [], held: null, heldNeeds: [], fromChat: false }),
   resolve: (kinds) =>
-    set((s) => ({ missing: s.missing.filter((k) => !kinds.includes(k)) })),
+    set((s) => ({
+      missing: s.missing.filter((k) => !kinds.includes(k)),
+      heldNeeds: s.heldNeeds.filter((k) => !kinds.includes(k)),
+    })),
   registerComposer: () => {
     set((s) => ({ composers: s.composers + 1 }));
     let registered = true;

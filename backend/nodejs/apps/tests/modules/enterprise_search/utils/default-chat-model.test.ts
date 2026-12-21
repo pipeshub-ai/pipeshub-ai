@@ -270,7 +270,7 @@ describe('chat gate and a model account of its own', () => {
     const body = { query: 'hi', modelAccountId: 'users/me/anthropic' }
     const next = sinon.spy()
     const container = new Container()
-    container.bind('KeyValueStoreService').toConstantValue({} as KeyValueStoreService)
+    container.bind('KeyValueStoreService').toConstantValue({})
     await fillDefaultChatModel(container)({ body } as never, {} as never, next)
     expect(next.firstCall.args[0]).to.equal(undefined)
     expect(body).to.not.have.property('modelKey')

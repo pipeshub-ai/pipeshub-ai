@@ -29,14 +29,13 @@ export function SetupRequiredCard({
   const missing = useSetupRequiredStore((s) => s.missing);
   const locked = useSetupRequiredStore((s) => s.locked);
   const held = useSetupRequiredStore((s) => s.held);
+  const heldNeeds = useSetupRequiredStore((s) => s.heldNeeds);
   const composers = useSetupRequiredStore((s) => s.composers);
   const fromChat = useSetupRequiredStore((s) => s.fromChat);
   const dismiss = useSetupRequiredStore((s) => s.dismiss);
   const panel = useSetupRequiredStore((s) => s.panel);
   const openPanel = useSetupRequiredStore((s) => s.openPanel);
   const isAdmin = useUserStore(selectIsAdmin) === true;
-  // What this person can set up comes first.
-  const kind = missing.find((k) => !locked.includes(k)) ?? missing[0];
   // The card would sit on top of the panel it opened.
   if (panel) return null;
   // A held question is its chat's: other pages and other chats don't show it.
@@ -45,6 +44,10 @@ export function SetupRequiredCard({
   const elsewhere = Boolean(held && shownSlotId !== undefined && held.slotId !== shownSlotId);
   if (fromChat && elsewhere) return null;
   const asking = floating || elsewhere ? null : held;
+  // Once the latest refusal is dealt with, the question may still be waiting for its own.
+  const waiting = missing.length || !asking ? missing : heldNeeds;
+  // What this person can set up comes first.
+  const kind = waiting.find((k) => !locked.includes(k)) ?? waiting[0];
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
   // Only the embedding model can be out of an admin's hands.
