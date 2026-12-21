@@ -603,6 +603,28 @@ class TestFindingInformation:
         assert "disagree" not in section.lower()
         assert result.count(DISAGREEING_SOURCES_RULE) == 1
 
+    @pytest.mark.parametrize("final_answer_on", [False, True])
+    def test_service_and_server_agent_keeps_the_disagreement_rule(self, final_answer_on: bool) -> None:
+        """Live services and an attached server, no knowledge or web: without
+        final_answer no citation rules are sent, so Finding Information keeps
+        the rule; with final_answer its schema carries it and this section stays quiet."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+        from app.agents.agent_loop.connected_sources import SOURCES_STATE_KEY
+
+        context = make_context()
+        context.tool_state["agent_toolsets"] = [{"name": "jira-cloud"}]
+        context.tool_state[SOURCES_STATE_KEY] = {"mcp_linear": {"name": "Linear"}}
+        with patch(
+            "app.agent_loop_lib.tools.builtin.planning.final_answer.final_answer_enabled",
+            return_value=final_answer_on,
+        ):
+            result = _build(context, tool_names=["jira_search_issues"])
+        section = result.split("## Finding Information", 1)[1].split("\n## ", 1)[0]
+        assert "IN PARALLEL" in section
+        assert DISAGREEING_SOURCES_RULE not in result
+        said = "present both findings and attribute each to its source" in " ".join(section.split())
+        assert said is not final_answer_on
+
     @pytest.mark.parametrize(
         ("high_accuracy", "feature", "expected"),
         [

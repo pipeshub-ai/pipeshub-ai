@@ -512,6 +512,7 @@ def _build_finding_information(
     *,
     read_in_full: bool = False,
     lazy: bool = False,
+    disagreement_rule_elsewhere: bool = True,
 ) -> str:
     """The single source-precedence section: where to look, in what order,
     when more than one place needs checking at once, and when it's fine to
@@ -602,6 +603,14 @@ def _build_finding_information(
             "source in the query narrows WHERE you look; it never means "
             "you may answer without looking."
         )
+        # DISAGREEING_SOURCES_RULE rides on the citation rules or the
+        # final_answer schema; an agent of live services and attached servers
+        # alone, without final_answer, gets neither.
+        if not disagreement_rule_elsewhere:
+            parts.append(
+                "When sources disagree, present both findings and attribute "
+                "each to its source rather than silently picking one."
+            )
     if surface_count >= 1:
         parts.append(
             "Skip searching only for: pure greetings/thanks, simple "
@@ -1019,11 +1028,12 @@ class PipesHubPromptBuilder:
         # In the stable block when the agent can always cite (knowledge, web);
         # otherwise only for a question that brought something to cite, and
         # then in the volatile block, so no question changes the stable one.
+        stable_citation_rules = surfaces.has_web_search or self._context.has_knowledge
         if not final_answer_enabled():
             citation_rules = _build_citation_rules(
                 enable_record_id_shortening=self._context.enable_record_id_shortening,
             )
-            if surfaces.has_web_search or self._context.has_knowledge:
+            if stable_citation_rules:
                 tpl.set("citation_rules", citation_rules)
             elif state.get("final_results") or state.get("attachments"):
                 tpl.set("turn_citation_rules", citation_rules)
@@ -1033,6 +1043,7 @@ class PipesHubPromptBuilder:
             _build_finding_information(
                 surfaces, catalog, read_in_full=bool(state.get(READ_RECORDS_IN_FULL_STATE_KEY)),
                 lazy=spec.tool_disclosure == "lazy" and "search_tools" in tool_names,
+                disagreement_rule_elsewhere=final_answer_enabled() or stable_citation_rules,
             )
             + (_WEB_SEARCH_UNSET if self._context.web_search_unset and not surfaces.has_web_search else "")
         ) or None)
