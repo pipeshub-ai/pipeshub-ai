@@ -155,7 +155,8 @@ Lanes that call a real model run only where an operator supplies a key and opts 
 - `generated/inventory.{md,json}` is written on demand by `scripts/harness_test_inventory.py` and is not committed: every
   PR that adds a test would rewrite it and conflict with the others. `--check` (QA-35) fails a harness file no component
   claims, stale gap totals, and a committed inventory. A new file under `tests/cohesion/` or `tests/contracts/` needs no
-  component, because a change there runs the whole suite; the inventory lists such files as unmapped.
+  component, because a change there runs the whole suite. The inventory lists such a file as unmapped unless a
+  component's glob already claims it (`test_durable_*.py`, for one).
 - **A branch that changed the inventory before it was removed** conflicts on it once (deleted on main, modified on the
   branch). Delete it on the branch too: `git rm docs/test-plan/generated/inventory.json docs/test-plan/generated/inventory.md`,
   commit and push; no merge of main is needed for this. Resolving the conflict by keeping the branch's copy fails `--check`.

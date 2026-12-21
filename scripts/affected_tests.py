@@ -213,7 +213,7 @@ def _vector_terms(path: str) -> list[str]:
 @lru_cache(maxsize=1)
 def _test_code(root: Path = ROOT) -> dict[str, str]:
     out = {}
-    for rel in git("ls-files", *CONSUMER_ROOTS, cwd=root).split():
+    for rel in git_paths("ls-files", *CONSUMER_ROOTS, cwd=root):
         if _is_test_code(rel):
             try:
                 out[rel] = (root / rel).read_text(encoding="utf-8", errors="replace")
@@ -339,11 +339,16 @@ def unclaimed_harness_files(cwd: Path = ROOT, untracked: bool = False) -> list[s
     """Tracked harness files no component claims; with ``untracked``, new files git does not ignore as well."""
     components = load_components(cwd)["components"]
     extra = ("--cached", "--others", "--exclude-standard") if untracked else ()
-    return unclaimed(sorted(set(git("ls-files", *extra, "--", *UNCLAIMED_AREAS, cwd=cwd).split())), components)
+    return unclaimed(sorted(set(git_paths("ls-files", *extra, "--", *UNCLAIMED_AREAS, cwd=cwd))), components)
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def git_paths(command: str, *args: str, cwd: Path = ROOT) -> list[str]:
+    """The paths a git command lists, whole: ``-z`` keeps a name with a space, tab or non-ASCII character in one piece."""
+    return [p for p in git(command, "-z", *args, cwd=cwd).split("\0") if p]
 
 
 def default_range(cwd: Path = ROOT, base: str = BASE) -> str:
@@ -351,7 +356,7 @@ def default_range(cwd: Path = ROOT, base: str = BASE) -> str:
 
 
 def changed_paths(rng: str, cwd: Path = ROOT) -> list[str]:
-    return sorted(set(git("diff", "--name-only", "--no-renames", rng, cwd=cwd).split()))
+    return sorted(set(git_paths("diff", "--name-only", "--no-renames", rng, cwd=cwd)))
 
 
 def render_text(sel: Selection, rng: str) -> str:

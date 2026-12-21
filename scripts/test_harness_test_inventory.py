@@ -1,16 +1,19 @@
 """Tests for scripts/harness_test_inventory.py (run: python3 -m unittest discover -s scripts -p 'test_*.py')."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import harness_test_inventory as inv  # noqa: E402
+from git_fixture_env import fixture_git_env  # noqa: E402
 
 
 class GlobTest(unittest.TestCase):
@@ -159,11 +162,12 @@ class CheckTest(unittest.TestCase):
         (self.root / rel).write_text(text)
 
     def git(self, *args: str) -> str:
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+        return subprocess.run(["git", *args], cwd=self.root, env=fixture_git_env(), check=True, capture_output=True,
+                              text=True).stdout
 
     def inventory(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "scripts/harness_test_inventory.py", *args], cwd=self.root,
-                              capture_output=True, text=True)
+                              env=fixture_git_env(), capture_output=True, text=True)
 
     def test_passes_with_no_inventory_in_the_repository(self) -> None:
         done = self.inventory("--check")
@@ -188,6 +192,36 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(done.returncode, 1)
                 self.assertIn(f"unclaimed harness file: {new}", done.stderr)
             self.git("add", ".")
+
+    def test_a_claimed_file_with_a_space_in_its_path_is_claimed(self) -> None:
+        spaced = "backend/python/tests/unit/harness/new tests/test_spaced.py"
+        self.write("docs/test-plan/data/components.json", json.dumps({"owners": {}, "components": [
+            {"id": "RTE", "name": "Routes", "status": "built", "source": [], "tests": [self.CLAIMED, spaced]}]}))
+        self.write(spaced, "def test_c():\n    pass\n")
+
+        for state in ("not staged", "staged"):
+            with self.subTest(state):
+                done = self.inventory("--check")
+                self.assertEqual(done.returncode, 0, done.stderr)
+            self.git("add", ".")
+
+    def test_the_callers_repository_and_index_are_left_alone(self) -> None:
+        # git commit exports GIT_INDEX_FILE to its hooks, and a linked worktree's hook gets GIT_DIR.
+        caller = self.root.parent / f"{self.root.name}-caller"
+        self.addCleanup(shutil.rmtree, caller, True)
+        subprocess.run(["git", "init", "-q", str(caller)], env=fixture_git_env(), check=True, capture_output=True)
+        index = caller / "hook-index"
+        self.write("backend/python/tests/unit/harness/test_new.py", "def test_b():\n    pass\n")
+
+        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(caller / ".git"), "GIT_INDEX_FILE": str(index)}):
+            self.git("add", ".")
+            done = self.inventory("--check")
+
+        self.assertFalse(index.exists())
+        self.assertEqual(subprocess.run(["git", "ls-files"], cwd=caller, env=fixture_git_env(), check=True,
+                                        capture_output=True, text=True).stdout, "")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unclaimed harness file: backend/python/tests/unit/harness/test_new.py", done.stderr)
 
     def test_stale_gap_totals_fail(self) -> None:
         doc = self.root / "docs/test-plan/05-traceability-and-gaps.md"

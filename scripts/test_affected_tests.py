@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import affected_tests as at  # noqa: E402
+from git_fixture_env import fixture_git_env  # noqa: E402
 
 PY = "backend/python/"
 NODE = "backend/nodejs/apps/"
@@ -414,8 +415,7 @@ class GitRangeTest(unittest.TestCase):
             repo = Path(d)
 
             def g(*args):
-                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
-                               capture_output=True)
+                subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True, capture_output=True)
 
             g("init", "-q", "-b", "main")
             (repo / "a.txt").write_text("a")
@@ -432,6 +432,26 @@ class GitRangeTest(unittest.TestCase):
             g("checkout", "-q", "harness/wp")
             rng = at.default_range(cwd=repo, base="main")
             self.assertEqual(at.changed_paths(rng, cwd=repo), ["b.txt"])
+
+    def test_paths_with_spaces_and_non_ascii_names_stay_whole(self):
+        names = ["new tests/test_a.py", "tab\there.py", "caf\u00e9.py"]
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+
+            def g(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True,
+                                      capture_output=True, text=True).stdout
+
+            g("init", "-q", "-b", "main")
+            g("commit", "-q", "--allow-empty", "-m", "base")
+            for name in names:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("x")
+            g("add", ".")
+            g("commit", "-qm", "names")
+
+            self.assertEqual(at.changed_paths("HEAD~1..HEAD", cwd=repo), sorted(names))
+            self.assertEqual(at.git_paths("ls-files", cwd=repo), sorted(names))
 
 
 if __name__ == "__main__":
