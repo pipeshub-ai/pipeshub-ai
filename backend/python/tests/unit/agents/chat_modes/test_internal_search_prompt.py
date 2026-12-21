@@ -39,8 +39,8 @@ _QUALIFIERS = "\"about\", \"at most\" and AND/OR conditions stay as written"
 _PREMISE = "Correct the question's premise only where that changes the answer"
 _DEFINING_RECORD = "the record that defines it for the exact scope asked about"
 _CONFLICT_ORDER = (
-    "When sources disagree, prefer in order: a record saying it updates, corrects or replaces "
-    "the other"
+    "When sources disagree, still give each value with its citation; to say which one applies, "
+    "prefer in order: a record saying it updates, corrects or replaces the other"
 )
 _SECOND_VALUE = "Present a second value for what was asked only when"
 _REPORT_ONLY = "said, report each version with its source."
@@ -118,6 +118,18 @@ class TestComposition:
         text = _text(composition=True)
         assert text.index(_COMPOSE) < text.index(_REPORT_ONLY) < text.index(_CONFLICT_ORDER)
         assert text.index(_CONFLICT_ORDER) < text.index(_SECOND_VALUE)
+
+
+class TestConflictOrderKeepsEveryValue:
+    """The composition rules choose which value applies; they never drop the
+    others, and they leave a conflict open when nothing in the sources settles it."""
+
+    def test_ranks_without_dropping_a_value(self) -> None:
+        text = _text(composition=True)
+        conflict = text[text.index(_CONFLICT_ORDER):]
+        assert "Name each other version as a labelled difference" in conflict
+        assert "When none of these settles it, say the sources disagree and leave it open." in conflict
+        assert "an upload time is neither" in conflict
 
 
 class TestThorough:

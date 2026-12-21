@@ -39,6 +39,7 @@ from app.agent_loop_lib.tools.builtin.planning.task_complete import (
     TaskCompletionOutcome,
 )
 from app.agent_loop_lib.tools.tags import TAG_EFFECT_READ, TAG_LIFECYCLE_TERMINAL
+from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 
 
 def _answer_markdown_description() -> str:
@@ -83,7 +84,8 @@ def _answer_markdown_description() -> str:
         "- Keep prose readable: cite the specific claim it backs, not every clause or sentence "
         "in a row — a paragraph built from one source needs one citation at its end, not one "
         "per sentence. Never stack multiple `[source](...)` links back to back; if several "
-        "blocks support the same claim, pick the single best one."
+        "blocks support the same claim, pick the single best one.\n"
+        f"- {DISAGREEING_SOURCES_RULE}"
     )
 
 

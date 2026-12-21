@@ -104,18 +104,26 @@ def _build_frontier_prompt(fixture_name: str) -> str:
 #   kb_with_calculator:    13,238 → 14,550  (kb_only plus "## Exact Numbers")
 #   lazy_with_calculator:  15,165 → 16,700
 # ---------------------------------------------------------------------------
+#
+# The always-on rule for sources that disagree (in Citation Rules, +376 chars;
+# a second, shorter copy left Finding Information) pushed the fixtures with
+# the least headroom over; measured and moved:
+#   kb_with_full_record:   15,275 → 16,000  (FRONTIER 12,537 → 13,100)
+#   web_search_mode:       11,044 → 11,550  (FRONTIER  8,306 →  8,650)
+#   *_codegraph FRONTIER:  12,866 → 13,400
+# ---------------------------------------------------------------------------
 _MID_CHAR_CEILINGS: dict[str, int] = {
     "no_sources":            7_900,
     "kb_only":              13_900,
     "kb_plus_3_apps":       14_100,
     "duplicate_apps":       14_150,
-    "web_search_mode":      10_850,
+    "web_search_mode":      11_550,
     "kb_plus_service_tools": 14_600,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
     "service_only":          8_750,
     "lazy_with_pinned":     16_000,
-    "kb_with_full_record":  15_100,
+    "kb_with_full_record":  16_000,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
     # section, which only renders when a codegraph tool is callable, so they
     # sit above the rest. Measured 16,891 / 14,488 on main → ~7% / ~5% headroom.
@@ -162,17 +170,17 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "kb_only":              11_050,
     "kb_plus_3_apps":       11_250,
     "duplicate_apps":       11_300,
-    "web_search_mode":       8_000,
+    "web_search_mode":       8_650,
     "kb_plus_service_tools": 11_750,
     "run_code_no_web":       6_350,
     "composed_agents":      12_050,
     "service_only":          6_150,
     "lazy_with_pinned":     13_100,
-    "kb_with_full_record":  12_250,
+    "kb_with_full_record":  13_100,
     # Both measured 11,894 on main (no worked traces, same gated section) → ~4%;
     # 12,467 with the find_records_by_person routing line → ~3%.
-    "lazy_with_bound_codegraph":      12_850,
-    "lazy_with_pinned_and_codegraph": 12_850,
+    "lazy_with_bound_codegraph":      13_400,
+    "lazy_with_pinned_and_codegraph": 13_400,
     "kb_with_calculator":   11_700,
     "lazy_with_calculator": 13_850,
     # R36LIVE-FU-2: measured 12,769 (lazy_with_pinned 12,551).

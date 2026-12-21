@@ -7,8 +7,8 @@ is the same for every question and stays inside the cached prompt prefix.
 
 - ANSWER_COMPOSITION_RULES: enterprise-search answers name what they are
   about and who said it, keep values with their qualifiers, answer from the
-  record that defines a procedure, and resolve conflicting sources in a
-  fixed order. Prompt text only.
+  record that defines a procedure, and rank conflicting sources in a fixed
+  order. Prompt text only.
 - THOROUGH_RETRIEVAL: enterprise search reads the records an answer rests
   on in full, searches again for any part the context does not state, and
   looks for other sources on a question about a conflict. More fetch and
@@ -24,6 +24,18 @@ from app.utils.env_utils import accuracy_feature_enabled
 ANSWER_COMPOSITION_RULES_ENV_VAR = "ANSWER_COMPOSITION_RULES"
 THOROUGH_RETRIEVAL_ENV_VAR = "THOROUGH_RETRIEVAL"
 MULTI_STEP_ANSWER_RULES_ENV_VAR = "MULTI_STEP_ANSWER_RULES"
+
+# Always on, unlike the switches above: sent with the citation rules of every
+# prompt that answers from sources. Upload or index times order uploads, not
+# documents, so only a stated supersession or the documents' own dates may
+# rank one value over another.
+DISAGREEING_SOURCES_RULE = (
+    "When sources give different values for the same item (a figure, dose, date, count, ID "
+    "or status), say that they disagree and give each value with its own citation; never "
+    "silently pick one. Say which is newer or replaces the other only when a source says so "
+    "or their dates show it. The same value in other units or words, or values for different "
+    "items, is not a disagreement."
+)
 
 # Set by `chat_modes.setup.apply_mode_instructions` for an enterprise-search chat under
 # THOROUGH_RETRIEVAL, so the fetch policy in Finding Information agrees with

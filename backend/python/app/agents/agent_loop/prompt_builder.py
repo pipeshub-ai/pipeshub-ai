@@ -44,7 +44,11 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.agent.prompt import render_skills_overview
 from app.agent_loop_lib.core.messages import CONTEXT_NOTE_RULE
 from app.agent_loop_lib.tools.errors import ToolNotFoundError
-from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY, multi_step_answer_rules
+from app.agents.agent_loop.answer_rules import (
+    DISAGREEING_SOURCES_RULE,
+    READ_RECORDS_IN_FULL_STATE_KEY,
+    multi_step_answer_rules,
+)
 from app.agents.agent_loop.connected_sources import MCP_PARENT
 from app.agents.agent_loop.confidence import confidence_enabled
 from app.agents.agent_loop.hooks.code_graph_unlock import CODE_GRAPH_TOOLSET
@@ -398,6 +402,7 @@ used. Web search results use a different marker instead: `url/Citation ID: https
   row — a paragraph built from one source needs one citation at its end, not one per sentence.
   Never stack multiple `[source](...)` links back to back; if several blocks support the same
   claim, pick the single best one.
+- {disagreeing_sources_rule}
 """
 
 
@@ -408,6 +413,7 @@ def _build_citation_rules(*, enable_record_id_shortening: bool) -> str:
     always shows in its full form and the note would mislead the model."""
     return _CITATION_RULES_TEMPLATE.format(
         record_id_note=_RECORD_ID_SHORTENING_NOTE if enable_record_id_shortening else "",
+        disagreeing_sources_rule=DISAGREEING_SOURCES_RULE,
     )
 
 # Parsed back off the terminal turn's text by `parse_confidence_from_answer`
@@ -594,9 +600,7 @@ def _build_finding_information(
             "When more than one of these sources could hold the answer, call "
             "them IN PARALLEL in the same turn, not sequentially. Naming a "
             "source in the query narrows WHERE you look; it never means "
-            "you may answer without looking. When sources disagree, present "
-            "both findings and attribute each to its source rather than "
-            "silently picking one."
+            "you may answer without looking."
         )
     if surface_count >= 1:
         parts.append(

@@ -309,6 +309,37 @@ class TestCitationRules:
         for text in (result, _answer_markdown_description()):
             assert "actually came from, only for what it states" in " ".join(text.split())
 
+    def test_disagreeing_sources_rule_is_in_both_copies(self) -> None:
+        """An answer from two sources with different values for one item must
+        say they disagree and cite each, wherever the citation rules are sent."""
+        from app.agent_loop_lib.tools.builtin.planning.final_answer import (
+            _answer_markdown_description,
+        )
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+        with patch(self._FA_PATCH, return_value=False):
+            knowledge = make_context(has_knowledge=True)
+            attachments_only = make_context()
+            attachments_only.tool_state["attachments"] = [{"name": "doc.pdf"}]
+            web_only = make_context()
+            web_only.tool_state["web_search_config"] = {"provider": "duckduckgo"}
+            prompts = [_build(knowledge), _build(attachments_only), _build(web_only)]
+        for text in (*prompts, _answer_markdown_description()):
+            assert text.count(DISAGREEING_SOURCES_RULE) == 1
+
+    def test_disagreeing_sources_rule_is_stated_once_with_several_sources(self) -> None:
+        """The multi-source paragraph of Finding Information no longer keeps a
+        second, differently worded copy of the rule."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+        with patch(self._FA_PATCH, return_value=False):
+            context = make_context(has_knowledge=True)
+            context.tool_state["web_search_config"] = {"provider": "duckduckgo"}
+            result = _build(context, tool_names=["retrieval__search_internal_knowledge", "web_search"])
+        assert "IN PARALLEL" in result
+        assert result.count(DISAGREEING_SOURCES_RULE) == 1
+        assert result.lower().count("disagree") == DISAGREEING_SOURCES_RULE.lower().count("disagree")
+
     def test_citation_rules_included_when_attachments_present(self) -> None:
         with patch(self._FA_PATCH, return_value=False):
             context = make_context()
@@ -562,11 +593,15 @@ class TestFindingInformation:
         assert "reformulate" in section.lower() or "several" in section.lower()
 
     def test_disagreement_rule_present_when_multiple_surfaces(self) -> None:
+        """Stated once, with the citation rules, rather than in this section."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
         context = make_context(has_knowledge=True)
         context.tool_state["web_search_config"] = {"enabled": True}
         result = _build(context, tool_names=["retrieval__search_internal_knowledge", "web_search"])
-        section = result.split("## Finding Information", 1)[1]
-        assert "disagree" in section.lower()
+        section = result.split("## Finding Information", 1)[1].split("\n## ", 1)[0]
+        assert "disagree" not in section.lower()
+        assert result.count(DISAGREEING_SOURCES_RULE) == 1
 
     @pytest.mark.parametrize(
         ("high_accuracy", "feature", "expected"),

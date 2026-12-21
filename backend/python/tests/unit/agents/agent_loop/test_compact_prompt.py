@@ -68,6 +68,11 @@ class TestSystemPrompt:
         assert "[source](ref1)" in COMPACT_SYSTEM_PROMPT
         assert "could not find it" in COMPACT_SYSTEM_PROMPT
 
+    def test_it_says_when_documents_disagree(self) -> None:
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+        assert COMPACT_SYSTEM_PROMPT.count(DISAGREEING_SOURCES_RULE) == 1
+
     def test_it_asks_for_the_calculation_before_a_derived_number(self) -> None:
         # A small local model had the numbers and still put a quantity in the wrong discount band or multiplied wrong;
         # one operation per line was right where a chained one-line calculation was not.
@@ -89,9 +94,9 @@ class TestSystemPrompt:
         )
 
     def test_its_size_is_pinned(self) -> None:
-        # 497 tokens before fetch by ref; the whole-document rule added 103. A change here is a cache-prefix change:
-        # measure it against the budget's prompt cap before moving the number.
-        assert estimate_tokens(COMPACT_SYSTEM_PROMPT) == 600
+        # 497 tokens before fetch by ref; the whole-document rule added 103, the rule for documents that disagree 94.
+        # A change here is a cache-prefix change: measure it against the budget's prompt cap before moving the number.
+        assert estimate_tokens(COMPACT_SYSTEM_PROMPT) == 694
 
 
 class TestTools:

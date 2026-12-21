@@ -115,14 +115,17 @@ _REPORT_VERSIONS = (
 # Supersession, then scope, then corroboration, then recency: "authoritative or
 # most recent" let a formal page beat the draft that explicitly replaced it.
 # Recency was read off knowledge-base upload times, which order uploads, not documents.
+# It ranks the values; the always-on DISAGREEING_SOURCES_RULE still has every
+# value stated and cited, so the two never disagree.
 _RESOLVE_CONFLICTS = (
-    "When sources disagree, prefer in order: a record saying it updates, corrects or "
-    "replaces the other (updated, final, vN, deprecated, change log); a narrower record "
-    "applying a broader rule to the exact scope asked (an ADR or exception under a "
-    "standard); the value most independent sources state; the most recent, by a date the "
-    "record states or its source system gives it (an upload time is neither). Title or "
-    "formality never decides. Name each other version as a labelled difference: what it "
-    "said, where, and why it was not used."
+    "When sources disagree, still give each value with its citation; to say which one "
+    "applies, prefer in order: a record saying it updates, corrects or replaces the other "
+    "(updated, final, vN, deprecated, change log); a narrower record applying a broader rule "
+    "to the exact scope asked (an ADR or exception under a standard); the value most "
+    "independent sources state; the most recent, by a date the record states or its source "
+    "system gives it (an upload time is neither). Title or formality never decides. Name "
+    "each other version as a labelled difference: what it said, where, and why it was not "
+    "used. When none of these settles it, say the sources disagree and leave it open."
 )
 
 # A looser mention in the same record (a weekday beside a dated deadline) was
