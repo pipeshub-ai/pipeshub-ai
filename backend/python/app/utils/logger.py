@@ -382,6 +382,7 @@ class Neo4jRecoveredConnectionFilter(logging.Filter):
 
 OPIK_UPLOAD_LOGGER = "opik.message_processing.processors.online_message_processor"
 _OPIK_QUOTA_REMINDER_S = 3600.0
+_OPIK_QUOTA_STATUS = 402
 
 
 class OpikQuotaRejectionFilter(logging.Filter):
@@ -394,8 +395,18 @@ class OpikQuotaRejectionFilter(logging.Filter):
     the repeats until the reminder is due.
     """
 
+    @staticmethod
+    def _is_quota_rejection(record: logging.LogRecord) -> bool:
+        # The SDK attaches the response's status to the record; the rendered text also holds the
+        # response's headers and body, which can contain the same literal on another status.
+        extra = getattr(record, "error_tracking_extra", None)
+        status = extra.get("status_code") if isinstance(extra, dict) else None
+        if isinstance(status, int):
+            return status == _OPIK_QUOTA_STATUS
+        return f"status_code: {_OPIK_QUOTA_STATUS}" in record.getMessage()
+
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno < logging.ERROR or "status_code: 402" not in record.getMessage():
+        if record.levelno < logging.ERROR or not self._is_quota_rejection(record):
             return True
         # Asked before log_once, so a line the level drops does not use up the hour's one line.
         if not logging.getLogger(record.name).isEnabledFor(logging.WARNING):

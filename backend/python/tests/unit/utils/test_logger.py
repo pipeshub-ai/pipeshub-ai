@@ -851,6 +851,27 @@ class TestOpikQuotaRejectionFilter:
             assert record.levelno == level
             assert record.getMessage() == _OPIK_FAILED % ("CreateSpansBatchMessage", error)
 
+    def test_another_status_whose_body_quotes_402_is_left_as_it_is(self) -> None:
+        error = "headers: {'server': 'nginx'}, status_code: 500, body: {'message': 'upstream said status_code: 402'}"
+        quota_filter = OpikQuotaRejectionFilter()
+        for _ in range(2):  # and never takes the hour's one line
+            record = _opik_record(error)
+            record.error_tracking_extra = {"status_code": 500}
+
+            assert quota_filter.filter(record) is True
+            assert record.levelno == logging.ERROR
+            assert record.getMessage() == _OPIK_FAILED % ("CreateSpansBatchMessage", error)
+
+        assert quota_filter.filter(_opik_record()) is True
+
+    def test_the_status_the_sdk_attached_marks_the_rejection(self) -> None:
+        record = _opik_record("Payment Required")
+        record.error_tracking_extra = {"status_code": 402}
+
+        assert OpikQuotaRejectionFilter().filter(record) is True
+        assert record.levelno == logging.WARNING
+        logged_line([record], logging.WARNING, "HTTP 402", "OPIK_API_KEY")
+
     def test_it_is_installed_on_the_sdk_upload_logger(self) -> None:
         assert any(
             isinstance(f, OpikQuotaRejectionFilter) for f in logging.getLogger(OPIK_UPLOAD_LOGGER).filters
