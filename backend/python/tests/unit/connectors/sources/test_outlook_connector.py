@@ -2445,7 +2445,7 @@ class TestTransformFolderToRecordGroup:
         assert result.name == "Inbox"
         assert result.group_type == RecordGroupType.MAILBOX
 
-    def test_a_folder_shown_alone_names_its_mailbox(self):
+    def test_a_folder_shown_alone_names_its_mailbox(self) -> None:
         connector = _make_connector()
 
         folder = MagicMock()

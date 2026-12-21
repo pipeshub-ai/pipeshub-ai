@@ -2511,9 +2511,11 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                 extra = [] if own is None else sorted(e for e in own if e.lower() not in audience)
                 if folder.id and (own is None or extra):
                     opened.add(folder.id)
+                # Readers not read this run: the folder keeps its stored grants, so it keeps its stored naming too.
+                shown_alone = bool(extra) if own is not None else await self._stored_shown_alone(folder.id, user)
                 record_group = self._transform_folder_to_record_group(
                     folder, user, is_top_level, mailbox_external_id, own_readers=own is None or bool(extra),
-                    shown_alone=bool(extra),
+                    shown_alone=shown_alone,
                 )
                 if record_group:
                     record_groups.append((record_group, None if own is None else [*mailbox_grants, *(
@@ -2540,6 +2542,17 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except Exception as e:
             self.logger.error(f"Error syncing folders for user {user.email}: {e}")
             raise
+
+    async def _stored_shown_alone(self, folder_id: str | None, user: AppUser) -> bool:
+        """Whether the stored folder is named after its mailbox. False for a new folder or a failed read."""
+        if not folder_id or not user.email:
+            return False
+        try:
+            group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, folder_id)
+        except Exception as e:
+            self.logger.warning(f"Could not read the stored name of folder {folder_id}: {e}")
+            return False
+        return (getattr(group, "name", None) or "").endswith(f" ({user.email})")
 
     async def _read_folder_readers(
         self, user: AppUser, folders: list[MailFolder], denied: set[str] | None,

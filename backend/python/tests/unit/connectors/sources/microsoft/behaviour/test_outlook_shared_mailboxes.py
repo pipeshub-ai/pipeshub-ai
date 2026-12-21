@@ -593,6 +593,7 @@ class TestFolderPermissions:
 
         # Ana keeps the Inbox: the read that would withdraw it failed.
         assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert db.record_groups[HELP_INBOX].name == f"Inbox ({HELP_ADDRESS})"
         assert all(db.record_groups[f].permission_model is None for f in readers(db))
         assert "h1" in db.records
         assert connector.full_sync_coverage().complete is False
@@ -619,6 +620,7 @@ class TestFolderPermissions:
 
         # Ana keeps the Inbox: it could not be matched, so its permissions were not read.
         assert readers(db) == {HELP_INBOX: [ANA, BO], HELP_SUB: [BO], HELP_PROJECTS: [BO]}
+        assert db.record_groups[HELP_INBOX].name == f"Inbox ({HELP_ADDRESS})"
         assert db.record_groups[HELP_INBOX].permission_model is None
         assert connector.full_sync_coverage().complete is False
 
