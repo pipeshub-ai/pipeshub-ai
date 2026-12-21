@@ -36,6 +36,12 @@ def resolve_config_service(container: Any, org_id: Optional[str]) -> Any:
     return container.config_service()
 
 
+def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) -> Any:
+    """The container config service, for a job that reads one connector's settings at a time."""
+    del org_id, job
+    return container.config_service()
+
+
 def build_graph_data_store(logger_: logging.Logger, graph_provider: Any, org_id: Optional[str]) -> GraphDataStore:
     """OSS GraphDataStore has no org_id constructor arg."""
     del org_id
