@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.modules.code_graph.subtokens import subtokenise
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -44,7 +46,7 @@ class CodeUnit:
     block: Any
     text: str
     whole: bool
-    # Extra keyword-search text (the block's subtokens); never shown or embedded densely.
+    # Extra keyword-search text (the subtokens of the unit's code); never shown or embedded densely.
     sparse_extra: str = ""
     # Words a line longer than a unit was cut through: whole in no piece, so the file's residue holds them.
     cut_words: tuple[str, ...] = ()
@@ -77,11 +79,12 @@ def code_units(blocks: list, header_of: Callable[[Any], str], *,
         cuts: list[str] = []
         pieces = _pieces(text, budget - token_len(lead) - 1, token_len, split_long_line, cuts.extend)
         # On the first piece only: the block's cut words, carried by every piece, would grow as pieces x cuts.
-        units.extend(
-            CodeUnit(block, f"{lead}\n{piece}" if lead else piece, whole=False, sparse_extra=sparse,
-                     cut_words=tuple(cuts) if i == 0 else ())
-            for i, piece in enumerate(pieces)
-        )
+        # Each piece's keyword text is its own subtokens: the block's on every piece grew BM25 work and every sparse vector as
+        # pieces x block (a 3.7 MB generated table: 2.5 GB of BM25 text, 120,000 terms in each piece's vector).
+        for i, piece in enumerate(pieces):
+            unit_text = f"{lead}\n{piece}" if lead else piece
+            units.append(CodeUnit(block, unit_text, whole=False, sparse_extra=subtokenise(unit_text) if sparse else "",
+                                  cut_words=tuple(cuts) if i == 0 else ()))
     return units
 
 
