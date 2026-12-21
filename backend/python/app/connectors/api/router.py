@@ -193,7 +193,9 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.removal_notice import removal_audience, tell_of_removal
 from app.connectors.services.storage_release import read_pending_storage_release
+from app.connectors.services.toggle_notice import tell_owner_of_toggle
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -10145,6 +10147,11 @@ async def toggle_connector_instance(
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
 
+        await tell_owner_of_toggle(
+            container, instance, actor_id=user_id, org_id=bound_org_id(),
+            toggle_type=toggle_type, enabled=target_status,
+        )
+
         return {
             "success": True,
             "enabled": target_status,
@@ -10267,6 +10274,7 @@ async def delete_connector_instance(
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
         # check in step 4 read an earlier status; the mark is conditional, so of concurrent requests one starts it.
+        audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
         ):
@@ -10283,6 +10291,8 @@ async def delete_connector_instance(
             connector_id=connector_id,
             request_id=current_request_id(),
         )
+
+        await tell_of_removal(container, instance, audience, org_id=org_id, connector_id=connector_id)
 
         return JSONResponse(
             status_code=202,
