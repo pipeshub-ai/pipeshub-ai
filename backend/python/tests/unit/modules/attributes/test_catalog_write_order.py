@@ -98,13 +98,14 @@ def test_a_field_made_plain_reaches_v1_only_after_the_swap() -> None:
 
 
 class _Interleaved(_Config):
-    """Runs ``between`` once: right after the first pointer swap, or with ``on_pointer_read`` right after the first
-    pointer read, of the save under test."""
+    """Runs ``between`` once, in the save under test: right after its first pointer swap, with ``on_pointer_read`` right
+    after its first pointer read, or with ``on_v1_write`` right before its first v1 write."""
 
     def __init__(self) -> None:
         super().__init__()
         self.between: Any = None
         self.on_pointer_read = False
+        self.on_v1_write = False
 
     async def _fire(self) -> None:
         between, self.between = self.between, None
@@ -113,9 +114,15 @@ class _Interleaved(_Config):
 
     async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
         swapped = await super().compare_and_set_config(key, expected, value)
-        if swapped and not self.on_pointer_read:
+        if swapped and not self.on_pointer_read and not self.on_v1_write:
             await self._fire()
         return swapped
+
+    async def set_config(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        if self.on_v1_write and key.startswith(CATALOG_ROOT):
+            self.on_v1_write = False
+            await self._fire()
+        return await super().set_config(key, value, **kw)
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **kw: Any) -> Any:  # noqa: ANN401
         value = await super().get_config(key, default, use_cache, **kw)
@@ -147,6 +154,23 @@ def test_an_unchanged_save_does_not_reopen_in_v1_a_field_a_concurrent_save_close
 
     config.between, config.on_pointer_read = close_x, True
     asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+    assert _v2(config) == {"j-1/x": True, "j-1/y": False}
+    assert _v1_keys(config) == {"j-1/y": False}
+
+
+@pytest.mark.parametrize("moment", ["on_pointer_read", "on_v1_write"])
+def test_a_save_that_dies_before_its_swap_does_not_reopen_in_v1_a_field_a_concurrent_save_closed(moment: str) -> None:
+    config = _Interleaved()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+
+    async def close_x_then_kill_the_first_save() -> None:
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")])  # type: ignore[arg-type]
+        config.crash_on_swap = True
+
+    config.between = close_x_then_kill_the_first_save
+    setattr(config, moment, True)
+    with pytest.raises(RuntimeError, match="process died"):
+        asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", label="Renamed"), _d("y")]))  # type: ignore[arg-type]
     assert _v2(config) == {"j-1/x": True, "j-1/y": False}
     assert _v1_keys(config) == {"j-1/y": False}
 
