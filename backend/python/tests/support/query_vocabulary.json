@@ -104,6 +104,7 @@
    "label"
   ],
   "_get_kb_virtual_ids": [
+   "kept",
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
@@ -195,8 +196,7 @@
   ],
   "_kh_v3_app_seeds": [
    "_cypher_by_id(\"s\", \"Record|RecordGroup\", \"kh_gid\")",
-   "self._kh_deleted(\"s\", state=state)",
-   "self._kh_v3_row_from_app(\"s\", hop=hop, hierarchy=hierarchy)"
+   "self._kh_deleted(\"s\", state=state)"
   ],
   "_kh_v3_below_a_seed": [
    "eligible('b')",
@@ -306,6 +306,9 @@
    "hop",
    "parent",
    "rel"
+  ],
+  "_kh_v3_reaching_app": [
+   "hop"
   ],
   "_kh_v3_row_from_app": [
    "Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)"
@@ -854,6 +857,10 @@
   "page": [
    "hint"
   ],
+  "pinned": [
+   "hint",
+   "kept"
+  ],
   "placeholder_test": [
    "by_probe(self._kh_held_stub(v, state=state))",
    "has_child(v)",
@@ -878,6 +885,9 @@
    "dates",
    "hint",
    "metadata_clause"
+  ],
+  "reached": [
+   "matches"
   ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",

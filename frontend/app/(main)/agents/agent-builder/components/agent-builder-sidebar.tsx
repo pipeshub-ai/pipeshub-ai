@@ -219,7 +219,7 @@ export function AgentBuilderSidebar(props: {
       toolsSearch,
       [webSearchLabel],
       visibleWebSearchProviders(Boolean(isAdmin), webSearchConfig.configuredProviders),
-      (meta) => [meta.label, meta.description]
+      (meta) => [meta.label, t(meta.descriptionKey)]
     ) !== null;
   const mcpHasMatch = mcpServers.some((entry) => filterMcpServerTools(entry, mcpSearch) !== null);
   // While searching, sections with nothing to show are hidden (loading keeps them as skeletons).

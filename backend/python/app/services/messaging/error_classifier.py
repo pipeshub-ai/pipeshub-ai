@@ -278,6 +278,8 @@ def _outage_types() -> tuple[type[BaseException], ...]:
     """Errors that only say a model provider or one of PipesHub's own stores could not serve: never what a file holds."""
     from neo4j.exceptions import (
         ConnectionAcquisitionTimeoutError,
+        ForbiddenOnReadOnlyDatabase,
+        NotALeader,
         ServiceUnavailable,
         SessionExpired,
     )
@@ -293,6 +295,7 @@ def _outage_types() -> tuple[type[BaseException], ...]:
         LLMUnavailableError,
         StorageLookupUnavailableError, TransientStorageError,
         GraphUnavailableError, Neo4jUnavailableError, ServiceUnavailable, SessionExpired, ConnectionAcquisitionTimeoutError,
+        NotALeader, ForbiddenOnReadOnlyDatabase,  # a leader election: the statement was refused before it ran
         ConnectionLost, PoolTimeout, CommitOutcomeUnknown,
     )
 

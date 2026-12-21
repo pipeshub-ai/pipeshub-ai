@@ -21,6 +21,7 @@ from app.services.paid_cache.store import (
     PaidResultStoreError,
 )
 from tests.support.fake_paid_result_storage import SIGNATURE, FakePaidResultStorage
+from tests.support.platform_event_capture import event_calls
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -377,16 +378,14 @@ async def test_an_unreachable_storage_does_not_feed_the_downstream_brake(monkeyp
     feedback = DownstreamFeedback()
     set_default_downstream_feedback(feedback)
     monkeypatch.setattr(blob_storage_module.asyncio, "sleep", AsyncMock())
-    failed = MagicMock()
-    monkeypatch.setattr(store_module, "CACHE_CALLS_FAILED", failed)
     blob = BlobStorage(logger=MagicMock(), config_service=MagicMock(), graph_provider=MagicMock())
     monkeypatch.setattr(blob, "_get_auth_and_config", AsyncMock(return_value=({}, "http://127.0.0.1:1", "s3")))
     try:
-        with pytest.raises(Exception, match="Cannot connect"):
+        with event_calls("paid_result.storage_call.failed", "reason") as failed, pytest.raises(Exception, match="Cannot connect"):
             await NodePaidResultStore(blob, logging.getLogger("paid-store-test")).presign("org-1", "rec-1", [(PATH, "get")])
         assert feedback.drain().is_empty
         # What the brake no longer sees is counted, so a misrouted path still shows.
-        failed.inc.assert_called_once_with("connect")
+        failed.assert_called_once_with("connect")
         assert call_failures.snapshot()["connect"] == 1
     finally:
         set_default_downstream_feedback(None)
