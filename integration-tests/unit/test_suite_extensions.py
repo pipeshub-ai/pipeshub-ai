@@ -144,6 +144,32 @@ def test_without_an_extension_every_row_is_served(monkeypatch: pytest.MonkeyPatc
     assert table.NODE_ADMIN_ROUTES == table.LISTED_NODE_ADMIN_ROUTES
 
 
+def test_an_extension_names_its_own_admin_check_and_source_reader_differences(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    _extension(tmp_path, "extra", {"admin_routes.py": (
+        'ADMIN_MIDDLEWARES = ("orgOwnerCheck",)\n'
+        'SOURCE_READER_DIFFERS = {("GET", "/api/v1/x"): "registered by a helper the source reader does not follow"}\n')})
+    real = suite_extensions.modules
+    monkeypatch.setattr(suite_extensions, "modules", lambda name: real(name, tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "admin_routes_under_test", Path(suite_extensions.__file__).with_name("admin_routes.py"))
+    assert spec is not None and spec.loader is not None
+    routes = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, routes)
+    spec.loader.exec_module(routes)
+    assert {"userAdminCheck", "platformAdminCheck", "orgOwnerCheck"} <= routes.ADMIN_MIDDLEWARES
+    assert ("GET", "/api/v1/x") in routes.SOURCE_READER_DIFFERS
+    discovered = routes.discover_admin_routes([{"method": "GET", "path": "/api/v1/x", "middleware": ["orgOwnerCheck"]}])
+    assert [(r.method, r.path) for r in discovered] == [("GET", "/api/v1/x")]
+
+
+def test_without_an_extension_the_admin_checks_are_the_shared_ones() -> None:
+    from helper.admin_routes import ADMIN_MIDDLEWARES, SOURCE_READER_DIFFERS
+    assert ADMIN_MIDDLEWARES == {"userAdminCheck", "platformAdminCheck"}
+    assert SOURCE_READER_DIFFERS == {}
+
+
 _BASE_EDGE = """
     name: sample_edge
     fields:

@@ -51,6 +51,7 @@ from helper.admin_route_table import (
 from helper.admin_routes import (
     NODE_SRC,
     PYTHON_APP,
+    SOURCE_READER_DIFFERS,
     admin_routes_in_file,
     discover_admin_routes,
     discover_admin_routes_in_source,
@@ -245,14 +246,15 @@ def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:
 
 
 # The source reader is kept only as a cross-check of the inventory until it is deleted (#8323). Every admin route
-# one finds and the other does not is listed here with why; anything else fails.
-_SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = {}
+# one finds and the other does not is listed with why (SOURCE_READER_DIFFERS, which a suite extension may add to),
+# or is a NOT_SERVED row, which the inventory has shown is not served; anything else fails.
 
 
 def test_the_source_reader_and_the_inventory_agree_on_admin_routes() -> None:
     inventory = {(r.method, r.path): r for r in discover_admin_routes()}
     source = {(r.method, r.path): r for r in discover_admin_routes_in_source()}
-    differ = {key for key in set(inventory) ^ set(source) if key not in _SOURCE_READER_DIFFERS}
+    unserved = {entry.key for entry in NOT_SERVED}
+    differ = {key for key in set(inventory) ^ set(source) if key not in SOURCE_READER_DIFFERS and key not in unserved}
     assert not differ, "admin routes only one reader finds: " + "; ".join(
         f"{m} {p} ({'inventory' if (m, p) in inventory else 'source'})" for m, p in sorted(differ))
     validated = {
@@ -260,7 +262,7 @@ def test_the_source_reader_and_the_inventory_agree_on_admin_routes() -> None:
         if ("validateRequest" in inventory[key].after_admin) != ("ValidationMiddleware.validate" in source[key].after_admin)
     }
     assert not validated, f"the readers disagree on a validator after the admin check: {sorted(validated)}"
-    stale = sorted(set(_SOURCE_READER_DIFFERS) - (set(inventory) ^ set(source)))
+    stale = sorted(set(SOURCE_READER_DIFFERS) - (set(inventory) ^ set(source)))
     assert not stale, f"these listed differences are gone; remove them: {stale}"
 
 
