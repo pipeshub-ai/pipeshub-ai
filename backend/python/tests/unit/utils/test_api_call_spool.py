@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 import aiohttp
 import pytest
 from aiohttp import web
+from tenacity import stop_after_attempt
 
 from app.utils import spool as sp
 from app.utils.api_call import ResponseTooLargeError, make_api_call
@@ -396,14 +397,12 @@ async def test_a_connector_that_never_answers_is_cut_at_the_read_limit_after_one
 
     serve.add("/silent", silent)
     base = await serve.up()
-    started = asyncio.get_running_loop().time()
     try:
         with pytest.raises(ApiCallTimedOut):
             await make_api_call(f"{base}/silent", "t", spool_body=True)
     finally:
         release.set()
-    assert asyncio.get_running_loop().time() - started < 3, "cut at the read limit, with no retries seconds apart"
-    assert hits == 1
+    assert hits == 1, "cut at the read limit, with no retries seconds apart"
     assert spool_files(spool) == []
 
 
@@ -428,9 +427,10 @@ async def test_a_file_that_keeps_arriving_finishes_past_the_overall_limit(serve,
     base = await serve.up()
     got = await make_api_call(f"{base}/trickle", "t", spool_body=True)
     data = got["data"]
-    body = data.read_bytes() if isinstance(data, sp.SpoolHandle) else data
-    assert body == b"t" * (chunks * size)
-    if isinstance(data, sp.SpoolHandle):
+    assert isinstance(data, sp.SpoolHandle), "past the spool threshold: written to the file"
+    try:
+        assert data.read_bytes() == b"t" * (chunks * size)
+    finally:
         data.release()
 
 
@@ -451,5 +451,53 @@ async def test_a_body_read_into_memory_keeps_its_overall_limit(serve, spool, mon
 
     serve.add("/trickle", trickle)
     base = await serve.up()
+    once = make_api_call.retry_with(stop=stop_after_attempt(1), reraise=True)  # a timeout here keeps its retries
     with pytest.raises(ApiCallTimedOut):
-        await make_api_call(f"{base}/trickle", "t")
+        await once(f"{base}/trickle", "t")
+
+
+def _trickled(content_type: str = "application/octet-stream", *, status: int = 200, size: int = 1024):  # noqa: ANN202
+    async def trickle(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(status=status, headers={"Content-Type": content_type})
+        await response.prepare(request)
+        for _ in range(8):
+            await asyncio.sleep(0.1)  # each gap under the read limit; together past the overall one
+            await response.write(b"t" * size)
+        await response.write_eof()
+        return response
+
+    return trickle
+
+
+# A download to the spool has no overall limit on the session, so whatever it reads into memory is held to the overall
+# limit by the call itself: a small body, a JSON body, an error body, and a large body the spool could not take.
+@pytest.mark.parametrize(
+    ("content_type", "status"),
+    [("application/octet-stream", 200), ("application/json", 200), ("text/plain", 500)],
+    ids=["small-body", "json-body", "error-body"],
+)
+async def test_a_spooled_download_keeps_the_overall_limit_on_what_it_reads_into_memory(
+    serve, spool, monkeypatch, content_type: str, status: int,  # noqa: F811
+) -> None:
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+    serve.add("/trickle", _trickled(content_type, status=status))
+    base = await serve.up()
+    with pytest.raises(ApiCallTimedOut) as raised:
+        await make_api_call(f"{base}/trickle", "t", spool_body=True)
+    assert raised.value.retryable is False
+    assert spool_files(spool) == []
+
+
+async def test_a_large_body_the_spool_could_not_take_keeps_the_overall_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+    monkeypatch.setattr(sp, "get_record_spool", lambda: None)  # the memory fallback
+    serve.add("/trickle", _trickled(size=40 * 1024))  # 320 KiB, past the 64 KiB threshold
+    base = await serve.up()
+    with pytest.raises(ApiCallTimedOut):
+        await make_api_call(f"{base}/trickle", "t", spool_body=True)

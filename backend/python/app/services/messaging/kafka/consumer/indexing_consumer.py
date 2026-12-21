@@ -4157,6 +4157,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:

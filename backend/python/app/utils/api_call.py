@@ -97,7 +97,8 @@ async def read_limited(response: aiohttp.ClientResponse, max_bytes: int | None, 
 
 
 async def _read_spooled(
-    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None
+    response: aiohttp.ClientResponse, max_bytes: int | None, size_hint: int | None, digest: str | None = None,
+    *, deadline: float | None = None,
 ) -> object:
     """The body as bytes below the spool threshold, else a ``SpoolHandle`` of the file it was written to.
 
@@ -118,6 +119,10 @@ async def _read_spooled(
             if digest is not None:
                 await asyncio.to_thread(hashed.update, chunk)
             await sink.write(chunk)
+            # Held in memory (below the threshold, or a spool that could not be opened): the overall limit still holds.
+            # A body in the spool file has none, so a large file from a slow but steady source finishes.
+            if deadline is not None and sink.handle is None and asyncio.get_running_loop().time() > deadline:
+                raise TimeoutError
         if declared is not None and total != declared:
             raise aiohttp.ClientPayloadError(f"The body ended after {total} of {declared} bytes")
         if digest is not None:
@@ -168,8 +173,13 @@ class ApiCallError(Exception):
 
 
 class ApiCallTimedOut(ApiCallError):
-    """The connection or a read stalled past its limit. Not retried here: retries seconds apart would only stall again,
-    so the caller decides (indexing hands the record back to try later)."""
+    """The connection or a read stalled past its limit. A download to the spool (indexing) is not retried here: retries
+    seconds apart would only stall again, and the record handler hands the record back to try later. Any other call keeps
+    the retries it always had (``retryable``), since its caller has no later try of its own."""
+
+    def __init__(self, message: str, *, retryable: bool) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def _source_reason(headers: object, body: str) -> str | None:
@@ -191,8 +201,10 @@ def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError, ApiCallTimedOut)):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
         return False
+    if isinstance(exc, ApiCallTimedOut):
+        return exc.retryable
     if isinstance(exc, ApiCallError):
         status = exc.status_code
         if status is None:
@@ -257,6 +269,9 @@ async def _call_once(
     route: str, token: str, max_bytes: int | None, *, spool_body: bool, size_hint: int | None, held: list[SpoolHandle],
     raw_body: bool = False,
 ) -> dict:
+    # A body read into memory is held to the overall limit from the call's start even when the session has none (a
+    # download to the spool): an error body, a JSON body, or a body the spool could not take.
+    deadline = asyncio.get_running_loop().time() + _CALL_TOTAL_S
     try:
         timeout = aiohttp.ClientTimeout(
             total=None if spool_body else _CALL_TOTAL_S,
@@ -279,7 +294,8 @@ async def _call_once(
                         if response.status == HttpStatusCode.PAYLOAD_TOO_LARGE.value and max_bytes is not None:
                             # The connectors service refused a capped type before relaying it.
                             raise ResponseTooLargeError(max_bytes)
-                        error_text = await response.text()
+                        async with asyncio.timeout_at(deadline):
+                            error_text = await response.text()
                         raise ApiCallError(
                             f"API call to {url} failed with status {response.status}: {error_text}",
                             status_code=response.status,
@@ -293,14 +309,15 @@ async def _call_once(
                     digest = _declared_digest(response.headers)  # said by a sender that knows what the body must be (a stored file): checked as it is read
 
                     if spool_body and not is_json:
-                        data = await _read_spooled(response, max_bytes, size_hint, digest)
+                        data = await _read_spooled(response, max_bytes, size_hint, digest, deadline=deadline)
                         if isinstance(data, SpoolHandle):
                             held.append(data)
                         return {"is_json": False, "data": data}
 
                     if max_bytes is not None or digest is not None:
                         # Held to a size, or to what its sender says it hashes to: the body is read in chunks, refused once it passes the size, and checked.
-                        body = await read_limited(response, max_bytes, digest)
+                        async with asyncio.timeout_at(deadline):
+                            body = await read_limited(response, max_bytes, digest)
                         if is_json:
                             try:
                                 return {"is_json": True, "data": json.loads(body)}
@@ -309,15 +326,17 @@ async def _call_once(
                         return {"is_json": False, "data": body}
 
                     if response.status == HttpStatusCode.SUCCESS.value and is_json:
-                        try:
-                            data = await response.json()
-                            return {"is_json": True, "data": data}
-                        except ValueError:
-                            # A file served as JSON is not always JSON: Kafka's protocol schemas and
-                            # tsconfig.json carry // comments. Hand over its bytes as for any file.
-                            return {"is_json": False, "data": await response.read()}
+                        async with asyncio.timeout_at(deadline):
+                            try:
+                                data = await response.json()
+                                return {"is_json": True, "data": data}
+                            except ValueError:
+                                # A file served as JSON is not always JSON: Kafka's protocol schemas and
+                                # tsconfig.json carry // comments. Hand over its bytes as for any file.
+                                return {"is_json": False, "data": await response.read()}
                     else:
-                        data = await response.read()
+                        async with asyncio.timeout_at(deadline):
+                            data = await response.read()
                         return {"is_json": False, "data": data}
     except aiohttp.ClientPayloadError:
         # Server committed to 200/chunked and then died mid-stream. Don't
@@ -330,7 +349,7 @@ async def _call_once(
         raise
     except TimeoutError as e:
         # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit.
-        raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}") from e
+        raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}", retryable=not spool_body) from e
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
 

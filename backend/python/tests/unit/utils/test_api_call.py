@@ -338,7 +338,7 @@ class TestTimeouts:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("error", [aiohttp.SocketTimeoutError("read"), aiohttp.ConnectionTimeoutError("connect"), TimeoutError()])
-    async def test_a_stall_is_raised_after_one_attempt_as_timed_out(self, error) -> None:
+    async def test_a_stalled_download_to_the_spool_is_raised_after_one_attempt_as_timed_out(self, error) -> None:
         from app.utils.api_call import ApiCallTimedOut
 
         session = _make_mock_session(None)
@@ -350,9 +350,25 @@ class TestTimeouts:
         assert session.get.call_count == 1, "retries seconds apart would only stall again"
         slept.assert_not_awaited()
         assert raised.value.status_code is None
+        assert raised.value.retryable is False
         assert raised.value.__cause__ is error
 
-    def test_timed_out_is_not_retried(self) -> None:
+    @pytest.mark.asyncio
+    async def test_any_other_stalled_call_keeps_its_retries(self) -> None:
         from app.utils.api_call import ApiCallTimedOut
 
-        assert _should_retry(ApiCallTimedOut("x")) is False
+        session = _make_mock_session(None)
+        session.get = MagicMock(side_effect=aiohttp.SocketTimeoutError("read"))
+        with patch("app.utils.api_call.aiohttp.ClientSession", return_value=session), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            with pytest.raises(RetryError) as raised:
+                await make_api_call("http://api/route", "t")
+        assert session.get.call_count == 3, "a caller with no later try of its own keeps the retries it had"
+        last = raised.value.last_attempt.exception()
+        assert isinstance(last, ApiCallTimedOut) and last.retryable is True
+
+    @pytest.mark.parametrize("retryable", [True, False])
+    def test_timed_out_is_retried_only_when_it_says_so(self, retryable: bool) -> None:
+        from app.utils.api_call import ApiCallTimedOut
+
+        assert _should_retry(ApiCallTimedOut("x", retryable=retryable)) is retryable
