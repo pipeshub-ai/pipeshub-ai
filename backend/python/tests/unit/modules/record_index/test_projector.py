@@ -225,6 +225,61 @@ async def test_a_key_epoch_bump_at_rest_reprojects_the_keys_holders_at_an_equal_
     assert len(writer.written) == before, "a handled bump is not redone"
 
 
+TIER = AttributeDefinition(key="*/tier", label="tier", type=AttributeType.KEYWORD, connector_name="",
+                           connector_id="*", origin="pack:support")
+REGION = AttributeDefinition(key="@org/region", label="region", type=AttributeType.KEYWORD, connector_name="",
+                             connector_id="@org", origin="org")
+
+
+@pytest.mark.parametrize("shared", [TIER, REGION], ids=["pack", "org"])
+async def test_a_shared_key_flipped_to_row_only_at_rest_reprojects_its_holders(shared: AttributeDefinition) -> None:
+    """Pack, core and org keys sit on every connector's records, so their epochs count for each connector's projection."""
+    graph, writer, _, catalog, projector = _rig(TEAM, shared)
+    graph.put("r1", CONN, sourceAttributes={shared.key: "gold"})
+    await projector.run_connector(ORG, CONN)
+    assert shared.key in str((await _docs(writer, "r1"))["r1"])
+    catalog.flip(shared.key, row_only=True)
+    report = await projector.run_connector(ORG, CONN)
+    assert report.mode == "repair"
+    assert shared.key not in str((await _docs(writer, "r1"))["r1"]) and shared.key not in str(graph.rv["r1"])
+
+
+async def test_another_connectors_key_moving_starts_no_repair() -> None:
+    other = AttributeDefinition(key="conn-b/team", label="team", type=AttributeType.KEYWORD, connector_name="JIRA",
+                                connector_id="conn-b")
+    graph, _, _, catalog, projector = _rig(TEAM, other)
+    graph.put("r1", CONN, **_claims("v"))
+    await projector.run_connector(ORG, CONN)
+    catalog.flip(other.key, row_only=True)
+    assert (await projector.run_connector(ORG, CONN)).mode == "feed"
+
+
+async def test_a_key_removed_at_rest_starts_a_repair_that_drops_it_from_the_documents() -> None:
+    coverage = Coverage({TEAM.key: INDEXED, SEVERITY.key: INDEXED})
+    graph, writer, _, catalog, projector = _rig(coverage=coverage)
+    graph.put("r1", CONN, sourceAttributes={TEAM.key: "a", SEVERITY.key: "high"})
+    await projector.run_connector(ORG, CONN)
+    catalog.definitions = [TEAM]
+    report = await projector.run_connector(ORG, CONN)
+    assert report.mode == "repair"
+    doc = (await _docs(writer, "r1"))["r1"]
+    assert SEVERITY.key not in str(doc) and SEVERITY.key not in str(graph.rv["r1"]) and f"{TEAM.key}=a" in str(doc)
+    assert (await projector.run_connector(ORG, CONN)).mode == "feed", "a handled removal is not redone"
+
+
+async def test_a_key_added_at_rest_reprojects_the_records_already_holding_its_values() -> None:
+    """A key that comes back (or a pack installed again) finds records whose claims still hold its values."""
+    coverage = Coverage({TEAM.key: INDEXED})
+    graph, writer, _, catalog, projector = _rig(TEAM, coverage=coverage)
+    graph.put("r1", CONN, sourceAttributes={TEAM.key: "a", SEVERITY.key: "high"})
+    await projector.run_connector(ORG, CONN)
+    assert SEVERITY.key not in str((await _docs(writer, "r1"))["r1"])
+    catalog.definitions = [TEAM, replace(SEVERITY, key_epoch=3)]
+    assert (await projector.run_connector(ORG, CONN)).mode == "repair"
+    assert f"{SEVERITY.key}=high" in str((await _docs(writer, "r1"))["r1"]["attr_kw"])
+    assert SEVERITY.key not in coverage.held, "a key with no coverage is not made indexed by the repair"
+
+
 async def test_a_hard_delete_tombstones_the_document_and_nothing_brings_it_back() -> None:
     graph, writer, _, _, projector = _rig()
     graph.put("r1", CONN, **_claims("a"))
