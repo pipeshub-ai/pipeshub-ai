@@ -498,7 +498,11 @@
     "loadingList": "Loading notifications…",
     "emptyBody": "Shares, mentions and changes to your chats show up here.",
     "showMore": "Show more",
-    "showLess": "Show less"
+    "showLess": "Show less",
+    "projectAdded": {
+      "title": "{{name}} added you to the project {{project}}",
+      "body": "You can now open its chats and files."
+    }
   },
   "action": {
     "find": "Find",
@@ -1517,7 +1521,6 @@
       "backToProject": "Back to project",
       "newChatInProject": "New chat",
       "recentChats": "Recent chats",
-      "noChats": "No chats yet in this project",
       "startChatInProject": "Start a chat in this project",
       "createDialog": {
         "title": "New project",
@@ -1700,7 +1703,9 @@
       "archiveSuccess": "Project archived",
       "archivedNoNewChats": "This project is archived, so new chats can't be started in it.",
       "archivedBanner": "This project is archived. Unarchive it to start new chats.",
-      "archivedBannerMember": "This project is archived, so new chats can't be started. Ask its owner to unarchive it."
+      "archivedBannerMember": "This project is archived, so new chats can't be started. Ask its owner to unarchive it.",
+      "sharedWithProject": "Shared with project",
+      "newOnlyYouChat": "New chat only you can see"
     },
     "demoHide": "Hide demo data",
     "scrollAttachmentsLeft": "Scroll attachments left",

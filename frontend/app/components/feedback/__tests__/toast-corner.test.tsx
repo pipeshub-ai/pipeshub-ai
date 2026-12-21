@@ -27,7 +27,7 @@ describe('the toast corner', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return Number(this.dataset.height ?? 0);
     });
-    const stack = renderHook(() => useToastCornerStack());
+    const stack = renderHook(() => useToastCornerStack(false));
     const page = render(<Card key="first" name="first" height={88} />);
     expect(above('first')).toBe('0+0');
     expect(stack.result.current).toEqual({ px: 88, gaps: 1 });
@@ -51,7 +51,7 @@ describe('the toast corner', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
       return Number(this.dataset.height ?? 0);
     });
-    const stack = renderHook(() => useToastCornerStack());
+    const stack = renderHook(() => useToastCornerStack(false));
     const page = render(
       <>
         <Card key="first" name="first" height={88} />
@@ -69,6 +69,40 @@ describe('the toast corner', () => {
     });
     expect(above('second')).toBe('88+1');
     expect(stack.result.current).toEqual({ px: 88, gaps: 1 });
+  });
+
+  it('puts every card and the app toast above a composer that reaches under the corner, and leaves the corner to them otherwise', () => {
+    vi.useFakeTimers();
+    window.innerWidth = 1440;
+    window.innerHeight = 900;
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return Number(this.dataset.height ?? 0);
+    });
+    let box = { right: 1236, top: 728, bottom: 861, height: 133 };
+    const shell = document.createElement('div');
+    shell.setAttribute('data-composer-shell', '');
+    shell.getBoundingClientRect = () => box as DOMRect;
+    document.body.append(shell);
+    try {
+      const stack = renderHook(() => useToastCornerStack(true));
+      render(<Card name="card" height={88} />);
+      // The card's bottom edge: 16 px + 156 px + a --space-3 gap, over the composer's top at 172 px.
+      expect(above('card')).toBe('156+1');
+      expect(stack.result.current).toEqual({ px: 244, gaps: 2 });
+
+      // A side panel opens and the composer ends left of the corner.
+      box = { ...box, right: 1000 };
+      act(() => vi.advanceTimersByTime(250));
+      expect(above('card')).toBe('0+0');
+
+      // A new chat's composer, mid-page.
+      box = { right: 1236, top: 400, bottom: 533, height: 133 };
+      act(() => vi.advanceTimersByTime(250));
+      expect(above('card')).toBe('0+0');
+    } finally {
+      shell.remove();
+      vi.useRealTimers();
+    }
   });
 
   it('writes the bottom edge as the corner, plus the stack below when there is one', () => {

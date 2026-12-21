@@ -42,8 +42,8 @@ interface ToastRegionProps {
 /**
  * A live region, mounted for as long as the app is, so a screen reader is
  * already listening when a toast arrives. It is the toast's own size and lets
- * clicks through wherever there is no toast. It stays in its corner whatever
- * the page shows: open panels and the chat composer do not move it.
+ * clicks through wherever there is no toast. Open panels do not move it from
+ * its corner; the chat composer does, so it never covers Send (`toast-corner`).
  *
  * Pointing at a card or focusing it pauses its clock, so Undo and View can be
  * reached. A card that comes up under the resting pointer, as over the button
@@ -146,14 +146,13 @@ export function ToastContainer() {
   const isMobile = useIsMobile();
   const pointerAt = usePointerAt();
 
-  const stacked = useToastCornerStack();
+  // One toast at a time: the newest that is not waiting. Toasts waiting behind an Undo toast are not drawn yet.
+  const current = toasts.find((t) => !t.isWaiting) ?? null;
+  const stacked = useToastCornerStack(current !== null);
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     setMounted(true);
   }, []);
-
-  // One toast at a time: the newest that is not waiting. Toasts waiting behind an Undo toast are not drawn yet.
-  const current = toasts.find((t) => !t.isWaiting) ?? null;
 
   if (!mounted) return null;
 

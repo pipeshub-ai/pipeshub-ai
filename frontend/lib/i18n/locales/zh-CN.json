@@ -514,7 +514,11 @@
     "loadingList": "正在加载通知…",
     "emptyBody": "你的聊天的分享、提及和变更会显示在这里。",
     "showMore": "显示更多",
-    "showLess": "收起"
+    "showLess": "收起",
+    "projectAdded": {
+      "title": "{{name}} 将你添加到了项目 {{project}}",
+      "body": "你现在可以打开其中的聊天和文件。"
+    }
   },
   "action": {
     "find": "查找",
@@ -1496,7 +1500,6 @@
       "backToProject": "返回项目",
       "newChatInProject": "新对话",
       "recentChats": "最近对话",
-      "noChats": "此项目中暂无对话",
       "startChatInProject": "在此项目中开始对话",
       "createDialog": {
         "title": "新建项目",
@@ -1679,7 +1682,9 @@
       "archiveSuccess": "项目已归档",
       "archivedNoNewChats": "此项目已归档，无法在其中开始新对话。",
       "archivedBanner": "此项目已归档。取消归档后即可开始新对话。",
-      "archivedBannerMember": "此项目已归档，无法开始新对话。请让所有者取消归档。"
+      "archivedBannerMember": "此项目已归档，无法开始新对话。请让所有者取消归档。",
+      "sharedWithProject": "与项目共享",
+      "newOnlyYouChat": "新建仅您自己可见的聊天"
     },
     "demoHide": "隐藏演示数据",
     "scrollAttachmentsLeft": "向左滚动附件",

@@ -514,7 +514,11 @@
     "loadingList": "正在載入通知…",
     "emptyBody": "你的聊天的分享、提及和變更會顯示在這裡。",
     "showMore": "顯示更多",
-    "showLess": "收起"
+    "showLess": "收起",
+    "projectAdded": {
+      "title": "{{name}} 已將你加入專案 {{project}}",
+      "body": "你現在可以開啟其中的聊天和檔案。"
+    }
   },
   "action": {
     "find": "尋找",
@@ -1496,7 +1500,6 @@
       "backToProject": "返回專案",
       "newChatInProject": "新對話",
       "recentChats": "最近對話",
-      "noChats": "此專案中尚無對話",
       "startChatInProject": "在此專案中開始對話",
       "createDialog": {
         "title": "新建專案",
@@ -1679,7 +1682,9 @@
       "archiveSuccess": "專案已封存",
       "archivedNoNewChats": "此專案已封存，無法在其中開始新對話。",
       "archivedBanner": "此專案已封存。取消封存後即可開始新對話。",
-      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。"
+      "archivedBannerMember": "此專案已封存，無法開始新對話。請擁有者取消封存。",
+      "sharedWithProject": "與專案共享",
+      "newOnlyYouChat": "僅您自己可見的新對話"
     },
     "demoHide": "隱藏示範資料",
     "scrollAttachmentsLeft": "向左捲動附件",

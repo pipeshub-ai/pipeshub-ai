@@ -498,7 +498,11 @@
     "loadingList": "Benachrichtigungen werden geladen…",
     "emptyBody": "Freigaben, Erwähnungen und Änderungen an Ihren Chats erscheinen hier.",
     "showMore": "Mehr anzeigen",
-    "showLess": "Weniger anzeigen"
+    "showLess": "Weniger anzeigen",
+    "projectAdded": {
+      "title": "{{name}} hat Sie zum Projekt {{project}} hinzugefügt",
+      "body": "Sie können seine Chats und Dateien jetzt öffnen."
+    }
   },
   "action": {
     "find": "Finden",
@@ -1475,7 +1479,6 @@
       "backToProject": "Zurück zum Projekt",
       "newChatInProject": "Neuer Chat",
       "recentChats": "Letzte Chats",
-      "noChats": "Noch keine Chats in diesem Projekt",
       "startChatInProject": "Einen Chat in diesem Projekt starten",
       "createDialog": {
         "title": "Neues Projekt",
@@ -1658,7 +1661,9 @@
       "archiveSuccess": "Projekt archiviert",
       "archivedNoNewChats": "Dieses Projekt ist archiviert, daher können darin keine neuen Chats gestartet werden.",
       "archivedBanner": "Dieses Projekt ist archiviert. Heben Sie die Archivierung auf, um neue Chats zu starten.",
-      "archivedBannerMember": "Dieses Projekt ist archiviert, daher können keine neuen Chats gestartet werden. Bitten Sie den Eigentümer, die Archivierung aufzuheben."
+      "archivedBannerMember": "Dieses Projekt ist archiviert, daher können keine neuen Chats gestartet werden. Bitten Sie den Eigentümer, die Archivierung aufzuheben.",
+      "sharedWithProject": "Mit dem Projekt geteilt",
+      "newOnlyYouChat": "Neuer Chat, den nur Sie sehen"
     },
     "scrollAttachmentsLeft": "Anhänge nach links scrollen",
     "scrollAttachmentsRight": "Anhänge nach rechts scrollen",

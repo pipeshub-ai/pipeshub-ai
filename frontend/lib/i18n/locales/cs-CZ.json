@@ -535,7 +535,11 @@
     "loadingList": "Načítání oznámení…",
     "emptyBody": "Zde se zobrazí sdílení, zmínky a změny ve vašich chatech.",
     "showMore": "Zobrazit více",
-    "showLess": "Zobrazit méně"
+    "showLess": "Zobrazit méně",
+    "projectAdded": {
+      "title": "{{name}} vás přidal(a) do projektu {{project}}",
+      "body": "Nyní můžete otevřít jeho chaty a soubory."
+    }
   },
   "action": {
     "find": "Najít",
@@ -1572,7 +1576,6 @@
       "backToProject": "Zpět na projekt",
       "newChatInProject": "Nový chat",
       "recentChats": "Nedávné chaty",
-      "noChats": "V tomto projektu zatím nejsou žádné chaty",
       "startChatInProject": "Zahájit chat v tomto projektu",
       "createDialog": {
         "title": "Nový projekt",
@@ -1767,7 +1770,9 @@
       "archiveSuccess": "Projekt archivován",
       "archivedNoNewChats": "Tento projekt je archivovaný, nelze v něm zahájit nové chaty.",
       "archivedBanner": "Tento projekt je archivovaný. Chcete-li zahájit nové chaty, zrušte archivaci.",
-      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace."
+      "archivedBannerMember": "Tento projekt je archivovaný, nelze zahájit nové chaty. Požádejte vlastníka o zrušení archivace.",
+      "sharedWithProject": "Sdílené s projektem",
+      "newOnlyYouChat": "Nový chat, který uvidíte jen vy"
     },
     "scrollAttachmentsLeft": "Posunout přílohy doleva",
     "scrollAttachmentsRight": "Posunout přílohy doprava",
