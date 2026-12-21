@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import hashlib
 import json
 import logging
 import secrets
@@ -50,6 +49,7 @@ from app.modules.record_index.catalog import definitions_from_rows
 from app.modules.record_index.stores import CATALOG_ROOT as V1_ROOT
 from app.modules.record_index.stores import ConfigCatalogStore, StoreWriteFailed
 from app.utils.logging_fields import log_event
+from harness_core.contracts.canonical_json import canonical_digest
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -104,7 +104,7 @@ def _json_bytes(value: object) -> int:
 
 
 def _digest(rows: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(rows, separators=(",", ":"), sort_keys=True).encode("utf-8")).hexdigest()
+    return canonical_digest(rows)
 
 
 def stored_page_bytes(page: list[dict[str, Any]]) -> int:
@@ -341,10 +341,29 @@ class GenerationalCatalogStore:
             await asyncio.sleep(0)
         else:
             raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: pointer kept changing")
-        if self._v1 is not None:
-            # Widen after the swap: a field this save made plain reaches v1 only once v2 says so.
-            await self._v1.save_scope(org_id, scope, [d for d in kept if not d.fails_closed])
+        # Widen after the swap: a field this save made plain reaches v1 only once v2 says so.
+        await self._widen_v1(org_id, scope)
         await self.collect(org_id, scope)
+
+    async def _widen_v1(self, org_id: str, scope: str) -> None:
+        """Write v1 from the generation the pointer names now, not from this save's definitions: a later save may have
+        closed a field since this one swapped (or found its digest), and v1 rows carry no ``rowOnly``. The pointer is
+        read again after the write; if it moved, a later save swapped meanwhile and v1 is written again from it, so the
+        last v1 write of the scope follows the newest generation."""
+        v1 = self._v1
+        if v1 is None:
+            return
+        for _ in range(MAX_CAS_RETRIES):
+            pointer = await self._pointer(org_id, scope)
+            if pointer is None:
+                return
+            current = await self._read_generation(org_id, scope, pointer)
+            if current is not None:
+                await v1.save_scope(org_id, scope, [d for d in current if not d.fails_closed])
+                if await self._pointer(org_id, scope) == pointer:
+                    return
+            await asyncio.sleep(0)
+        raise CatalogWriteConflict(f"catalog scope {scope} of org {org_id}: pointer kept changing")
 
     @staticmethod
     def _admitted(org_id: str, scope: str, definitions: Sequence[AttributeDefinition]) -> list[AttributeDefinition]:

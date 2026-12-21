@@ -2,7 +2,7 @@
 
 Playwright's Python client runs a bundled Node process (the driver) and the
 browser is a child of it. The driver inherits ``NODE_OPTIONS``. Platforms that
-auto-instrument Node pods (for example the OpenTelemetry operator) set
+auto-instrument Node pods (for example a tracing operator) set
 ``NODE_OPTIONS=--require <agent hook>``. The hook is meant for the app's own
 Node process; loaded into the driver it never finishes starting, so
 ``launch()`` hangs.
