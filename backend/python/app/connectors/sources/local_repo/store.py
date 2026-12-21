@@ -1259,11 +1259,12 @@ class Repo:
         with db.read() as conn:
             return bool(ManifestDB.get_meta(conn, "schema_version"))
 
-    def update_meta(self, **updates: Any) -> bool:  # noqa: ANN401
+    def update_meta(self, *, incarnation: str | None = None, **updates: Any) -> bool:  # noqa: ANN401
         """``save_meta`` for a repository that still exists: False, and nothing written, when it was removed. A sync that ends after its repository was
-        removed must not make it again (``save_meta`` starts a new repository)."""
+        removed must not make it again (``save_meta`` starts a new repository). With ``incarnation``, only while the repository under the key is still
+        that one: a write meant for a removed repository never lands on the one registered again in its place."""
         with self._lock:
-            if not self.exists():
+            if not self.exists() or not self.is_incarnation(incarnation):
                 return False
             self.save_meta(**updates)
             return True
@@ -1283,28 +1284,33 @@ class Repo:
         asks for the graph build. A leftover that names a generation which never became current is ignored.
         """
         status = self.request_commit()
-        self.wait_commit(status["requestedEpoch"])  # the epoch this call was given, not a later one another caller queued
+        self.wait_commit(status["requestedEpoch"], incarnation=status["incarnation"])  # the epoch this call was given, not a later one another caller queued
         return self.meta()
 
     # ------------------------------------------------------------ asynchronous commit
     def commit_status(self) -> dict[str, Any]:
         """``{state, epoch, committedEpoch, reason, heartbeatAt, progress}`` of the repository's commits; a build that was cut off (the process
         restarted) is started again here, from a fresh snapshot of the rows: it publishes what is staged then, as any build that starts late does."""
+        return self._commit_status_and_incarnation()[0]
+
+    def _commit_status_and_incarnation(self) -> tuple[dict[str, Any], str | None]:
+        """``commit_status`` and the incarnation of the repository it was read from, in one snapshot."""
         # Liveness is read before the state: a build records its failure before it ends, so a run that ends between the two reads cannot leave a
         # stale "queued" beside "not alive" and start a second build.
         alive = self._build_alive()
         db = self._db()
         if db is None:
-            return {"state": "idle", "epoch": 0, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
+            return {"state": "idle", "epoch": 0, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}, None
         with db.read() as conn:
             conn.execute("BEGIN")  # one snapshot: the fields below agree with each other whatever a commit queues meanwhile
+            incarnation = ManifestDB.get_meta(conn, "incarnation")
             get = lambda k, d="0": ManifestDB.get_meta(conn, k, d)  # noqa: E731
             out = {"state": get("commit_state", "idle"), "epoch": int(get("commit_epoch")), "committedEpoch": int(get("committed_epoch")),
                    "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
                    "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
         if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not alive:
             self._start_build()  # resumable: a process that died mid-build left the delta in the database
-        return out
+        return out, incarnation
 
     def _build_alive(self) -> bool:
         with _builds_guard:
@@ -1371,6 +1377,7 @@ class Repo:
             self._ensure_generation()
             with db.tx() as conn:
                 get = lambda k, d="0": int(ManifestDB.get_meta(conn, k, d) or d)  # noqa: E731
+                incarnation = ManifestDB.get_meta(conn, "incarnation")
                 requested, done = get("commit_epoch"), get("committed_epoch")
                 epoch = requested if requested > done and get("change_seq") <= get("snapshot_seq", "-1") else requested + 1
                 ManifestDB.set_meta(conn, "commit_epoch", epoch)
@@ -1380,7 +1387,7 @@ class Repo:
         self._attach(epoch, on_published)
         queued = {"state": "queued", "epoch": epoch, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
         try:
-            out = self._status_of_a_repository_that_may_be_going()
+            out = self._status_of_a_repository_that_may_be_going(incarnation)
         except FileNotFoundError:
             out = queued
         if out["epoch"] < epoch:
@@ -1388,21 +1395,38 @@ class Repo:
             # as one that was never written). The commit was accepted: whoever waits for the epoch is told the repository is gone (``wait_commit``).
             out = queued
         out["requestedEpoch"] = epoch  # the one this call asked for: another commit may have queued a later one by now, and this call waits for its own
+        # Which repository accepted it: one removed and registered again under the same key is another, whose epochs and metadata are not this call's.
+        out["incarnation"] = incarnation
         return out
 
-    def _status_of_a_repository_that_may_be_going(self) -> dict[str, Any]:
+    def _status_of_a_repository_that_may_be_going(self, incarnation: str | None = None) -> dict[str, Any]:
         """``commit_status``, with what a read of a repository whose removal is half made raises (its database gone under the read: an I/O error)
-        reported as the removal it is, ``FileNotFoundError``."""
+        reported as the removal it is, ``FileNotFoundError``. With ``incarnation``, a status read from another repository under the same key (this one
+        removed and the key registered again) is that removal too."""
         try:
-            return self.commit_status()
+            if incarnation is None:
+                return self.commit_status()
+            status, current = self._commit_status_and_incarnation()
         except sqlite3.Error:
             if self.exists():
                 raise
             raise FileNotFoundError(str(self.dir)) from None
+        if current != incarnation:
+            raise FileNotFoundError(str(self.dir))
+        return status
 
-    def wait_commit(self, epoch: int, timeout: float | None = None) -> bool:
+    def commit_status_of(self, incarnation: str | None) -> dict[str, Any]:
+        """``commit_status`` of the repository ``incarnation`` names; ``FileNotFoundError`` once it was removed (another may stand under the key)."""
+        return self._status_of_a_repository_that_may_be_going(incarnation)
+
+    def is_incarnation(self, incarnation: str | None) -> bool:
+        """Whether the repository under this key is still the one ``incarnation`` names (None names whichever is there)."""
+        return incarnation is None or self._incarnation(self._db()) == incarnation
+
+    def wait_commit(self, epoch: int, timeout: float | None = None, incarnation: str | None = None) -> bool:
         """Wait until ``epoch`` is published; True when it is. A build that failed raises the error that stopped it. A caller is woken when its epoch
-        publishes, not only when the worker ends (which can be a later, larger epoch's build)."""
+        publishes, not only when the worker ends (which can be a later, larger epoch's build). With ``incarnation`` (``request_commit``'s), a
+        repository registered again under the key after this one was removed is this one's removal: its epochs never publish this call's files."""
         with _builds_guard:
             run = _builds.get(str(self.dir))
         published = False
@@ -1411,7 +1435,7 @@ class Repo:
             with run.cond:
                 while not run.done.is_set():
                     try:
-                        if self._status_of_a_repository_that_may_be_going()["committedEpoch"] >= epoch:
+                        if self._status_of_a_repository_that_may_be_going(incarnation)["committedEpoch"] >= epoch:
                             published = True
                             break
                     except FileNotFoundError:
@@ -1421,7 +1445,7 @@ class Repo:
                         break
                     run.cond.wait(1.0 if remaining is None else min(remaining, 1.0))  # bounded: another process may publish without telling this one
         try:
-            status = self._status_of_a_repository_that_may_be_going()
+            status = self._status_of_a_repository_that_may_be_going(incarnation)
         except FileNotFoundError:
             if run is not None and not run.done.is_set() and not published:
                 return False  # timed out while the removal is half made and its build still runs: not done yet, as in the loop above
@@ -1441,7 +1465,7 @@ class Repo:
             raise run.error
         if timeout is None and status["state"] == "failed":
             raise StoreError(status["reason"] or "commit_failed")
-        if (run is None or run.done.is_set()) and not self.exists():
+        if (run is None or run.done.is_set()) and not (self.exists() and self.is_incarnation(incarnation)):
             # the repository was removed and its build has ended and been forgotten (so there is no error to raise); a removed repository has no
             # state to read, which must not look like a commit that is still to come
             raise FileNotFoundError(str(self.dir))

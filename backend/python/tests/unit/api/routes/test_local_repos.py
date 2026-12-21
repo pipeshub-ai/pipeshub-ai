@@ -1172,8 +1172,8 @@ def test_a_delete_that_lands_while_a_commit_waits_for_its_build_leaves_nothing_b
     repo = store_mod.Repo("org1", "u1", KEY)
     real = store_mod.Repo.wait_commit
 
-    def delete_meanwhile(self, epoch, timeout=None):
-        result = real(self, epoch, timeout)
+    def delete_meanwhile(self, epoch, timeout=None, incarnation=None):
+        result = real(self, epoch, timeout, incarnation)
         store_mod.Repo("org1", "u1", KEY).destroy()  # the DELETE lands here
         return result
 
@@ -1181,6 +1181,69 @@ def test_a_delete_that_lands_while_a_commit_waits_for_its_build_leaves_nothing_b
     r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"x": 3}})
     assert r.status_code == 404, r.text
     assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))
+
+
+def _replace(key: str, epochs: int) -> store.Repo:
+    """The DELETE of ``key`` and a register of the same key, whose own pushes publish ``epochs`` epochs."""
+    store.Repo("org1", "u1", key).destroy()
+    replacement = store.Repo("org1", "u1", key)
+    replacement.save_meta(name="shop", connectorId="c2", clientExcluded={"theirs": 1})
+    for n in range(epochs):
+        replacement.store([{"path": f"r{n}.py", "sha256": sha(f"r = {n}\n"), "content": f"r = {n}\n"}])
+        replacement.commit()
+    return replacement
+
+
+def test_a_commit_whose_repository_is_replaced_while_it_waits_writes_nothing_on_the_replacement(world, monkeypatch):
+    _pushed(world, KEY)
+    world.c.put(f"/api/v1/local-repos/{KEY}/files", json={"files": [{"path": "b.py", "sha256": sha("b = 1\n"), "content": "b = 1\n"}]})
+    real = store.Repo.wait_commit
+    replaced = []
+
+    def replaced_meanwhile(self, epoch, timeout=None, incarnation=None):
+        real(self, epoch, timeout, incarnation)
+        if not replaced:  # this call's wait only: the replacement's own commits wait as usual
+            replaced.append(True)
+            _replace(KEY, epoch + 1)  # the replacement's epochs pass this call's own
+        return real(self, epoch, timeout, incarnation)
+
+    monkeypatch.setattr(store.Repo, "wait_commit", replaced_meanwhile)
+    before = len(world.submitted)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"mine": 3}})
+    assert r.status_code == 404, r.text
+    assert store.Repo("org1", "u1", KEY).meta()["clientExcluded"] == {"theirs": 1}
+    assert all(spec.connector_id != "c2" for spec in world.submitted[before:])  # its publication is not this push's
+
+
+def test_a_commit_whose_repository_is_replaced_while_its_status_is_read_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+    real = local_repos._status
+
+    async def replaced_meanwhile(request, repo, **kw):
+        out = await real(request, repo, **kw)
+        _replace(KEY, 0)
+        return out
+
+    monkeypatch.setattr(local_repos, "_status", replaced_meanwhile)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 404, r.text
+
+
+def test_the_wait_for_a_commit_ends_with_its_repository_not_with_the_one_registered_in_its_place(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.store([{"path": "b.py", "sha256": sha("b = 1\n"), "content": "b = 1\n"}])
+    status = repo.request_commit()
+    assert status["incarnation"]
+    repo.wait_commit(status["requestedEpoch"], 30, status["incarnation"])
+    _replace(KEY, status["requestedEpoch"] + 1)
+    with pytest.raises(FileNotFoundError):
+        repo.wait_commit(status["requestedEpoch"], 5, status["incarnation"])
+    with pytest.raises(FileNotFoundError):
+        repo.commit_status_of(status["incarnation"])
+    assert not repo.update_meta(incarnation=status["incarnation"], clientExcluded={"mine": 3})
+    assert repo.meta()["clientExcluded"] == {"theirs": 1}
+    assert repo.update_meta(clientExcluded={"any": 1})  # without one, whichever repository stands under the key
 
 
 def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):

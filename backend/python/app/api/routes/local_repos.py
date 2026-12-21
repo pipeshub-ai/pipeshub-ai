@@ -593,17 +593,28 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once))
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
+    # The repository that accepted the commit: one removed and registered again under the key meanwhile is another, and this call answers 404
+    # rather than write its counts on it, take its epochs for this push's publication or report its status.
+    incarnation = status["incarnation"]
     try:
-        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS)  # this call's own epoch, not a later one another commit queued
+        await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS, incarnation)  # this call's own epoch, not a later one another commit queued
     except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
         logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
-    if not await asyncio.to_thread(repo.update_meta, clientExcluded=reasons):  # not save_meta: a repository deleted while the commit waited stays deleted
+    # not save_meta: a repository deleted while the commit waited stays deleted
+    if not await asyncio.to_thread(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
     meta = await asyncio.to_thread(repo.meta)
-    if meta.get("connectorId") and (await asyncio.to_thread(repo.commit_status))["committedEpoch"] >= status["requestedEpoch"] and once.claim():
+    try:
+        published = (await asyncio.to_thread(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Repository not found") from None
+    if meta.get("connectorId") and published and once.claim():
         await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
-    return JSONResponse(status_code=202, content=await _status(request, repo))
+    reply = await _status(request, repo)
+    if not await asyncio.to_thread(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
+        raise HTTPException(status_code=404, detail="Repository not found")
+    return JSONResponse(status_code=202, content=reply)
 
 
 async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
