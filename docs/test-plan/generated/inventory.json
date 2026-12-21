@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50674,
+ "claimedTests": 50675,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 983,
-   "tests": 21018,
+   "tests": 21019,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20837
+    "unit": 20838
    },
    "markers": {
     "ai_agents": 6,
@@ -20313,7 +20313,7 @@
      "path": "backend/python/tests/unit/agents/actions/test_calculator_exact_wiring.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_calculator_toolset.py",
