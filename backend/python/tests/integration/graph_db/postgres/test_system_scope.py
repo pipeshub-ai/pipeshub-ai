@@ -126,6 +126,7 @@ def _route_request(pg_provider, scheduled: set[str]) -> MagicMock:
         return {"sync": {"selectedStrategy": "SCHEDULED", "scheduledConfig": {"intervalMinutes": 30}}} if cid in scheduled else None
 
     config_service = MagicMock(get_config=AsyncMock(side_effect=get_config))
+    config_service.get_raw_service.return_value = config_service  # code that unwraps the service reads this same fake
     request = MagicMock()
     request.app.container.logger.return_value = logging.getLogger("all-scheduled")
     request.app.container.config_service.return_value = config_service

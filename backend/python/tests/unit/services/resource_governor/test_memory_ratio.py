@@ -32,19 +32,7 @@ def test_ratio_is_never_unknown_and_never_below_the_prior() -> None:
     assert mr.observed_ratio(2.0, 4.0, 0.0) == mr.PRIOR_RATIO  # records using less than declared read as the prior
 
 
-def test_reserve_without_a_ledger_is_the_whole_declared_size_at_the_ratio() -> None:
-    assert mr.unlanded_reserve(2.0, 2.5, declared_held=False) == pytest.approx(5.0)
-
-
-def test_reserve_with_unknown_ratio_uses_the_prior_and_is_never_zero() -> None:
-    """The contract: with k unknown a caller still reserves the records' declared size (the prior), it never owes nothing."""
-    assert mr.unlanded_reserve(2.0, None, declared_held=False) == pytest.approx(2.0 * mr.PRIOR_RATIO)
-    assert mr.unlanded_reserve(2.0, 0.4, declared_held=False) == pytest.approx(2.0 * mr.PRIOR_RATIO)
-    assert mr.unlanded_reserve(2.0, mr.observed_ratio(0.0, 4.0, 4.0), declared_held=False) > 0
-
-
-def test_reserve_with_a_ledger_is_the_excess_over_the_declared_size() -> None:
-    """A ledger already holds the declared size: only what the ratio adds is still owed (nothing at the prior)."""
-    assert mr.unlanded_reserve(2.0, 2.5, declared_held=True) == pytest.approx(3.0)
-    assert mr.unlanded_reserve(2.0, None, declared_held=True) == 0.0
-    assert mr.unlanded_reserve(0.0, 3.0, declared_held=False) == 0.0
+def test_the_memory_admitted_records_have_yet_to_add_is_not_computed_here() -> None:
+    """The committed-memory ledger is the one source of it; this module only reads a ratio (and keeps a ratio's history)."""
+    assert not hasattr(mr, "unlanded_reserve")
+    assert hasattr(mr, "RatioTracker")

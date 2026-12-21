@@ -130,13 +130,16 @@ describe('MongoOrgEraseRepository', () => {
     } as never);
     const cutoff = new Date('2026-10-01');
     const repo = new MongoOrgEraseRepository({ dueFilter: { kind: { $ne: 'x' } } });
-    const rows = await repo.listEraseDue(cutoff, 5);
+    const now = new Date('2026-12-01');
+    const rows = await repo.listEraseDue(cutoff, 5, now);
     expect(rows[0]!.id).to.equal('507f1f77bcf86cd799439012');
+    // An org waiting out a failed final check is left out before the limit, so it holds no slot.
     expect(find.firstCall.args[0]).to.deep.equal({
       kind: { $ne: 'x' },
       isDeleted: true,
       deletedAt: { $lte: cutoff },
       'erase.erasedAt': { $exists: false },
+      'erase.retryAt': { $not: { $gt: now } },
     });
   });
 
@@ -150,10 +153,19 @@ describe('MongoOrgEraseRepository', () => {
     expect(update.lastCall.args[1]).to.deep.equal({ $set: { 'erase.requestedAt': at }, $inc: { 'erase.attempts': 1 } });
     await repo.markRequested('o1', 'selected', at, false);
     expect(update.lastCall.args[1]).to.deep.equal({ $set: { 's.req': at } });
-    await repo.markChecked('o1', 'deleted', { at, ok: false, residual: { graph: 1 } }, ['contactEmail']);
+    const retryAt = new Date('2026-11-01T01:00:00Z');
+    await repo.markChecked('o1', 'deleted', { at, ok: false, residual: { graph: 1 } }, ['contactEmail'], retryAt);
     expect(update.lastCall.args[1]).to.deep.equal({
-      $set: { 'erase.zeroCheck': { at, ok: false, residual: { graph: 1 } } },
+      $set: { 'erase.zeroCheck': { at, ok: false, residual: { graph: 1 } }, 'erase.retryAt': retryAt },
+      $inc: { 'erase.residualChecks': 1 },
       $unset: { 'erase.requestedAt': '' },
+    });
+    // A track whose paths name no back-off keeps it beside its attempts.
+    await repo.markChecked('o1', 'selected', { at, ok: false, residual: { graph: 1 } }, [], retryAt);
+    expect(update.lastCall.args[1]).to.deep.equal({
+      $set: { 's.zc': { at, ok: false, residual: { graph: 1 } }, 's.retryAt': retryAt },
+      $inc: { 's.residualChecks': 1 },
+      $unset: { 's.req': '' },
     });
     await repo.markChecked('o1', 'selected', { at, ok: true, residual: {} }, ['contactEmail']);
     expect(update.lastCall.args[1]).to.deep.equal({

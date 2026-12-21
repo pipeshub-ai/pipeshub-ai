@@ -12,6 +12,7 @@ import logging
 import random
 from dataclasses import replace
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -40,8 +41,7 @@ from app.services.resource_governor.policy import (
     startup_brake,
     warm_start_limits,
 )
-from app.utils.logger import log_record_fields
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from app.services.resource_governor.probe import SystemResourceProbe
@@ -542,8 +542,7 @@ async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_
         if len(sleeps) >= 4:
             governor._running = False
 
-    async def boom() -> None:
-        raise OSError("probe gone")
+    boom = AsyncMock(side_effect=[OSError("probe gone") for _ in range(STARTUP_BRAKE_STEPS)])  # raised inside the mock: no source line of this test carries the sentinel into a stack
 
     ran: list[str] = []
     original = governor._sample_once
@@ -559,24 +558,20 @@ async def test_a_failing_look_is_logged_once_through_the_failure_logger_and_the_
     # one line per look, each through log_failure: a bare logger.error or logger.exception carries none of these fields
     lines = [r for r in caplog.records if r.getMessage() == "governor.startup_look"]
     assert len(lines) == STARTUP_BRAKE_STEPS
-    for line in lines:
-        fields = log_record_fields(line)
-        assert (line.levelno, fields["outcome"], fields["error_type"], fields["error_class"]) == (logging.ERROR, "failure", "OSError", "internal")
+    for line in lines:  # each one checked alone: text-free (the error's text is in no field, no exc_info), whatever the other look wrote
+        fields = failure_line([line], "governor.startup_look", "internal", logging.ERROR, "probe gone")
+        assert fields["error_type"] == "OSError"
 
 
 def test_a_failing_peek_is_logged_through_the_failure_logger(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     from app.services.resource_governor import probe as probe_module
 
-    def broken() -> float:
-        raise OSError("cgroup gone")
-
-    monkeypatch.setattr(probe_module, "_resolve_cpu_quota", broken)
+    monkeypatch.setattr(probe_module, "_resolve_cpu_quota", Mock(side_effect=OSError("cgroup gone")))
     with caplog.at_level(logging.DEBUG):
         peeked = probe_module.SystemResourceProbe().peek()
     assert peeked.source == "error"
-    line = logged_line(caplog.records, logging.ERROR, "probe.peek_failed")
-    fields = log_record_fields(line)
-    assert (fields["outcome"], fields["error_type"], fields["error_class"]) == ("failure", "OSError", "internal")
+    fields = failure_line(caplog.records, "probe.peek_failed", "internal", logging.ERROR, "cgroup gone")
+    assert fields["error_type"] == "OSError"
 
 
 @pytest.mark.parametrize(("pressure", "cpus", "limit_gib"), [(0.78, 4.0, 6.5), (0.71, 3.0, 2.0), (0.90, 8.0, 6.5)])

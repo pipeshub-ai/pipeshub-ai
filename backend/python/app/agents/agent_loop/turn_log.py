@@ -12,13 +12,19 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.agent_loop_lib.events.base import EventType
 from app.agents.agent_loop.error_classification import classify_error as user_error_code
 from app.agents.agent_loop.error_classification import run_error_text
+from app.core.org_context import peek
 from app.utils import error_class
+from app.utils.email_domain import domain_from_email
 from app.utils.logging_fields import log_event
+from app.utils.request_context import current_request_id
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.types import AgentResult
     from app.agent_loop_lib.events.base import AgentEvent
     from app.agents.agent_loop.protocol.run_usage import UsageLedger
@@ -65,9 +71,19 @@ def _end_level(stop_reason: str, fields: dict[str, Any]) -> int:
     return error_class.level_for(cls) if cls else logging.WARNING
 
 
-def log_turn_end(log: logging.Logger, stop_reason: str, *, exc: BaseException | None = None, **fields: Any) -> None:  # noqa: ANN401
+# A turn the person stopped, or whose client went away.
+_STOPPED = frozenset({"cancelled", "client_disconnect"})
+
+
+def log_turn_end(
+    log: logging.Logger, stop_reason: str, *, exc: BaseException | None = None,
+    kind: str | None = None, user: Mapping[str, Any] | None = None, provider: str | None = None,
+    time_to_first_token_ms: float | None = None,
+    **fields: Any,  # noqa: ANN401
+) -> None:
     """One `agent_turn.end`. With ``exc``, the failure is logged first as `agent_turn.failed`
-    (its own level and stack), and the end line stays INFO."""
+    (its own level and stack), and the end line stays INFO. With ``kind`` (chat or agent), the
+    end is also announced as `answer.completed`, for the person in ``user``."""
     if exc is not None:
         error_class.log_failure(
             log, "agent_turn.failed", exc, error_class=fields.get("error_class"),
@@ -78,6 +94,34 @@ def log_turn_end(log: logging.Logger, stop_reason: str, *, exc: BaseException | 
     else:
         level = _end_level(stop_reason, fields)
     log_event(log, "agent_turn.end", level=level, stop_reason=stop_reason, **fields)
+    if kind is not None:
+        _announce_turn_end(kind, stop_reason, user or {}, fields, provider, time_to_first_token_ms)
+
+
+def _announce_turn_end(
+    kind: str, stop_reason: str, user: Mapping[str, Any], fields: Mapping[str, Any],
+    provider: str | None, time_to_first_token_ms: float | None,
+) -> None:
+    if not platform_events.has_listeners("answer.completed"):
+        return
+    outcome = "failure" if stop_reason == "error" else "stopped" if stop_reason in _STOPPED else "success"
+    duration_ms = fields.get("duration_ms")
+    platform_events.emit(
+        "answer.completed",
+        kind=kind,
+        org_id=ctx.org_id if (ctx := peek()) is not None else None,
+        user_id=user.get("userId"),
+        email_domain=domain_from_email(user.get("userEmail") or user.get("email")),
+        chat_mode=fields.get("mode"),
+        outcome=outcome,
+        duration_seconds=duration_ms / 1000 if isinstance(duration_ms, (int, float)) else None,
+        time_to_first_token_seconds=time_to_first_token_ms / 1000 if time_to_first_token_ms is not None else None,
+        tool_calls=fields.get("tool_calls"),
+        error_class=(fields.get("error_class") or "internal") if outcome == "failure" else None,
+        model=fields.get("model"),
+        provider=provider or None,
+        request_id=current_request_id(),
+    )
 
 
 class AgentRunTiming:
@@ -97,14 +141,24 @@ class AgentRunTiming:
     here changes what the agent does.
     """
 
-    __slots__ = ("_timer", "_run_id", "_model", "_mode", "_ended", "turns", "tool_calls", "tool_errors")
+    __slots__ = (
+        "_timer", "_run_id", "_model", "_mode", "_ended", "_kind", "_user", "_provider", "_first_text_ms",
+        "turns", "tool_calls", "tool_errors",
+    )
 
-    def __init__(self, timer: RunTimer, *, run_id: str, model: str | None, mode: str | None) -> None:
+    def __init__(
+        self, timer: RunTimer, *, run_id: str, model: str | None, mode: str | None,
+        kind: str | None = None, user: Mapping[str, Any] | None = None, provider: str | None = None,
+    ) -> None:
         self._timer = timer
         self._run_id = run_id
         self._model = model
         self._mode = mode
         self._ended = False
+        self._kind = kind
+        self._user = user
+        self._provider = provider
+        self._first_text_ms: float | None = None
         self.turns = 0
         self.tool_calls = 0
         self.tool_errors = 0
@@ -118,6 +172,9 @@ class AgentRunTiming:
         if event_type == EventType.TURN_START:
             self.turns += 1
             self._timer.start(("turn", payload.get("turn_index")), f"llm_turn_{self.turns}")
+        elif event_type == EventType.TEXT_MESSAGE_CONTENT:
+            if self._first_text_ms is None:
+                self._first_text_ms = self._timer.total_ms
         elif event_type in (EventType.TEXT_MESSAGE_END, EventType.TURN_COMPLETE):
             if not payload.get("discarded"):
                 self._timer.stop(("turn", payload.get("turn_index")))
@@ -164,7 +221,10 @@ class AgentRunTiming:
                 line |= {"end_event": result.end_event or None, "error_class": result.error_class}
                 if not result.success and not result.cancelled:
                     line["code"] = user_error_code(run_error_text(result) or "")[0]  # the code the client got
-            log_turn_end(log, stop_reason, exc=exc, **(line | fields))
+            log_turn_end(
+                log, stop_reason, exc=exc, kind=self._kind, user=self._user, provider=self._provider,
+                time_to_first_token_ms=self._first_text_ms, **(line | fields),
+            )
         except Exception:
             logger.debug("agent_turn.end failed", exc_info=True)
 

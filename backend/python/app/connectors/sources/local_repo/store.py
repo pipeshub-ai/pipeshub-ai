@@ -1290,6 +1290,9 @@ class Repo:
     def commit_status(self) -> dict[str, Any]:
         """``{state, epoch, committedEpoch, reason, heartbeatAt, progress}`` of the repository's commits; a build that was cut off (the process
         restarted) is started again here, from a fresh snapshot of the rows: it publishes what is staged then, as any build that starts late does."""
+        # Liveness is read before the state: a build records its failure before it ends, so a run that ends between the two reads cannot leave a
+        # stale "queued" beside "not alive" and start a second build.
+        alive = self._build_alive()
         db = self._db()
         if db is None:
             return {"state": "idle", "epoch": 0, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
@@ -1299,7 +1302,7 @@ class Repo:
             out = {"state": get("commit_state", "idle"), "epoch": int(get("commit_epoch")), "committedEpoch": int(get("committed_epoch")),
                    "reason": get("commit_reason", "") or None, "heartbeatAt": int(get("commit_heartbeat")) or None,
                    "progress": {"done": int(get("commit_done")), "total": int(get("commit_total"))}}
-        if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not self._build_alive():
+        if out["epoch"] > out["committedEpoch"] and out["state"] in ("queued", "building") and not alive:
             self._start_build()  # resumable: a process that died mid-build left the delta in the database
         return out
 

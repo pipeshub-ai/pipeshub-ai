@@ -95,6 +95,15 @@ describe('runSyncToggleWithFeedback', () => {
     expect('c1' in pending()).toBe(false);
   });
 
+  it("passes on the reason of a refusal the API client already reported", async () => {
+    const refused = { type: 'VALIDATION_ERROR', statusCode: 400, message: 'Check the server address.' };
+    const onFailure = vi.fn();
+    const run = runSyncToggleWithFeedback({ ...base, direction: 'on', onFailure, action: () => failAfter(50, refused) });
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(run).resolves.toBe('failed');
+    expect(onFailure).toHaveBeenCalledWith('Check the server address.');
+  });
+
   it('a handled outcome removes the progress toast', async () => {
     const run = runSyncToggleWithFeedback({ ...base, direction: 'on', action: () => after(2000, 'handled' as SyncToggleResult) });
     await vi.advanceTimersByTimeAsync(2000);

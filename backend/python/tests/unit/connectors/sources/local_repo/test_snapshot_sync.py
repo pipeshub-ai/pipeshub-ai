@@ -16,6 +16,7 @@ from app.connectors.sources.local_folder import scan
 from app.connectors.sources.local_repo import snapshot_walk, store
 from app.connectors.sources.local_repo.connector import LocalRepoConnector
 from app.utils.error_class import classify_error
+from tests.support.descriptors import open_under
 from tests.support.eventually import until
 from tests.support.log_capture import assert_event_absent, failure_line, logged_line
 from tests.support.read_while_held import returns_while_held
@@ -511,7 +512,7 @@ async def test_the_verifier_and_its_hashing_run_off_the_event_loop(world, monkey
 
 def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_device_check(world, monkeypatch):
     push(world, **{"a.py": "abc\n"})
-    before = len(os.listdir("/proc/self/fd"))
+    before = open_under(world.dir)
     real, objects = os.stat, str(world.objects)
 
     def gone(path, *args, **kwargs):
@@ -524,7 +525,7 @@ def test_open_object_closes_its_descriptor_when_the_repository_goes_before_the_d
         with pytest.raises(store.StoreError):
             world.open_object(sha("abc\n"), 4)
     monkeypatch.undo()
-    assert len(os.listdir("/proc/self/fd")) == before
+    assert open_under(world.dir) == before
 
 
 def test_a_repository_removed_mid_sync_is_not_made_again_by_its_lease_or_its_bookkeeping(world):
@@ -693,16 +694,15 @@ async def test_a_resend_request_for_a_file_that_left_the_repository_is_forgotten
     assert world.resend_paths() == set()
 
 
-async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak_the_descriptor(world, monkeypatch):
+async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak_the_descriptor(world, monkeypatch, tmp_path):
     import asyncio
-    import os
     import threading
 
     push(world, **{"a.py": "x = 1\n"})
     monkeypatch.setenv("PIPESHUB_LOCAL_REPO_READ_SNAPSHOTS", "1")
     c, graph = connector()
     await c.run_sync()
-    before = len(os.listdir("/proc/self/fd"))
+    before = open_under(tmp_path)  # the store's base folder: the repository and its read snapshots
     real = c._open_for_reading
     attempt: dict[str, threading.Event] = {}
 
@@ -725,8 +725,8 @@ async def test_a_stream_cancelled_while_its_object_is_being_opened_does_not_leak
         with pytest.raises(asyncio.CancelledError):
             await task
         assert await asyncio.to_thread(attempt["finished"].wait, 20)  # this attempt's worker is done before the next starts
-        assert await until(lambda: len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {}))  # and so is its cleanup
-    assert len(os.listdir("/proc/self/fd")) <= before and not getattr(c, "_opened", {})
+        assert await until(lambda: open_under(tmp_path) <= before and not getattr(c, "_opened", {}))  # and so is its cleanup
+    assert open_under(tmp_path) <= before and not getattr(c, "_opened", {})
 
 
 def test_a_write_on_a_removed_repository_refuses_and_leaves_no_folder_behind(world):
@@ -770,6 +770,7 @@ def test_a_build_whose_repository_was_removed_while_it_ran_switches_nothing_and_
     status = world.request_commit()
     with pytest.raises(FileNotFoundError):
         world.wait_commit(status["epoch"], 60)
+    assert store._builds[str(world.dir)].done.wait(60)  # the wait above can end as the database goes, with the folder still being removed
     assert not world.dir.exists(), sorted(p.name for p in world.dir.rglob("*"))
 
 
