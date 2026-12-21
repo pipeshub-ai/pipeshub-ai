@@ -10,7 +10,17 @@ served while it is off unless its setting ``recordsWhenOff`` says hide, and then
 - an admin turned it off (``adminOffAt`` set by the toggle, cleared by turning it on): hidden at once;
 - its credentials were found revoked (``credentialsRevokedAt``, set when token refresh gives up, cleared by a successful
   sign-in): served for ``REVOKED_GRACE_MS``, then hidden until it signs in again;
-- turned off for a configuration save: no marker is written, so it is never hidden for that.
+- turned off for a configuration save (``configSaveOffAt``, set by the toggle's ``forConfigSave`` off, cleared by turning it
+  on): served for ``CONFIG_SAVE_GRACE_MS``, then hidden as an admin's off is. A save that was abandoned (the tab closed, the
+  save failed) leaves the connector off, and that off then hides like any other. Read here, at every read, so nothing has
+  to fire at the end of the window, and a restart cannot lose it.
+
+Turning a connector on clears both markers only after its ``appEnabled`` event is published (the toggle in
+``connectors/api/router.py``): a turn-on whose handoff fails leaves the records hidden.
+
+Mixed versions: a reader from before this gate ignores all of these fields and serves an off connector's records. During a
+rollback or a rollout that runs both versions, records of a hidden connector can be read through an older node until every
+node runs this version.
 
 ``isActive`` is not read: four writers set it false for different reasons, and only the reason says whether to hide.
 
@@ -32,10 +42,14 @@ if TYPE_CHECKING:
 RECORDS_WHEN_OFF = "recordsWhenOff"
 ADMIN_OFF_AT = "adminOffAt"
 CREDENTIALS_REVOKED_AT = "credentialsRevokedAt"
+CONFIG_SAVE_OFF_AT = "configSaveOffAt"
 KEEP_WHEN_OFF = "keep"
 HIDE_WHEN_OFF = "hide"
 RECORDS_WHEN_OFF_VALUES = (KEEP_WHEN_OFF, HIDE_WHEN_OFF)
 REVOKED_GRACE_MS = 24 * 60 * 60 * 1000
+# Saving a configuration takes an admin a few minutes in the panel, including a sign-in on the source; thirty covers a slow
+# one with room to spare. Past it the save is taken as abandoned and the off as meant, so records hide within half an hour.
+CONFIG_SAVE_GRACE_MS = 30 * 60 * 1000
 
 
 def is_app_deleting(app: Mapping[str, Any] | None) -> bool:
@@ -57,13 +71,19 @@ def is_app_served(app: Mapping[str, Any] | None, now_ms: int | None = None) -> b
         return True
     if app.get(ADMIN_OFF_AT) is not None:
         return False
-    revoked = app.get(CREDENTIALS_REVOKED_AT)
-    if revoked is None:
-        return True
-    if isinstance(revoked, bool) or not isinstance(revoked, (int, float)):
-        return False
     now = int(time.time() * 1000) if now_ms is None else now_ms
-    return revoked > now - REVOKED_GRACE_MS
+    return _within(app.get(CREDENTIALS_REVOKED_AT), now - REVOKED_GRACE_MS) and _within(
+        app.get(CONFIG_SAVE_OFF_AT), now - CONFIG_SAVE_GRACE_MS,
+    )
+
+
+def _within(marked: Any, since: int) -> bool:  # noqa: ANN401
+    """No marker, or one set after ``since``. A marker that is not a number fails closed."""
+    if marked is None:
+        return True
+    if isinstance(marked, bool) or not isinstance(marked, (int, float)):
+        return False
+    return marked > since
 
 
 def aql_app_not_deleting(var: str) -> str:
@@ -80,30 +100,43 @@ def sql_app_not_deleting(alias: str) -> str:
     return f"coalesce({alias}.doc->>'status', '') <> '{APP_STATUS_DELETING}'"
 
 
-# The served clauses read the store's clock (ms): the grace is a day, so skew against the writer's clock does not matter.
+# The served clauses read the store's clock (ms) against a time the API's clock wrote: skew of a few seconds moves the
+# end of the half-hour configuration-save window by as much, which does not matter for it.
 def aql_app_served(var: str) -> str:
+    def within(field: str, grace_ms: int) -> str:
+        return f"({var}.{field} == null OR (IS_NUMBER({var}.{field}) AND {var}.{field} > DATE_NOW() - {grace_ms}))"
+
     return (
         f'({aql_app_not_deleting(var)} AND ({var}.{RECORDS_WHEN_OFF} == null OR {var}.{RECORDS_WHEN_OFF} == "{KEEP_WHEN_OFF}"'
-        f" OR ({var}.{ADMIN_OFF_AT} == null AND ({var}.{CREDENTIALS_REVOKED_AT} == null"
-        f" OR (IS_NUMBER({var}.{CREDENTIALS_REVOKED_AT}) AND {var}.{CREDENTIALS_REVOKED_AT} > DATE_NOW() - {REVOKED_GRACE_MS})))))"
+        f" OR ({var}.{ADMIN_OFF_AT} == null AND {within(CREDENTIALS_REVOKED_AT, REVOKED_GRACE_MS)}"
+        f" AND {within(CONFIG_SAVE_OFF_AT, CONFIG_SAVE_GRACE_MS)})))"
     )
 
 
 def cypher_app_served(var: str) -> str:
-    # A revoked time that is not a number compares as null, and WHERE drops null: hidden.
+    # A marked time that is not a number compares as null, and WHERE drops null: hidden.
+    def within(field: str, grace_ms: int) -> str:
+        return f"({var}.{field} IS NULL OR {var}.{field} > timestamp() - {grace_ms})"
+
     return (
         f"({cypher_app_not_deleting(var)} AND (coalesce({var}.{RECORDS_WHEN_OFF}, '{KEEP_WHEN_OFF}') = '{KEEP_WHEN_OFF}'"
-        f" OR ({var}.{ADMIN_OFF_AT} IS NULL AND ({var}.{CREDENTIALS_REVOKED_AT} IS NULL"
-        f" OR {var}.{CREDENTIALS_REVOKED_AT} > timestamp() - {REVOKED_GRACE_MS}))))"
+        f" OR ({var}.{ADMIN_OFF_AT} IS NULL AND {within(CREDENTIALS_REVOKED_AT, REVOKED_GRACE_MS)}"
+        f" AND {within(CONFIG_SAVE_OFF_AT, CONFIG_SAVE_GRACE_MS)})))"
     )
 
 
 def sql_app_served(alias: str) -> str:
-    """For a ``graph.nodes`` row. A JSON null reads as SQL NULL through ``->>``; the CASE keeps a revoked time that is not a number from being cast."""
+    """For a ``graph.nodes`` row. A JSON null reads as SQL NULL through ``->>``; the CASE keeps a marked time that is not a number from being cast."""
     doc = f"{alias}.doc"
+
+    def within(field: str, grace_ms: int) -> str:
+        return (
+            f"({doc}->>'{field}' IS NULL OR CASE WHEN jsonb_typeof({doc}->'{field}') = 'number'"
+            f" THEN ({doc}->>'{field}')::numeric > extract(epoch FROM now()) * 1000 - {grace_ms} ELSE false END)"
+        )
+
     return (
         f"({sql_app_not_deleting(alias)} AND (coalesce({doc}->>'{RECORDS_WHEN_OFF}', '{KEEP_WHEN_OFF}') = '{KEEP_WHEN_OFF}'"
-        f" OR ({doc}->>'{ADMIN_OFF_AT}' IS NULL AND ({doc}->>'{CREDENTIALS_REVOKED_AT}' IS NULL"
-        f" OR CASE WHEN jsonb_typeof({doc}->'{CREDENTIALS_REVOKED_AT}') = 'number'"
-        f" THEN ({doc}->>'{CREDENTIALS_REVOKED_AT}')::numeric > extract(epoch FROM now()) * 1000 - {REVOKED_GRACE_MS} ELSE false END))))"
+        f" OR ({doc}->>'{ADMIN_OFF_AT}' IS NULL AND {within(CREDENTIALS_REVOKED_AT, REVOKED_GRACE_MS)}"
+        f" AND {within(CONFIG_SAVE_OFF_AT, CONFIG_SAVE_GRACE_MS)})))"
     )

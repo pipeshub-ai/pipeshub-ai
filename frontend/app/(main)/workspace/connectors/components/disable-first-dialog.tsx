@@ -56,7 +56,7 @@ export interface DisableFirstDialogProps {
    */
   disabledNoticeSource?: string;
 
-  /** The off is only to save a configuration change: the backend then never hides the connector's records. */
+  /** The off is only to save a configuration change: the backend hides the connector's records only after 30 minutes. */
   forConfigSave?: boolean;
 
   /**

@@ -4625,7 +4625,7 @@
           },
           "hide": {
             "label": "Datensätze ausblenden",
-            "description": "Beim Ausschalten werden die Datensätze sofort ausgeblendet. Akzeptiert {{source}} die Anmeldung des Connectors nicht mehr, bleiben die Datensätze 24 Stunden durchsuchbar und werden dann ausgeblendet, bis sich jemand erneut anmeldet. Ausschalten nur zum Speichern von Konfigurationsänderungen blendet sie nie aus. Es wird nichts gelöscht; Einschalten zeigt sie wieder an."
+            "description": "Beim Ausschalten werden die Datensätze sofort ausgeblendet. Akzeptiert {{source}} die Anmeldung des Connectors nicht mehr, bleiben die Datensätze 24 Stunden durchsuchbar und werden dann ausgeblendet, bis sich jemand erneut anmeldet. Ausschalten nur zum Speichern von Konfigurationsänderungen blendet sie erst nach 30 Minuten aus. Es wird nichts gelöscht; Einschalten zeigt sie wieder an."
           },
           "adminOnly": "Bei einem Team-Connector kann nur ein Admin dies ändern.",
           "saveError": "Die Einstellung konnte nicht gespeichert werden. Versuchen Sie es erneut."

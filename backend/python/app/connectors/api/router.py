@@ -277,13 +277,14 @@ from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import read_platform_feature_flag
 from app.services.graph_db.common.app_visibility import (
     ADMIN_OFF_AT,
+    CONFIG_SAVE_OFF_AT,
     CREDENTIALS_REVOKED_AT,
     RECORDS_WHEN_OFF,
     RECORDS_WHEN_OFF_VALUES,
     records_when_off,
 )
 from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
-from app.services.graph_db.conditions import NOT_TRUE, Cond
+from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -9838,6 +9839,27 @@ async def _mark_admin_off(
         await notify_connector_permissions_changed(connector_id, org_id)
 
 
+_OFF_MARKERS = (ADMIN_OFF_AT, CONFIG_SAVE_OFF_AT)
+
+
+def _has_off_marker(stored: dict[str, Any]) -> bool:
+    return any(stored.get(marker) is not None for marker in _OFF_MARKERS)
+
+
+async def _clear_off_markers(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, *, is_admin: bool,
+    conditions: list[Cond],
+) -> None:
+    """Serve an on connector's records again: clear the off markers, only while ``conditions`` hold (the caller's on is still
+    the connector's state), then drop the caches keyed on it. Raises a store failure: the records stay hidden, which the
+    caller answers."""
+    if await connector_registry.update_connector_instance(
+        connector_id=connector_id, updates=dict.fromkeys(_OFF_MARKERS), user_id=user_id, org_id=org_id,
+        is_admin=is_admin, raise_on_error=True, conditions=conditions,
+    ):
+        await notify_connector_permissions_changed(connector_id, org_id)
+
+
 # The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
 @router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
 async def update_connector_records_when_off(
@@ -9929,7 +9951,7 @@ async def toggle_connector_instance(
         body = await read_json_object(request)
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
-        # A temporary off before a configuration save: it never hides the connector's records (no admin-off marker).
+        # A temporary off before a configuration save: it hides the records only once CONFIG_SAVE_GRACE_MS has passed.
         for_config_save = body.get("forConfigSave") is True
         if not toggle_type or toggle_type not in ["sync", "agent"]:
             logger.error(f"Toggle type is required and must be 'sync' or 'agent'. Got {toggle_type}")
@@ -10039,6 +10061,12 @@ async def toggle_connector_instance(
                 # A write, so a running sync's lock refuses it as it refuses any change; a retry that writes nothing is not.
                 _check_connector_not_locked(instance)
                 await _mark_admin_off(connector_registry, connector_id, user_id, org_id, is_admin=is_admin)
+            if toggle_type == "sync" and target_status and _has_off_marker(stored):
+                # On already, with a marker left: the clear after an earlier on's event failed, and this is the admin's retry.
+                # Not refused by the lock: the sync that on started holds it, and clearing the markers changes nothing it reads.
+                await _clear_off_markers(
+                    connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=[Cond("isActive", IS_TRUE)],
+                )
             # Already in the requested state, e.g. a retry of a request that landed:
             # no write, no event, so no second sync or cleanup.
             logger.info(
@@ -10144,10 +10172,10 @@ async def toggle_connector_instance(
             "updatedBy": user_id,
             **owner_updates,
         }
-        if toggle_type == "sync" and (target_status or not for_config_save):
-            # The admin-off marker the gate reads: set by turning sync off (not for a configuration save), cleared by any
-            # turn on (a connector that syncs is not off). Restored by a revert.
-            owner_updates = {**owner_updates, ADMIN_OFF_AT: None if target_status else now}
+        if toggle_type == "sync" and not target_status:
+            # The off marker the gate reads: an admin's off hides at once, a configuration save's after CONFIG_SAVE_GRACE_MS.
+            # Restored by a revert. A turn on clears the markers only once its appEnabled is published (below).
+            owner_updates = {**owner_updates, CONFIG_SAVE_OFF_AT if for_config_save else ADMIN_OFF_AT: now}
         updates.update(owner_updates)
         if toggle_type == "sync" and target_status:
             # The stranded-record sweep waits this long past it before sending
@@ -10202,7 +10230,7 @@ async def toggle_connector_instance(
             )
 
         logger.info(f"Successfully toggled connector instance {connector_id} {toggle_type} to {target_status}")
-        if ADMIN_OFF_AT in owner_updates:
+        if any(marker in owner_updates for marker in _OFF_MARKERS):
             await notify_connector_permissions_changed(connector_id, org_id)
 
         if toggle_type == "sync":
@@ -10248,7 +10276,7 @@ async def toggle_connector_instance(
                     logger=logger,
                     toggle_seq=toggle_seq if target_status else None,
                 )
-                if reverted and ADMIN_OFF_AT in owner_updates:
+                if reverted and any(marker in owner_updates for marker in _OFF_MARKERS):
                     await notify_connector_permissions_changed(connector_id, org_id)  # the marker is back as it was
                 if reverted and target_status:
                     await evict_cached_connector(container, connector_id, logger)
@@ -10262,6 +10290,22 @@ async def toggle_connector_instance(
             # cleanup waits for a sync still running here, which appDisabled stops.
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
+            elif _has_off_marker(stored):
+                # The handoff is published, so the records come back now and not before: a failed publish above left them
+                # hidden. Only while this on is the connector's last toggle, so a later off's marker is never cleared.
+                kept_on = [Cond("isActive", IS_TRUE)]
+                if toggle_seq is not None:
+                    kept_on.insert(0, Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, toggle_seq))
+                try:
+                    await _clear_off_markers(
+                        connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=kept_on,
+                    )
+                except Exception as e:
+                    log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_unhide", connector_id=connector_id)
+                    raise HTTPException(
+                        status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                        detail="The connector is on, but its records are still hidden. Turn it on again to show them.",
+                    ) from e
 
         await tell_owner_of_toggle(
             container, instance, actor_id=user_id, org_id=bound_org_id(),

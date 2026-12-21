@@ -95,7 +95,7 @@ describe('DisableFirstDialog', () => {
     expect(onProceed).not.toHaveBeenCalled();
   });
 
-  it('marks an off made to save configuration, so the backend never hides the records for it', async () => {
+  it('marks an off made to save configuration, so the backend hides the records only after 30 minutes', async () => {
     const { onProceed } = renderDialog({ forConfigSave: true });
 
     fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));

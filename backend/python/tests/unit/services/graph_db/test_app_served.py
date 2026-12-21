@@ -6,6 +6,8 @@ import pytest
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.app_visibility import (
     ADMIN_OFF_AT,
+    CONFIG_SAVE_GRACE_MS,
+    CONFIG_SAVE_OFF_AT,
     CREDENTIALS_REVOKED_AT,
     RECORDS_WHEN_OFF,
     REVOKED_GRACE_MS,
@@ -38,9 +40,21 @@ NOW = 1_800_000_000_000
     ({RECORDS_WHEN_OFF: "hide", CREDENTIALS_REVOKED_AT: True}, False),
     ({"status": "DELETING"}, False),
     ({RECORDS_WHEN_OFF: "keep", "status": "DELETING"}, False),
+    # An off for a configuration save keeps serving while the save may still come, then is an off like any other.
+    ({RECORDS_WHEN_OFF: "hide", CONFIG_SAVE_OFF_AT: NOW - CONFIG_SAVE_GRACE_MS + 1}, True),
+    ({RECORDS_WHEN_OFF: "hide", CONFIG_SAVE_OFF_AT: NOW - CONFIG_SAVE_GRACE_MS}, False),
+    ({RECORDS_WHEN_OFF: "keep", CONFIG_SAVE_OFF_AT: NOW - 2 * CONFIG_SAVE_GRACE_MS}, True),
+    ({CONFIG_SAVE_OFF_AT: NOW - 2 * CONFIG_SAVE_GRACE_MS}, True),                       # existing connector: keep
+    ({RECORDS_WHEN_OFF: "hide", CONFIG_SAVE_OFF_AT: "soon"}, False),
+    ({RECORDS_WHEN_OFF: "hide", CONFIG_SAVE_OFF_AT: NOW, ADMIN_OFF_AT: NOW}, False),     # an admin's off hides at once
 ])
 def test_which_apps_are_served(app: dict, served: bool) -> None:
     assert is_app_served(app, now_ms=NOW) is served
+
+
+def test_a_configuration_save_keeps_records_readable_for_thirty_minutes() -> None:
+    """Long enough for an admin to finish a save; short enough that an abandoned one does not keep records readable past it."""
+    assert CONFIG_SAVE_GRACE_MS == 30 * 60 * 1000
 
 
 def test_an_app_that_could_not_be_read_is_not_served() -> None:

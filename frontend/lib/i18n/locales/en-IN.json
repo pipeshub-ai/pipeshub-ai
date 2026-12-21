@@ -4611,7 +4611,7 @@
           },
           "hide": {
             "label": "Hide records",
-            "description": "Turning the connector off hides its records at once. If {{source}} stops accepting the connector's sign-in, its records stay searchable for 24 hours, then are hidden until someone signs in again. Turning it off only to save configuration changes never hides them. Nothing is deleted, and turning it on shows them again."
+            "description": "Turning the connector off hides its records at once. If {{source}} stops accepting the connector's sign-in, its records stay searchable for 24 hours, then are hidden until someone signs in again. Turning it off only to save configuration changes hides them only after 30 minutes. Nothing is deleted, and turning it on shows them again."
           },
           "adminOnly": "Only an admin can change this for a team connector.",
           "saveError": "Couldn't save this setting. Try again."

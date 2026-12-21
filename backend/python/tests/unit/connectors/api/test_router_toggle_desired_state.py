@@ -42,7 +42,7 @@ def _instance(**overrides: object) -> dict[str, Any]:
 
 def _api_view(stored: dict[str, Any]) -> dict[str, Any]:
     """What the registry answers for a stored connector: its API view leaves the admin-off marker out."""
-    return {k: v for k, v in stored.items() if k != "adminOffAt"}
+    return {k: v for k, v in stored.items() if k not in ("adminOffAt", "configSaveOffAt")}
 
 
 def _graph(stored: dict[str, Any] | None = None) -> AsyncMock:

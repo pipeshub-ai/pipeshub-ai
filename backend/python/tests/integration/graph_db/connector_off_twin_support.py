@@ -6,7 +6,7 @@ user-app relation (``gated``), a sign-in as a source account of the connector (`
 that admits its creator (``limited``); each arm applies the off test itself, so each has its own twin. Every read path the product serves a record through answers for
 both (``paths``). ``on`` is always served; ``off`` is served or hidden as the state's row says. The connector gate
 (``app.services.graph_db.common.app_visibility``) decides it: hide when off, set by an admin, hides at once; revoked credentials
-hide only after ``REVOKED_GRACE_MS``; a temporary off for a configuration save never hides; a connector with no setting (made
+hide only after ``REVOKED_GRACE_MS``; an off for a configuration save hides only after ``CONFIG_SAVE_GRACE_MS``; a connector with no setting (made
 before the setting existed) keeps serving; a setting it cannot read hides.
 
 The PostgreSQL provider runs the same cases from ``postgres/test_connector_off_twin.py``.
@@ -23,7 +23,8 @@ from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 HOUR_MS = 3_600_000
 # Spelled out rather than imported: the twin must say the same against a tree that lacks the gate.
-POLICY, ADMIN_OFF, REVOKED = "recordsWhenOff", "adminOffAt", "credentialsRevokedAt"
+POLICY, ADMIN_OFF, REVOKED, CONFIG_SAVE_OFF = "recordsWhenOff", "adminOffAt", "credentialsRevokedAt", "configSaveOffAt"
+MINUTE_MS = 60_000
 READY = {"vectorMembershipBackfilled": True, "vectorMembershipBackfillExhausted": False}
 ARMS = ("gated", "linked", "limited")
 
@@ -38,8 +39,12 @@ def states(now: int) -> dict[str, tuple[dict[str, Any], bool]]:
         "hide_revoked_under_24h": ({**off, "isAuthenticated": False, POLICY: "hide", REVOKED: now - 23 * HOUR_MS}, True),
         "hide_revoked_over_24h": ({**off, "isAuthenticated": False, POLICY: "hide", REVOKED: now - 25 * HOUR_MS}, False),
         "keep_revoked_over_24h": ({**off, "isAuthenticated": False, POLICY: "keep", REVOKED: now - 25 * HOUR_MS}, True),
-        # A configuration save turns sync off and drops the sign-in, and writes no off marker.
+        # A configuration save turns sync off and drops the sign-in, and marks its own off: served while the save may still
+        # come, hidden once that has passed (an abandoned save). One from before the marker existed has none: served.
         "hide_config_save_off": ({**off, "isAuthenticated": False, POLICY: "hide"}, True),
+        "hide_config_save_off_under_30m": ({**off, "isAuthenticated": False, POLICY: "hide", CONFIG_SAVE_OFF: now - 29 * MINUTE_MS}, True),
+        "hide_config_save_off_over_30m": ({**off, "isAuthenticated": False, POLICY: "hide", CONFIG_SAVE_OFF: now - 31 * MINUTE_MS}, False),
+        "keep_config_save_off_over_30m": ({**off, "isAuthenticated": False, POLICY: "keep", CONFIG_SAVE_OFF: now - 31 * MINUTE_MS}, True),
         # Made before the setting existed: no field, so it keeps serving (the default rule for existing connectors).
         "existing_admin_off": ({**off, ADMIN_OFF: now}, True),
         # A value the gate does not know is read as hide (fail closed).

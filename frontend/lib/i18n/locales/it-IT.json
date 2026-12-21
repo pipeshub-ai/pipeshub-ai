@@ -4805,7 +4805,7 @@
           },
           "hide": {
             "label": "Nascondi i record",
-            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione non li nasconde mai. Non viene eliminato nulla e, riattivandolo, tornano visibili."
+            "description": "Disattivando il connettore, i suoi record vengono nascosti subito. Se {{source}} smette di accettare l'accesso del connettore, i record restano ricercabili per 24 ore, poi vengono nascosti finché qualcuno non accede di nuovo. Disattivarlo solo per salvare modifiche alla configurazione li nasconde solo dopo 30 minuti. Non viene eliminato nulla e, riattivandolo, tornano visibili."
           },
           "adminOnly": "Solo un amministratore può modificarlo per un connettore del team.",
           "saveError": "Impossibile salvare questa impostazione. Riprova."

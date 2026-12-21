@@ -534,7 +534,7 @@ const connectorToggleSchema = z.object({
     // state, which a retried request undoes.
     enabled: z.boolean().optional(),
     fullSync: z.boolean().optional(),
-    // A temporary off before a configuration save: it never hides the connector's records.
+    // A temporary off before a configuration save: it hides the connector's records only after 30 minutes.
     forConfigSave: z.boolean().optional(),
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().max(255).optional(),

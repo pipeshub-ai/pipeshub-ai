@@ -10,13 +10,26 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from app.connectors.core.constants import ConnectorStateKeys
 from app.services.graph_db.common.app_visibility import (
     ADMIN_OFF_AT,
+    CONFIG_SAVE_OFF_AT,
     CREDENTIALS_REVOKED_AT,
     RECORDS_WHEN_OFF,
 )
-from app.services.graph_db.conditions import NOT_TRUE, Cond
-from tests.unit.connectors.api.test_router_toggle_desired_state import _toggle
+from app.services.graph_db.conditions import EQ, IS_TRUE, NOT_TRUE, Cond
+from tests.unit.connectors.api.test_router_toggle_desired_state import (
+    _BETA_PATCH,
+    _CONFIG_PATCH,
+    _EVICT_PATCH,
+    _FILTERS_PATCH,
+    _INIT_PATCH,
+    _api_view,
+    _graph,
+    _instance,
+    _request,
+    _toggle,
+)
 
 _NOTIFY = "app.connectors.api.router.notify_connector_permissions_changed"
 
@@ -43,18 +56,119 @@ async def test_an_admin_turning_sync_off_marks_the_off_as_theirs_and_drops_the_c
     notify.assert_awaited_once_with("c1", "o1")
 
 
-@pytest.mark.asyncio
-async def test_turning_sync_on_clears_the_marker() -> None:
-    _, request, notify = await _toggle_notified({"type": "sync", "enabled": True}, isActive=False, adminOffAt=5)
-    assert _written(request)[ADMIN_OFF_AT] is None
-    notify.assert_awaited_once()
+async def _toggle_traced(
+    body: dict[str, Any], *, publish_fails: bool = False, clear_fails: bool = False, **instance: object,
+) -> tuple[list[tuple[str, Any]], Any]:
+    """The toggle with its writes, its event and its cache drops in the order they happened. Answers the trace and the
+    toggle's answer (or the HTTPException it raised)."""
+    from app.connectors.api.router import toggle_connector_instance
+
+    trace: list[tuple[str, Any]] = []
+    stored = _instance(**instance)
+    request, graph = _request(body), _graph(stored)
+    registry = request.app.state.connector_registry
+    registry.get_connector_instance = AsyncMock(return_value=_api_view(stored))
+
+    async def write(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
+        trace.append(("write", kwargs))
+        if clear_fails and ADMIN_OFF_AT in kwargs["updates"] and "isActive" not in kwargs["updates"]:
+            raise ConnectionError("store blip")
+        return {"updatedAtTimestamp": 1000}
+
+    async def publish(**kwargs: Any) -> None:  # noqa: ANN401
+        trace.append(("publish", kwargs["message"]["eventType"]))
+        if publish_fails:
+            raise ConnectionError("broker blip")
+
+    async def notify(*args: Any) -> None:  # noqa: ANN401
+        trace.append(("notify", args))
+
+    registry.update_connector_instance = AsyncMock(side_effect=write)
+    request.app.container.messaging_producer.send_message = AsyncMock(side_effect=publish)
+    graph.update_node_fields_if_match = AsyncMock(side_effect=lambda *a, **_k: trace.append(("revert", a[2])) or True)
+    with patch(_BETA_PATCH, new_callable=AsyncMock), patch(_EVICT_PATCH, new_callable=AsyncMock), \
+         patch(_CONFIG_PATCH, return_value=AsyncMock()), patch(_FILTERS_PATCH, new_callable=AsyncMock), \
+         patch(_INIT_PATCH, new_callable=AsyncMock), patch(_NOTIFY, new=notify):
+        try:
+            answer: Any = await toggle_connector_instance("c1", request, graph_provider=graph)
+        except HTTPException as refused:
+            answer = refused
+    return trace, answer
+
+
+def _marker_writes(trace: list[tuple[str, Any]]) -> list[dict[str, Any]]:
+    return [kw for step, kw in trace if step == "write" and (ADMIN_OFF_AT in kw["updates"] or CONFIG_SAVE_OFF_AT in kw["updates"])]
 
 
 @pytest.mark.asyncio
-async def test_an_off_for_a_configuration_save_writes_no_marker() -> None:
+@pytest.mark.parametrize("marker", [ADMIN_OFF_AT, CONFIG_SAVE_OFF_AT])
+async def test_turning_sync_on_publishes_app_enabled_before_it_clears_the_marker(marker: str) -> None:
+    """Records come back only once the sync's handoff is published: the flip keeps the marker, then the clear (only while this
+    on is the connector's last toggle) and the cache drop follow the event."""
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False, **{marker: 5})
+    assert answer["changed"] is True
+    steps = [step for step, _ in trace]
+    assert steps == ["write", "publish", "write", "notify"], steps
+    flip, clear = trace[0][1], trace[2][1]
+    assert flip["updates"]["isActive"] is True
+    assert ADMIN_OFF_AT not in flip["updates"] and CONFIG_SAVE_OFF_AT not in flip["updates"]
+    assert clear["updates"] == {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}
+    assert clear["conditions"] == [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond("isActive", IS_TRUE)]
+
+
+@pytest.mark.asyncio
+async def test_turning_sync_on_without_a_marker_writes_none() -> None:
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False)
+    assert answer["changed"] is True
+    assert _marker_writes(trace) == []
+    assert [step for step, _ in trace] == ["write", "publish"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_app_enabled_publish_keeps_the_records_hidden() -> None:
+    """The handoff failed: the marker was never cleared and no cache was dropped, so nothing could read the records."""
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, publish_fails=True, isActive=False, adminOffAt=5)
+    assert isinstance(answer, HTTPException) and answer.status_code == 500
+    assert _marker_writes(trace) == []
+    assert not [step for step, _ in trace if step == "notify"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_clear_after_the_publish_answers_an_error_and_a_retried_on_clears_it() -> None:
+    """The connector is on but its records are still hidden: the toggle says so (500), and the admin's retry, which finds the
+    connector already on, clears the marker without a second event. Not refused by the lock the new sync holds."""
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, clear_fails=True, isActive=False, adminOffAt=5)
+    assert isinstance(answer, HTTPException) and answer.status_code == 500
+    assert "on" in answer.detail.lower()
+    assert not [step for step, _ in trace if step == "notify"]
+
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=True, isLocked=True, adminOffAt=5)
+    assert answer["changed"] is False
+    assert [step for step, _ in trace] == ["write", "notify"]
+    assert trace[0][1]["updates"] == {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}
+    assert trace[0][1]["conditions"] == [Cond("isActive", IS_TRUE)]
+
+
+@pytest.mark.asyncio
+async def test_an_off_for_a_configuration_save_writes_its_own_marker_not_the_admins() -> None:
+    """The save's off keeps the records readable for a while, and is an off like any other once that ends (the gate's
+    CONFIG_SAVE_GRACE_MS), so an abandoned save does not keep them readable for ever."""
     _, request, notify = await _toggle_notified({"type": "sync", "enabled": False, "forConfigSave": True}, isActive=True)
-    assert ADMIN_OFF_AT not in _written(request)
-    notify.assert_not_awaited()
+    written = _written(request)
+    assert ADMIN_OFF_AT not in written
+    assert isinstance(written[CONFIG_SAVE_OFF_AT], int)
+    notify.assert_awaited_once_with("c1", "o1")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_configuration_save_off_puts_back_the_marker_it_replaced() -> None:
+    trace, answer = await _toggle_traced(
+        {"type": "sync", "enabled": False, "forConfigSave": True}, publish_fails=True, isActive=True,
+    )
+    assert isinstance(answer, HTTPException)
+    assert CONFIG_SAVE_OFF_AT in trace[0][1]["updates"]
+    reverted = [kw for step, kw in trace if step == "revert"]
+    assert reverted and reverted[0][CONFIG_SAVE_OFF_AT] is None and reverted[0]["isActive"] is True
 
 
 @pytest.mark.asyncio
@@ -276,9 +390,9 @@ async def test_a_switch_off_moves_the_connectors_permission_epoch_without_a_warn
 @pytest.mark.asyncio
 async def test_turning_sync_on_with_for_config_save_still_clears_the_marker() -> None:
     """An on is never an off for a configuration save; a connector that syncs is not off."""
-    _, request, notify = await _toggle_notified({"type": "sync", "enabled": True, "forConfigSave": True}, isActive=False, adminOffAt=5)
-    assert _written(request)[ADMIN_OFF_AT] is None
-    notify.assert_awaited_once()
+    trace, _ = await _toggle_traced({"type": "sync", "enabled": True, "forConfigSave": True}, isActive=False, adminOffAt=5)
+    assert [kw["updates"] for kw in _marker_writes(trace)] == [{ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}]
+    assert [step for step, _ in trace][-1] == "notify"
 
 
 @pytest.mark.asyncio
@@ -439,9 +553,9 @@ async def test_a_sign_in_whose_clear_is_not_recorded_fails_and_keeps_no_connecto
 
 
 @pytest.mark.asyncio
-async def test_a_failed_turn_on_puts_back_the_stored_marker_the_api_view_leaves_out() -> None:
-    """The registry's view of a connector has no admin-off marker; the revert restores the stored one, so a connector an
-    admin turned off stays hidden under ``hide`` when its turn-on fails."""
+async def test_a_failed_turn_on_never_touches_the_stored_marker() -> None:
+    """A turn-on whose event fails never cleared the admin-off marker (it is cleared only after the event is published), so
+    neither the flip nor its revert writes it, and a connector an admin turned off stays hidden under ``hide``."""
     from app.connectors.api.router import toggle_connector_instance
     from tests.unit.connectors.api import test_router_toggle_desired_state as h
 
@@ -458,8 +572,8 @@ async def test_a_failed_turn_on_puts_back_the_stored_marker_the_api_view_leaves_
          patch("app.connectors.api.router._send_revert_disabled", new_callable=AsyncMock), \
          pytest.raises(HTTPException):
         await toggle_connector_instance("c1", request, graph_provider=graph)
-    assert _written(request)[ADMIN_OFF_AT] is None                                      # the turn-on cleared it
-    assert graph.update_node_fields_if_match.await_args.args[2][ADMIN_OFF_AT] == 5     # and the revert put it back
+    assert ADMIN_OFF_AT not in _written(request)                                        # the flip kept it
+    assert ADMIN_OFF_AT not in graph.update_node_fields_if_match.await_args.args[2]   # and the revert has nothing to restore
 
 
 @pytest.mark.asyncio

@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTestFiles": 4625,
+ "claimedTests": 50707,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3845
  },
  "components": [
   {
@@ -28897,15 +28897,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 404,
-   "tests": 3024,
+   "files": 406,
+   "tests": 3033,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 388
+    "unit": 390
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2968
+    "unit": 2977
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29890,7 +29890,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/disable-first-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/instance-card-removing.test.tsx",
@@ -30043,7 +30043,19 @@
      "tests": 28
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/records-when-off-section.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/remove-keeps-the-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/settings-tab-records-when-off.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 1

@@ -23647,8 +23647,9 @@ components:
           type: boolean
           default: false
           description: |
-            Turning sync off only so a configuration change can be saved. Such an off does not hide the
-            connector's records, whatever `recordsWhenOff` says.
+            Turning sync off only so a configuration change can be saved. Such an off keeps the connector's
+            records readable for 30 minutes, whatever `recordsWhenOff` says; after that, a connector still off
+            is treated as turned off, and `recordsWhenOff` applies.
         deviceId:
           type: string
           minLength: 1

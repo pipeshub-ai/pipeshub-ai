@@ -4679,7 +4679,7 @@
           },
           "hide": {
             "label": "Ocultar los registros",
-            "description": "Al desactivar el conector, sus registros se ocultan al instante. Si {{source}} deja de aceptar el inicio de sesión del conector, sus registros siguen en la búsqueda durante 24 horas y luego se ocultan hasta que alguien vuelva a iniciar sesión. Desactivarlo solo para guardar cambios de configuración nunca los oculta. No se elimina nada y, al activarlo, vuelven a mostrarse."
+            "description": "Al desactivar el conector, sus registros se ocultan al instante. Si {{source}} deja de aceptar el inicio de sesión del conector, sus registros siguen en la búsqueda durante 24 horas y luego se ocultan hasta que alguien vuelva a iniciar sesión. Desactivarlo solo para guardar cambios de configuración los oculta solo después de 30 minutos. No se elimina nada y, al activarlo, vuelven a mostrarse."
           },
           "adminOnly": "Solo un administrador puede cambiar esto en un conector de equipo.",
           "saveError": "No se pudo guardar este ajuste. Inténtalo de nuevo."

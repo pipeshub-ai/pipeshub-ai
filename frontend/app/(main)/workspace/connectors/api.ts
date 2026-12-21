@@ -396,7 +396,7 @@ export const ConnectorsApi = {
    * info toast; every other failure keeps the generic error toast and its
    * backend message. `device` is the desktop enabling a Local FS connector;
    * the backend claims it as owner on first enable and refuses any other.
-   * `forConfigSave` marks an off made only to save a configuration change: it never hides the records.
+   * `forConfigSave` marks an off made only to save a configuration change: it hides the records only after 30 minutes.
    */
   async toggleConnector(
     connectorId: string,
