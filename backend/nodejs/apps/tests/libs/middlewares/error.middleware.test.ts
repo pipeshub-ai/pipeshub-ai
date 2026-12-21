@@ -8,7 +8,8 @@ import multer from 'multer'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { envGuard } from '../../helpers/env-guard'
-import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
+import { ErrorMiddleware, SAML_HANDOFF_COOKIE_NAME } from '../../../src/libs/middlewares/error.middleware'
+import { SAML_HANDOFF_COOKIE } from '../../../src/ee/modules/auth/routes/saml.routes'
 import {
   BadRequestError,
   UnauthorizedError,
@@ -254,6 +255,7 @@ describe('ErrorMiddleware', () => {
       ['a refused sign-in session token', new UnauthorizedError('Invalid session'), { 'x-session-token': 'ended' }],
       ['a wrong submitted credential without any header', new WrongCredentialError('Wrong sign-in code'), {}],
       ['a sign-in step sent without its session, which an audit event names', refusal(new UnauthorizedError('Invalid session token'), 'no_session'), {}],
+      ['a refused sign-in handoff cookie', new UnauthorizedError('Invalid or expired sign-in code'), { cookie: `theme=dark; ${SAML_HANDOFF_COOKIE_NAME}=spent` }],
       ['a 403 without any header', new ForbiddenError('Access denied'), {}],
     ] as [string, Error, Record<string, string>][]) {
       it(`keeps ${label} at warn`, () => {
@@ -263,6 +265,24 @@ describe('ErrorMiddleware', () => {
         expect(((ErrorMiddleware as any).logger.info as sinon.SinonStub).called).to.be.false
       })
     }
+
+    // The name is matched exactly: a cookie that only contains it, or carries it as a value, is not the credential.
+    for (const cookie of [
+      'theme=dark; sidebar=open',
+      `x_${SAML_HANDOFF_COOKIE_NAME}=1; ${SAML_HANDOFF_COOKIE_NAME}_old=1`,
+      `last=${SAML_HANDOFF_COOKIE_NAME}`,
+    ]) {
+      it(`keeps a 401 with no credential at info when its only cookies are "${cookie}"`, () => {
+        handler(new UnauthorizedError('No token provided'), createMockRequest({ headers: { cookie } }), createMockResponse(), createMockNext())
+
+        expect(((ErrorMiddleware as any).logger.info as sinon.SinonStub).calledOnce).to.be.true
+        expect(loggerWarnStub.called).to.be.false
+      })
+    }
+
+    it('names the handoff cookie as the route that sets it does', () => {
+      expect(SAML_HANDOFF_COOKIE_NAME).to.equal(SAML_HANDOFF_COOKIE)
+    })
 
     it('logs an error that is not ours at error', () => {
       handler(new Error('boom'), createMockRequest(), createMockResponse(), createMockNext())

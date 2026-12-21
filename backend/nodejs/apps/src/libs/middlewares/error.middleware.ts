@@ -132,12 +132,30 @@ const omitAccessNotices = (
 const MAX_RELAYED_REASON_CHARS = 300;
 
 /**
- * The request sent neither a bearer nor a sign-in session token. Its 401 is the answer an anonymous caller is meant to
- * get (the probe every MCP client sends before it starts OAuth), not a credential that was checked and refused.
+ * The cookie that carries the one-time code of a browser SAML sign-in to its exchange route. Named here, not imported
+ * from that route, because this folder does not depend on a module's routes; a test holds the two names together.
+ */
+export const SAML_HANDOFF_COOKIE_NAME = 'pipeshub_saml_handoff';
+
+/** The request carries the sign-in handoff cookie: an exact match on the cookie's name, never a substring. */
+const sentHandoffCookie = (cookieHeader: unknown): boolean =>
+  typeof cookieHeader === 'string' &&
+  cookieHeader
+    .split(';')
+    .some((part) => part.split('=')[0]?.trim() === SAML_HANDOFF_COOKIE_NAME);
+
+/**
+ * The request sent no bearer, no sign-in session token and no sign-in handoff cookie. Its 401 is the answer an
+ * anonymous caller is meant to get (the probe every MCP client sends before it starts OAuth), not a credential that
+ * was checked and refused.
  */
 const sentNoCredential = (req: Request): boolean => {
   const headers = req.headers as Request['headers'] | undefined;
-  return !headers?.authorization && !headers?.['x-session-token'];
+  return (
+    !headers?.authorization &&
+    !headers?.['x-session-token'] &&
+    !sentHandoffCookie(headers?.cookie)
+  );
 };
 
 export class ErrorMiddleware {
