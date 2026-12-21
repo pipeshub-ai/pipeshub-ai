@@ -492,7 +492,9 @@ While the old and the new pod both run, a sync may still be running in the old o
 most app pods plus the surge pods) so the new pod's start-up check leaves alone a sync whose progress is still moving, and marks
 failed only one with no progress for the stale window (`CONNECTOR_SYNC_STALE_AFTER_SEC`, 30 minutes), as it does with several pods.
 A sync started in the same pod is the exception: when the app container restarts after a crash, its one connectors process is gone,
-so the sync it left is marked failed and resumed at once.
+so the sync it left is marked failed and resumed at once. On a release of one app pod (`PIPESHUB_APP_MAX_REPLICAS` 1), a sync another
+pod started whose progress has not moved for 5 minutes is marked failed and resumed then: a running sync moves its progress every
+minute, so that pod has been replaced and is gone.
 
 When the app pod mounts a disk of its own, the values are used as given: a ReadWriteOnce app volume (`persistence.enabled` without
 `ReadWriteMany` in `persistence.accessModes`), `sandbox.dind.storage.existingClaim` while the DinD sidecar runs in the app pod

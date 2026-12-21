@@ -129,6 +129,25 @@ def run_left_by_this_pod(doc: dict, *, workers: int, sync_executor: bool) -> boo
     return bool(pod) and pod == this_pod() and workers == 1 and not sync_executor
 
 
+# On a release of one pod the only other pod is a rollout's surge pod or the one it replaced, and a live run there moves its
+# heartbeat every minute. A run that pod recorded whose heartbeat stood this long was left by a pod that is gone.
+REPLACED_POD_STALE_AFTER_SEC = 300
+
+
+def run_left_by_replaced_pod(doc: dict, *, workers: int, sync_executor: bool) -> bool:
+    """The run a running row shows was started by another pod of a one-pod release (``PIPESHUB_APP_MAX_REPLICAS`` is 1), with
+    one connectors process per pod and no sync executor: once its heartbeat has stood for ``REPLACED_POD_STALE_AFTER_SEC``,
+    that pod is gone and no other process can be running it. A replacement pod has a new name, so without this its run waits
+    for the whole stale window. A row with no pod (started by a process on an earlier version) is not taken."""
+    if doc.get("status") not in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+        return False
+    pod = doc.get(SYNC_RUN_POD)
+    return (
+        bool(pod) and pod != this_pod() and workers == 1 and not sync_executor
+        and _replica_count("PIPESHUB_APP_MAX_REPLICAS") == 1
+    )
+
+
 def connector_processes(workers: int) -> int:
     """How many connectors processes may run at once: ``workers`` in each replica. More than one means a sync can be
     running in another process, where this one cannot see it."""

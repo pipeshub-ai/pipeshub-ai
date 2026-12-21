@@ -93,7 +93,7 @@ from app.connectors.core.sync.sync_runner import (
     observe_pod_heartbeat,
     repair_stale_sync,
     resumes_interrupted_full_sync,
-    sync_progress_is_stale,
+    run_looks_dead,
 )
 from app.connectors.core.sync.task_manager import (
     code_edge_build_task_manager,
@@ -442,14 +442,18 @@ async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict
                 await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
 
 
+def _progress_stale(doc: dict, now_ms: int, logger: logging.Logger) -> bool:
+    return run_looks_dead(doc, now_ms, logger, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+
+
 async def _repair_stale(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict], *, requeue: bool = False) -> list[str]:
-    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window, only while its document
-    still shows that run (a sync that started since keeps it). Returns the connector ids repaired. ``requeue``: see
-    ``repair_stale_sync``."""
+    """Repair each running status in ``docs`` whose heartbeat has not moved for the stale window (``_progress_stale``), only
+    while its document still shows that run (a sync that started since keeps it). Returns the connector ids repaired.
+    ``requeue``: see ``repair_stale_sync``."""
     now = coordination_now_ms()
     return [
         doc["id"] for doc in docs
-        if doc.get("id") and sync_progress_is_stale(doc, now, logger)
+        if doc.get("id") and _progress_stale(doc, now, logger)
         and await repair_stale_sync(graph_provider, doc["id"], doc, now, requeue=requeue)
     ]
 
@@ -464,7 +468,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
     ), org_id)
     now = coordination_now_ms()
     await _note_pod_heartbeats(graph_provider, docs, now)
-    docs = [doc for doc in docs if doc.get("id") and sync_progress_is_stale(doc, now, logger)]
+    docs = [doc for doc in docs if doc.get("id") and _progress_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
         # As the start-up sweep does: a run that still holds its lease is alive even with no heartbeat (one started by a

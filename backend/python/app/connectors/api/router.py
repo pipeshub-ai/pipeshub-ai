@@ -186,8 +186,8 @@ from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
     repair_stale_sync,
+    run_looks_dead,
     stale_sync_after_ms,
-    sync_progress_is_stale,
     write_app_status,
 )
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -6534,7 +6534,8 @@ async def stop_connector_sync(
                 now = get_epoch_timestamp_in_ms()
                 left_here = run_left_by_this_pod(app_doc, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
                 # Not owing a resync: the person asked to stop, and the flag was cleared above.
-                if (left_here or sync_progress_is_stale(app_doc, now, logger)) and await repair_stale_sync(
+                looks_dead = run_looks_dead(app_doc, now, logger, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
+                if (left_here or looks_dead) and await repair_stale_sync(
                     graph_provider, connector_id, app_doc, now, owe_resync=False,
                 ):
                     logger.warning(

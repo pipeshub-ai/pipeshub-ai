@@ -68,10 +68,12 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
+    REPLACED_POD_STALE_AFTER_SEC,
     SYNC_RUN_POD,
     SyncCoordinator,
     SyncLease,
     _now_ms,
+    run_left_by_replaced_pod,
     this_pod,
 )
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
@@ -122,15 +124,28 @@ def stale_sync_after_ms(logger: logging.Logger | None = None) -> int:
     return max(seconds, 5 * SYNC_HEARTBEAT_SECONDS) * 1000
 
 
-def sync_progress_is_stale(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None) -> bool:
-    """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_sync_after_ms``."""
+def sync_progress_is_stale(
+    doc: dict[str, Any], now_ms: int, logger: logging.Logger | None = None, *, stale_ms: int | None = None,
+) -> bool:
+    """A running status whose last heartbeat (updatedAtTimestamp) is older than ``stale_ms`` (default ``stale_sync_after_ms``)."""
     if doc.get("status") not in _RUNNING_STATUSES:
         return False
+    window = stale_sync_after_ms(logger) if stale_ms is None else stale_ms
     updated = int(doc.get("updatedAtTimestamp") or 0)
     if doc.get(HB_CLOCK) == "pod":
         # Written from a pod clock: only a reader's note of this very value, a stale window old on the store's clock, says it stopped.
-        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, stale_sync_after_ms(logger))
-    return updated < now_ms - stale_sync_after_ms(logger)
+        return heartbeat_observed_dead(updated, int(doc.get(HB_SEEN_VALUE) or 0), int(doc.get(HB_SEEN_AT) or 0), now_ms, window)
+    return updated < now_ms - window
+
+
+def run_looks_dead(doc: dict[str, Any], now_ms: int, logger: logging.Logger | None, *, workers: int, sync_executor: bool) -> bool:
+    """No heartbeat for the stale window; or, for a run a replaced pod of a one-pod release left (``run_left_by_replaced_pod``),
+    for ``REPLACED_POD_STALE_AFTER_SEC``."""
+    if sync_progress_is_stale(doc, now_ms, logger):
+        return True
+    return run_left_by_replaced_pod(doc, workers=workers, sync_executor=sync_executor) and sync_progress_is_stale(
+        doc, now_ms, logger, stale_ms=REPLACED_POD_STALE_AFTER_SEC * 1000,
+    )
 
 
 async def observe_pod_heartbeat(graph_provider: IGraphDBProvider, connector_id: str, doc: dict[str, Any], now_ms: int) -> bool:

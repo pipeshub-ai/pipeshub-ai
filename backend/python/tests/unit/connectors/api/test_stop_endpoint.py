@@ -326,6 +326,23 @@ class TestAnotherAppReplicaMayBeRunningIt:
         gp.update_node_fields_if_match.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("replicas", "repaired"), [("1", True), ("2", False)])
+    async def test_a_replaced_pods_run_on_a_one_pod_release_is_repaired_after_five_minutes(
+        self, replicas: str, repaired: bool, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """One pod (and its surge pod): a run the old pod recorded with no heartbeat for five minutes is that pod's, and it is
+        gone. With several replicas another live pod may be running it, so it waits for the stale window."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", replicas)
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", "2")
+        gp = _graph({**self._doc(heartbeat_age_ms=6 * 60_000), SYNC_RUN_POD: "app-old-pod"})
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        assert (body["status"] == AppStatus.IDLE.value) is repaired
+        assert gp.update_node_fields_if_match.await_count == (1 if repaired else 0)
+
+    @pytest.mark.asyncio
     async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:
         """The person asked to stop: the cleanup a full sync owes stays, but no sync is queued to start again."""
         doc = {**self._doc(heartbeat_age_ms=31 * 60_000), "status": AppStatus.FULL_SYNCING.value}
