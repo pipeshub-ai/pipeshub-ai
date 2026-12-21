@@ -59,9 +59,9 @@ class TestToolset:
         # One "write a 400-word essay" turn counted and rewrote its drafts 16 times.
         description = _tool("calculator__count_text").description
         assert "a length you are asked for (a 400-word essay) is a target" in description
-        assert "Do not count your drafts unasked" in description
+        assert "Never use it to check the length of text you write" in description
         # A count the person asks for, of the agent's own text included, is still the tool's job.
-        assert "your own text too, when asked for its count" in description
+        assert "unless the person asks how long your reply is" in description
 
     @pytest.mark.parametrize(
         ("name", "required"),
