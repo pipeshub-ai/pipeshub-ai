@@ -349,6 +349,11 @@ EOF2
 chmod +x "$WORK/bin/launchctl"
 PIPESHUB_IMAGE_VERIFY=require PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
 check "the setting install.sh ran with is kept for the helper" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=require"
+PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+check "a later install.sh run without it keeps it" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=require"
+PIPESHUB_IMAGE_VERIFY=warn PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+check "one that sets it replaces it" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=warn"
+PIPESHUB_IMAGE_VERIFY=require PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
 printf 'EVIL=1\nPIPESHUB_IMAGE_VERIFY=require\n' >"$WORK/.pipeshub-updater.env"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null

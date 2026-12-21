@@ -230,13 +230,17 @@ load_settings() {
   done <"$SETTINGS_FILE"
 }
 
+# Each key keeps its saved value unless this run sets it: a later install.sh run without the variable (every
+# healthy start sets the helper up again) must not drop PIPESHUB_IMAGE_VERIFY=require back to the default.
 save_settings() {
-  local k tmp
+  local k v tmp
   tmp="$(mktemp "$COMPOSE_DIR/.pipeshub-updater.env.XXXXXX")"
   chmod 600 "$tmp"
   for k in $SETTINGS_KEYS; do
+    v="${!k:-}"
+    [[ -n "$v" ]] || v="$(grep -E "^${k}=" "$SETTINGS_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
     # A value on more than one line is not saved (and install.sh falls back to its default for it).
-    if [[ -n "${!k:-}" && "${!k}" != *$'\n'* ]]; then printf '%s=%s\n' "$k" "${!k}" >>"$tmp"; fi
+    if [[ -n "$v" && "$v" != *$'\n'* ]]; then printf '%s=%s\n' "$k" "$v" >>"$tmp"; fi
   done
   mv -f "$tmp" "$SETTINGS_FILE"
 }
