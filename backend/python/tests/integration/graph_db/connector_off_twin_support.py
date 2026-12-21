@@ -1,0 +1,320 @@
+"""Hidden twins of a connector that is off: every read path of a record, on Neo4j, ArangoDB and PostgreSQL.
+
+One world per case: a user reaches two connectors, ``on`` and ``off``, the same in every field except the off state under test
+(``STATES``), each with one record the user holds a grant on. The user reaches them through one arm of the gate (``ARMS``): a
+user-app relation (``gated``), a sign-in as a source account of the connector (``linked``, AUTHENTICATED_AS), or an access limit
+that admits its creator (``limited``); each arm applies the off test itself, so each has its own twin. Every read path the product serves a record through answers for
+both (``paths``). ``on`` is always served; ``off`` is served or hidden as the state's row says. The connector gate
+(``app.services.graph_db.common.app_visibility``) decides it: hide when off, set by an admin, hides at once; revoked credentials
+hide only after ``REVOKED_GRACE_MS``; a temporary off for a configuration save never hides; a connector with no setting (made
+before the setting existed) keeps serving; a setting it cannot read hides.
+
+The PostgreSQL provider runs the same cases from ``postgres/test_connector_off_twin.py``.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+import uuid
+from typing import Any
+
+from app.config.constants.arangodb import CollectionNames
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+HOUR_MS = 3_600_000
+# Spelled out rather than imported: the twin must say the same against a tree that lacks the gate.
+POLICY, ADMIN_OFF, REVOKED = "recordsWhenOff", "adminOffAt", "credentialsRevokedAt"
+READY = {"vectorMembershipBackfilled": True, "vectorMembershipBackfillExhausted": False}
+ARMS = ("gated", "linked", "limited")
+
+
+def states(now: int) -> dict[str, tuple[dict[str, Any], bool]]:
+    """Each off state, as the fields its writer leaves on the app, and whether the connector is still served. The revoked
+    times are set relative to now, which moves the clock the gate reads instead of faking it."""
+    off = {"isActive": False}
+    return {
+        "hide_admin_off": ({**off, POLICY: "hide", ADMIN_OFF: now}, False),
+        "keep_admin_off": ({**off, POLICY: "keep", ADMIN_OFF: now}, True),
+        "hide_revoked_under_24h": ({**off, "isAuthenticated": False, POLICY: "hide", REVOKED: now - 23 * HOUR_MS}, True),
+        "hide_revoked_over_24h": ({**off, "isAuthenticated": False, POLICY: "hide", REVOKED: now - 25 * HOUR_MS}, False),
+        "keep_revoked_over_24h": ({**off, "isAuthenticated": False, POLICY: "keep", REVOKED: now - 25 * HOUR_MS}, True),
+        # A configuration save turns sync off and drops the sign-in, and writes no off marker.
+        "hide_config_save_off": ({**off, "isAuthenticated": False, POLICY: "hide"}, True),
+        # Made before the setting existed: no field, so it keeps serving (the default rule for existing connectors).
+        "existing_admin_off": ({**off, ADMIN_OFF: now}, True),
+        # A value the gate does not know is read as hide (fail closed).
+        "unknown_policy_admin_off": ({**off, POLICY: "HIDE ", ADMIN_OFF: now}, False),
+        "deleting": ({"status": "DELETING"}, False),       # the gate's existing state, a positive control
+    }
+
+
+class World:
+    def __init__(self, graph: Any, org: str, arm: str = "gated") -> None:  # noqa: ANN401
+        run, self.now = uuid.uuid4().hex[:8], get_epoch_timestamp_in_ms()
+        self.graph, self.org, self.arm = graph, org, arm
+        self.user_key, self.user_id = f"u-{run}", f"uid-{run}"
+        self.apps = {k: f"{k}-{run}" for k in ("on", "off")}
+        self.records = {k: f"r-{k}-{run}" for k in self.apps}
+        self.vrids = {k: f"v-{k}-{run}" for k in self.apps}
+        self.sources = {k: f"src-{k}-{run}" for k in self.apps}       # the source accounts of the linked arm
+
+    async def seed(self, cleanup: contextlib.AsyncExitStack) -> None:
+        now, g = self.now, self.graph
+
+        async def remove() -> None:
+            with contextlib.suppress(Exception):
+                await g.delete_nodes_and_edges(list(self.records.values()), CollectionNames.RECORDS.value)
+                await g.delete_nodes_and_edges(list(self.apps.values()), CollectionNames.APPS.value)
+                await g.delete_nodes_and_edges([self.user_key, *self.sources.values()], CollectionNames.USERS.value)
+        cleanup.push_async_callback(remove)
+        stamp = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
+        assert await g.batch_upsert_nodes(
+            [{"id": self.user_key, "userId": self.user_id, "orgId": self.org, "email": f"{self.user_id}@example.com",
+              "fullName": "Off Twin", "isActive": True, **stamp}], collection=CollectionNames.USERS.value)
+        limit = {"accessLimit": "CREATOR", "createdBy": self.user_id} if self.arm == "limited" else {}
+        assert await g.batch_upsert_nodes(
+            [{"id": a, "orgId": self.org, "name": f"Drive {k}", "type": "Drive", "appGroup": "Google Workspace", "scope": "team",
+              "isActive": True, "isAuthenticated": True, "isConfigured": True, **READY, **limit, **stamp} for k, a in self.apps.items()],
+            collection=CollectionNames.APPS.value)
+        assert await g.batch_upsert_nodes(
+            [{"id": self.records[k], "orgId": self.org, "recordName": f"doc {k}", "recordType": "FILE", "origin": "CONNECTOR",
+              "connectorName": "DRIVE", "connectorId": a, "externalRecordId": f"ext-{self.records[k]}", "version": 0,
+              "virtualRecordId": self.vrids[k], "indexingStatus": "COMPLETED", "isDeleted": False, "mimeType": "text/plain",
+              "sourceCreatedAtTimestamp": now, "sourceLastModifiedTimestamp": now, **stamp} for k, a in self.apps.items()],
+            collection=CollectionNames.RECORDS.value)
+        if self.arm == "gated":
+            assert await g.batch_create_edges(
+                [{"from_id": self.user_key, "from_collection": CollectionNames.USERS.value, "to_id": a, "to_collection": CollectionNames.APPS.value,
+                  "syncState": "COMPLETED", "lastSyncUpdate": now, **stamp} for a in self.apps.values()],
+                collection=CollectionNames.USER_APP_RELATION.value)
+        elif self.arm == "linked":
+            assert await g.batch_upsert_nodes(
+                [{"id": src, "orgId": self.org, "email": f"{src}@source.example.com", "fullName": "Source account", "isActive": True, **stamp}
+                 for src in self.sources.values()], collection=CollectionNames.USERS.value)
+            assert await g.batch_create_edges(
+                [{"from_id": self.user_key, "from_collection": CollectionNames.USERS.value, "to_id": self.sources[k],
+                  "to_collection": CollectionNames.USERS.value, "connectorId": a, **stamp} for k, a in self.apps.items()],
+                collection=CollectionNames.AUTHENTICATED_AS.value)
+        assert await g.batch_create_edges(
+            [{"from_id": self.user_key, "from_collection": CollectionNames.USERS.value, "to_id": r, "to_collection": CollectionNames.RECORDS.value,
+              "type": "USER", "role": "READER", **stamp} for r in self.records.values()],
+            collection=CollectionNames.PERMISSION.value)
+
+    async def set_off(self, fields: dict[str, Any]) -> None:
+        """The off connector takes the state's fields, written as its writer writes them (``update_node``)."""
+        assert await self.graph.update_node(self.apps["off"], CollectionNames.APPS.value, {**fields, "updatedAtTimestamp": self.now})
+
+    async def paths(self) -> dict[str, set[str]]:
+        """For each read path, which of ``on`` and ``off`` it serves."""
+        g, org, key, uid = self.graph, self.org, self.user_key, self.user_id
+        by_app = {a: k for k, a in self.apps.items()}
+        by_rec = {r: k for k, r in self.records.items()}
+        by_vrid = {v: k for k, v in self.vrids.items()}
+        recs, vrids = list(self.records.values()), list(self.vrids.values())
+
+        def named(ids: Any, table: dict[str, str]) -> set[str]:  # noqa: ANN401
+            return {table[i] for i in ids if i in table}
+
+        checked = await g.check_access(key, org, node_ids=recs)
+        by_v = await g.check_access(key, org, virtual_record_ids=vrids)
+        details = {k for k, r in self.records.items() if await g.check_record_access_with_details(uid, org, r)}
+        return {
+            "get_gated_apps": named((a.get("_key") or a.get("id") for a in await g.get_gated_apps(key, org)), by_app),
+            "knowledge_hub_gate": named((await g.get_knowledge_hub_access_v3(key, org)).get("gated_app_ids") or (), by_app),
+            "check_access_nodes": named(checked.node_ids, by_rec),
+            "check_access_vrids": named(by_v.records_by_vrid, by_vrid),
+            "accessible_virtual_record_ids": named(await g.get_accessible_virtual_record_ids(uid, org, raise_on_error=True), by_vrid),
+            "filter_accessible_record_ids": named(await g.filter_accessible_record_ids(recs, uid, org), by_rec),
+            "filter_accessible_virtual_record_ids": named(await g.filter_accessible_virtual_record_ids(vrids, uid, org), by_vrid),
+            "record_with_details": details,
+            "search_containers": named((await g.get_accessible_containers(uid, org)).app_ids, by_app),
+        }
+
+
+def expect(served: bool) -> set[str]:
+    return {"on", "off"} if served else {"on"}
+
+
+async def check_state(world: World, state: str) -> None:
+    fields, served = states(world.now)[state]
+    before = await world.paths()
+    assert all(v == {"on", "off"} for v in before.values()), before        # both served before the change
+    await world.set_off(fields)
+    after = await world.paths()
+    want = expect(served)
+    assert after == dict.fromkeys(after, want), {p: v for p, v in after.items() if v != want}
+
+
+async def check_reconnect(world: World) -> None:
+    """Hidden (admin off, and credentials revoked a day ago), then turned on and signed in again: served on every path, by the
+    same provider, with no restart."""
+    await world.set_off({"isActive": False, "isAuthenticated": False, POLICY: "hide", ADMIN_OFF: world.now,
+                         REVOKED: world.now - 25 * HOUR_MS})
+    hidden = await world.paths()
+    assert hidden == dict.fromkeys(hidden, {"on"}), hidden
+    await world.set_off({"isActive": True, "isAuthenticated": True, ADMIN_OFF: None, REVOKED: None})
+    back = await world.paths()
+    assert back == dict.fromkeys(back, {"on", "off"}), back
+
+
+async def check_admin_off_then_policy_change(world: World) -> None:
+    """The setting changed while the connector is off takes effect at the next read: keep serves, hide hides, keep again serves."""
+    await world.set_off({"isActive": False, POLICY: "keep", ADMIN_OFF: world.now})
+    for policy, want in (("keep", {"on", "off"}), ("hide", {"on"}), ("keep", {"on", "off"})):
+        await world.set_off({POLICY: policy})
+        got = await world.paths()
+        assert got == dict.fromkeys(got, want), (policy, got)
+
+
+async def check_revoked_mark_is_set_once(world: World) -> None:
+    """The revoked time is set only while absent, by the store in one statement: a later strike never restarts the
+    day, and a sign-in that clears it (a stored null on ArangoDB and PostgreSQL, a removed property on Neo4j) lets the next
+    revocation set it again. Read back through the gate: the off connector stays hidden after the second strike."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        TokenRefreshService,
+    )
+
+    service = TokenRefreshService.__new__(TokenRefreshService)
+    service.logger, service.graph_provider = logging.getLogger("connector-off-twin"), world.graph
+    app = world.apps["off"]
+    first = world.now - 25 * HOUR_MS
+    await world.set_off({"isActive": False, POLICY: "hide"})
+    assert await service._mark_credentials_revoked(app, first) is True
+    assert await service._mark_credentials_revoked(app, world.now) is False          # a later strike: the day is not restarted
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert stored[REVOKED] == first, stored.get(REVOKED)
+    got = await world.paths()
+    assert got == dict.fromkeys(got, {"on"}), got
+    await world.set_off({REVOKED: None, "isAuthenticated": True})                  # signed in again
+    assert await service._mark_credentials_revoked(app, world.now) is True
+    assert (await world.graph.get_document(app, CollectionNames.APPS.value))[REVOKED] == world.now
+
+
+class _FailsOnce:
+    """The store, except that its first call of ``name`` raises (a write the store refused, while reads still work); ``before`` runs
+    after every read of the off app, and before the caller's next statement."""
+
+    def __init__(self, graph: Any, name: str = "", before: Any = None) -> None:  # noqa: ANN401
+        self._g, self._name, self._before, self.failed = graph, name, before, False
+
+    def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
+        call = getattr(self._g, attr)
+        if attr == self._name and not self.failed:
+            async def fail(*_a: Any, **_k: Any) -> Any:  # noqa: ANN401
+                self.failed = True
+                raise ConnectionError("store refused the write")
+            return fail
+        if attr == "get_document" and self._before is not None:
+            async def read(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+                doc = await call(*a, **k)
+                await self._before()
+                return doc
+            return read
+        return call
+
+
+def _refresh_service(graph: Any) -> Any:  # noqa: ANN401
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        TokenRefreshService,
+    )
+
+    service = TokenRefreshService.__new__(TokenRefreshService)
+    service.logger, service.graph_provider = logging.getLogger("connector-off-twin"), graph
+    service._messaging_producer, service._told_switched_off = None, {}     # no event bus: the switch-off writes isActive itself
+    return service
+
+
+async def check_a_failed_revoked_mark_is_struck_again(world: World) -> None:
+    """The revoked mark's write fails while reads work: the connector is left as it was, signed in, so the next refresh scan picks it
+    up and strikes again; that strike marks it and switches it off, and once the day has passed its records are hidden on every path.
+    The strikes' clock is set a day back (the gate reads the store's own clock, which is not faked)."""
+    from unittest.mock import AsyncMock, patch
+
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", "authType": "OAUTH"})
+    service = _refresh_service(_FailsOnce(world.graph, "update_node_fields_if_match"))
+    service._is_connector_authenticated = AsyncMock(return_value=True)      # it holds a refresh token in the config store
+    with patch("app.connectors.core.base.token_service.token_refresh_service.get_epoch_timestamp_in_ms",
+               return_value=world.now - 25 * HOUR_MS):
+        await service._switch_off(app, reason="refresh_token_invalid")
+        assert service.graph_provider.failed
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+        listed = await world.graph.get_nodes_by_filters(CollectionNames.APPS.value, {"authType": "OAUTH", "orgId": world.org})  # as the scan lists
+        assert [c.get("_key") or c.get("id") for c in await service._filter_authenticated_oauth_connectors(listed)] == [app]
+        served = await world.paths()
+        assert served == dict.fromkeys(served, {"on", "off"}), served
+        await service._switch_off(app, reason="refresh_token_invalid")                # the next scan's strike
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (False, False, world.now - 25 * HOUR_MS), stored
+    hidden = await world.paths()
+    assert hidden == dict.fromkeys(hidden, {"on"}), hidden
+
+
+async def check_admin_off_mark_is_compare_and_set(world: World, *, turned_on_meanwhile: bool) -> None:
+    """An admin turns off a connector that is already off; another admin turns it on after the toggle read it, and before the
+    marker's write. The marker is written only while the connector is still off, so an on connector is never hidden. Without
+    the race the marker lands and hides."""
+    from unittest.mock import AsyncMock
+
+    from app.connectors.api.router import _mark_admin_off
+    from app.connectors.core.registry.connector_registry import ConnectorRegistry
+
+    app = world.apps["off"]
+    await world.set_off({"isActive": False, "isAuthenticated": False, POLICY: "hide"})    # off for a configuration save: no marker
+
+    async def turn_on() -> None:
+        await world.set_off({"isActive": True, "isAuthenticated": True})
+
+    registry = ConnectorRegistry.__new__(ConnectorRegistry)
+    registry.logger, registry._collection_name = logging.getLogger("connector-off-twin"), CollectionNames.APPS.value
+    graph = _FailsOnce(world.graph, before=turn_on if turned_on_meanwhile else None)
+    registry._get_graph_provider = AsyncMock(return_value=graph)
+    registry._can_access_connector = AsyncMock(return_value=True)
+    await _mark_admin_off(registry, app, world.user_id, world.org, is_admin=True)
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    got = await world.paths()
+    if turned_on_meanwhile:
+        assert (stored.get("isActive"), stored.get(ADMIN_OFF)) == (True, None), stored
+        assert got == dict.fromkeys(got, {"on", "off"}), got
+    else:
+        assert isinstance(stored.get(ADMIN_OFF), int), stored
+        assert got == dict.fromkeys(got, {"on"}), got
+
+
+async def check_a_failed_mark_sends_no_app_disabled_event(world: World) -> None:
+    """The mark fails, and the event bus is there: no appDisabled event goes out, so its consumer never turns the connector off
+    without a mark (which the scan would then skip). A stand-in for the bus makes the consumer's write on the store."""
+    from unittest.mock import AsyncMock
+
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", "authType": "OAUTH"})
+    service = _refresh_service(_FailsOnce(world.graph, "update_node_fields_if_match"))
+
+    async def consumer(connector_id: str) -> bool:
+        await world.graph.update_node(connector_id, CollectionNames.APPS.value, {"isActive": False})
+        return True
+    service._send_app_disabled_event = AsyncMock(side_effect=consumer)
+    await service._switch_off(app, reason="refresh_token_invalid")
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert service.graph_provider.failed
+    assert (stored.get("isActive"), stored.get("isAuthenticated"), stored.get(REVOKED)) == (True, True, None), stored
+    service._send_app_disabled_event.assert_not_awaited()
+
+
+async def check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in(world: World) -> None:
+    """A sign-in clears the mark after the strike wrote it and before the switch-off (a removed property on Neo4j and PostgreSQL, a
+    stored null on ArangoDB): the switch-off is refused in its statement, so the signed-in connector is not left off without a mark."""
+    from unittest.mock import AsyncMock
+
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", "authType": "OAUTH"})
+    service = _refresh_service(world.graph)
+
+    async def sign_in_lands(connector_id: str) -> bool:      # the OAuth callback's write, racing the strike
+        await world.graph.update_node(connector_id, CollectionNames.APPS.value, {REVOKED: None, "isAuthenticated": True})
+        return False                                          # no bus: the switch-off writes isActive itself
+    service._send_app_disabled_event = AsyncMock(side_effect=sign_in_lands)
+    await service._switch_off(app, reason="refresh_token_invalid")
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored

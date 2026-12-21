@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import functools
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from inspect import isawaitable, isclass
@@ -35,20 +35,26 @@ from app.containers.connector import ConnectorAppContainer
 from app.core.db.errors import ConnectionLost
 from app.core.org_jobs import for_each_org, of_org
 from app.models.entities import RecordType
+from app.services.graph_db.common.app_visibility import (
+    HIDE_WHEN_OFF,
+    RECORDS_WHEN_OFF,
+    records_when_off,
+)
 from app.services.graph_db.common.utils import (
     ROOT_SCOPED_CONNECTOR_TYPES,
     org_id_from_app_edge,
 )
+from app.services.graph_db.conditions import Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
+
 )
 from app.utils.error_class import chain_link, log_failure
-from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import await_or_503, get_document_or_503
-
 
 # KB app documents store type == Connectors.KNOWLEDGE_BASE.value ("KB"), but the
 # connector class is registered under its display name (see
@@ -732,6 +738,8 @@ class ConnectorRegistry:
                 'isAgentActive': False,
                 'isConfigured': True,
                 'isAuthenticated': False,
+                # A new connector's records are hidden while an admin has it off (one made before the setting has none: kept).
+                RECORDS_WHEN_OFF: HIDE_WHEN_OFF,
                 'vectorMembershipBackfilled': True,
                 **(
                     {ConnectorStateKeys.ROOT_MEMBERSHIP_REQUESTED: True}
@@ -1202,6 +1210,7 @@ class ConnectorRegistry:
                 'isLocked': instance_data.get('isLocked', False),
                 # Set: only whom the limit admits may open it (see AccessLimit); an admin's list marks it.
                 'accessLimit': instance_data.get('accessLimit'),
+                RECORDS_WHEN_OFF: records_when_off(instance_data),
                 'ownerDeviceId': instance_data.get('ownerDeviceId'),
                 'ownerDeviceName': instance_data.get('ownerDeviceName'),
             })
@@ -1895,6 +1904,7 @@ class ConnectorRegistry:
         is_admin: bool,
         transaction: str | None = None,
         raise_on_error: bool = False,
+        conditions: Sequence[Cond] = (),
     ) -> dict[str, Any] | None:
         """
         Update a connector instance in the database with access control.
@@ -1908,6 +1918,8 @@ class ConnectorRegistry:
             transaction: Read and write the instance inside this graph transaction
             raise_on_error: Raise a store failure (the read or the write) unlogged instead of answering
                 None, for a route that answers it. Not found and no access are still None.
+            conditions: Write only while these hold on the stored instance, in the write's own statement
+                (``update_node_fields_if``); None when they no longer hold.
         Returns:
             Updated connector instance document or None if failed
         Raises:
@@ -1982,12 +1994,18 @@ class ConnectorRegistry:
                 if k not in ('_key', '_id', '_rev', 'id')
             }
 
-            await graph_provider.update_node(
-                connector_id,
-                self._collection_name,
-                node_updates,
-                transaction=transaction,
-            )
+            if conditions:
+                if not await graph_provider.update_node_fields_if(
+                    connector_id, self._collection_name, node_updates, conditions, transaction=transaction,
+                ):
+                    return None
+            else:
+                await graph_provider.update_node(
+                    connector_id,
+                    self._collection_name,
+                    node_updates,
+                    transaction=transaction,
+                )
 
             result = [updated_document]
             if not result:

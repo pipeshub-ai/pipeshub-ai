@@ -199,7 +199,10 @@ from app.schema.node_schema_registry import (
 from app.schema.node_validator import NodeSchemaValidator, SchemaValidationError
 from app.services.featureflag.platform_settings import is_kh_scope_listing_enabled
 from app.services.graph_db import edge_effects
-from app.services.graph_db.common.app_visibility import cypher_app_not_deleting
+from app.services.graph_db.common.app_visibility import (
+    cypher_app_not_deleting,
+    cypher_app_served,
+)
 from app.services.graph_db.common.cascade_retry import (
     CASCADE_ATTEMPTS,
     CONNECTOR_DELETE_BASE_SECONDS,
@@ -23444,7 +23447,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_not_deleting('gatedApp')}"
+        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}"
                 f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
@@ -23485,13 +23488,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
         WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
-          AND {cypher_app_not_deleting("kh_linkedApp")}
+          AND {cypher_app_served("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
         WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
           AND {cypher_app_in_org("kh_limitedApp", org)}
-          AND {cypher_app_not_deleting("kh_limitedApp")}
+          AND {cypher_app_served("kh_limitedApp")}
           AND {_cypher_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps

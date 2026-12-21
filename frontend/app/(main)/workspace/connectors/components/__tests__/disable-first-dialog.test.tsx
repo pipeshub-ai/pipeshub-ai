@@ -27,6 +27,7 @@ function renderDialog(
   props: {
     connectorName?: string;
     disabledNoticeSource?: string;
+    forConfigSave?: boolean;
     onProceed?: () => void | Promise<void>;
   } = {}
 ) {
@@ -40,6 +41,7 @@ function renderDialog(
       connectorName={'connectorName' in props ? props.connectorName : 'Jira (Engineering)'}
       actionLabel="remove this connector instance"
       disabledNoticeSource={props.disabledNoticeSource}
+      forConfigSave={props.forConfigSave}
       onProceed={onProceed}
     />
   );
@@ -93,6 +95,15 @@ describe('DisableFirstDialog', () => {
     expect(onProceed).not.toHaveBeenCalled();
   });
 
+  it('marks an off made to save configuration, so the backend never hides the records for it', async () => {
+    const { onProceed } = renderDialog({ forConfigSave: true });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
+
+    await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: true });
+  });
+
   it('disables sync, marks the instance disabled everywhere, then runs the action', async () => {
     const instance = makeInstance({ isActive: true });
     useConnectorsStore.setState({
@@ -106,7 +117,7 @@ describe('DisableFirstDialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Disable & proceed' }));
 
     await waitFor(() => expect(onProceed).toHaveBeenCalledTimes(1));
-    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false);
+    expect(toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', false, undefined, { forConfigSave: false });
     expect(onOpenChange).toHaveBeenCalledWith(false);
     const s = useConnectorsStore.getState();
     expect(s.panelConnector?.isActive).toBe(false);

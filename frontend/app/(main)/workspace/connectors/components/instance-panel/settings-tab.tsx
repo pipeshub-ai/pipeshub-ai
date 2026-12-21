@@ -11,6 +11,7 @@ import { DotSeparator } from '../instance-card/primitives';
 import { getSyncStrategyLabel, getSyncIntervalLabel } from '../instance-card/utils';
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { RecordsWhenOffSection } from './records-when-off-section';
 
 // ========================================
 // Props
@@ -221,6 +222,11 @@ export function SettingsTab({
             </Flex>
           )}
         </Flex>
+      </SectionCard>
+
+      {/* ── What its records do while it is off ── */}
+      <SectionCard title={t('workspace.connectors.settingsTab.recordsWhenOff.title')}>
+        <RecordsWhenOffSection key={`${instance._key}-${instance.recordsWhenOff ?? 'keep'}`} instance={instance} />
       </SectionCard>
 
       {onRequestRemoveConnector ? (

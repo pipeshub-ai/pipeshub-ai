@@ -26,6 +26,7 @@ import type {
   UserAccessRoster,
   UserAccessInviteResult,
   UserAccessLinkInfo,
+  RecordsWhenOff,
 } from './types';
 import { CONNECTOR_INSTANCE_STATUS } from './constants';
 import { trimConnectorConfig } from './utils/trim-config';
@@ -198,6 +199,17 @@ export const ConnectorsApi = {
     const { data } = await apiClient.put(
       `${BASE_URL}/${connectorId}/name`,
       { instanceName },
+      { suppressErrorToast: true }
+    );
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
+    return data;
+  },
+
+  /** What the connector's records do while it is off. The settings tab words a refusal itself, so no toast. */
+  async updateRecordsWhenOff(connectorId: string, recordsWhenOff: RecordsWhenOff) {
+    const { data } = await apiClient.put<{ success: boolean; connector: { _key: string; recordsWhenOff: RecordsWhenOff } }>(
+      `${BASE_URL}/${connectorId}/records-when-off`,
+      { recordsWhenOff },
       { suppressErrorToast: true }
     );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);
@@ -384,16 +396,18 @@ export const ConnectorsApi = {
    * info toast; every other failure keeps the generic error toast and its
    * backend message. `device` is the desktop enabling a Local FS connector;
    * the backend claims it as owner on first enable and refuses any other.
+   * `forConfigSave` marks an off made only to save a configuration change: it never hides the records.
    */
   async toggleConnector(
     connectorId: string,
     type: 'sync' | 'agent',
     enabled: boolean,
-    device?: { deviceId: string; deviceName: string }
+    device?: { deviceId: string; deviceName: string },
+    options?: { forConfigSave?: boolean }
   ) {
     const { data } = await apiClient.post(
       `${BASE_URL}/${connectorId}/toggle`,
-      { type, enabled, ...device },
+      { type, enabled, ...device, ...(options?.forConfigSave ? { forConfigSave: true } : {}) },
       { suppressErrorToast: isDesktopOfflineError }
     );
     revalidateSwrNamespace(SWR_NS.teamConnectorLists);

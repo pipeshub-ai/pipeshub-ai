@@ -54,6 +54,8 @@ export interface Connector {
   updatedBy?: string;
   /** Set when only some people may open this connector (CREATOR or ORG); a member never gets one they cannot open. */
   accessLimit?: string | null;
+  /** While the connector is off: `keep` serves its records, `hide` hides them (see the settings tab). */
+  recordsWhenOff?: RecordsWhenOff;
   authType?: string;
   connectorInfo?: string | Record<string, unknown> | null;
   /**
@@ -516,6 +518,9 @@ export type InstanceSyncStatus =
   | 'sync_failed'
   | 'auth_incomplete'
   | 'sync_disabled';
+
+/** What an off connector's records do: `keep` stays searchable, `hide` is hidden. */
+export type RecordsWhenOff = 'keep' | 'hide';
 
 /** Instance card data (enriched connector with sync info) */
 export interface ConnectorInstance extends Connector {

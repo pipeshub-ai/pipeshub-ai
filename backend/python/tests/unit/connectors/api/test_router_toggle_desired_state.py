@@ -72,7 +72,9 @@ def _assert_nothing_written(request: MagicMock, graph: AsyncMock) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_active", [True, False])
 async def test_a_sync_request_for_the_current_state_changes_nothing(is_active: bool) -> None:
-    result, request, graph = await _toggle({"type": "sync", "enabled": is_active}, isActive=is_active)
+    # An off connector already carries the admin-off marker its first off wrote (test_connector_records_when_off.py).
+    marker = {} if is_active else {"adminOffAt": 1}
+    result, request, graph = await _toggle({"type": "sync", "enabled": is_active}, isActive=is_active, **marker)
 
     assert result["success"] is True
     assert result["enabled"] is is_active and result["changed"] is False

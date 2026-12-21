@@ -4606,6 +4606,7 @@
         "confirming": "Zakazování..."
       },
       "disabledSearchNotice": "Záznamy z tohoto konektoru zůstanou prohledávatelné s přístupem, jaký měly v okamžiku zakázání. Změny sdílení v {{source}} se do PipesHub nedostanou, dokud jej znovu nepovolíte. Chcete-li záznamy odstranit, smažte konektor.",
+      "disabledHiddenNotice": "Záznamy tohoto konektoru budou skryty ve vyhledávání, chatu, Knowledge Hubu a API, dokud ho znovu nezapnete. Nic se nemaže.",
       "fullSync": {
         "disabledTooltip": "Před spuštěním úplné synchronizace zastavte běžící synchronizaci"
       },
@@ -4857,7 +4858,22 @@
         "syncInterval": "Interval synchronizace",
         "syncIntervalHelper": "Nastavte, jak často se mají data {{name}} obnovovat",
         "removeInstance": "Odebrat instanci konektoru",
-        "removeInstanceDescription": "Trvale odebere tuto instanci konektoru a zastaví synchronizaci jejích dat. Tuto akci nelze vrátit zpět."
+        "removeInstanceDescription": "Trvale odebere tuto instanci konektoru a zastaví synchronizaci jejích dat. Tuto akci nelze vrátit zpět.",
+        "recordsWhenOff": {
+          "title": "Když je tento konektor vypnutý",
+          "label": "Co se děje se záznamy tohoto konektoru, když je vypnutý",
+          "intro": "Zvolte, co z tohoto konektoru půjde najít, když je vypnutý.",
+          "keep": {
+            "label": "Ponechat záznamy vyhledatelné",
+            "description": "Záznamy zůstanou ve vyhledávání, chatu a Knowledge Hubu s přístupem, který měly při vypnutí konektoru. Změny sdílení v {{source}} se do PipesHubu nedostanou, dokud ho znovu nezapnete."
+          },
+          "hide": {
+            "label": "Skrýt záznamy",
+            "description": "Vypnutím konektoru se jeho záznamy okamžitě skryjí. Pokud {{source}} přestane přijímat přihlášení konektoru, záznamy zůstanou vyhledatelné 24 hodin a pak se skryjí, dokud se někdo znovu nepřihlásí. Vypnutí jen kvůli uložení změn konfigurace je nikdy neskryje. Nic se nemaže a po zapnutí se znovu zobrazí."
+          },
+          "adminOnly": "U týmového konektoru to může změnit jen administrátor.",
+          "saveError": "Nastavení se nepodařilo uložit. Zkuste to znovu."
+        }
       },
       "instanceCard": {
         "recordsSelected": "Vybrané záznamy",

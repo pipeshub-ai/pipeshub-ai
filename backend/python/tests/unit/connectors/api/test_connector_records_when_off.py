@@ -1,0 +1,353 @@
+"""The writers of the gate's off state (``app_visibility``): the toggle's admin-off marker, the setting's route, the sign-in that clears
+revoked credentials, and the default of a new connector. Every change of the gate's inputs drops the caches keyed on the connector."""
+from __future__ import annotations
+
+import logging
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app.services.graph_db.common.app_visibility import (
+    ADMIN_OFF_AT,
+    CREDENTIALS_REVOKED_AT,
+    RECORDS_WHEN_OFF,
+)
+from app.services.graph_db.conditions import NOT_TRUE, Cond
+from tests.unit.connectors.api.test_router_toggle_desired_state import _toggle
+
+_NOTIFY = "app.connectors.api.router.notify_connector_permissions_changed"
+
+
+async def _toggle_notified(body: dict[str, Any], **instance: object) -> tuple[dict[str, Any], MagicMock, AsyncMock]:
+    with patch(_NOTIFY, new_callable=AsyncMock) as notify:
+        result, request, _ = await _toggle(body, **instance)
+    return result, request, notify
+
+
+def _written(request: MagicMock) -> dict[str, Any]:
+    return request.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"]
+
+
+def _conditions(request: MagicMock) -> list:
+    return request.app.state.connector_registry.update_connector_instance.await_args.kwargs.get("conditions", [])
+
+
+@pytest.mark.asyncio
+async def test_an_admin_turning_sync_off_marks_the_off_as_theirs_and_drops_the_caches() -> None:
+    result, request, notify = await _toggle_notified({"type": "sync", "enabled": False}, isActive=True)
+    assert result["changed"] is True
+    assert isinstance(_written(request)[ADMIN_OFF_AT], int)
+    notify.assert_awaited_once_with("c1", "o1")
+
+
+@pytest.mark.asyncio
+async def test_turning_sync_on_clears_the_marker() -> None:
+    _, request, notify = await _toggle_notified({"type": "sync", "enabled": True}, isActive=False, adminOffAt=5)
+    assert _written(request)[ADMIN_OFF_AT] is None
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_off_for_a_configuration_save_writes_no_marker() -> None:
+    _, request, notify = await _toggle_notified({"type": "sync", "enabled": False, "forConfigSave": True}, isActive=True)
+    assert ADMIN_OFF_AT not in _written(request)
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_admin_off_of_a_connector_already_off_for_another_reason_marks_it_without_an_event() -> None:
+    result, request, notify = await _toggle_notified({"type": "sync", "enabled": False}, isActive=False)
+    assert result["changed"] is False
+    assert set(_written(request)) == {ADMIN_OFF_AT, "updatedBy"}
+    assert _conditions(request) == [Cond("isActive", NOT_TRUE)]            # only while it is still off
+    request.app.container.messaging_producer.send_message.assert_not_awaited()
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_agent_toggle_leaves_the_marker_alone() -> None:
+    _, request, notify = await _toggle_notified({"type": "agent", "enabled": False}, isAgentActive=True)
+    assert ADMIN_OFF_AT not in _written(request)
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_event_reverts_the_marker_with_the_state() -> None:
+    from app.connectors.api.router import _revert_toggle
+
+    graph = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    await _revert_toggle(graph, "c1", {"isActive": True, ADMIN_OFF_AT: None}, "isActive", {ADMIN_OFF_AT: 9},
+                         previous=True, written_at=1, logger=logging.getLogger("t"))
+    reverted = graph.update_node_fields_if_match.await_args.args[2]
+    assert reverted["isActive"] is True and reverted[ADMIN_OFF_AT] is None
+
+
+def _setting_request(body: object, **instance: object) -> MagicMock:
+    req = MagicMock()
+    req.state.user = {"userId": "u1", "orgId": "o1", "role": "admin"}
+    req.json = AsyncMock(return_value=body)
+    req.app.container.logger.return_value = logging.getLogger("t")
+    registry = AsyncMock()
+    registry.get_connector_instance = AsyncMock(return_value={"_key": "c1", "type": "Drive", "scope": "team", "createdBy": "u1", **instance})
+    registry.update_connector_instance = AsyncMock(side_effect=lambda **k: {"_key": "c1", **k["updates"]})
+    req.app.state.connector_registry = registry
+    return req
+
+
+async def _set(body: object, *, admin: bool = True, **instance: object) -> tuple[dict[str, Any], MagicMock, AsyncMock]:
+    from app.connectors.api.router import update_connector_records_when_off
+
+    req = _setting_request(body, **instance)
+    with patch(_NOTIFY, new_callable=AsyncMock) as notify, \
+         patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \
+         patch("app.connectors.api.router.is_request_admin", return_value=admin):
+        result = await update_connector_records_when_off("c1", req)
+    return result, req, notify
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["keep", "hide"])
+async def test_the_setting_is_stored_and_drops_the_caches(value: str) -> None:
+    result, req, notify = await _set({RECORDS_WHEN_OFF: value})
+    assert result["connector"][RECORDS_WHEN_OFF] == value
+    assert req.app.state.connector_registry.update_connector_instance.await_args.kwargs["updates"][RECORDS_WHEN_OFF] == value
+    notify.assert_awaited_once_with("c1", "o1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{}, {RECORDS_WHEN_OFF: "HIDE"}, {RECORDS_WHEN_OFF: None}, {RECORDS_WHEN_OFF: True}])
+async def test_a_value_the_gate_does_not_know_is_refused(body: dict) -> None:
+    with pytest.raises(HTTPException) as caught:
+        await _set(body)
+    assert caught.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_a_member_cannot_change_a_team_connector() -> None:
+    with pytest.raises(HTTPException) as caught:
+        await _set({RECORDS_WHEN_OFF: "keep"}, admin=False, createdBy="someone")
+    assert caught.value.status_code == 403
+
+
+_REFRESH = "app.connectors.core.base.token_service.token_refresh_service"
+
+
+class _StoredApp:
+    """One stored app with the conditional writes a store makes (``conditions.holds`` is their reference); ``fail`` names the
+    methods that raise, as a store refusing that write while reads still work."""
+
+    def __init__(self, fail: tuple[str, ...] = ()) -> None:
+        self.doc: dict[str, Any] = {"_key": "c1", "orgId": "o1", "authType": "OAUTH", "isActive": True, "isAuthenticated": True}
+        self.fail, self.calls = fail, []
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        if name in self.fail:
+            raise ConnectionError("store blip")
+
+    async def get_document(self, key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+        self._call("get_document")
+        return dict(self.doc)
+
+    async def update_node(self, key: str, collection: str, updates: dict[str, Any], *_a: object, **_k: object) -> bool:
+        self._call("update_node")
+        self.doc.update(updates)
+        return True
+
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, *_a: object, **_k: object) -> bool:
+        self._call("update_node_fields_if_match")
+        if any(self.doc.get(f) != v for f, v in expected.items()):
+            return False
+        self.doc.update(updates)
+        return True
+
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, *_a: object, **_k: object) -> bool:
+        from app.services.graph_db.conditions import holds
+
+        self._call("update_node_fields_if")
+        if not all(holds(c, self.doc) for c in conditions):
+            return False
+        self.doc.update(updates)
+        return True
+
+
+def _refresh_service(graph: object) -> MagicMock:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        TokenRefreshService,
+    )
+
+    service = TokenRefreshService.__new__(TokenRefreshService)
+    service.logger = logging.getLogger("t")
+    service.graph_provider = graph
+    service._send_app_disabled_event = AsyncMock(return_value=False)   # the direct write: isActive goes with the switch-off
+    service._notify_switched_off = AsyncMock(return_value=False)
+    service._is_connector_authenticated = AsyncMock(return_value=True)  # it holds a refresh token
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("earlier", [None, 7])
+async def test_token_refresh_giving_up_marks_the_revoked_time_then_switches_off(earlier: int | None) -> None:
+    """The day starts at the first revocation: the mark is a store-side set-if-absent, so a later strike (``earlier``: a time
+    is already there) leaves the stored time alone. The switch-off is written only while a mark is stored, in its own
+    statement, and the caches of the connector's org are dropped."""
+    graph = _StoredApp()
+    if earlier is not None:
+        graph.doc[CREDENTIALS_REVOKED_AT] = earlier
+    service = _refresh_service(graph)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock) as notify:
+        await service._switch_off("c1", reason="invalid_grant")
+    assert graph.calls[:2] == ["update_node_fields_if_match", "update_node_fields_if"]
+    assert "update_node" not in graph.calls
+    assert graph.doc[CREDENTIALS_REVOKED_AT] == (earlier if earlier is not None else graph.doc["updatedAtTimestamp"])
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"]) == (False, False)
+    notify.assert_awaited_once_with("c1", "o1")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_revoked_mark_leaves_the_connector_for_the_next_scan_to_strike_again() -> None:
+    """The mark's write fails while reads work. Nothing is switched off (the scan skips a connector whose isAuthenticated is
+    False, so a switch-off without the mark would serve with no end); the failure is logged; the next scan picks the
+    connector up, and its strike marks and switches it off."""
+    graph = _StoredApp(fail=("update_node_fields_if_match",))
+    service = _refresh_service(graph)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock) as notify, \
+         patch(f"{_REFRESH}.log_refresh_failure") as logged:
+        assert await service._switch_off("c1", reason="invalid_grant") is False
+    assert (graph.doc.get("isAuthenticated"), graph.doc.get("isActive"), graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None), graph.doc
+    assert logged.call_args.args[1] == "credential_refresh.revoked_mark_failed"
+    service._send_app_disabled_event.assert_not_awaited()
+    notify.assert_not_awaited()
+    assert await service._filter_authenticated_oauth_connectors([dict(graph.doc)]) == [graph.doc]
+
+    graph.fail = ()
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._switch_off("c1", reason="invalid_grant")                  # the next scan's strike
+    assert isinstance(graph.doc[CREDENTIALS_REVOKED_AT], int) and graph.doc["isAuthenticated"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_between_the_mark_and_the_switch_off_keeps_the_connector_signed_in() -> None:
+    """The strike's mark lands, then a sign-in clears it before the switch-off: the switch-off is refused in its statement (no
+    mark is stored), so the signed-in connector is not left switched off with nothing that hides or retries it."""
+    graph = _StoredApp()
+    mark = graph.update_node_fields_if_match
+
+    async def mark_then_sign_in(*a: object, **k: object) -> bool:
+        applied = await mark(*a, **k)
+        graph.doc.update({CREDENTIALS_REVOKED_AT: None, "isAuthenticated": True})
+        return applied
+
+    graph.update_node_fields_if_match = mark_then_sign_in
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await _refresh_service(graph)._switch_off("c1", reason="invalid_grant")
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc[CREDENTIALS_REVOKED_AT]) == (True, True, None), graph.doc
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_moves_the_connectors_permission_epoch_without_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """The refresh path names the connector's org, so its epoch moves and no 'not moved' warning is logged."""
+    from app.services.cache import invalidation_hooks as hooks
+    from app.services.permissions.epochs import connector_epoch_key
+
+    bumped: list[str] = []
+
+    class _Counters:
+        async def bump(self, keys: list[str]) -> None:
+            bumped.extend(keys)
+
+    failures = hooks.epoch_bump_failures()
+    hooks.init_permission_epochs(_Counters())
+    try:
+        with caplog.at_level(logging.WARNING, logger=hooks._logger.name):
+            await _refresh_service(_StoredApp())._switch_off("c1", reason="invalid_grant")
+    finally:
+        hooks.reset_permission_epochs()
+    assert bumped == [connector_epoch_key("o1", "c1")]
+    assert hooks.epoch_bump_failures() == failures
+    assert not [r for r in caplog.records if "permission epoch" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_turning_sync_on_with_for_config_save_still_clears_the_marker() -> None:
+    """An on is never an off for a configuration save; a connector that syncs is not off."""
+    _, request, notify = await _toggle_notified({"type": "sync", "enabled": True, "forConfigSave": True}, isActive=False, adminOffAt=5)
+    assert _written(request)[ADMIN_OFF_AT] is None
+    notify.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["true", 1, "yes"])
+async def test_for_config_save_must_be_exactly_true(flag: object) -> None:
+    _, request, _ = await _toggle_notified({"type": "sync", "enabled": False, "forConfigSave": flag}, isActive=True)
+    assert isinstance(_written(request)[ADMIN_OFF_AT], int)
+
+
+def _route_scope_checks(path: str, method: str) -> list:
+    from app.connectors.api.router import router
+
+    route = next(r for r in router.routes if getattr(r, "path", None) == path and method in r.methods)
+    return [d.dependency for d in route.dependencies]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scopes", [["connector:write"], ["connector:read"], ["connector:sync"], ["connector:write", "connector:sync"]])
+async def test_the_setting_takes_exactly_the_toggles_scope(scopes: list[str]) -> None:
+    """A token that may not turn the connector off may not change what an off hides."""
+    request = MagicMock()
+    request.state.user = {"userId": "u1", "orgId": "o1", "isOAuth": True, "oauthScopes": scopes}
+
+    async def admitted(path: str, method: str) -> bool:
+        from app.api.middlewares.auth import AuthRejected
+
+        checks = _route_scope_checks(path, method)
+        assert checks, path
+        try:
+            for check in checks:
+                await check(request)
+        except AuthRejected as refused:
+            assert refused.status_code == 403
+            return False
+        return True
+
+    setting = await admitted("/api/v1/connectors/{connector_id}/records-when-off", "PUT")
+    assert setting == await admitted("/api/v1/connectors/{connector_id}/toggle", "POST")
+    assert setting is ("connector:sync" in scopes)
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_clears_the_revoked_time_drops_the_caches() -> None:
+    """The connection test passed and the revoked time is cleared; caches keyed on the connector go with it."""
+    from app.connectors.api.router import _build_and_store_connector
+
+    connector = MagicMock()
+    connector.init = AsyncMock(return_value=True)
+    connector.test_connection_and_access = AsyncMock(return_value=True)
+    connector.last_action_items = None
+    registry = AsyncMock()
+    registry.update_connector_instance = AsyncMock(return_value={"_key": "c1"})
+    container = MagicMock()
+    container.connectors_map = {}
+    with patch("app.connectors.api.router.get_document_or_503", AsyncMock(return_value={"_key": "c1", "orgId": "o1", "scope": "team"})), \
+         patch("app.connectors.api.router.ConnectorFactory.create_connector", AsyncMock(return_value=connector)), \
+         patch("app.connectors.api.router.resolve_config_service", MagicMock()), \
+         patch("app.connectors.api.router.build_graph_data_store", MagicMock()), \
+         patch("app.connectors.api.router.get_data_entities_processor_cls", MagicMock()), \
+         patch(_NOTIFY, new_callable=AsyncMock) as notify:
+        await _build_and_store_connector(container, "c1", "Drive", registry, AsyncMock(), "u1", "o1",
+                                         is_admin=True, logger=logging.getLogger("t"))
+    assert registry.update_connector_instance.await_args.kwargs["updates"][CREDENTIALS_REVOKED_AT] is None
+    notify.assert_awaited_once_with("c1", "o1")
+
+
+def test_an_instance_reports_its_setting_with_absent_as_keep() -> None:
+    from app.connectors.core.registry.connector_registry import ConnectorRegistry
+
+    registry = ConnectorRegistry.__new__(ConnectorRegistry)
+    meta = {"appGroup": "G", "config": {}}
+    build = registry._build_connector_info
+    assert build("Drive", meta, instance_data={"_key": "c1"})[RECORDS_WHEN_OFF] == "keep"
+    assert build("Drive", meta, instance_data={"_key": "c1", RECORDS_WHEN_OFF: "hide"})[RECORDS_WHEN_OFF] == "hide"

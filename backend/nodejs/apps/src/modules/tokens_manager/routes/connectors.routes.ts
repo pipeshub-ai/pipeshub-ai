@@ -57,6 +57,7 @@ import {
   updateConnectorInstanceFiltersSyncConfig,
   deleteConnectorInstance,
   updateConnectorInstanceName,
+  updateConnectorRecordsWhenOff,
   getOAuthAuthorizationUrl,
   handleOAuthCallback,
   getConnectorInstanceFilterOptions,
@@ -533,6 +534,8 @@ const connectorToggleSchema = z.object({
     // state, which a retried request undoes.
     enabled: z.boolean().optional(),
     fullSync: z.boolean().optional(),
+    // A temporary off before a configuration save: it never hides the connector's records.
+    forConfigSave: z.boolean().optional(),
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().max(255).optional(),
   }),
@@ -1355,6 +1358,24 @@ export function createConnectorRouter(
       })
     ),
     updateConnectorInstanceName(config)
+  );
+
+  /**
+   * PUT /instances/:connectorId/records-when-off
+   * Whether the connector's records stay searchable ('keep') or are hidden ('hide') while it is off
+   */
+  router.put(
+    '/:connectorId/records-when-off',
+    authMiddleware.authenticate,
+    // The toggle's scope: whoever may turn the connector off decides what that off hides.
+    requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    ValidationMiddleware.validate(
+      z.object({
+        body: z.object({ recordsWhenOff: z.enum(['keep', 'hide']) }).strict(),
+        params: z.object({ connectorId: z.string().min(1, 'Connector ID is required') })
+      })
+    ),
+    updateConnectorRecordsWhenOff(config)
   );
 
   // ============================================================================

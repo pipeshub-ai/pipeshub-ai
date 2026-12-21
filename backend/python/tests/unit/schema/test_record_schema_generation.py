@@ -79,6 +79,7 @@ APPS_PINNED = {
     8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
     9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
+    11: "9d2e05ced9525f61351eca88b5a3efad581937b818e897ea89dda4e2d369a9d4",  # + recordsWhenOff, adminOffAt, credentialsRevokedAt
 }
 
 

@@ -267,10 +267,21 @@ from app.services.artifact_registry.viewer_access import (
     artifact_viewer_access,
     is_artifact_record,
 )
-from app.services.cache.invalidation_hooks import notify_kb_records_changed
+from app.services.cache.invalidation_hooks import (
+    notify_connector_permissions_changed,
+    notify_kb_records_changed,
+)
 from app.services.featureflag.config.config import CONFIG
 from app.services.featureflag.platform_settings import read_platform_feature_flag
+from app.services.graph_db.common.app_visibility import (
+    ADMIN_OFF_AT,
+    CREDENTIALS_REVOKED_AT,
+    RECORDS_WHEN_OFF,
+    RECORDS_WHEN_OFF_VALUES,
+    records_when_off,
+)
 from app.services.graph_db.common.utils import api_record, org_id_from_app_edge
+from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging import record_titles
@@ -8646,6 +8657,7 @@ async def handle_oauth_callback(
         updates = {
             "isAuthenticated": True,
             ConnectorStateKeys.AUTHENTICATED_BY: user_id,
+            CREDENTIALS_REVOKED_AT: None,  # signed in again: the revoked credentials no longer hide its records
             "updatedAtTimestamp": get_epoch_timestamp_in_ms()
         }
         # The registry answers None for a graph failure rather than raising.
@@ -8657,6 +8669,7 @@ async def handle_oauth_callback(
             is_admin=is_admin
         ):
             raise OAuthStoreUnavailableError("The connector's sign-in could not be recorded")
+        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
         logger.info(f"Instance {connector_id} marked as authenticated")
 
         return {
@@ -9765,17 +9778,19 @@ async def _build_and_store_connector(
             container.connectors_map = {}
         container.connectors_map[connector_id] = connector
 
-        updates: dict[str, Any] = {"isAuthenticated": True}
+        # The connection test passed: any revoked credentials were replaced, so they no longer hide its records.
+        updates: dict[str, Any] = {"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None}
         if isinstance(connector.last_action_items, list):
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
-        await connector_registry.update_connector_instance(
+        if await connector_registry.update_connector_instance(
             connector_id=connector_id,
             updates=updates,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin
-        )
+        ):
+            await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
 
         return connector
 
@@ -9786,6 +9801,67 @@ async def _build_and_store_connector(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail=action_failed("connect to this connector")
+        ) from e
+
+
+async def _mark_admin_off(
+    connector_registry: ConnectorRegistry, connector_id: str, user_id: str, org_id: str, *, is_admin: bool,
+) -> None:
+    """Mark a connector that is already off as turned off by an admin, so a hide-when-off setting hides it. Only while it
+    is still off, in the write's statement: another admin may have turned it on since the toggle read it."""
+    if await connector_registry.update_connector_instance(
+        connector_id=connector_id, updates={ADMIN_OFF_AT: get_epoch_timestamp_in_ms(), "updatedBy": user_id},
+        user_id=user_id, org_id=org_id, is_admin=is_admin, raise_on_error=True, conditions=[Cond("isActive", NOT_TRUE)],
+    ):
+        await notify_connector_permissions_changed(connector_id, org_id)
+
+
+# The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
+@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))])
+async def update_connector_records_when_off(
+    connector_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Set what a connector's records do while it is off: ``keep`` (still served, with the access they had) or ``hide``.
+
+    Who may toggle the connector may set this. The change reaches the connector gate at the next read; caches keyed on
+    the connector are dropped with it.
+    """
+    container = request.app.container
+    logger = container.logger()
+    connector_registry = request.app.state.connector_registry
+    user_context = _get_user_context(request)
+    try:
+        body = await read_json_object(request)
+        value = body.get(RECORDS_WHEN_OFF)
+        if value not in RECORDS_WHEN_OFF_VALUES:
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail="Choose whether this connector's records stay searchable or are hidden while it is off.",
+            )
+        instance = await _get_and_validate_connector_instance(connector_id, user_context, connector_registry, logger)
+        await check_beta_connector_access(instance.get("type", ""), request)
+        _validate_connector_permissions(instance, user_context["user_id"], is_admin=user_context["is_admin"], action="update")
+        updated = await connector_registry.update_connector_instance(
+            connector_id=connector_id,
+            updates={RECORDS_WHEN_OFF: value, "updatedBy": user_context["user_id"]},
+            user_id=user_context["user_id"],
+            org_id=user_context["org_id"],
+            is_admin=user_context["is_admin"],
+            raise_on_error=True,
+        )
+        if not updated:
+            logger.info("connector.update.not_found connector_id=%s op=records_when_off", connector_id)
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
+        await notify_connector_permissions_changed(connector_id, user_context["org_id"])
+        return {"success": True, "connector": {"_key": connector_id, RECORDS_WHEN_OFF: records_when_off(updated)}}
+    except HTTPException:
+        raise
+    except Exception as e:
+        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="records_when_off", connector_id=connector_id)
+        raise HTTPException(
+            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+            detail=action_failed("change what this connector's records do while it is off"),
         ) from e
 
 
@@ -9830,6 +9906,8 @@ async def toggle_connector_instance(
         body = await read_json_object(request)
         toggle_type = body.get("type")
         full_sync = body.get("fullSync", False)
+        # A temporary off before a configuration save: it never hides the connector's records (no admin-off marker).
+        for_config_save = body.get("forConfigSave") is True
         if not toggle_type or toggle_type not in ["sync", "agent"]:
             logger.error(f"Toggle type is required and must be 'sync' or 'agent'. Got {toggle_type}")
             raise HTTPException(
@@ -9927,6 +10005,9 @@ async def toggle_connector_instance(
             target_status = requested_enabled
 
         if target_status == current_status:
+            if toggle_type == "sync" and not target_status and not for_config_save and instance.get(ADMIN_OFF_AT) is None:
+                # Off already (a configuration save, revoked credentials) and now turned off by an admin: the off is theirs.
+                await _mark_admin_off(connector_registry, connector_id, user_id, org_id, is_admin=is_admin)
             # Already in the requested state, e.g. a retry of a request that landed:
             # no write, no event, so no second sync or cleanup.
             logger.info(
@@ -10032,6 +10113,11 @@ async def toggle_connector_instance(
             "updatedBy": user_id,
             **owner_updates,
         }
+        if toggle_type == "sync" and (target_status or not for_config_save):
+            # The admin-off marker the gate reads: set by turning sync off (not for a configuration save), cleared by any
+            # turn on (a connector that syncs is not off). Restored by a revert.
+            owner_updates = {**owner_updates, ADMIN_OFF_AT: None if target_status else now}
+        updates.update(owner_updates)
         if toggle_type == "sync" and target_status:
             # The stranded-record sweep waits this long past it before sending
             # records parked while the connector was off, so it does not send
@@ -10085,6 +10171,8 @@ async def toggle_connector_instance(
             )
 
         logger.info(f"Successfully toggled connector instance {connector_id} {toggle_type} to {target_status}")
+        if ADMIN_OFF_AT in owner_updates:
+            await notify_connector_permissions_changed(connector_id, org_id)
 
         if toggle_type == "sync":
             # Prepare event messaging

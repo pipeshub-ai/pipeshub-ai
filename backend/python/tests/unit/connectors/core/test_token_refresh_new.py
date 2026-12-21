@@ -184,7 +184,7 @@ class TestMarkConnectorUnauthenticated:
     @pytest.mark.asyncio
     async def test_cancels_existing_task_and_updates_node(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=True)
+        gp.update_node_fields_if = AsyncMock(return_value=True)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
@@ -195,8 +195,8 @@ class TestMarkConnectorUnauthenticated:
         await svc._mark_connector_unauthenticated("conn1")
 
         mock_task.cancel.assert_called_once()
-        gp.update_node.assert_awaited_once()
-        call_args = gp.update_node.call_args
+        gp.update_node_fields_if.assert_awaited_once()
+        call_args = gp.update_node_fields_if.call_args
         updates = call_args[0][2]
         assert updates["isAuthenticated"] is False
         assert "isActive" not in updates
@@ -204,35 +204,35 @@ class TestMarkConnectorUnauthenticated:
     @pytest.mark.asyncio
     async def test_app_disabled_fails_sets_is_active_false(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=True)
+        gp.update_node_fields_if = AsyncMock(return_value=True)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=False)
 
         await svc._mark_connector_unauthenticated("conn1")
 
-        call_args = gp.update_node.call_args
+        call_args = gp.update_node_fields_if.call_args
         updates = call_args[0][2]
         assert updates["isActive"] is False
 
     @pytest.mark.asyncio
     async def test_update_node_returns_falsy_does_not_raise(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(return_value=None)
+        gp.update_node_fields_if = AsyncMock(return_value=None)
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
         await svc._mark_connector_unauthenticated("conn1")
-        gp.update_node.assert_awaited_once()
+        gp.update_node_fields_if.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_update_node_exception_does_not_raise(self):
         gp = AsyncMock()
-        gp.update_node = AsyncMock(side_effect=RuntimeError("db fail"))
+        gp.update_node_fields_if = AsyncMock(side_effect=RuntimeError("db fail"))
         svc = _make_service(graph_provider=gp)
         svc._send_app_disabled_event = AsyncMock(return_value=True)
 
         await svc._mark_connector_unauthenticated("conn1")
-        gp.update_node.assert_awaited_once()
+        gp.update_node_fields_if.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_no_existing_task_does_not_cancel(self):

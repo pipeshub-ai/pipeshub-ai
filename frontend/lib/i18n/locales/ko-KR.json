@@ -4439,6 +4439,7 @@
         "confirming": "비활성화 중..."
       },
       "disabledSearchNotice": "이 커넥터의 레코드는 비활성화한 시점의 접근 권한 그대로 계속 검색됩니다. {{source}}에서 변경한 공유 설정은 다시 활성화할 때까지 PipesHub에 반영되지 않습니다. 레코드를 제거하려면 커넥터를 삭제하세요.",
+      "disabledHiddenNotice": "다시 켤 때까지 이 커넥터의 레코드가 검색, 채팅, Knowledge Hub 및 API에서 숨겨집니다. 삭제되는 것은 없습니다.",
       "fullSync": {
         "disabledTooltip": "전체 동기화를 시작하기 전에 진행 중인 동기화를 중지하세요"
       },
@@ -4688,7 +4689,22 @@
         "syncInterval": "동기화 주기",
         "syncIntervalHelper": "{{name}} 데이터를 새로 고칠 주기를 설정하세요",
         "removeInstance": "커넥터 인스턴스 제거",
-        "removeInstanceDescription": "이 커넥터 인스턴스를 영구적으로 제거하고 데이터 동기화를 중지합니다. 되돌릴 수 없습니다."
+        "removeInstanceDescription": "이 커넥터 인스턴스를 영구적으로 제거하고 데이터 동기화를 중지합니다. 되돌릴 수 없습니다.",
+        "recordsWhenOff": {
+          "title": "이 커넥터가 꺼져 있을 때",
+          "label": "꺼져 있는 동안 이 커넥터의 레코드 처리 방식",
+          "intro": "이 커넥터가 꺼져 있는 동안 사용자가 무엇을 찾을 수 있는지 선택하세요.",
+          "keep": {
+            "label": "레코드를 검색 가능하게 유지",
+            "description": "레코드는 커넥터를 끌 때의 접근 권한 그대로 검색, 채팅, Knowledge Hub에 남습니다. {{source}}의 공유 변경 사항은 다시 켤 때까지 PipesHub에 반영되지 않습니다."
+          },
+          "hide": {
+            "label": "레코드 숨기기",
+            "description": "커넥터를 끄면 레코드가 즉시 숨겨집니다. {{source}}가 커넥터의 로그인을 더 이상 받아들이지 않으면 레코드는 24시간 동안 검색 가능하게 유지된 뒤, 누군가 다시 로그인할 때까지 숨겨집니다. 구성 변경을 저장하기 위해서만 끈 경우에는 숨겨지지 않습니다. 삭제되는 것은 없으며 다시 켜면 다시 표시됩니다."
+          },
+          "adminOnly": "팀 커넥터에서는 관리자만 변경할 수 있습니다.",
+          "saveError": "이 설정을 저장하지 못했습니다. 다시 시도하세요."
+        }
       },
       "instanceCard": {
         "recordsSelected": "선택된 레코드",

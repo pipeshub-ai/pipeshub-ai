@@ -56,6 +56,9 @@ export interface DisableFirstDialogProps {
    */
   disabledNoticeSource?: string;
 
+  /** The off is only to save a configuration change: the backend then never hides the connector's records. */
+  forConfigSave?: boolean;
+
   /**
    * Called immediately after the connector has been successfully disabled.
    * The parent is responsible for handling errors from this callback; any
@@ -91,6 +94,7 @@ export function DisableFirstDialog({
   connectorName,
   actionLabel,
   disabledNoticeSource,
+  forConfigSave = false,
   onProceed,
   container,
 }: DisableFirstDialogProps) {
@@ -101,7 +105,7 @@ export function DisableFirstDialog({
   const handleProceed = useCallback(async () => {
     setIsBusy(true);
     try {
-      await ConnectorsApi.toggleConnector(connectorId, 'sync', false);
+      await ConnectorsApi.toggleConnector(connectorId, 'sync', false, undefined, { forConfigSave });
     } catch (err: unknown) {
       // A timed-out disable may still have landed; show the state the backend has.
       // Read while the dialog is still busy, so the user can neither switch the
@@ -147,7 +151,7 @@ export function DisableFirstDialog({
       // Parent is expected to handle errors from the action via its own
       // toast / error state; swallow here to prevent double-toasting.
     }
-  }, [connectorId, onProceed, onOpenChange, addToast, t]);
+  }, [connectorId, forConfigSave, onProceed, onOpenChange, addToast, t]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(v) => { if (!isBusy) onOpenChange(v); }}>

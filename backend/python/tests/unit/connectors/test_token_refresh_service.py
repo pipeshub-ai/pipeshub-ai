@@ -50,6 +50,9 @@ def mock_graph_provider() -> MagicMock:
     """Mock IGraphDBProvider with async update_node."""
     provider = MagicMock()
     provider.update_node = AsyncMock(return_value=True)
+    # The switch-off: the revoked mark, then the switch-off while the mark is stored (test_connector_records_when_off.py)
+    provider.update_node_fields_if_match = AsyncMock(return_value=True)
+    provider.update_node_fields_if = AsyncMock(return_value=True)
     # A live connector: a refresh is not saved for a deleted or deleting one (test_token_refresh_connector_gone.py).
     provider.get_document = AsyncMock(return_value={"_key": "conn-123"})
     return provider
@@ -90,13 +93,13 @@ class TestRefreshTokenInvalidThreshold:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES - 1):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        mock_graph_provider.update_node.assert_not_awaited()
+        mock_graph_provider.update_node_fields_if.assert_not_awaited()
         assert service._invalid_refresh_failures[CONNECTOR_ID] == MAX_REFRESH_TOKEN_INVALID_FAILURES - 1
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        mock_graph_provider.update_node.assert_awaited_once()
-        key, collection, updates = mock_graph_provider.update_node.await_args.args
+        mock_graph_provider.update_node_fields_if.assert_awaited_once()
+        key, collection, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
         assert key == CONNECTOR_ID
         assert collection == "apps"
         assert updates["isAuthenticated"] is False
@@ -131,7 +134,7 @@ class TestRefreshTokenInvalidThreshold:
         assert payload["orgId"] == "org-1"
         assert payload["apps"] == ["confluence"]
 
-        _, _, updates = mock_graph_provider.update_node.await_args.args
+        _, _, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
         assert updates["isAuthenticated"] is False
         assert "isActive" not in updates
 
@@ -153,7 +156,7 @@ class TestRefreshTokenInvalidThreshold:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
 
-        _, _, updates = mock_graph_provider.update_node.await_args.args
+        _, _, updates, _ = mock_graph_provider.update_node_fields_if.await_args.args
         assert updates["isAuthenticated"] is False
         assert updates["isActive"] is False
 
@@ -198,10 +201,10 @@ class TestRefreshTokenInvalidThreshold:
 
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES - 1):
             await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
-        mock_graph_provider.update_node.assert_not_awaited()
+        mock_graph_provider.update_node_fields_if.assert_not_awaited()
 
         await service._handle_refresh_token_invalid(CONNECTOR_ID, error)
-        mock_graph_provider.update_node.assert_awaited_once()
+        mock_graph_provider.update_node_fields_if.assert_awaited_once()
 
 
 class TestRotatingRefreshTokenSafety:
