@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { RegistryEmailDispatcher } from '../../../../src/modules/notification/service/registry-email.dispatcher';
 import { EmailTemplateType } from '../../../../src/modules/mail/middlewares/types';
 import { getEmailContent } from '../../../../src/modules/mail/utils/email-content';
+import { SERVICE_ACCOUNT_EMAIL_DOMAIN } from '../../../../src/modules/user_management/constants/service-account.constants';
 
 const ORG = '64b000000000000000000001';
 const USER = '64b000000000000000000002';
@@ -74,6 +75,20 @@ describe('RegistryEmailDispatcher', () => {
     expect(
       publishEvent.firstCall.args[0].payload.mail.sendEmailTo,
     ).to.deep.equal(['gone@example.com']);
+  });
+
+  it('mails nothing to a captured service account address', async () => {
+    await dispatcher.dispatch(
+      input({
+        emailIntent: {
+          template: 'user.removed',
+          title: 'Removed',
+          message: 'Gone.',
+          toEmail: `bot@${SERVICE_ACCOUNT_EMAIL_DOMAIN}`,
+        },
+      }),
+    );
+    expect(publishEvent.called).to.equal(false);
   });
 
   it('leaves out the button for a missing or off-site link', async () => {
