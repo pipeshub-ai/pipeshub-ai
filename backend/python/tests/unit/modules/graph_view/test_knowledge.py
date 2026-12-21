@@ -729,6 +729,23 @@ def test_revalidate_lists_only_what_is_still_visible_and_a_failed_check_is_503()
     assert failed.json() != {"nodes": [], "edges": []}
 
 
+def test_a_failed_app_list_fails_only_an_expand_that_draws_or_names_an_app() -> None:
+    # Expanding oneself for memberships alone never uses the app list, so its outage must not fail that expand; an
+    # expand that draws the caller's apps, or opens one, still fails rather than reading the outage as "no apps".
+    graph = world()
+
+    async def down(*_a: object, **_k: object) -> list[dict]:
+        raise RuntimeError("down")
+
+    graph.get_gated_apps = down
+    memberships = expand(graph, "ada", ["user:ada"], edgeTypes=["memberOf"])
+    assert memberships.status_code == 200, memberships.text
+    assert edge_types(memberships) == {"memberOf"}
+    assert expand(graph, "ada", ["user:ada"]).status_code == 503
+    assert expand(graph, "ada", ["user:ada"], edgeTypes=["userAppRelation"]).status_code == 503
+    assert expand(graph, "eve", ["app:A"], edgeTypes=["memberOf"]).status_code == 503
+
+
 def test_a_failed_app_list_fails_only_the_checks_that_need_it() -> None:
     # The app list decides app nodes alone. When it cannot be read, a check of records still answers, and a check of an
     # app is 503: a failed read is never "no apps".

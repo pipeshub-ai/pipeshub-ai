@@ -93,7 +93,12 @@ class KnowledgeSource:
         capped = any(n >= RELATION_CAP for n in relations.values())
         rows.extend(self._membership_rows(q.anchors, key, teams))
         rows.extend(await self._group_rows(q.anchors, key, teams))
-        rows.extend(await self._app_rows(q.anchors, key))
+        # The app list is read only when its edges are asked for or an opened app needs its name: a failed read fails
+        # the expand (an outage is not "no apps"), so it must not fail one that never uses the list.
+        if "userAppRelation" in policy_edges or any(
+            (p := parse_knowledge_id(a)) and p[0] == "app" for a in q.anchors
+        ):
+            rows.extend(await self._app_rows(q.anchors, key))
         rows.extend(await self._container_rows(q.anchors, key, q.rows or 50))
 
         edges: dict[str, GraphEdge] = {}
