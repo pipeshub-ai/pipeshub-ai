@@ -36,7 +36,7 @@ def resolve_config_service(container: Any, org_id: Optional[str]) -> Any:
     return container.config_service()
 
 
-def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) -> Any:
+def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) -> Any:  # noqa: ANN401 - the DI container and its service
     """The container config service, for a job that reads one connector's settings at a time."""
     del org_id, job
     return container.config_service()
