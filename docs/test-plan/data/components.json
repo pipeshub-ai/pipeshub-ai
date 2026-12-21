@@ -2871,7 +2871,6 @@
         "retention sweeper",
         "erasure-backfill-cli plan|execute|status",
         "session.erased",
-        "/admin/session-retention",
         "snapshots.ttlDays",
         "RegionPort / HarnessEdition.region",
         "RunPlacement (AGENT_HARNESS_RUN_PLACEMENT)",

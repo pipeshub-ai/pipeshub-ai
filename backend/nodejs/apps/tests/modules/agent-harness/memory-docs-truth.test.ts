@@ -18,6 +18,7 @@ import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memor
 const ROOT = path.join(__dirname, '../../../../../..');
 const FLAGS_MD = readFileSync(path.join(ROOT, 'docs/agent-harness-v2/FLAGS.md'), 'utf8');
 const COMPONENTS = readFileSync(path.join(ROOT, 'docs/test-plan/data/components.json'), 'utf8');
+const COMPONENT_MAP = readFileSync(path.join(ROOT, 'docs/test-plan/01-component-map.md'), 'utf8');
 const MATRIX = JSON.parse(readFileSync(path.join(ROOT, 'contracts/harness/flags.json'), 'utf8')) as {
   flags: Array<{ name: string; changedBy: string }>;
   features: Array<{ name: string; requires: Array<{ flag?: string; reason: string }> }>;
@@ -27,13 +28,15 @@ const MATRIX = JSON.parse(readFileSync(path.join(ROOT, 'contracts/harness/flags.
 const shape = (route: string): string => route.replace(/\{[^}]+\}/g, '{}');
 
 describe('the harness flag guide names only real agent-harness routes and the real memory default', () => {
-  for (const [doc, text] of [['FLAGS.md', FLAGS_MD], ['components.json', COMPONENTS]] as const) {
+  for (const [doc, text] of [['FLAGS.md', FLAGS_MD], ['components.json', COMPONENTS], ['01-component-map.md', COMPONENT_MAP]] as const) {
     it(`every /api/v1/agent-harness route ${doc} names is in pipeshub-openapi.yaml`, () => {
       const spec = yaml.load(
         readFileSync(path.join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
       ) as { paths: Record<string, unknown> };
       const published = new Set(Object.keys(spec.paths).map(shape));
-      const named = [...text.matchAll(/\/api\/v1(\/agent-harness\/[A-Za-z0-9_{}\-/]*[A-Za-z0-9_}])(\/\*)?/g)];
+      // `/admin/x` on its own is short for `/api/v1/agent-harness/admin/x`.
+      const full = text.replace(/(["`])(\/admin\/)/g, '$1/api/v1/agent-harness$2');
+      const named = [...full.matchAll(/\/api\/v1(\/agent-harness\/[A-Za-z0-9_{}\-/]*[A-Za-z0-9_}])(\/\*)?/g)];
       expect(named).to.not.be.empty;
       // `…/internal/*` names a family of routes: some published path must start with it.
       const missing = named.filter(([, route, family]) =>

@@ -458,7 +458,7 @@ sequenceDiagram
 
 - **Status:** built. **Owner:** SEC.
 - **Responsibilities:** Conversation erasure across messages, citations, artifacts, workspaces, sandbox folders and journal; agent erasure; retention sweeper; crypto-shred; one-time digest-bound backfill CLI.
-- **Interfaces and ports:** SessionErasure steps; retention sweeper; erasure-backfill-cli plan|execute|status; `session.erased`; `/admin/session-retention`.
+- **Interfaces and ports:** SessionErasure steps; retention sweeper; erasure-backfill-cli plan|execute|status; `session.erased`.
 - **Depends on:** JRN, WSP, SBX, AUD. **Used by:** ART.
 - **Files:** `backend/nodejs/apps/src/modules/agent-harness/application/session-erasure*.ts`, `backend/nodejs/apps/src/modules/agent-harness/application/retention-sweeper.ts`, `backend/nodejs/apps/src/modules/agent-harness/application/erasure-backfill.ts`, `backend/nodejs/apps/src/modules/agent-harness/domain/session-erasure.ts`, `backend/nodejs/apps/src/modules/agent-harness/domain/session-retention.ts`, `backend/nodejs/apps/src/modules/agent-harness/domain/erasure-backfill.ts`, `backend/nodejs/apps/src/modules/agent-harness/adapters/mongo/mongo-session-*eras*.ts`, `backend/nodejs/apps/src/libs/repositories/agent-harness/agent-erasures/mongo.ts`, `backend/nodejs/apps/src/libs/repositories/agent-harness/erasure-backfill/mongo.ts`, `backend/nodejs/apps/src/modules/enterprise_search/ops/erasure-backfill-cli.ts`, `backend/python/app/harness/agent_deletion.py`.
 
