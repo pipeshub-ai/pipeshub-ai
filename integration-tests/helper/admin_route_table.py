@@ -203,14 +203,14 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
     # data_explorer/routes/data-explorer.routes.ts (router-level access check, userAdminCheck in this build); mounted
-    # only when the install sets DATA_EXPLORER_ENABLED. Every write's admin request is stopped by the query service's
-    # validation of its body.
+    # only when the install sets DATA_EXPLORER_ENABLED. Node validates no body and relays every request to the query
+    # service, so only the read is called as the admin.
     AdminRoute("GET", "/api/v1/data-explorer/status"),
-    AdminRoute("POST", "/api/v1/data-explorer/session", admin="invalid"),
-    AdminRoute("POST", "/api/v1/data-explorer/graph/schema", admin="invalid"),
-    AdminRoute("POST", "/api/v1/data-explorer/graph/search", admin="invalid"),
-    AdminRoute("POST", "/api/v1/data-explorer/graph/node", admin="invalid"),
-    AdminRoute("POST", "/api/v1/data-explorer/graph/expand", admin="invalid"),
+    _no_admin("POST", "/api/v1/data-explorer/session",
+              "starts an explorer session for the admin; nothing in Node after the check stops it"),
+    *(_no_admin("POST", f"/api/v1/data-explorer/graph/{op}",
+                "relayed to the query service with no Node validator after the check and no id to aim at")
+      for op in ("schema", "search", "node", "expand")),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
