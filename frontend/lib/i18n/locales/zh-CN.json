@@ -7187,7 +7187,7 @@
     "systemPromptLabel": "系统提示词",
     "startMessageLabel": "起始消息",
     "modelSection": "模型",
-    "toolsetsSection": "工具集",
+    "toolsetsSection": "操作",
     "mcpServersSection": "MCP 服务器",
     "skillsSection": "技能",
     "noSkillsAvailable": "没有可用的技能",
