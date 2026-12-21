@@ -86,6 +86,15 @@ class MemoryReading:
     limit_bytes: int
     used_bytes: int
     source: str
+    own_bytes: int | None = None
+    """What the pod itself holds: ``used_bytes`` without the host's shortfall (``ResourceSnapshot.mem_own_bytes``).
+    ``None``: the reading has no shortfall in it, so it is ``used_bytes``."""
+
+    @property
+    def own(self) -> int:
+        """What the guard learns from (settled usage, the idle floor, whether the models are in memory). Room reads
+        ``used_bytes``: a host short of memory is room the pod does not have now, not memory it holds or will hold."""
+        return self.used_bytes if self.own_bytes is None else self.own_bytes
 
 
 @dataclass(frozen=True)
@@ -114,7 +123,8 @@ class ProbeMemoryView:
             used = snap.mem_working_set_bytes
         if used is None or not snap.mem_limit_bytes or snap.mem_limit_bytes <= 0:
             return None
-        return MemoryReading(int(snap.mem_limit_bytes), int(used), str(snap.source))
+        own = getattr(snap, "mem_own_bytes", None)  # a probe's snapshot without the field: the reading holds no shortfall
+        return MemoryReading(int(snap.mem_limit_bytes), int(used), str(snap.source), None if own is None else int(own))
 
 
 class MemoryView(Protocol):
@@ -531,7 +541,7 @@ class PodMemoryGuard:
             self._log_warn("parse.refused_memory", reason="make_way", footprint_bytes=footprint)
             return Full(footprint, 0, reading.limit_bytes)
         loaded = dview.ready and dview.models_loaded
-        if loaded or reading.used_bytes < POD_BASE_BYTES:
+        if loaded or reading.own < POD_BASE_BYTES:
             self._unloaded_since = None
             self.docling_models_unreported = False
         else:
@@ -549,15 +559,15 @@ class PodMemoryGuard:
         occupied = 0
         reclaimed = False  # a reclaim returned: what the pod only kept warm was given back before the last reading
         for attempt in (0, 1):
-            limit, used = reading.limit_bytes, reading.used_bytes
+            limit, used, own_used = reading.limit_bytes, reading.used_bytes, reading.own
             headroom = self._headroom(limit)
             with self._lock:
                 tickets, generation = self._others(own), self._generation
                 # A release or a parse that started or ended during the read makes the reading older than the ledger.
                 quiet = tickets == 0 and self._unguarded == 0 and not dview.busy and generation == read_generation
             if quiet and loaded:
-                self._settled = (used, self._clock(), generation)
-                self._floor_seen = used if self._floor_seen is None else min(self._floor_seen, used)
+                self._settled = (own_used, self._clock(), generation)
+                self._floor_seen = own_used if self._floor_seen is None else min(self._floor_seen, own_used)
             settled = self._settled
             fresh = settled is not None and settled[2] == generation and self._clock() - settled[1] < SETTLED_MAX_AGE_SECONDS
             base = max(used, settled[0] + tickets) if fresh and settled is not None else used + tickets

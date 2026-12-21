@@ -878,6 +878,27 @@ class TestHostMemoryShortfall:
         )
         assert logged_line(caplog.records, logging.INFO, "resource_governor.host_memory_short_cleared")
 
+    def test_an_unreadable_host_reading_is_not_the_host_recovering(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        def events() -> list[str]:
+            return [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()
+            monkeypatch.setattr(probe_mod, "_PROC_MEMINFO", tmp_path / "gone")
+            blind = sut.snapshot()
+            assert blind.mem_host_short_bytes == 0  # nothing is added on a guess
+            assert events() == ["resource_governor.host_memory_short"]  # and no recovery is reported on one either
+            self._meminfo(tmp_path, monkeypatch, available_gib=20)
+            sut.snapshot()
+
+        assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+
     def test_a_peek_counts_the_shortfall_and_commits_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
     ) -> None:

@@ -338,7 +338,7 @@ def _host_available_memory() -> int | None:
 _CGROUP_MEMORY_SOURCES = frozenset({"cgroup_v2", "cgroup_v1"})
 
 
-def _host_shortfall(mem_limit: int | None, working_set_raw: int | None, mem_source: str) -> int:
+def _host_shortfall(mem_limit: int | None, working_set_raw: int | None, mem_source: str) -> int | None:
     """Bytes by which the cgroup's headroom exceeds what the host has available.
 
     Containers' limits may add up to more than the host's memory (no swap to
@@ -346,12 +346,15 @@ def _host_shortfall(mem_limit: int | None, working_set_raw: int | None, mem_sour
     half empty: its OOM killer never fires and the whole machine stalls.
     Counting the shortfall as used lets the governor brake on the host's
     headroom whenever that is the smaller one.
+
+    ``None`` when the host's ``MemAvailable`` cannot be read: nothing is added,
+    but that is not evidence the host has room again.
     """
     if mem_source not in _CGROUP_MEMORY_SOURCES or mem_limit is None or working_set_raw is None:
         return 0
     available = _host_available_memory()
     if available is None:
-        return 0
+        return None
     return max(0, (mem_limit - working_set_raw) - available)
 
 
@@ -1027,7 +1030,7 @@ class SystemResourceProbe:
             return ResourceSnapshot(
                 cpu_quota=cpu_quota, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
                 mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
-                mem_working_set_raw_bytes=mem_working_set_raw, mem_host_short_bytes=host_short, mem_baseline_bytes=None,
+                mem_working_set_raw_bytes=mem_working_set_raw, mem_host_short_bytes=host_short or 0, mem_baseline_bytes=None,
                 source=f"mem={mem_source},peek",
             )
         except Exception as exc:
@@ -1126,13 +1129,16 @@ class SystemResourceProbe:
                 mem_limit_bytes=mem_limit,
                 mem_working_set_bytes=mem_working_set,
                 mem_working_set_raw_bytes=mem_working_set_raw,
-                mem_host_short_bytes=host_short,
+                mem_host_short_bytes=host_short or 0,
                 mem_baseline_bytes=mem_baseline,
                 source=f"mem={mem_source},cpu={cpu_source}",
             )
 
-    def _note_host_short(self, host_short: int, mem_limit: int | None) -> None:
-        """One line when the host starts to bind tighter than the cgroup, and one when it stops."""
+    def _note_host_short(self, host_short: int | None, mem_limit: int | None) -> None:
+        """One line when the host starts to bind tighter than the cgroup, and one when it stops. An unreadable host
+        reading (``None``) is neither: the state stays as it was until a reading says which."""
+        if host_short is None:
+            return
         short = host_short > 0
         if short == self._host_short:
             return

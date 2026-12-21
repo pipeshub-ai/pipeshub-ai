@@ -96,3 +96,65 @@ def test_a_change_in_the_hosts_shortfall_teaches_the_committed_ledger_nothing() 
     assert short._holds == clean._holds  # not held as memory another process may take back
     assert short._room == pytest.approx(clean._room)
     assert short.ratio == pytest.approx(clean.ratio)
+
+
+# -- the parsing pod's memory guard --------------------------------------------------------------------------------------
+MIB = 1024 ** 2
+
+
+def test_the_guards_view_hands_over_the_pods_own_usage_beside_the_full_reading() -> None:
+    import asyncio
+
+    from app.services.resource_governor.pod_memory import ProbeMemoryView
+
+    class Probe:
+        def peek(self) -> ResourceSnapshot:
+            return _snap(2.0, 5.0)
+
+    reading = asyncio.run(ProbeMemoryView(Probe()).read())
+    assert reading is not None
+    assert (reading.used_bytes, reading.own) == (7 * GIB, 2 * GIB)
+
+
+def _pod_guard(limit: int, used: int, own: int, price: int):
+    from app.services.resource_governor.pod_memory import Mode, PodMemoryGuard
+    from tests.unit.services.resource_governor.pod_memory_fakes import (
+        Clock,
+        FakeDocling,
+        FakeReclaimer,
+        FakeView,
+        FixedFootprint,
+    )
+
+    view = FakeView(limit, used)
+    view.own = own
+    guard = PodMemoryGuard(view, FixedFootprint({"pdf": price}), FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
+    return guard, view
+
+
+@pytest.mark.asyncio
+async def test_a_short_host_never_makes_the_guard_refuse_a_file_for_good() -> None:
+    from app.services.resource_governor.pod_memory import Full, NeverFits, Ticket
+
+    # 900 MiB of the pod's own, 1.5 GiB the host cannot give: a 1450 MiB parse does not fit now, but a pod of this size
+    # holds it once the host has room. That is a wait, never the terminal answer.
+    guard, view = _pod_guard(2560 * MIB, 2436 * MIB, 900 * MIB, 1450 * MIB)
+    refused = await guard.admit("pdf", 1, None)
+    assert isinstance(refused, Full) and not isinstance(refused, NeverFits)
+    assert guard.stats()["undersized"] is False
+    view.used, view.own = 900 * MIB, None  # the host has room again
+    assert isinstance(await guard.admit("pdf", 1, None), Ticket)
+
+
+@pytest.mark.asyncio
+async def test_the_guard_settles_on_the_pods_own_usage_so_a_recovered_host_admits_again() -> None:
+    from app.services.resource_governor.pod_memory import Ticket
+
+    # 8 GiB pod, 2 GiB its own, 5 GiB the host cannot give: one 550 MiB parse still fits and settles the pod's usage.
+    guard, view = _pod_guard(8 * GIB, 7 * GIB, 2 * GIB, 550 * MIB)
+    first = await guard.admit("pdf", 1, None)
+    assert isinstance(first, Ticket)
+    assert guard.stats()["settled_bytes"] == 2 * GIB
+    view.used, view.own = 2 * GIB, None  # the host has room again while the first parse still runs
+    assert isinstance(await guard.admit("pdf", 1, None), Ticket)
+    first.release()
