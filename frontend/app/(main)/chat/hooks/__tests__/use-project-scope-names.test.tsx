@@ -22,6 +22,8 @@ import { useAuthStore } from '@/config';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { useProjectScopeHydration } from '../use-project-scope-hydration';
+import { ProjectApi } from '@/chat/project-api';
+import { apiClient } from '@/lib/api';
 
 let n = 0;
 async function settle(ms = 20) {
@@ -144,6 +146,7 @@ describe('useProjectScopeHydration: a source named earlier that the person canno
     await settle();
     const s = useChatStore.getState();
     expect(s.collectionMetaCache[id]).toMatchObject({ name: '', unavailable: true });
+    expect(s.collectionMetaCache[id]?.refusedAt).toEqual(expect.any(Number));
     expect(s.collectionNamesCache[id]).toBeUndefined();
     expect(rowName(id)).toBe('');
     expect(JSON.stringify(s)).not.toContain('Secret plan');
@@ -183,30 +186,64 @@ describe('useProjectScopeHydration: a source named earlier that the person canno
 });
 
 describe('useProjectScopeHydration: a source refused before that the project now names', () => {
-  it('a fresh answer from the server naming it lifts the refusal; the same answer hydrated again does not', async () => {
-    const id = `regained-${n}`;
-    // A lookup refused it while this person could not open it.
-    useChatStore.setState({
-      collectionMetaCache: { [id]: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
-    });
-    const older = {
+  const projectNaming = (id: string) =>
+    ({
       _id: `p-${n}`,
       knowledgeScope: { apps: [], kb: [id] },
       appliedFilters: { apps: [], kb: [{ id, name: 'Launch Notes', nodeType: 'app', connector: 'KB' }] },
       tools: [],
-    } as unknown as ProjectDetail;
-    const view = renderHook(({ project }) => useProjectScopeHydration(project), { initialProps: { project: older } });
-    // Catalog-only hydrations of this older answer keep the refusal a lookup made after it.
-    useChatStore.getState().setCollectionMetaCache({ [id]: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } });
-    await settle();
-    expect(useChatStore.getState().collectionMetaCache[id]?.unavailable).toBe(true);
+    }) as unknown as ProjectDetail;
+  /** The server's answer to a project read, `answer` deciding when it arrives. */
+  function serverRead(detail: ProjectDetail, answer: Promise<void> = Promise.resolve()): Promise<ProjectDetail> {
+    const get = vi.spyOn(apiClient, 'get').mockReturnValueOnce(answer.then(() => ({ data: { project: detail } })) as never);
+    const read = ProjectApi.get(detail._id);
+    get.mockRestore();
+    return read;
+  }
+  /** What a refused place lookup leaves (the @ menu's own). */
+  const refuse = (id: string) =>
+    useChatStore.getState().setCollectionMetaCache({
+      [id]: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true, refusedAt: Date.now() },
+    });
+  const meta = (id: string) => useChatStore.getState().collectionMetaCache[id];
 
-    // The project is read again and the server, which checked access, names it.
-    view.rerender({ project: { ...older } });
+  it('a read started after the refusal, whose answer names it, lifts it', async () => {
+    const id = `regained-${n}`;
+    refuse(id);
     await settle();
-    const s = useChatStore.getState();
-    expect(s.collectionMetaCache[id]?.unavailable).toBeFalsy();
-    expect(s.collectionMetaCache[id]?.name).toBe('Launch Notes');
-    expect(s.collectionNamesCache[id]).toBe('Launch Notes');
+    const answer = await serverRead(projectNaming(id));
+    renderHook(() => useProjectScopeHydration(answer));
+    await settle();
+    expect(meta(id)?.unavailable).toBeFalsy();
+    expect(meta(id)?.name).toBe('Launch Notes');
+    expect(useChatStore.getState().collectionNamesCache[id]).toBe('Launch Notes');
+  });
+
+  it('neither that answer hydrated again nor a copy of it made on this screen lifts a refusal made after it', async () => {
+    const id = `copied-${n}`;
+    const answer = await serverRead(projectNaming(id));
+    const view = renderHook(({ project }) => useProjectScopeHydration(project), { initialProps: { project: answer } });
+    await settle();
+    refuse(id);
+    await settle();
+    expect(meta(id)?.unavailable).toBe(true);
+    // A tool toggled on this screen: a new object holding the old answer's sources.
+    view.rerender({ project: { ...answer, tools: ['t'] } });
+    await settle();
+    expect(meta(id)?.unavailable).toBe(true);
+  });
+
+  it('a read started before the refusal that answers after it does not lift it', async () => {
+    const id = `overtaken-${n}`;
+    let arrive!: () => void;
+    const pending = serverRead(projectNaming(id), new Promise<void>((resolve) => (arrive = resolve)));
+    await settle();
+    refuse(id);
+    await settle();
+    arrive();
+    const answer = await pending;
+    renderHook(() => useProjectScopeHydration(answer));
+    await settle();
+    expect(meta(id)?.unavailable).toBe(true);
   });
 });

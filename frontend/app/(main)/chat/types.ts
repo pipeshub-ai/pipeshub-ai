@@ -392,6 +392,8 @@ export interface CollectionMeta {
   mimeType?: string | null;
   /** The place lookup was refused: deleted, or not readable by this user. */
   unavailable?: boolean;
+  /** When this tab learnt it can't be opened: only a project read started later lifts that. */
+  refusedAt?: number;
 }
 
 export interface AppliedFilterNode {

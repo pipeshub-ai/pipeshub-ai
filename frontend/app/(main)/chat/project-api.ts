@@ -16,6 +16,10 @@ import type {
 
 const PROJECTS_BASE_URL = '/api/v1/projects';
 
+/** When the read that returned a project answer started: the server checked its sources' access no earlier. */
+const readStartedAt = new WeakMap<ProjectDetail, number>();
+export const checkedSince = (project: ProjectDetail): number | undefined => readStartedAt.get(project);
+
 /** SWR key of one project's detail (`GET /projects/:projectId`). */
 export const projectDetailKey = (projectId: string) => [SWR_NS.projectDetails, projectId] as const;
 
@@ -98,9 +102,11 @@ export const ProjectApi = {
 
   async get(projectId: string, options: { suppressErrorToast?: QuietWhen } = {}): Promise<ProjectDetail> {
     const url = `${PROJECTS_BASE_URL}/${encodeURIComponent(projectId)}`;
+    const startedAt = Date.now();
     const { data } = options.suppressErrorToast
       ? await apiClient.get<{ project: ProjectDetail }>(url, { suppressErrorToast: options.suppressErrorToast })
       : await apiClient.get<{ project: ProjectDetail }>(url);
+    if (data.project) readStartedAt.set(data.project, startedAt);
     return data.project;
   },
 

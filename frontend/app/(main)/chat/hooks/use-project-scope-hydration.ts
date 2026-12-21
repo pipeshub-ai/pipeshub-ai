@@ -9,6 +9,7 @@ import type { McpMyServerEntry } from '@/app/(main)/workspace/mcp-servers/types'
 import { useFeatureFlagsStore, selectMcpEnabled } from '@/lib/store/feature-flags-store';
 import { useChatStore, type ProjectChatScope } from '@/chat/store';
 import type { ProjectDetail } from '@/chat/project-types';
+import { checkedSince } from '@/chat/project-api';
 import { useNodePlaces } from '@/app/(main)/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import {
   bareToolFullName,
@@ -141,9 +142,6 @@ export function buildProjectChatScope(
  * object changes (settings edits, refetch), so the composer reflects new connectors/tools
  * without a reload. Clears the scope when `project` is null or on unmount.
  */
-/** Project answers already hydrated: hydrating one again (the catalog arrived, a remount) is not a fresh answer. */
-const hydratedProjects = new WeakSet<ProjectDetail>();
-
 export function useProjectScopeHydration(project: ProjectDetail | null): void {
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   // Plain chat (no project) has no tool allow-list to build, so it asks for nothing.
@@ -171,9 +169,9 @@ export function useProjectScopeHydration(project: ProjectDetail | null): void {
       setProjectScope(null);
       return;
     }
-    const fresh = !hydratedProjects.has(project);
-    hydratedProjects.add(project);
-    setProjectScope(buildProjectChatScope(project, catalog ?? EMPTY_CATALOG, learnt), { fresh });
+    setProjectScope(buildProjectChatScope(project, catalog ?? EMPTY_CATALOG, learnt), {
+      checkedSince: checkedSince(project),
+    });
   }, [project, catalog, learntKey, setProjectScope]);
 
   useEffect(() => () => setProjectScope(null), [setProjectScope]);

@@ -902,10 +902,10 @@ interface ChatState {
   setAgentKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /**
    * Replace the project allow-list (or clear with null). Resets per-turn narrowing and seeds
-   * the collection name/meta caches so pills and `appliedFilters` resolve labels. `fresh`: built from a project
-   * answer not hydrated before, whose names the server checked just now.
+   * the collection name/meta caches so pills and `appliedFilters` resolve labels. `checkedSince`: when the
+   * server read the scope was built from started (`checkedSince` of `project-api`); absent for a copy made here.
    */
-  setProjectScope: (scope: ProjectChatScope | null, options?: { fresh?: boolean }) => void;
+  setProjectScope: (scope: ProjectChatScope | null, options?: { checkedSince?: number }) => void;
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /** A reopened project conversation's last scope; survives that project's first `setProjectScope`. */
   restoreProjectKnowledgeScope: (projectId: string, scope: ChatKnowledgeFilters) => void;
@@ -1736,13 +1736,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const known = state.collectionMetaCache[id];
         if (unavailable) {
           unnamed.add(id);
-          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true };
+          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true, refusedAt: Date.now() };
           return;
         }
         if (name) {
           names[id] = name;
-          // A fresh answer naming it says it can be opened now: an older refusal no longer holds.
-          meta[id] = { ...known, name, nodeType, connector, ...(options?.fresh && { unavailable: undefined }) };
+          // A server read started after the refusal names it: it can be opened now. A refusal with no time is kept.
+          const lifted = options?.checkedSince !== undefined && options.checkedSince > (known?.refusedAt ?? Infinity);
+          meta[id] = { ...known, name, nodeType, connector, ...(lifted && { unavailable: undefined, refusedAt: undefined }) };
           return;
         }
         const placed = known?.ancestorIds && !known.unavailable ? known.name : '';

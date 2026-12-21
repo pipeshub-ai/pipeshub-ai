@@ -690,6 +690,7 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
                 connector: known?.connector ?? '',
                 ancestorIds: known?.ancestorIds ?? [],
                 unavailable: true,
+                refusedAt: Date.now(),
               },
             });
             return;
