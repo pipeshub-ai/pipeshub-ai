@@ -360,6 +360,13 @@ export function AgentToolsetCredentialsDialog({
             </Callout.Text>
           </Callout.Root>
 
+          <Callout.Root color="amber" variant="surface" size="1" mb="3">
+            <Callout.Icon>
+              <MaterialIcon name="warning" size={18} />
+            </Callout.Icon>
+            <Callout.Text size="1">{t('agentBuilder.agentCredentialPersonalSignInWarning')}</Callout.Text>
+          </Callout.Root>
+
           {schemaLoading ? (
             <Flex align="center" gap="3" py="4" justify="center">
               <Spinner size="2" />

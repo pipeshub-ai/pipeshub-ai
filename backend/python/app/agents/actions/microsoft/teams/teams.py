@@ -1243,7 +1243,7 @@ class Teams:
         parameters=[
             ToolParameter(name="user", type=ParameterType.STRING, description="User ID, UPN/email, or display name", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user_info(self, user: str) -> tuple[bool, str]:
         """Get Teams user details with transformed response for easy extraction."""
@@ -1300,7 +1300,7 @@ class Teams:
         parameters=[
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum users to return. If omitted, fetches all users with pagination.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_users_list(self, limit: Optional[int] = None) -> tuple[bool, str]:
         """Get users list with pagination support."""
@@ -2011,7 +2011,7 @@ class Teams:
             ToolParameter(name="join_url", type=ParameterType.STRING, description="The Teams join URL. Preferred over event_id because it skips one API call.", required=False),
             ToolParameter(name="event_id", type=ParameterType.STRING, description="The calendar event ID. Used as fallback when join_url is unavailable.", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_people_attended(
         self,
@@ -2062,7 +2062,7 @@ class Teams:
         parameters=[
             ToolParameter(name="meeting_id", type=ParameterType.STRING, description="ID of the meeting", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_people_invited(self, meeting_id: str) -> tuple[bool, str]:
         try:
@@ -2399,7 +2399,7 @@ class Teams:
             ToolParameter(name="channel_id", type=ParameterType.STRING, description="Optional channel ID. If provided, returns members for that channel.", required=False),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of members to return (default 100, max 500)", required=False),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_members(
         self,

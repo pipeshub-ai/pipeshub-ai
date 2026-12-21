@@ -421,7 +421,7 @@ class Notion:
             ToolParameter(name="start_cursor", type=ParameterType.STRING, description="Pagination cursor", required=False),
             ToolParameter(name="page_size", type=ParameterType.INTEGER, description="Number of users to return (max 100)", required=False),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_users(
         self,
@@ -454,7 +454,7 @@ class Notion:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="The user ID to retrieve"),
         ],
-        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="productivity"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def retrieve_user(self, user_id: str) -> Tuple[bool, str]:
         """Retrieve a Notion user by ID.

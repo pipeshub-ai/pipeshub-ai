@@ -1092,7 +1092,7 @@ class Zoom:
             ToolParameter(name="type_", type=ParameterType.STRING, description="Filter contacts by type: 'company' (same org), 'external' (outside contacts), or 'personal' (your contacts). Omit to return all.", required=False, enum=["company", "external", "personal"]),
             ToolParameter(name="top", type=ParameterType.INTEGER, description="Maximum number of contacts to return.", required=False, default=10),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_contacts(
         self,
@@ -1162,7 +1162,7 @@ class Zoom:
         parameters=[
             ToolParameter(name="identifier", type=ParameterType.STRING, description="Contact's user ID, email address, or member ID.", required=True),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_contact(
         self,

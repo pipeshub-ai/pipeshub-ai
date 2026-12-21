@@ -251,7 +251,7 @@ class PostHog:
                 description="Person ID"
             )
         ],
-        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="analytics"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_person(self, person_id: str) -> Tuple[bool, str]:
         """Get a person by ID from PostHog."""

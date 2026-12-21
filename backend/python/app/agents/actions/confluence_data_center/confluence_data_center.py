@@ -1338,7 +1338,7 @@ class ConfluenceDataCenter:
             ToolParameter(name="query", type=ParameterType.STRING, description="Display name, username, or userKey.", required=True),
             ToolParameter(name="max_results", type=ParameterType.INTEGER, description="Max users to return (1-50). Default 10.", required=False),
         ],
-        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="knowledge_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
         args_summary=args_template('Searching Confluence users: "{query}"', "query"),
         result_summary=list_summary("results", _confluence_dc_user_label, "user"),
     )

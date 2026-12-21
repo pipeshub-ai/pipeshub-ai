@@ -453,7 +453,7 @@ class Discord:
                 required=False,
             ),
         ],
-        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="communication"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_guild_members(
         self,

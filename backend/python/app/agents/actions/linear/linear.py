@@ -173,7 +173,7 @@ class Linear:
                 required=True,
             )
         ],
-        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="project_management"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user(self, user_id: str) -> Tuple[bool, str]:
         """Get user by ID"""

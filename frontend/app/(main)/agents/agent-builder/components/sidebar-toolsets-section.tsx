@@ -61,7 +61,7 @@ function getToolsetPaletteRowState(
 ) {
   const needsConfiguration = !ts.isConfigured || !ts.isAuthenticated;
   const dup = isToolsetTypeConflict(activeToolsetTypeKeys, ts.toolsetType || ts.name || '', ts.instanceId, instanceScoped);
-  const dragPayload = buildToolsetDragPayload(ts);
+  const dragPayload = buildToolsetDragPayload(ts, { serviceAccount: isServiceAccount });
   const dragBlocked = structureLocked || needsConfiguration || dup;
   const dragType = dragBlocked ? undefined : dragPayload['application/reactflow'];
   const showCfg = ui.forceShowConfigureIcon || (!isServiceAccount && needsConfiguration);
@@ -386,6 +386,14 @@ export function AgentBuilderToolsetsSection(props: {
         onNotify={onNotify}
         structureLocked={structureLocked}
       />
+
+      {isServiceAccount ? (
+        <Box pl="3" pr="2" pb="2">
+          <Text as="p" size="1" style={{ color: 'var(--amber-11)' }}>
+            {t('agentBuilder.agentPeopleListsNotice')}
+          </Text>
+        </Box>
+      ) : null}
 
       {loading ? (
         <AgentBuilderPaletteSkeletonList count={6} />

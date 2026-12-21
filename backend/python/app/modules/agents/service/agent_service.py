@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from fastapi import HTTPException
 
+from app.agents.agent_loop.tool_approvals import agent_credentials_admin_only
+from app.agents.agent_tool_confirmation import confirm as confirm_agent_tools
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_processor.permission_sync_gate import (
@@ -669,6 +671,16 @@ class AgentService:
                 ),
             )
 
+        # Everyone who uses a service agent runs its tools with its stored credentials, so where only an admin sets
+        # those (`agent_credentials_admin_only`), only an admin changes which tools it has. An admin's change also
+        # confirms the agent's tools (`agent_tool_confirmation`).
+        tools_set_by_admin = False
+        if final_service_account and agent_credentials_admin_only() and _changes_tool_list(body, agent):
+            await self._admin_check(
+                detail="Only an organization admin can change the tools of a service account agent.",
+            )
+            tools_set_by_admin = True
+
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
                 body["serviceAccountUserId"],
@@ -1154,4 +1166,50 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 raise
 
+        if tools_set_by_admin:
+            try:
+                await confirm_agent_tools(self._config, org_key, agent_id, actor.user_id, reason="tool_edit")
+            except Exception as e:
+                # The edit is saved; the agent stays unconfirmed (its tools that list people held) until an admin
+                # confirms it.
+                error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
         return {"status": "success", "message": "Agent updated successfully"}
+
+
+def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict[str, frozenset[tuple[str, ...]]]:
+    """What an agent's tool fields select, in a form a save and the stored agent share: each toolset's (name,
+    instance, tool), each MCP server's (instance, tool) with ``*`` for all its tools, each API action."""
+    picked_toolsets: set[tuple[str, ...]] = set()
+    for ts in toolsets if isinstance(toolsets, list) else []:
+        if not isinstance(ts, dict):
+            continue
+        name, instance = str(ts.get("name") or "").lower().strip(), str(ts.get("instanceId") or "")
+        names = {str(t.get("name") or "") for t in ts.get("tools") or [] if isinstance(t, dict)} - {""}
+        picked_toolsets |= {(name, instance, tool) for tool in names or {""}}
+    picked_servers: set[tuple[str, ...]] = set()
+    for server in mcp_servers if isinstance(mcp_servers, list) else []:
+        if not isinstance(server, dict):
+            continue
+        instance = str(server.get("instanceId") or "").strip()
+        names = {str(t.get("name") or "").strip() for t in server.get("tools") or [] if isinstance(t, dict)} - {""}
+        if server.get("allTools") is True:
+            names = {"*"}
+        picked_servers |= {(instance, tool) for tool in names or {""}}
+    actions = {(str(a),) for a in api_tools} if isinstance(api_tools, list) else set()
+    return {
+        "toolsets": frozenset(picked_toolsets), "mcpServers": frozenset(picked_servers),
+        "apiToolsetTools": frozenset(actions),
+    }
+
+
+def _changes_tool_list(body: Mapping[str, Any], agent: Mapping[str, Any]) -> bool:
+    """Whether a save changes the agent's tools; a save that sends them unchanged does not. MCP servers that could
+    not be read count as changed."""
+    named = [field for field in ("toolsets", "mcpServers", "apiToolsetTools") if field in body]
+    if not named:
+        return False
+    if "mcpServers" in named and agent.get("mcpServersUnavailable"):
+        return True
+    sent = _tool_list(body.get("toolsets"), body.get("mcpServers"), body.get("apiToolsetTools"))
+    stored = _tool_list(agent.get("toolsets"), agent.get("mcpServers"), agent.get("apiToolsetTools"))
+    return any(sent[field] != stored[field] for field in named)

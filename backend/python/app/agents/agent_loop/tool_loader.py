@@ -40,6 +40,7 @@ from app.agent_loop_lib.tools.tags import (
     PROVIDER_TAG_KEY,
     TAG_EFFECT_READ,
     TAG_EFFECT_WRITE,
+    TAG_PEOPLE_ENUMERATE,
     TAG_PROVIDER_PLATFORM,
     TAG_SINK_NONE,
     TAG_UI_ONLY,
@@ -349,6 +350,47 @@ def _page_image_options(web_search_config: dict, fetch_service: "WebFetchService
     return {"image_loader": load, "max_images": settings["maxImages"]}
 
 
+def shares_credential(context: "AgentContext") -> bool:
+    """The run's tools use a credential that is not the asker's own: a service account agent's."""
+    owner = context.credential_owner
+    return bool(owner) and owner != context.user_id
+
+
+class PeopleListGate:
+    """Which `people=enumerate` tools a run on a shared credential may be offered (D-141): only those the
+    agent's tool list names, and only once an org admin has confirmed the agent. The confirmation is read
+    once per load, and only when such a tool is named; a read that fails raises, so the toolset fails to
+    load rather than offer them."""
+
+    def __init__(self, context: "AgentContext") -> None:
+        self._context = context
+        self._confirmed: bool | None = None
+
+    async def _is_confirmed(self) -> bool:
+        if self._confirmed is None:
+            from app.agents.agent_tool_confirmation import is_confirmed
+
+            context = self._context
+            self._confirmed = await is_confirmed(
+                context.config_service, context.org_id, str(context.credential_owner or ""),
+            )
+        return self._confirmed
+
+    async def hold(self, ts_name: str, tools: list["Tool"], selected: set[str] | None) -> list["Tool"]:
+        listing = [t for t in tools if TAG_PEOPLE_ENUMERATE in t.tags]
+        if not listing or not shares_credential(self._context):
+            return tools
+        # Not named on the agent: never offered by default. Named: offered once an admin confirmed the agent.
+        held = {t.name for t in listing} if selected is None or not await self._is_confirmed() else set()
+        if not held:
+            return tools
+        log_event(
+            logger, "toolset.people_lists_held", toolset=ts_name, tools=len(held),
+            agent_key=self._context.credential_owner, reason="not_selected" if selected is None else "not_confirmed",
+        )
+        return [t for t in tools if t.name not in held]
+
+
 def _normalized_toolset_name(toolset: dict) -> str:
     """An agent toolset entry's name in the form `configured_name_matches` compares."""
     return (toolset.get("name") or "").lower().replace(" ", "").replace("_", "")
@@ -381,6 +423,7 @@ class PipesHubToolLoader:
         toolset_reg = get_toolset_registry()
 
         instance_creator = ToolInstanceCreator(context)
+        people_lists = PeopleListGate(context)
         loaded_apps: set[str] = set()
         tool_count = 0
 
@@ -447,6 +490,7 @@ class PipesHubToolLoader:
                         ts_path_prefix,
                         target=target,
                         external=external,
+                        people_lists=people_lists,
                     )
                 loaded_apps.add(ts_name)
             except Exception as e:
@@ -506,6 +550,7 @@ class PipesHubToolLoader:
         *,
         target: dict | None,
         external: bool,
+        people_lists: PeopleListGate | None = None,
     ) -> int:
         """Registers one toolset: the type's (``target`` None, today's names) or one configured
         instance's, under its own group and paths; records each tool's binding. Returns the count."""
@@ -576,6 +621,11 @@ class PipesHubToolLoader:
             stale = selected - {t.declared_path.rsplit("/", 1)[-1] for t in toolset.tools}
             if stale:
                 log_event(logger, "toolset.tools_missing", level=logging.WARNING, toolset=ts_name, missing=len(stale))
+        gate = people_lists or PeopleListGate(context)
+        tools = await gate.hold(ts_name, tools, selected)
+        if retired:
+            kept = {t.name for t in await gate.hold(ts_name, [t for t, _ in retired], selected)}
+            retired = [(t, successor) for t, successor in retired if t.name in kept]
         bound_instance = binding.get("instanceId") if binding is not None else None
         if bound_instance:
             from app.harness.write_identity.ports import write_identity_port

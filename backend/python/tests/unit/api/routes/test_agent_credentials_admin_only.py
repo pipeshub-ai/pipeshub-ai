@@ -1,0 +1,234 @@
+"""D-141: only an org admin sets a service account agent's credentials and its tool list.
+
+Everyone who uses a service account agent acts with its stored credentials, so choosing them, or the tools that
+run with them, is an org-level grant. This build makes that admin-only (``edition_config.agent_credentials_admin_only``,
+an extension point an edition may turn off). The role is the live one Node reports: a role that cannot be read is
+the sign-in 503, never "allow". ``setByAdmin`` records the setter's role. An admin confirms an existing agent's
+tools once (``POST /toolsets/agents/{agentKey}/tool-confirmation``); admins list the agents waiting.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+
+from app import edition_config  # must load before the route modules
+from app.agents.agent_loop import tool_approvals
+from app.api.middlewares.auth import AuthRejected
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from app.api.routes import toolsets
+from app.modules.agents.service import agent_service as service_module
+from app.modules.agents.service.agent_service import AgentService
+from app.modules.agents.service.models import AgentActor, AgentPatch
+from tests.support.config_service import FakeConfigurationService
+
+
+def _confirmations() -> Any:  # noqa: ANN401
+    # Imported where used, so each test of a build without it fails on its own.
+    return importlib.import_module("app.agents.agent_tool_confirmation")
+
+
+ORG = "org-1"
+AGENT = "agent-1"
+INSTANCE = "inst-1"
+SERVICE_AGENT = {"_key": AGENT, "can_edit": True, "isServiceAccount": True, "user_role": "WRITER"}
+
+
+def _role(status: CallerRoleStatus, role: str = "member") -> AsyncMock:
+    return AsyncMock(return_value=CallerRole(status, role))  # type: ignore[arg-type]
+
+
+ROLES = {
+    "admin": _role(CallerRoleStatus.VALID, "admin"),
+    "editor": _role(CallerRoleStatus.VALID, "member"),
+    "unknown": _role(CallerRoleStatus.UNKNOWN),
+}
+
+
+def _request(config: FakeConfigurationService, body: dict[str, Any] | None = None) -> MagicMock:
+    request = MagicMock()
+    request.state = MagicMock(spec=[])
+    request.state.user = {"userId": "u-1", "orgId": ORG}
+    request.app.state.config_service = config
+    request.body = AsyncMock(return_value=json.dumps(body or {}).encode())
+    return request
+
+
+def _config() -> FakeConfigurationService:
+    return FakeConfigurationService({"/services/toolset-instances": [
+        {"_id": INSTANCE, "orgId": ORG, "toolsetType": "jira", "authType": "API_TOKEN"},
+    ]})
+
+
+class TestTheDefault:
+    def test_this_build_makes_agent_credentials_admin_only(self) -> None:
+        assert edition_config.agent_credentials_admin_only is True
+        assert tool_approvals.agent_credentials_admin_only() is True
+
+    def test_an_edition_config_that_does_not_say_is_admin_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delattr(edition_config, "agent_credentials_admin_only")
+        assert tool_approvals.agent_credentials_admin_only() is True
+
+
+async def _save_credential(caller: str, config: FakeConfigurationService) -> Any:  # noqa: ANN401
+    request = _request(config, {"auth": {"apiToken": "tok"}})
+    with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=dict(SERVICE_AGENT))), \
+         patch.object(toolsets, "_refuse_undeclared_auth_fields"), \
+         patch.object(toolsets, "_refuse_unusable_settings"), \
+         patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES[caller]):
+        return await toolsets.authenticate_agent_toolset(AGENT, INSTANCE, request, config_service=config)
+
+
+def _stored(config: FakeConfigurationService) -> Any:  # noqa: ANN401
+    nodes = config._nodes  # pyright: ignore[reportPrivateUsage]
+    return [v for k, v in nodes.items() if k.endswith(f"/{AGENT}") and "/services/toolsets/" in k]
+
+
+class TestSettingAServiceAgentsCredential:
+    async def test_an_editor_who_is_not_an_admin_is_refused_and_nothing_is_saved(self) -> None:
+        config = _config()
+        with pytest.raises(HTTPException) as caught:
+            await _save_credential("editor", config)
+
+        assert caught.value.status_code == 403
+        assert "organization admin" in caught.value.detail
+        assert _stored(config) == []
+
+    async def test_a_role_that_cannot_be_read_is_a_503_never_a_save(self) -> None:
+        config = _config()
+        with pytest.raises(AuthRejected) as caught:
+            await _save_credential("unknown", config)
+
+        assert caught.value.status_code == 503
+        assert _stored(config) == []
+
+    async def test_an_admins_credential_is_saved_and_records_the_setters_role(self) -> None:
+        config = _config()
+        await _save_credential("admin", config)
+
+        (record,) = _stored(config)
+        assert record["setByAdmin"] is True
+
+    async def test_an_edition_that_lets_editors_set_them_records_that_an_editor_did(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = _config()
+        await _save_credential("editor", config)
+
+        (record,) = _stored(config)
+        assert record["setByAdmin"] is False
+
+
+STORED_TOOLS = [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]
+
+
+class TestChangingAServiceAgentsTools:
+    def test_a_save_that_sends_the_tools_unchanged_changes_nothing(self) -> None:
+        body = {"toolsets": [{"name": "Jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues", "fullName": "x"}]}]}
+        assert not service_module._changes_tool_list(body, {"toolsets": STORED_TOOLS})
+        assert not service_module._changes_tool_list({"name": "Renamed"}, {"toolsets": STORED_TOOLS})
+
+    @pytest.mark.parametrize("body", [
+        {"toolsets": [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]},
+        {"toolsets": []},
+        {"mcpServers": [{"instanceId": "m-1", "name": "x", "allTools": True}]},
+        {"apiToolsetTools": ["api-1:get_people"]},
+    ])
+    def test_adding_or_removing_a_tool_is_a_change(self, body: dict[str, Any]) -> None:
+        assert service_module._changes_tool_list(body, {"toolsets": STORED_TOOLS, "mcpServers": [], "apiToolsetTools": []})
+
+    def test_mcp_servers_that_could_not_be_read_count_as_changed(self) -> None:
+        assert service_module._changes_tool_list({"mcpServers": []}, {"mcpServers": [], "mcpServersUnavailable": True})
+
+    async def _update(self, admin_check: Any, body: dict[str, Any]) -> tuple[AgentService, Any]:  # noqa: ANN401
+        graph = AsyncMock()
+        service = AgentService(graph=graph, config=FakeConfigurationService({}), logger=MagicMock(), admin_check=admin_check)
+        stored = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        actor = AgentActor(user_key="k-1", user_id="u-1", org_id=ORG)
+        with patch.object(service_module, "check_agent_permission_or_503", new=AsyncMock(return_value={"can_edit": True, "user_role": "WRITER"})), \
+             patch.object(service_module, "get_agent_or_503", new=AsyncMock(return_value=stored)):
+            return service, await service.update(actor, AGENT, AgentPatch.model_validate(body))
+
+    async def test_an_editor_who_is_not_an_admin_cannot_add_a_tool(self) -> None:
+        refuse = AsyncMock(side_effect=HTTPException(status_code=403, detail="no"))
+        body = {"toolsets": [{"name": "jira", "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]}
+        with pytest.raises(HTTPException) as caught:
+            await self._update(refuse, body)
+
+        assert caught.value.status_code == 403
+        assert "tools of a service account agent" in refuse.await_args.kwargs["detail"]
+
+    async def test_a_role_that_cannot_be_read_is_a_503_never_a_change(self) -> None:
+        from app.api.routes.agent import _only_an_administrator_may_bind
+
+        request = MagicMock()
+        with patch("app.api.routes.agent.fetch_caller_role", new=ROLES["unknown"]):
+            body = {"toolsets": [{"name": "jira", "tools": [{"name": "list_users"}]}]}
+            with pytest.raises(AuthRejected) as caught:
+                await self._update(lambda **kw: _only_an_administrator_may_bind(request, MagicMock(), **kw), body)
+
+        assert caught.value.status_code == 503
+
+
+class TestConfirmingAnAgent:
+    async def _confirm(self, caller: str, agent: dict[str, Any], config: FakeConfigurationService) -> Any:  # noqa: ANN401
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=dict(agent))), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES[caller]):
+            return await toolsets.confirm_agent_tools(AGENT, _request(config))
+
+    async def test_an_admin_confirms_and_the_agents_people_lists_may_run(self) -> None:
+        config = _config()
+        answer = await self._confirm("admin", SERVICE_AGENT, config)
+
+        assert answer["confirmed"] is True and answer["serviceAccount"] is True
+        assert await _confirmations().is_confirmed(config, ORG, AGENT)
+
+    @pytest.mark.parametrize(("caller", "status", "error"), [("editor", 403, HTTPException), ("unknown", 503, AuthRejected)])
+    async def test_anyone_else_is_refused_and_nothing_is_confirmed(self, caller: str, status: int, error: type) -> None:
+        config = _config()
+        with pytest.raises(error) as caught:
+            await self._confirm(caller, SERVICE_AGENT, config)
+
+        assert caught.value.status_code == status
+        assert not await _confirmations().is_confirmed(config, ORG, AGENT)
+
+    async def test_an_agent_that_is_not_a_service_account_has_nothing_to_confirm(self) -> None:
+        with pytest.raises(HTTPException) as caught:
+            await self._confirm("admin", {**SERVICE_AGENT, "isServiceAccount": False}, _config())
+        assert caught.value.status_code == 400
+
+    async def test_a_confirmation_that_cannot_be_read_is_a_503_not_unconfirmed(self) -> None:
+        config = _config()
+        config.get_config = AsyncMock(side_effect=ConnectionError("store down"))  # type: ignore[method-assign]
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=dict(SERVICE_AGENT))):
+            with pytest.raises(HTTPException) as caught:
+                await toolsets.get_agent_tool_confirmation(AGENT, _request(config))
+        assert caught.value.status_code == 503
+
+    async def test_admins_list_the_service_agents_no_admin_has_confirmed(self) -> None:
+        config = _config()
+        await _confirmations().confirm(config, ORG, "agent-done", "admin-1", reason="confirm")
+        graph = AsyncMock()
+        graph.get_all_agents = AsyncMock(return_value=[
+            {"_key": "agent-done", "name": "Done", "isServiceAccount": True},
+            {"_key": "agent-waiting", "name": "Waiting", "isServiceAccount": True},
+            {"_key": "agent-plain", "name": "Plain", "isServiceAccount": False},
+        ])
+        with patch.object(toolsets, "_get_graph_provider", return_value=graph), \
+             patch.object(toolsets, "get_user_or_503", new=AsyncMock(return_value={"_key": "k-1"})), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["admin"]):
+            answer = await toolsets.list_agents_awaiting_confirmation(_request(config))
+
+        assert answer == {"agents": [{"agentKey": "agent-waiting", "name": "Waiting"}]}
+
+    async def test_a_member_cannot_list_them(self) -> None:
+        with patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["editor"]):
+            with pytest.raises(HTTPException) as caught:
+                await toolsets.list_agents_awaiting_confirmation(_request(_config()))
+        assert caught.value.status_code == 403

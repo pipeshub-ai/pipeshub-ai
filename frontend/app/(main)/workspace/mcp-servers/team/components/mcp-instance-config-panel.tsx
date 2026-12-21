@@ -900,6 +900,11 @@ export function McpInstanceConfigPanel({
               })}
             </Flex>
           </RadioGroup.Root>
+          {useAdminAuth ? (
+            <Text as="p" size="1" mt="2" style={{ color: 'var(--amber-11)' }}>
+              {t('workspace.mcpServers.form.signIn.sharedPeopleNotice')}
+            </Text>
+          ) : null}
         </FormField>
       )}
 

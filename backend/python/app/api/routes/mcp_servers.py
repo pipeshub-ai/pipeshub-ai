@@ -2063,8 +2063,7 @@ async def handle_oauth_callback(
         "connectedAt": now_ms,
     }
     if state_record.get("ownerType") == "agent":
-        # Saved through the agent guard above, admin-only where agent credentials are.
-        record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
+        record["setByAdmin"] = await credential_setter_is_admin(request)
     if not await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id):
         return _callback_failure(request, {
             "success": False,
@@ -2587,6 +2586,12 @@ async def get_instance_tools(request: Request, instance_id: str, *, cached: bool
 # ============================================================================
 
 
+async def credential_setter_is_admin(request: Request) -> bool:
+    from app.api.routes.toolsets import credential_setter_is_admin as setter_is_admin
+
+    return await setter_is_admin(request)
+
+
 async def _require_mcp_agent_edit_access(agent_key: str, request: Request) -> dict[str, Any]:
     from app.api.routes.toolsets import _require_agent_edit_access
 
@@ -2659,7 +2664,7 @@ async def authenticate_agent_instance(
         )
     record = _build_credential_record(instance, payload, agent_key, org_id)
     record["agentKey"] = agent_key
-    record["setByAdmin"] = tool_approvals.agent_credentials_admin_only()
+    record["setByAdmin"] = await credential_setter_is_admin(request)
 
     success = await legacy_records(config_service).save(
         "mcp", org_id, instance_id, agent_key, record, user_id=user_context["user_id"]

@@ -1370,6 +1370,67 @@ export const reauthenticateAgentToolset =
   };
 
 /**
+ * Whether an org admin has confirmed a service account agent's tools (GET), or confirm them (POST, admins only).
+ * Until confirmed, the agent's tools that list people, members, groups, sharees, roles or access requests are held.
+ */
+export const agentToolConfirmation =
+  (appConfig: AppConfig, method: HttpMethod.GET | HttpMethod.POST) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const { agentKey } = req.params;
+      if (!agentKey) throw new BadRequestError('agentKey is required');
+
+      const headers: Record<string, string> = {
+        ...(req.headers as Record<string, string>),
+      };
+
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/tool-confirmation`,
+        method,
+        headers
+      );
+
+      handleConnectorResponse(
+        connectorResponse,
+        res,
+        method === HttpMethod.POST ? 'Confirming agent tools' : 'Getting agent tool confirmation',
+        method === HttpMethod.POST ? 'Failed to confirm agent tools' : 'Failed to get agent tool confirmation'
+      );
+    } catch (error: any) {
+      next(handleBackendError(error, method === HttpMethod.POST ? 'confirm agent tools' : 'get agent tool confirmation'));
+    }
+  };
+
+/** For an org admin: the service account agents whose tools no admin has confirmed yet. */
+export const getAgentsAwaitingConfirmation =
+  (appConfig: AppConfig) =>
+  async (
+    req: AuthenticatedUserRequest,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    try {
+      const headers: Record<string, string> = {
+        ...(req.headers as Record<string, string>),
+      };
+
+      const connectorResponse = await executeConnectorCommand(
+        `${appConfig.connectorBackend}/api/v1/toolsets/agents-awaiting-confirmation`,
+        HttpMethod.GET,
+        headers
+      );
+
+      handleConnectorResponse(connectorResponse, res, 'Listing agents awaiting confirmation', 'Failed to list agents awaiting confirmation');
+    } catch (error: any) {
+      next(handleBackendError(error, 'list agents awaiting confirmation'));
+    }
+  };
+
+/**
  * Get OAuth authorization URL for an agent toolset instance.
  * The state encodes agentKey so the callback stores credentials under the agent's path.
  */

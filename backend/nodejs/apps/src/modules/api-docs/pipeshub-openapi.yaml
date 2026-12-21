@@ -75621,6 +75621,213 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents/{agentKey}/tool-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: Get whether an admin confirmed an agent's tools
+      description: |-
+        Whether an org admin has confirmed a service account agent's tools. Agents saved before this rule, and agents
+        whose tools no admin has set, wait for one confirmation; until then their tools that list people, members,
+        groups, sharees, roles or access requests are held. Any caller who can see the agent may read it.
+      operationId: getAgentToolConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent's confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the agent's tools. Always true for an agent that is not a
+                      service account agent. While false, the agent's tools that list people, members, groups, sharees,
+                      roles or access requests are not offered to its runs.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller's OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The confirmation could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    post:
+      tags:
+        - Toolset Instances
+      summary: Confirm a service account agent's tools
+      description: |-
+        An org admin confirms a service account agent's tools: its tools that list people, members, groups, sharees,
+        roles or access requests then run, for everyone who uses the agent, with the agent's own credentials. The
+        caller's live role decides; a role that cannot be read is a 503, never a confirmation. A request body is not
+        read.
+      operationId: confirmAgentTools
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:write]
+      parameters:
+        - name: agentKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The agent is confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [serviceAccount, confirmed, adminOnly]
+                properties:
+                  serviceAccount:
+                    type: boolean
+                    description: Whether the agent is a service account agent, whose tools run with its own credentials.
+                  confirmed:
+                    type: boolean
+                    description: |-
+                      Whether an org admin has confirmed the agent's tools. Always true for an agent that is not a
+                      service account agent. While false, the agent's tools that list people, members, groups, sharees,
+                      roles or access requests are not offered to its runs.
+                  confirmedAt:
+                    type: integer
+                    nullable: true
+                    description: When the agent was confirmed (epoch milliseconds), or null.
+                  adminOnly:
+                    type: boolean
+                    description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The agent is not a service account agent. The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin (`Only an organization admin can confirm a service account agent's tools.`), or the OAuth access token does not carry the `agent:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |-
+            No agent with this key that the caller can see (`Agent not found.`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role could not be read, or the confirmation could not be saved; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /toolsets/agents-awaiting-confirmation:
+    get:
+      tags:
+        - Toolset Instances
+      summary: List service account agents waiting for an admin's confirmation
+      description: |-
+        For an org admin: the service account agents whose tools no admin has confirmed yet (see
+        `POST /toolsets/agents/{agentKey}/tool-confirmation`).
+      operationId: listAgentsAwaitingConfirmation
+      security:
+        - bearerAuth: []
+        - oauth2: [agent:read]
+      responses:
+        '200':
+          description: The agents waiting
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [agents]
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [agentKey, name]
+                      properties:
+                        agentKey:
+                          type: string
+                        name:
+                          type: string
+        '401':
+          description: |-
+            Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |-
+            The caller is not an org admin, or the OAuth access token does not carry the `agent:read` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |-
+            The caller's role, the agents or the confirmations could not be read; retry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /toolsets/agents/{agentKey}/instances/{instanceId}/oauth/authorize:
     get:
       tags:
