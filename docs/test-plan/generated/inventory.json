@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4622,
- "claimedTests": 50697,
+ "claimedTests": 50698,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -3897,7 +3897,7 @@
    "name": "Projection, live bus and streaming",
    "status": "built",
    "files": 112,
-   "tests": 697,
+   "tests": 698,
    "filesByLevel": {
     "cohesion": 1,
     "component": 5,
@@ -3909,7 +3909,7 @@
     "cohesion": 2,
     "component": 35,
     "contract": 39,
-    "integration": 21,
+    "integration": 22,
     "unit": 600
    },
    "markers": {
@@ -4524,7 +4524,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 17
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/harness/test_presentation.py",
