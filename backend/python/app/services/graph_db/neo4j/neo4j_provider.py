@@ -1228,7 +1228,7 @@ _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus,
 # seek reads in, so a page stops at its limit and nothing is sorted; the filters left out of it are equalities, so the rows come in the same
 # order, and they are checked on the rows the seek reads. A page then costs the rows it reads up to its limit, at most the connector's records,
 # where the planner, left alone, took Record(orgId, id), read every record of the org and sorted the matches. With the index missing the page
-# is read without the hint: these reads always answer.
+# is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
 _KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
 _KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
     # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
@@ -1412,6 +1412,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    _CONNECTOR_KEY_INDEX: ("Record", ("connectorId", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -3283,8 +3284,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
                     statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
-            elif partial_seek is not None:
-                # A read that must answer: with the index missing or populating it runs without the hint, in the same order.
+            elif partial_seek is not None and await self._index_ready(partial_seek[0]):
+                # A read that must answer. The hint is sent only while its index is known to be ONLINE, so with the index missing or
+                # populating the page is one unhinted read, as before (the branch below), not a hinted one answered twice or refused
+                # inside the caller's transaction. Should the server lose the index after that answer, ``_execute_hinted`` falls back.
                 results = await self._execute_hinted(
                     statement(partial_seek[1]), statement(""), parameters, transaction, index=partial_seek[0])
             else:

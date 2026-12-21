@@ -325,32 +325,56 @@ class TestKeysetPagesOnAnIndexThatHoldsSomeOfTheFilters:
         ("extractionStatus", "USING INDEX SEEK n:Record(connectorId, id)", "ORDER BY n.connectorId, n.id ASC"),
     )
 
+    @staticmethod
+    def _store(states: list[str], pages: list[tuple[str, dict]], refuse_hint: bool = False) -> AsyncMock:
+        """A store whose ``SHOW INDEXES`` answers the next of *states* (none left: no such index) and whose page reads are kept in *pages*."""
+        async def execute(query: str, parameters: dict | None = None, txn_id: str | None = None, **kw: object) -> list[dict]:
+            if query.startswith("SHOW INDEXES"):
+                return [{"state": states.pop(0)}] if states else []
+            pages.append((query, dict(parameters or {})))
+            if refuse_hint and "USING INDEX" in query:
+                raise _error("Neo.ClientError.Schema.IndexNotFound")
+            return [{"id": "r2"}]
+
+        return AsyncMock(side_effect=execute)
+
+    @staticmethod
+    async def _page(provider: Neo4jProvider, field: str, after_key: str = "r1") -> list[str]:
+        rows = await provider.get_documents_paginated(
+            "records", limit=5, filters={"connectorId": "c", field: "IN_PROGRESS", "orgId": "o"}, sort_field="_key", after_key=after_key,
+            return_fields=["id"], raise_on_error=True)
+        return [row["id"] for row in rows]
+
     @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
     async def test_the_page_seeks_the_index_and_orders_by_its_properties(self, field: str, hint: str, order: str) -> None:
-        execute = AsyncMock(return_value=[{"id": "r2"}])
-        rows = await _provider(execute).get_documents_paginated(
-            "records", limit=5, filters={"connectorId": "c", field: "IN_PROGRESS", "orgId": "o"}, sort_field="_key", after_key="r1",
-            return_fields=["id"], raise_on_error=True)
-        assert [row["id"] for row in rows] == ["r2"] and execute.await_count == 1
-        query = execute.await_args.args[0]
+        pages: list[tuple[str, dict]] = []
+        provider = _provider(self._store(["ONLINE"], pages))
+        assert await self._page(provider, field) == ["r2"] and await self._page(provider, field) == ["r2"]
+        assert len(pages) == 2, "one read a page; the index is asked about once, then remembered"
+        query, parameters = pages[0]
         assert hint in query and order in query
         # Every filter and the cursor are still predicates, and each value is a parameter.
         for predicate in ("n.connectorId = $fv_connectorId", f"n.{field} = $fv_{field}", "n.orgId = $fv_orgId", "n.id > $after_key"):
             assert predicate in query, predicate
-        assert execute.await_args.kwargs["parameters"] == {
-            "skip": 0, "limit": 5, "fv_connectorId": "c", f"fv_{field}": "IN_PROGRESS", "fv_orgId": "o", "after_key": "r1"}
+        assert parameters == {"skip": 0, "limit": 5, "fv_connectorId": "c", f"fv_{field}": "IN_PROGRESS", "fv_orgId": "o", "after_key": "r1"}
         assert hinted_properties_without_a_seekable_predicate(query) == []
 
+    @pytest.mark.parametrize("states", [["POPULATING"], []], ids=["populating", "missing"])
     @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
-    async def test_without_its_index_the_page_is_read_unhinted_in_the_same_order(self, field: str, hint: str, order: str) -> None:
-        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"id": "r2"}]])
-        rows = await _provider(execute).get_documents_paginated(
-            "records", limit=5, filters={"connectorId": "c", field: "IN_PROGRESS", "orgId": "o"}, sort_field="_key", after_key="",
-            return_fields=["id"], raise_on_error=True)
-        assert [row["id"] for row in rows] == ["r2"]
-        hinted, unhinted = (call.args[0] for call in execute.await_args_list)
-        assert hint in hinted and "USING INDEX" not in unhinted
-        assert order in hinted and order in unhinted
+    async def test_while_its_index_is_not_online_the_page_is_one_unhinted_read_in_the_same_order(
+        self, field: str, hint: str, order: str, states: list[str],
+    ) -> None:
+        pages: list[tuple[str, dict]] = []
+        assert await self._page(_provider(self._store(list(states), pages)), field, after_key="") == ["r2"]
+        assert len(pages) == 1, "the hinted statement is not sent, so nothing is read twice or refused in a transaction"
+        assert "USING INDEX" not in pages[0][0] and order in pages[0][0]
+
+    @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
+    async def test_an_index_lost_after_it_was_online_falls_back_to_the_unhinted_page(self, field: str, hint: str, order: str) -> None:
+        pages: list[tuple[str, dict]] = []
+        assert await self._page(_provider(self._store(["ONLINE"], pages, refuse_hint=True)), field) == ["r2"]
+        (hinted, _), (unhinted, _) = pages
+        assert hint in hinted and "USING INDEX" not in unhinted and order in unhinted
 
     async def test_an_offset_page_and_other_filters_are_read_as_before(self) -> None:
         for kwargs in (
@@ -367,6 +391,8 @@ class TestKeysetPagesOnAnIndexThatHoldsSomeOfTheFilters:
             assert hint.startswith("USING INDEX SEEK ") and (var, hinted_label) == ("n", label), index
             assert tuple(p.strip() for p in props.split(",")) == (*order, "id"), index
             assert set(order) <= set(fields), index
+            # Readiness is asked of the index by its definition, so the same index under another name serves the hint.
+            assert neo4j_provider._HINTED_INDEX_DEFINITIONS[index] == (label, (*order, "id")), index
 
 
 class TestCodePathScopePending:
