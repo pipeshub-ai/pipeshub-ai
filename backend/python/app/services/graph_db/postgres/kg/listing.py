@@ -13,6 +13,7 @@ from typing import Any
 
 from app.services.graph_db.common.name_match import _REPLACEMENTS, name_query_key
 from app.services.graph_db.common.utils import (
+    KH_DATES_RECORDS_ONLY,
     kh_author_edges,
     kh_author_ids,
     kh_modifier_edges,
@@ -248,10 +249,17 @@ def filters_sql(filters: dict[str, Any], p: Params, *, browse: bool = False) -> 
                    f"AND n.doc->>'indexingStatus' = ANY({p.add(list(st))}::text[]) OFFSET 0))")
     for label, col in (("created_at", "created_ms"), ("updated_at", "updated_ms")):
         w = filters.get(label) or {}
+        bounds = []
         if w.get("gte") is not None:
-            out.append(f"r.{col} >= {p.add(int(w['gte']))}::bigint")
+            bounds.append(f"r.{col} >= {p.add(int(w['gte']))}::bigint")
         if w.get("lte") is not None:
-            out.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
+            bounds.append(f"r.{col} <= {p.add(int(w['lte']))}::bigint")
+        if bounds and w.get(KH_DATES_RECORDS_ONLY):       # a group or a folder is listed whatever its own dates
+            # joined as at the end of this function: a bare " AND " string reads as a statement fragment to the copied-columns scan
+            held = bounds[0] + "".join(f" AND {b}" for b in bounds[1:])
+            out.append(f"(r.kind <> 3 OR r.folder OR ({held}))")
+        else:
+            out.extend(bounds)
     sz = filters.get("size") or {}
     if sz.get("gte") is not None or sz.get("lte") is not None:      # a record with no recorded size is out of a size window: unknown is not empty
         out.append("r.kind = 3")

@@ -896,7 +896,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
@@ -1321,7 +1323,7 @@ exists, `conversation_id` (and `agent_id`, the agent key) is bound to the reques
 | --- | --- |
 | `reason` | how the **client** stream ended: `completed`, `cancelled` (Stop), `upstream_error`, `rejected` (our own deliberate 4xx inside the stream, such as regenerating a message that is not the last), `internal_error`, `client_disconnect` (the browser left before the response ended; `outcome`, `error_class` and `code` still say how the detached run ended) |
 | `outcome` | `success`, `failure` or `partial` (a Stop, or the detached-run cap) |
-| `error_class` | `upstream_5xx` for an error the AI service reported in the stream; the error's class otherwise |
+| `error_class` | for an error the AI service reported in the stream, the class of the HTTP status its `code` maps to (`CODE_STATUS` in `chat-stream-run.ts`, the AI service's own table): `bad_request` for a configuration the user must fix (`mcp_server_config_missing`), `rate_limited`, `timeout`, `upstream_5xx` for `server_error` or an unknown code; the error's class otherwise. A failed stream also records its class on the request context (`markRequestFailed`), for a tracing plug-in to end the request's server span in error |
 | `code` | the AI service's error code (`RUN_ERROR.code`, a failure answer's `errorCode`), `unknown_error` when it is not a snake_case token, `no_response` when the stream ended with neither an answer nor an error, `detached_cap` for the cap |
 | `events`, `bytes`, `ttfb_ms` | SSE frames (`\n\n`) and bytes received from the AI service; the handler's start to its first byte (absent when none came) |
 | `duration_ms`, `route` | the handler's start to the end line; the route template |
@@ -1624,11 +1626,15 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`
   suffix; `outcome` is a field only as `success`, `failure`, `partial` or `skipped`.
+- **`caused_by_request_id`** (Node only) is the id of the request that scheduled the work, such as a crawl a person set up. The
+  scheduled run keeps its own root in `request_id`, so its lines stay one chain. Searching for this field finds the runs one request
+  caused, with limits: agent schedule firings do not keep the request that created the schedule, and crawl jobs stored before this
+  field existed have no `requestId`, so their runs carry no `caused_by_request_id`.
 - **Fields are scalars**: ids, sizes, counts, enums. Never pass a config, a request, a response or a document as a field.
 - **Log an error once**, at the layer that handles it, with `error_class.log_failure` (see "Failures"). Lower layers raise
   (`raise … from e`), they do not log and re-raise.

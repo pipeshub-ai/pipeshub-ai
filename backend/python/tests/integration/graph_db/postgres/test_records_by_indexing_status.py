@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app import platform_events
 from app.core.org_context import MissingOrgContext, for_org, system
 from app.modules.indexing import record_status_metrics
-from app.telemetry import ops_exporter
+from app.plugins.telemetry import ops_exporter
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -74,17 +75,20 @@ async def test_every_orgs_records_are_counted_once_by_status_under_a_system_cont
         await unbound(a.p.count_records_by_indexing_status())                                  # no context at all still fails closed
 
 
-async def test_the_gauge_loop_publishes_every_orgs_counts_from_a_detached_task(orgs, org_ctx, pg_provider, monkeypatch) -> None:
+async def test_the_gauge_loop_publishes_every_orgs_counts_from_a_detached_task(orgs, org_ctx, pg_provider) -> None:
     before = await unbound(count_in_system(pg_provider))
     await _seed(orgs, org_ctx)
     published: list[dict] = []
-    monkeypatch.setattr(record_status_metrics, "set_record_status_counts", lambda counts, **_deadline: published.append(counts))
+    unsubscribe = platform_events.on(record_status_metrics.COUNTED, lambda _name, payload: published.append(payload["records_by_status"]))
 
     async def stop(_s: float) -> None:
         raise asyncio.CancelledError      # one refresh, then leave the loop
 
-    with pytest.raises(asyncio.CancelledError):
-        await unbound(record_status_metrics.refresh_record_status(pg_provider, logging.getLogger("record-status-it"), lambda: True, sleep=stop))
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await unbound(record_status_metrics.refresh_record_status(pg_provider, logging.getLogger("record-status-it"), lambda: True, sleep=stop))
+    finally:
+        unsubscribe()
 
     assert len(published) == 1
     assert set(published[0]) == ops_exporter.RECORD_STATUSES

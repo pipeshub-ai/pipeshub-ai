@@ -1603,6 +1603,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Template"
         page.name = "template"
         page.e_tag = "e1"
@@ -1652,6 +1653,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Updated"
         page.name = "updated"
         page.e_tag = "etag-new"
@@ -1694,6 +1696,7 @@ class TestSharePointProcessSitePages:
         c.indexing_filters.is_enabled = MagicMock(return_value=True)
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Home"
         page.name = "home"
         page.e_tag = "etag-1"

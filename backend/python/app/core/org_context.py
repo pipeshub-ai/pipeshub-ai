@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from app.telemetry.backend import METRICS_BACKEND
+from app import platform_events
 from app.utils.logging_fields import log_once
 from app.utils.request_context import (
     RequestContext,
@@ -167,6 +167,7 @@ def _request_org(org_id: str | None) -> Iterator[None]:
     # A new RequestContext, never a mutation: the outer one keeps its org when the block ends.
     token = bind_context(RequestContext(
         root_id=rc.root_id if rc else new_system_root(), org_id=org, detached=rc.detached if rc else False,
+        channel=rc.channel if rc else None,
     ))
     try:
         yield
@@ -227,11 +228,14 @@ def system(reason: str) -> Iterator[OrgContext]:
         yield ctx
 
 
-def spawn_detached(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
+def spawn_detached(
+    coro: Coroutine[Any, Any, Any], *, name: str | None = None, root_id: str | None = None,
+) -> asyncio.Task:
     """Start long-lived work with an empty context (loops, consumers, lazily created clients),
-    except for a fresh ``sys-[<name>-]`` root, so its lines are not anonymous."""
+    except for a fresh ``sys-[<name>-]`` root, so its lines are not anonymous. ``root_id``: the root of
+    the request that caused this work, kept instead (work it started, detached only from its lifetime)."""
     context = contextvars.Context()
-    context.run(bind_context, RequestContext(root_id=new_system_root(name), detached=True))
+    context.run(bind_context, RequestContext(root_id=root_id or new_system_root(name), detached=True))
     return asyncio.get_running_loop().create_task(coro, name=name, context=context)
 
 
@@ -254,12 +258,19 @@ def spawn_in_request(
 # and lets it through, with a warning that the mode is on.
 
 _logger = logging.getLogger(__name__)
-VIOLATIONS = METRICS_BACKEND.counter(
-    "pipeshub_org_context_violations_total",
-    "Org-scoped accesses with no ambient org (missing) or a different one (mismatch)",
-    ["kind", "site"],
-)
 SYSTEM_ORG_ID = "system"
+
+
+class _Violations:
+    """``VIOLATIONS.inc(kind, site)`` for a caller outside this module: announces the violation, which a metrics
+    plug-in counts. Nothing here imports a metrics client."""
+
+    @staticmethod
+    def inc(kind: str, site: str) -> None:
+        platform_events.emit("org_context.violated", kind=kind, site=site)
+
+
+VIOLATIONS = _Violations()
 
 
 def validate_mode() -> bool:
@@ -276,7 +287,7 @@ enforcing = validate_mode
 
 
 # Frames that wrap every store call; naming one as the caller would hide which code made the call.
-_WRAPPER_FILES = ("/app/telemetry/modules/db_metrics.py",)
+_WRAPPER_FILES = ("/app/utils/store_timing.py",)
 
 
 def _caller(depth: int) -> str:
@@ -306,7 +317,7 @@ def ambient_org(explicit_org_id: str | None, *, site: str, caller: Callable[[], 
         kind = "system_token" if ctx.org_id == SYSTEM_ORG_ID else "mismatch"
     if kind is None:
         return explicit_org_id or (ctx.org_id if ctx else None)
-    VIOLATIONS.inc(kind, site)
+    platform_events.emit("org_context.violated", kind=kind, site=site)
     if enforcing():
         raise MissingOrgContext(f"{site}: no org context") if kind == "missing" else OrgMismatch(
             f"{site}: explicit org differs from the ambient org"
@@ -354,7 +365,7 @@ def instrument_org_methods(cls: type) -> None:
                     ctx = _ctx.get()
                     if explicit is None and ctx is not None and ctx.kind == "system":
                         return await fn(*args, **kwargs)
-                    VIOLATIONS.inc("unscoped", site)
+                    platform_events.emit("org_context.violated", kind="unscoped", site=site)
                     if enforcing():
                         raise MissingOrgContext(f"{site}: an unscoped read is allowed inside system(...) only")
                     if log_once(f"org_context:unscoped:{site}"):
