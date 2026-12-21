@@ -1,0 +1,134 @@
+"""The run's ``tool_records`` holds every record a search showed, across searches.
+
+The records a search shows are built by ``get_record``: they carry ``id`` and ``virtual_record_id`` and no ``_id``. Keyed on
+``_id``, every record of the run keyed on ``None``, so after the first search (or a prefetch) no later search's records joined.
+These run the real search pipeline with records of that shape; only retrieval, blob loading and graph enrichment are stood in for.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.agents.actions.knowledge_graph.ops.results import dedupe_append_tool_records
+from app.agents.actions.knowledge_graph.ops.search import execute_search
+from app.models.blocks import BlockType
+from app.utils.citations import LISTED_FACTS_KEY, normalize_citations_and_chunks
+
+_SEARCH = "app.agents.actions.knowledge_graph.ops.search"
+_BUILDER = "app.modules.retrieval.context.builder"
+
+
+@pytest.fixture(autouse=True)
+def _targeted_retrieval_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TARGETED_RETRIEVAL", "false")
+
+
+def _record(vrid: str) -> dict[str, Any]:
+    """A record as ``get_record`` builds it: ``id``, ``virtual_record_id``, no ``_id``."""
+    return {
+        "id": f"rec-{vrid}",
+        "virtual_record_id": vrid,
+        "record_name": f"Doc {vrid}",
+        "context_metadata": f"Record ID: rec-{vrid}\nName: Doc {vrid}",
+        "frontend_url": "https://app.example",
+        "block_containers": {
+            "blocks": [{"type": BlockType.TEXT.value, "data": f"{vrid} block {i}"} for i in range(3)],
+            "block_groups": [],
+        },
+    }
+
+
+def _unit(vrid: str, score: float) -> dict[str, Any]:
+    return {"virtual_record_id": vrid, "block_index": 1, "block_type": BlockType.TEXT.value, "content": f"{vrid} block 1",
+            "metadata": {}, "score": score}
+
+
+def _state(**extra: Any) -> dict[str, Any]:  # noqa: ANN401
+    retrieval = AsyncMock()
+    retrieval.search_with_filters.return_value = {
+        "status_code": 200,
+        "searchResults": [{"virtual_record_id": v} for v in ("a", "b", "c", "d")],
+        "virtual_to_record_map": {},
+    }
+    return {"logger": MagicMock(), "retrieval_service": retrieval, "graph_provider": AsyncMock(), "config_service": None,
+            "org_id": "o1", "user_id": "u1", "filters": {"apps": ["app-1"], "kb": []}, **extra}
+
+
+async def _search(state: dict[str, Any], vrids: list[str]) -> None:
+    records = {v: _record(v) for v in vrids}
+    units = [_unit(v, 0.9 - i / 10) for i, v in enumerate(vrids)]
+
+    async def flatten(_results, _blob, _org, _mm, vr_map, *_a, **_kw) -> list[dict[str, Any]]:
+        vr_map.update(records)
+        return [dict(u) for u in units]
+
+    with patch(f"{_BUILDER}.get_flattened_results", side_effect=flatten), \
+            patch(f"{_BUILDER}.enrich_records_with_graph_context", new_callable=AsyncMock), \
+            patch(f"{_SEARCH}.BlobStorage"):
+        await execute_search(state, "annual fee")
+
+
+def _ids(state: dict[str, Any]) -> list[str]:
+    return [r["id"] for r in state["tool_records"]]
+
+
+@pytest.mark.asyncio
+async def test_a_second_search_adds_the_records_it_showed() -> None:
+    state = _state()
+    await _search(state, ["a", "b"])
+    await _search(state, ["c", "d"])
+    assert _ids(state) == ["rec-a", "rec-b", "rec-c", "rec-d"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_after_a_prefetch_adds_the_records_it_showed() -> None:
+    """The prefetch puts its records in ``tool_records`` first (``chat_modes/setup.py``); a search in the run still adds its own."""
+    state = _state(tool_records=[_record("p1"), _record("p2")])
+    await _search(state, ["c"])
+    assert _ids(state) == ["rec-p1", "rec-p2", "rec-c"]
+
+
+@pytest.mark.asyncio
+async def test_a_record_shown_again_is_held_once_newest_shown_last() -> None:
+    state = _state()
+    await _search(state, ["a", "b"])
+    await _search(state, ["c", "a"])
+    assert _ids(state) == ["rec-b", "rec-c", "rec-a"]
+
+
+@pytest.mark.asyncio
+async def test_a_citation_of_the_second_searchs_record_normalises() -> None:
+    """Measured: this normalised before the fix too, with or without ``virtual_record_id_to_result``, because the cited block is in
+    ``final_results``, which every search appends to. Pinned so the fix keeps it: the citation resolves to the block its link names."""
+    state = _state()
+    await _search(state, ["a", "b"])
+    await _search(state, ["c"])
+    refs = state["citation_ref_mapper"].ref_to_url
+    ref, url = next((r, url) for r, url in refs.items() if "/rec-c/" in url)
+    block = re.search(r"blockIndex=(\d+)", url).group(1)
+    answer = f"The fee is in the third document [{ref}]."
+    for vmap in (state["virtual_record_id_to_result"], None):
+        normalized, citations = normalize_citations_and_chunks(
+            answer, state["final_results"], state["tool_records"], ref_to_url=refs, virtual_record_id_to_result=vmap,
+        )
+        assert [c["content"] for c in citations] == [f"c block {block}"], (vmap is None, normalized)
+        assert re.search(r"\[1\]", normalized), normalized
+
+
+def test_a_listing_row_is_kept_beside_the_record_it_lists() -> None:
+    listed = {"id": "rec-a", "virtual_record_id": "a", LISTED_FACTS_KEY: "amount: 10"}
+    got = dedupe_append_tool_records([listed], [_record("a")])
+    assert got[0] is listed and [r["id"] for r in got] == ["rec-a", "rec-a"]
+
+
+def test_records_keyed_by_graph_key_or_content_id_and_unkeyed_ones_are_kept() -> None:
+    by_key = {"_key": "k1", "virtual_record_id": "x"}
+    by_vrid = {"virtual_record_id": "y"}
+    nothing = {"record_name": "no identity"}
+    got = dedupe_append_tool_records([by_key, by_vrid, nothing, "not a record"], [{"_key": "k1", "n": 2}, {"virtual_record_id": "y", "n": 2}])
+    assert got[:2] == [nothing, "not a record"] and [r.get("n") for r in got[2:]] == [2, 2]
+    assert dedupe_append_tool_records({"oops": 1}, [by_vrid]) == [by_vrid]

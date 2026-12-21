@@ -12,6 +12,7 @@ from app.agents.actions.util.tool_summaries import (
 )
 from app.models.entities import RecordType
 from app.utils.chat_helpers import image_dict_to_part
+from app.utils.citations import LISTED_FACTS_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -69,6 +70,38 @@ def dedupe_append_final_results(
                 seen_keys.add(key)
             appended.append(entry)
     return appended
+
+
+def _tool_record_key(record: Any) -> str | None:  # noqa: ANN401
+    """A shown record's stable identity: its id (``id``, else the graph ``_key``), else its content id. Never ``_id``: the records
+    built for the model (``get_record``) do not carry it."""
+    if not isinstance(record, dict):
+        return None
+    key = record.get("id") or record.get("_key") or record.get("virtual_record_id")
+    return str(key) if key else None
+
+
+def dedupe_append_tool_records(existing: Any, shown: list[Any]) -> list[Any]:  # noqa: ANN401
+    """The run's ``tool_records`` after ``shown`` (the records the model was just shown), newest-shown last.
+
+    A record shown again replaces its earlier copy, at the end. A listing's row (``LISTED_FACTS_KEY``) quotes what a listing said,
+    not the record's content, so it is kept as it is. A record with no identity is appended. Accumulated state of the wrong shape
+    starts over, as ``dedupe_append_final_results`` does.
+    """
+    new: dict[str, Any] = {}
+    unkeyed: list[Any] = []
+    for record in shown:
+        key = _tool_record_key(record)
+        if key is None:
+            unkeyed.append(record)
+        else:
+            new.pop(key, None)
+            new[key] = record
+    kept = [
+        r for r in (existing if isinstance(existing, list) else [])
+        if not (isinstance(r, dict) and LISTED_FACTS_KEY not in r and _tool_record_key(r) in new)
+    ]
+    return [*kept, *new.values(), *unkeyed]
 
 
 def compose_result_tail(
