@@ -163,7 +163,9 @@ async def purge_user(
         result = _answer("failed", counts, error=step[0])
     if requested_at is not None:
         result = {**result, "requestedAt": requested_at}
-    await write_user(deps.config_service, org_id, user_id, result)
+    if not await write_user(deps.config_service, org_id, user_id, result):
+        deps.logger.info("user purge answer superseded by a later request; not stored")
+        return result
     deps.logger.info("user purge answered %s with %s", result["state"], counts)
     return result
 

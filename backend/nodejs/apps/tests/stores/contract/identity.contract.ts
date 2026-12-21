@@ -1247,6 +1247,17 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
     });
 
+    it('setPurgeState keeps the time of an answer a retry was sent after', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const at = (await users.markDeleted(org, u._id))!.deletedAt!;
+      const answered = 1_766_000_000_456;
+      expect(
+        await users.setPurgeState(org, u._id, at, { requestedAt: answered + 1, attempts: 2, retriedAnswerAt: answered }),
+      ).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ retriedAnswerAt: answered });
+    });
+
     it('markDeleted with onlyMember removes a member, and leaves an admin exactly as it was', async () => {
       const org = await fx.newOrg();
       const actor = fx.newId();

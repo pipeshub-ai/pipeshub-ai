@@ -190,6 +190,29 @@ describe('user lifecycle service', () => {
     }
   });
 
+  it('settleProjectsForDataDelete hands its signal to the transfer of the shared projects', async () => {
+    install([{ _id: A1, createdAt: new Date(1) }]);
+    const marked = sinon.stub(ProjectService, 'markDeletedFor').resolves(true);
+    const handed: Array<AbortSignal | undefined> = [];
+    setProjectRepository({
+      transferOwner: async (_o: string, _f: string, _t: string, onlyIds?: string[], signal?: AbortSignal) => {
+        handed.push(signal);
+        return onlyIds ?? [];
+      },
+      list: async (_o: string, _u: string, q: { scope: string; skip: number }) => ({
+        rows: q.scope === 'mine' && q.skip === 0 ? OWNED : [],
+        total: OWNED.length,
+      }),
+    } as never);
+    try {
+      const batch = new AbortController();
+      await settleProjectsForDataDelete(ORG, U, A1, batch.signal);
+      expect(handed).to.deep.equal([batch.signal]);
+    } finally {
+      marked.restore();
+    }
+  });
+
   it('giveBackProjects hands the recorded projects back from the heir, and does nothing without a record', async () => {
     const calls = install([]);
     expect(await giveBackProjects(ORG, U, { heirUserId: A1, handedOverProjects: ['p1', 'p2'] })).to.deep.equal(['p1', 'p2']);

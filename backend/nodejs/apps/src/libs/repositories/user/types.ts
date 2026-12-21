@@ -24,6 +24,11 @@ export interface UserPurgeState {
   handedOverProjects?: string[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
+  /**
+   * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
+   * after: it answers that earlier request, never this one.
+   */
+  retriedAnswerAt?: number;
 }
 
 export interface UserDto {

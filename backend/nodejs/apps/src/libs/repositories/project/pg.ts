@@ -535,12 +535,15 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     fromUserId: string,
     toUserId: string,
     onlyIds?: string[],
+    signal?: AbortSignal,
   ): Promise<string[]> {
     const from = oidOf(fromUserId);
     const to = oidOf(toUserId);
     if (!from || !to) return [];
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
+      // One statement moves them all: checked once, before it.
+      signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(
         '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted AND ($5::text[] IS NULL OR id = ANY($5::text[])) RETURNING id',
         [k.orgId, from, to, new Date(), onlyIds ?? null],

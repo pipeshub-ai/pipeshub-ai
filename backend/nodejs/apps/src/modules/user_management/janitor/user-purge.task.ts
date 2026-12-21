@@ -407,10 +407,12 @@ export function createUserPurgeTask(
     }
 
     // Every request of the person answers at the same key: an answer to an earlier request is no answer to this one.
+    // An answer that does not name its request counts until a request is sent after it.
     const answer =
       result &&
-      (result.requestedAt === undefined ||
-        result.requestedAt === purge.requestedAt)
+      (result.requestedAt === undefined
+        ? result.at === undefined || result.at !== purge.retriedAnswerAt
+        : result.requestedAt === purge.requestedAt)
         ? result
         : null;
 
@@ -470,6 +472,13 @@ export function createUserPurgeTask(
     // The answer stays where it is: the next request's answer replaces it, and until then it answers an earlier
     // request. Deleting it could remove an answer to this request that arrived meanwhile, or, before this request
     // commits, the connectors it hands back.
+    // An answer that names no request is marked as retried, so it is not read as the answer to the next one too.
+    const retried =
+      answer &&
+      answer.requestedAt === undefined &&
+      typeof answer.at === 'number'
+        ? { retriedAnswerAt: answer.at }
+        : {};
     await request(
       ctx,
       user,
@@ -480,6 +489,7 @@ export function createUserPurgeTask(
         requestedAt: now,
         attempts: attempts + 1,
         ...(answer?.error ? { lastError: answer.error } : {}),
+        ...retried,
       },
       purgeEvent(
         user,
@@ -487,8 +497,10 @@ export function createUserPurgeTask(
         heir,
         false,
         now,
-        Array.isArray(answer?.deleting)
-          ? answer.deleting.map(String)
+        // From the stored answer even when it answers an earlier request: the connectors it sent to deletion were sent
+        // all the same, and without them a delete that failed reads as one still running.
+        Array.isArray(result?.deleting)
+          ? result.deleting.map(String)
           : undefined,
       ),
     );

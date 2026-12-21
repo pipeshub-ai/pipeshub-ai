@@ -786,6 +786,39 @@ describe('userPurge: a store whose units of work cannot roll back', () => {
     });
   }
 
+  it('a request whose undo fails is asked again once the wait for its answer is over', async () => {
+    const w = world({ purge: undefined }, { atomic: false });
+    w.on.publish = () => {
+      // The undo fails too: the request stays stored with no event.
+      const stored = w.row!.purge;
+      w.on.request = () => {
+        w.row!.purge = stored;
+        throw new Error('store down');
+      };
+      throw new Error('outbox down');
+    };
+    await w.task.runBatch(ctx());
+    expect(w.row?.purge?.requestedAt).to.equal(NOW.getTime());
+    expect(w.published).to.have.length(0);
+    w.on.publish = undefined;
+    w.on.request = undefined;
+    await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60_000) }));
+    expect(w.published, 'within the wait').to.have.length(0);
+    const later = NOW.getTime() + 2 * 3600_000;
+    await w.task.runBatch(ctx(false, { now: new Date(later) }));
+    expect(w.published).to.have.length(1);
+    expect(w.row?.purge).to.include({ requestedAt: later, attempts: 2 });
+  });
+
+  it('a request stored by a process that stopped before its event is asked again once the wait is over', async () => {
+    // What the account holds after a stop between the two writes: a request, and no event for it.
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 2 * 3600_000, attempts: 1 } }, { atomic: false });
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+    expect(w.published[0]!.payload).to.include({ requestedAt: NOW.getTime() });
+    expect(w.row?.purge?.attempts).to.equal(2);
+  });
+
   it('leaves a request that another batch stored meanwhile', async () => {
     const theirs = NOW.getTime() + 1;
     const w = world({ purge: retrying }, { atomic: false });
@@ -828,6 +861,50 @@ describe('userPurge: answers to an earlier request', () => {
     await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60_000) }));
     expect(w.calls).to.include('hardDelete');
     expect(w.published[0]!.payload).to.include({ requestedAt: NOW.getTime() });
+  });
+});
+
+describe('userPurge: an answer that names no request (from a service that does not echo it)', () => {
+  const sent = NOW.getTime() - 60_000;
+
+  it('is read as the answer to the request it found, and not again for the retry sent after it', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: sent, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'graph', at: sent + 1_000 }));
+    await w.task.runBatch(ctx());
+    expect(w.published, 'a failure is asked again at once').to.have.length(1);
+    expect(w.row?.purge).to.include({ requestedAt: NOW.getTime(), attempts: 2 });
+
+    // Later visits, before the retry is answered: the same failure is no failure of the retry.
+    for (const after of [15, 30, 45]) {
+      await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + after * 60_000) }));
+    }
+    expect(w.published).to.have.length(1);
+    expect(w.row?.purge?.attempts).to.equal(2);
+
+    // The retry's own answer, which names no request either, is read.
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {}, at: NOW.getTime() + 50 * 60_000 }));
+    await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60 * 60_000) }));
+    expect(w.calls).to.include('hardDelete');
+  });
+
+  it("still counts for a request sent after a missing answer's wait", async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {}, at: NOW.getTime() + 1_000 }));
+    await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60_000) }));
+    expect(w.calls).to.include('hardDelete');
+  });
+});
+
+describe('userPurge: the connectors an answer to an earlier request sent to deletion', () => {
+  it('are handed back with the next request, so a delete that failed is told apart from one still running', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 2 } });
+    // A busy answer to the request before this one, still the latest answer when this one's wait is over.
+    w.kv.set(key, JSON.stringify({ state: 'busy', deleting: ['c1', 'c2'], requestedAt: NOW.getTime() - 6 * 3600_000 }));
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+    expect(w.published[0]!.payload).to.deep.include({ connectorDeletes: ['c1', 'c2'] });
   });
 });
 

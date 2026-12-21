@@ -41,9 +41,25 @@ async def _store(config_service: ConfigurationService, key: str, value: dict[str
         raise RuntimeError(f"{what} was not stored")
 
 
-async def write_user(config_service: ConfigurationService, org_id: str, user_id: str, result: dict[str, Any]) -> None:
-    await _store(config_service, user_result_key(org_id, user_id), {**result, "at": get_epoch_timestamp_in_ms()},
-                 "the user purge result")
+def _requested_at(value: object) -> int | float | None:
+    stamp = value.get("requestedAt") if isinstance(value, dict) else None
+    return stamp if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) else None
+
+
+async def write_user(config_service: ConfigurationService, org_id: str, user_id: str, result: dict[str, Any]) -> bool:
+    """Stores the answer; False, storing nothing, when the key already holds the answer to a later request (a late
+    answer to an earlier one would replace it, and Node reads that only as the earlier request's answer). The key-value
+    store has no compare-and-set, so two answers written at the same moment can still cross; Node then asks again
+    after its wait."""
+    key = user_result_key(org_id, user_id)
+    mine = _requested_at(result)
+    if mine is not None:
+        # A failed read raises: the event is redelivered rather than an answer written over one it could not see.
+        theirs = _requested_at(await config_service.get_config(key, use_cache=False, raise_on_error=True))
+        if theirs is not None and theirs > mine:
+            return False
+    await _store(config_service, key, {**result, "at": get_epoch_timestamp_in_ms()}, "the user purge result")
+    return True
 
 
 async def write_org(config_service: ConfigurationService, org_id: str, result: dict[str, Any]) -> None:
