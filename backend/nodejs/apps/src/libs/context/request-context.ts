@@ -81,12 +81,26 @@ export const ENVELOPE_REQUEST_ID = 'requestId';
 export const ENVELOPE_ORG_ID = 'orgId';
 export const NO_CONTEXT = '-';
 
-// `<objectId:24>-<nanoid:21>`
+// `web-<nanoid:21>`; a legacy `<objectId:24>-<nanoid:21>` fits too
 const MAX_ROOT_ID_LEN = 64;
 const UNSAFE_ID_CHARS = /[^A-Za-z0-9._:-]/g;
 
+// An older client's id put the user id in it: `<userId>-<nanoid>`, `prelogin-<nanoid>`, and
+// `<sdk-py|sdk-ts|sdk-go|mcp>-<userId>-<random>`. The edge collector applies the same two rules.
+const LEGACY_WEB_ID =
+  /^(?:[0-9a-f]{24}|sha256:[0-9a-f]{64}|prelogin)-([A-Za-z0-9_-]{21})$/;
+const LEGACY_CLIENT_ID =
+  /^(mcp|sdk-(?:py|ts|go))-(?:[0-9a-f]{24}|sha256:[0-9a-f]{64})-(.+)$/;
+
+/** A legacy id without the user id in it (`web-<nanoid>`, `<prefix>-<random>`); any other id unchanged. */
+export function withoutUserId(id: string): string {
+  return id.replace(LEGACY_WEB_ID, 'web-$1').replace(LEGACY_CLIENT_ID, '$1-$2');
+}
+
 /** Strip a client-supplied id to a safe charset + length. `undefined` if empty. */
-export function sanitizeRootId(raw: string | undefined | null): string | undefined {
+export function sanitizeRootId(
+  raw: string | undefined | null,
+): string | undefined {
   if (!raw) return undefined;
   const cleaned = raw.replace(UNSAFE_ID_CHARS, '').slice(0, MAX_ROOT_ID_LEN);
   return cleaned || undefined;
@@ -207,11 +221,9 @@ export function newAnonRoot(): string {
   return `anon-${randomUUID().replace(/-/g, '')}`;
 }
 
-/** The id stamped into log lines: `<root><service-suffix>` (node suffix is empty). */
-export function currentDisplayId(suffix = ''): string {
-  const ctx = storage.getStore();
-  if (!ctx) return NO_CONTEXT;
-  return `${ctx.rootId}${suffix}`;
+/** The id stamped into log lines: the root id, the same in every service. */
+export function currentDisplayId(): string {
+  return storage.getStore()?.rootId ?? NO_CONTEXT;
 }
 
 /**
@@ -245,7 +257,9 @@ export function injectRequestHeaders(
  * Stamp root id and org onto an outbound broker envelope (returns a copy).
  * Registered outbound context carriers add their fields to the same copy.
  */
-export function injectEnvelope<T extends Record<string, unknown>>(message: T): T {
+export function injectEnvelope<T extends Record<string, unknown>>(
+  message: T,
+): T {
   const ctx = storage.getStore();
   if (!ctx && !hasOutboundContextCarriers()) return message;
   const out: Record<string, unknown> = { ...message };

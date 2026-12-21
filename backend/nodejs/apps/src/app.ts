@@ -51,6 +51,7 @@ import { registerOAuthTokenService } from './libs/services/oauth-token-service.p
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
+  injectRequestHeaders,
   runWithRequestContext,
   newSystemRoot,
 } from './libs/context/request-context';
@@ -1695,6 +1696,8 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
+      requestContextMiddleware,
       createSlackEventsRateLimiter(
         this.logger,
         slackEventsRateLimitPerMinute(),
@@ -1713,7 +1716,8 @@ export class Application {
             port: slackBotPort,
             path: '/slack/events',
             method: req.method,
-            headers: req.headers,
+            // The sanitised root id, not the caller's raw header.
+            headers: { ...req.headers, ...injectRequestHeaders() },
           },
           (proxyRes) => {
             res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
