@@ -1001,7 +1001,7 @@ describe('a non-streaming turn refused with a message written for the reader', (
       expect(next.firstCall?.args[0], 'the reader is answered with the refusal itself').to.equal(refusal)
       const line = recordsOf(records, requestId).filter((r) => r.message === 'Non-streaming chat turn failed')
       expect(line.map((r) => r.metadata?.error)).to.deep.equal(['Refused people who are not in the project'])
-      expect(JSON.stringify(recordsOf(records, requestId))).to.not.match(/Carol|Launch Plan/)
+      expect(JSON.stringify(recordsOf(records, requestId))).to.not.match(/carol|reader|launch plan/i)
     })
 
     it(`${agent ? 'agent' : 'chat'}: an ordinary error with no log sentence keeps its own message in that line`, async () => {

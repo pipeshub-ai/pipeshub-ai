@@ -288,7 +288,7 @@ describe('Logger: per-module service, error fields and log context', () => {
       const e = errorOf({ error: err }).error
       expect(e).to.include({ name: 'ForbiddenError', statusCode: 403, message: 'Refused people who are not in the project' })
       expect(e.stack).to.match(/^ForbiddenError: Refused people who are not in the project/)
-      expect(JSON.stringify(e)).to.not.match(/Carol|Launch Plan/)
+      expect(JSON.stringify(e)).to.not.match(/carol|reader|launch plan/i)
       expect(err.message, 'the reader still gets the message').to.equal('Carol Reader is not in Launch Plan.')
       const symbols = Object.getOwnPropertySymbols(err)
       expect(symbols, 'held under a symbol').to.have.length(1)
@@ -305,7 +305,7 @@ describe('Logger: per-module service, error fields and log context', () => {
       const e = errorOf({ error: err }).error
       expect(e.message).to.equal(logMessage)
       expect(e.stack.split('\n')[0]).to.equal(`ForbiddenError: ${logMessage}`)
-      expect(JSON.stringify(e)).to.not.match(/Carol|Launch Plan/)
+      expect(JSON.stringify(e)).to.not.match(/carol|reader|launch plan/i)
     })
 
     it('redacts a secret in the message and stack', () => {

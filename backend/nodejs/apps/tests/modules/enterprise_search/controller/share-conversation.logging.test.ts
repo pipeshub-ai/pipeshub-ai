@@ -88,7 +88,7 @@ describe('sharing a chat with POST /:conversationId/share: a refusal is logged o
 
     expect((res.json as unknown as sinon.SinonStub).firstCall.args[0].error.message).to.equal('Carol Reader is not in Launch Plan.')
     expect(lines.map((r) => `${r.level} ${r.message}`)).to.deep.equal(['warning http.request.error'])
-    expect(JSON.stringify(lines)).to.not.match(/Carol|Launch Plan/)
+    expect(JSON.stringify(lines)).to.not.match(/carol|reader|launch plan/i)
   })
 
   it('the handler\'s own 400 for a missing userIds is written once, at WARNING', async () => {
