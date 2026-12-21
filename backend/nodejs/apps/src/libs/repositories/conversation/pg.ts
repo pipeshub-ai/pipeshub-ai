@@ -398,8 +398,8 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   let projectOnly = '';
   if (q.section) {
     const me = `${p.add(q.userId)}::text`;
-    const named = `SELECT w.session_id FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.user_id = ${me}`;
-    const withPeople = `s.is_shared AND (s.user_id = ${me} OR s.id IN (${named}))`;
+    const named = `(SELECT w.session_id FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.user_id = ${me})`;
+    const withPeople = `s.is_shared AND (s.user_id = ${me} OR s.id IN ${named})`;
     // `s.is_shared` and the project's visibility stand as conditions of their own, so that each way reads through the
     // indexes that hold only such chats (`chat_sessions_owner_project_shared`, `chat_sessions_project_shared`).
     if (q.section === 'own')
@@ -409,7 +409,7 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     else if (q.section === 'shared') {
       common.push(withPeople);
       // From the caller's member rows, not a walk of every chat the project reads.
-      projectOnly = `AND s.id = ANY(ARRAY(${named}))`;
+      projectOnly = `AND s.id = ANY(ARRAY${named})`;
     } else
       common.push(`s.project_visibility = 'project' AND NOT (${withPeople})`);
   }
