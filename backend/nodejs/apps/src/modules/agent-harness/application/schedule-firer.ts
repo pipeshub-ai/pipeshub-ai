@@ -1,8 +1,9 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import {
-  newSystemRoot,
   runWithRequestContext,
+  sanitizeRootId,
 } from '../../../libs/context/request-context';
+
 import { orgSchedulesOn } from '../config';
 import { randomUUID } from 'node:crypto';
 import { HarnessScheduleRefusedError } from '../domain/errors';
@@ -78,6 +79,11 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { detachedInterval } from '../../../libs/context/orgContext';
+
+/** The root of a firing's chain: the same for every attempt at it. */
+export function firingRoot(firingId: string): string {
+  return sanitizeRootId(`sys-schedule-${firingId}`) ?? 'sys-schedule';
+}
 
 /** A firer's per-schedule work is bound to the org of the schedule or firing its cross-org read found. */
 const SCHEDULE_JOB = 'agent-harness.schedule-firer';
@@ -256,11 +262,8 @@ export class ScheduleFirer {
     let fired = 0;
     for (const schedule of await this.store.dueCron(now, MAX_DUE_PER_TICK)) {
       if (
-        // Each firing is its own chain: the run it starts, and everything that run does, carries this id.
-        await runWithRequestContext({ rootId: newSystemRoot('schedule') }, () =>
-          forEnumeratedOrg(schedule.orgId, SCHEDULE_JOB, () =>
-            this.fireSlot(schedule, now),
-          ),
+        await forEnumeratedOrg(schedule.orgId, SCHEDULE_JOB, () =>
+          this.fireSlot(schedule, now),
         )
       )
         fired += 1;
@@ -863,8 +866,17 @@ export class ScheduleFirer {
     };
   }
 
-  /** Admits the firing's run as its actor, or settles why not. Never throws. */
-  private async fire(
+  /**
+   * Admits the firing's run as its actor, or settles why not. Never throws. Each firing is its own chain, under a root
+   * made from its stored id, so a retry of it (`retryStale`) carries the same id as its first attempt.
+   */
+  private fire(firing: ScheduleFiring, known?: AgentSchedule): Promise<void> {
+    return runWithRequestContext({ rootId: firingRoot(firing.id) }, () =>
+      this.fireOnce(firing, known),
+    );
+  }
+
+  private async fireOnce(
     firing: ScheduleFiring,
     known?: AgentSchedule,
   ): Promise<void> {
