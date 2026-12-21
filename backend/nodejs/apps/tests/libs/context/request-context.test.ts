@@ -14,6 +14,8 @@ import {
   injectEnvelope,
   HEADER_MCP_RELAY,
   withoutUserId,
+  currentChannel,
+  contextFromEnvelope,
 } from '../../../src/libs/context/request-context';
 
 describe('request-context', () => {
@@ -60,17 +62,92 @@ describe('request-context', () => {
   // ---------------------------------------------------------------------------
   // AsyncLocalStorage binding
   // ---------------------------------------------------------------------------
+  describe('channel', () => {
+    const PASSED = 'x-pipeshub-origin-channel';
+    it("is the caller's, and travels on headers and envelopes", () => {
+      runWithRequestContext(
+        { rootId: 'web-1', client: { channel: 'mcp' } },
+        () => {
+          expect(currentChannel()).to.equal('mcp');
+          expect(injectRequestHeaders({})[PASSED]).to.equal('mcp');
+          expect(
+            (injectEnvelope({}) as Record<string, unknown>).channel,
+          ).to.equal('mcp');
+        },
+      );
+      runWithRequestContext({ rootId: 'anon-1' }, () => {
+        expect(currentChannel()).to.equal(undefined);
+        expect(injectRequestHeaders({})).to.not.have.property(PASSED);
+      });
+      expect(
+        contextFromEnvelope({ requestId: 'r', channel: 'sdk' }).originChannel,
+      ).to.equal('sdk');
+      expect(
+        contextFromEnvelope({ requestId: 'r', channel: 'bogus' }).originChannel,
+      ).to.equal(undefined);
+    });
+
+    it('machine work has no channel (its sys- id says so), and system is never accepted', () => {
+      runWithRequestContext({ rootId: 'sys-sweep-1' }, () => {
+        expect(currentChannel()).to.equal(undefined);
+        expect(injectRequestHeaders({})).to.not.have.property(PASSED);
+        expect(injectEnvelope({})).to.not.have.property('channel');
+      });
+      expect(
+        contextFromEnvelope({ requestId: 'r', channel: 'system' }).originChannel,
+      ).to.equal(undefined);
+    });
+
+    it("a proxied caller's own channel header is replaced by the request's", () => {
+      runWithRequestContext(
+        { rootId: 'web-1', client: { channel: 'web' } },
+        () => {
+          expect(injectRequestHeaders({ [PASSED]: 'system' })[PASSED]).to.equal(
+            'web',
+          );
+        },
+      );
+      runWithRequestContext({ rootId: 'sys-1' }, () => {
+        expect(injectRequestHeaders({ [PASSED]: 'sdk' })).to.not.have.property(
+          PASSED,
+        );
+      });
+    });
+
+    it('a passed-on channel names the log channel, never the usage classification', () => {
+      runWithRequestContext(
+        { rootId: 'web-1', client: { channel: 'api' }, originChannel: 'sdk' },
+        () => {
+          expect(currentChannel()).to.equal('sdk');
+          expect(injectRequestHeaders({})[PASSED]).to.equal('sdk');
+          // the header usage classification reads is never forwarded
+          expect(injectRequestHeaders({})).to.not.have.property(
+            'x-pipeshub-channel',
+          );
+        },
+      );
+    });
+  });
+
   describe('withoutUserId', () => {
     const user = '6a1b2c3d4e5f6a7b8c9d0e1f';
     const nano = 'V1StGXR8_Z5jdHi6B-myT';
     it('takes the user id out of an older client id', () => {
       expect(withoutUserId(`${user}-${nano}`)).to.equal(`web-${nano}`);
       expect(withoutUserId(`prelogin-${nano}`)).to.equal(`web-${nano}`);
-      expect(withoutUserId(`sdk-py-${user}-${'f'.repeat(32)}`)).to.equal(`sdk-py-${'f'.repeat(32)}`);
+      expect(withoutUserId(`sdk-py-${user}-${'f'.repeat(32)}`)).to.equal(
+        `sdk-py-${'f'.repeat(32)}`,
+      );
       expect(withoutUserId(`mcp-${user}-${nano}`)).to.equal(`mcp-${nano}`);
     });
     it('leaves every other id alone', () => {
-      for (const id of [`web-${nano}`, 'sys-crawl-0123abcd', 'anon-0123abcd', `${user}-short`, 'client-id-1']) {
+      for (const id of [
+        `web-${nano}`,
+        'sys-crawl-0123abcd',
+        'anon-0123abcd',
+        `${user}-short`,
+        'client-id-1',
+      ]) {
         expect(withoutUserId(id)).to.equal(id);
       }
     });
@@ -183,19 +260,29 @@ describe('request-context', () => {
     it('replaces a request id already in the headers, in any case, with the root', () => {
       runWithRequestContext({ rootId: 'rqbad' }, () => {
         for (const name of ['x-request-id', 'X-Request-ID']) {
-          const out = injectRequestHeaders({ [name]: 'rq bad!', authorization: 'Bearer t' });
-          expect(out).to.deep.equal({ [HEADER_REQUEST_ID]: 'rqbad', authorization: 'Bearer t' });
+          const out = injectRequestHeaders({
+            [name]: 'rq bad!',
+            authorization: 'Bearer t',
+          });
+          expect(out).to.deep.equal({
+            [HEADER_REQUEST_ID]: 'rqbad',
+            authorization: 'Bearer t',
+          });
         }
       });
     });
 
     it('keeps a request id already in the headers when there is no context', () => {
-      expect(injectRequestHeaders({ 'X-Request-Id': 'sys-1' })).to.deep.equal({ 'X-Request-Id': 'sys-1' });
+      expect(injectRequestHeaders({ 'X-Request-Id': 'sys-1' })).to.deep.equal({
+        'X-Request-Id': 'sys-1',
+      });
     });
 
     it('does not overwrite a relay header the caller set', () => {
       runWithRequestContext({ rootId: 'root-9', mcpRelay: 'relay-1' }, () => {
-        expect(injectRequestHeaders({ [HEADER_MCP_RELAY]: 'own' })[HEADER_MCP_RELAY]).to.equal('own');
+        expect(
+          injectRequestHeaders({ [HEADER_MCP_RELAY]: 'own' })[HEADER_MCP_RELAY],
+        ).to.equal('own');
       });
     });
 
@@ -231,7 +318,9 @@ describe('request-context', () => {
       runWithRequestContext({ rootId: 'root-7' }, () => {
         const msg = { recordId: 'r1' };
         const out = injectEnvelope(msg);
-        expect((out as Record<string, unknown>)[ENVELOPE_REQUEST_ID]).to.equal('root-7');
+        expect((out as Record<string, unknown>)[ENVELOPE_REQUEST_ID]).to.equal(
+          'root-7',
+        );
         expect(out).to.not.equal(msg);
         expect(msg).to.not.have.property(ENVELOPE_REQUEST_ID);
       });

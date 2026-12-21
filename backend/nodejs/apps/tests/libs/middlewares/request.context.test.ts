@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { requestContextMiddleware } from '../../../src/libs/middlewares/request.context'
-import { injectRequestHeaders } from '../../../src/libs/context/request-context'
+import { currentChannel, getRequestContext, injectRequestHeaders } from '../../../src/libs/context/request-context'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -330,6 +330,31 @@ describe('Request Context Middleware', () => {
       expect(req.context.meta.method).to.equal('POST')
       expect(req.context.meta.protocol).to.equal('https')
       expect(req.context.meta.originalUrl).to.equal('/api/v1/users?active=true')
+    })
+  })
+
+  describe('channels', () => {
+    const bound = (headers: Record<string, string>) => {
+      const get = sinon.stub()
+      for (const [k, v] of Object.entries(headers)) get.withArgs(k).returns(v)
+      const req = createMockRequest({ headers, get })
+      let seen: { client?: unknown; channel?: unknown } = {}
+      requestContextMiddleware(req, createMockResponse(), () => {
+        seen = { client: getRequestContext()?.client, channel: currentChannel() }
+      })
+      return seen
+    }
+
+    it('a passed-on channel (a Python callback during an SDK request) is logged, not counted as an SDK request', () => {
+      const seen = bound({ 'user-agent': 'python-httpx/0.27.0', 'x-pipeshub-origin-channel': 'sdk' })
+      expect(seen.client).to.deep.equal({ channel: 'api' })
+      expect(seen.channel).to.equal('sdk')
+    })
+
+    it('a caller cannot claim system, on either header', () => {
+      const seen = bound({ 'user-agent': 'curl/8', 'x-pipeshub-channel': 'system', 'x-pipeshub-origin-channel': 'system' })
+      expect(seen.client).to.deep.equal({ channel: 'api' })
+      expect(seen.channel).to.equal('api')
     })
   })
 
