@@ -6,12 +6,13 @@ import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from azure.core.exceptions import ClientAuthenticationError
 
+from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     PERMISSION_MODEL_SYNC_POINT_KEY,
@@ -37,6 +38,7 @@ from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check i
     graph_sites_fullcontrol_missing,
     permission_rescan_due,
     permission_rescan_hours,
+    permission_rescan_interval_text,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -353,8 +355,13 @@ class TestMissingGraphPermission:
 
         connector._sharepoint_rest_pages = rest_pages
         connector.sharepoint_domain = "https://contoso.sharepoint.com"
+        connector.config_service = MagicMock()
+        connector.connector_id = "conn-sp-1"
+        no_filters = SimpleNamespace(get=lambda key, default=None: default)
 
-        assert await connector.test_connection_and_access() is True
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+                   AsyncMock(return_value=(no_filters, MagicMock()))):
+            assert await connector.test_connection_and_access() is True
 
     async def test_the_admin_is_told_once_while_it_stays_missing(self) -> None:
         connector = _permission_connector(_GraphError(403))
@@ -366,7 +373,7 @@ class TestMissingGraphPermission:
         sent = connector.notify.await_args.kwargs
         assert sent["severity"] is NotificationSeverity.INFO
         assert GRAPH_PERMISSION in sent["message"]
-        assert "24 hours" in sent["message"]
+        assert "every hour" in sent["message"]
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
         connector = _permission_connector(_GraphError(429))
@@ -376,45 +383,50 @@ class TestMissingGraphPermission:
         connector.notify.assert_not_awaited()
 
 
-_HOUR_MS = 3_600_000
+_MINUTE_MS = 60_000
 
 
 class TestPermissionRescan:
     """Without Graph Sites.FullControl.All, delta does not report a change to who can open an item with its own
     permissions; every item's permissions are read again once the interval has passed."""
 
-    @pytest.mark.parametrize(("graph_missing", "hours_ago", "due"), [
+    @pytest.mark.parametrize(("graph_missing", "minutes_ago", "due"), [
         (False, None, False),
-        (False, 1000, False),
+        (False, 100_000, False),
         (True, None, True),
-        (True, 23, False),
-        (True, 24, True),
+        (True, 59, False),
+        (True, 60, True),
         (None, None, True),
-        (None, 25, True),
-        (None, 1, False),
+        (None, 61, True),
+        (None, 30, False),
     ])
-    def test_due_only_when_delta_cannot_be_trusted_and_the_interval_passed(
-        self, graph_missing: bool | None, hours_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
+    def test_due_only_when_delta_cannot_be_trusted_and_the_hour_passed(
+        self, graph_missing: bool | None, minutes_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
         now = 1_800_000_000_000
-        last = None if hours_ago is None else now - hours_ago * _HOUR_MS
+        last = None if minutes_ago is None else now - minutes_ago * _MINUTE_MS
         assert permission_rescan_due(graph_missing=graph_missing, last_rescan_at_ms=last, now_ms=now) is due
 
     @pytest.mark.parametrize(("value", "hours"), [
-        ("6", 6.0), ("0", 0.0), ("", 24.0), ("abc", 24.0), ("-1", 24.0), ("inf", 24.0), ("nan", 24.0),
+        ("6", 6.0), ("0", 0.0), ("0.5", 0.5), ("", 1.0), ("abc", 1.0), ("-1", 1.0), ("inf", 1.0), ("nan", 1.0),
     ])
-    def test_the_interval_falls_back_to_a_day(self, value: str, hours: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_the_interval_falls_back_to_an_hour(self, value: str, hours: float, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(PERMISSION_RESCAN_HOURS_ENV, value)
         assert permission_rescan_hours() == hours
 
+    @pytest.mark.parametrize(("value", "text"), [("", "hour"), ("6", "6 hours"), ("0.5", "30 minutes"), ("0", "sync")])
+    def test_the_admin_reads_the_interval(self, value: str, text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PERMISSION_RESCAN_HOURS_ENV, value)
+        assert permission_rescan_interval_text() == text
+
     @staticmethod
-    def _connector(rescanned_hours_ago: int | None, stored_at: object = None) -> object:
+    def _connector(rescanned_minutes_ago: int | None, stored_at: object = None) -> object:
         connector = _permission_connector(_GraphError(403))
         stored: dict = {PERMISSION_MODEL_SYNC_POINT_KEY: {"version": PERMISSION_MODEL_VERSION}}
-        if rescanned_hours_ago is not None:
+        if rescanned_minutes_ago is not None:
             now = int(datetime.now(timezone.utc).timestamp() * 1000)
-            stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": now - rescanned_hours_ago * _HOUR_MS}
+            stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": now - rescanned_minutes_ago * _MINUTE_MS}
         if stored_at is not None:
             stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": stored_at}
 
@@ -428,26 +440,26 @@ class TestPermissionRescan:
         connector.stored = stored
         return connector
 
-    @pytest.mark.parametrize(("graph_missing", "hours_ago", "due"), [
-        (True, 25, True), (True, 1, False), (False, 25, False), (None, None, True),
+    @pytest.mark.parametrize(("graph_missing", "minutes_ago", "due"), [
+        (True, 90, True), (True, 10, False), (False, 90, False), (None, None, True),
     ])
     async def test_a_run_reads_everything_when_the_rescan_is_due(
-        self, graph_missing: bool | None, hours_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
+        self, graph_missing: bool | None, minutes_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
-        assert await self._connector(hours_ago)._full_read_due(graph_missing=graph_missing) is due
+        assert await self._connector(minutes_ago)._full_read_due(graph_missing=graph_missing) is due
 
     async def test_an_unreadable_rescan_time_reads_everything(self) -> None:
         assert await self._connector(None, stored_at="yesterday")._full_read_due(graph_missing=True) is True
 
     async def test_an_old_permission_model_reads_everything_even_with_the_permission(self) -> None:
-        connector = self._connector(1)
+        connector = self._connector(10)
         connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": PERMISSION_MODEL_VERSION - 1}
         assert await connector._full_read_due(graph_missing=False) is True
 
     async def test_a_complete_full_read_starts_the_next_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
-        connector = self._connector(30)
+        connector = self._connector(120)
         assert await connector._full_read_due(graph_missing=True) is True
 
         await connector._record_full_read()
@@ -455,9 +467,9 @@ class TestPermissionRescan:
         assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION}
         assert await connector._full_read_due(graph_missing=True) is False
 
-    @pytest.mark.parametrize(("hours_ago", "reflected"), [(25, True), (1, False)])
+    @pytest.mark.parametrize(("minutes_ago", "reflected"), [(61, True), (10, False)])
     async def test_a_sharing_change_delta_does_not_report_shows_after_the_interval(
-        self, hours_ago: int, reflected: bool, monkeypatch: pytest.MonkeyPatch
+        self, minutes_ago: int, reflected: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Alice is removed from a uniquely shared file and Bob added. Without the Graph permission, delta from the
         library's token reports nothing; once the interval has passed, the run lists the library in full and the
@@ -486,7 +498,7 @@ class TestPermissionRescan:
         token = "https://graph.microsoft.com/v1.0/sites/s/drives/drive-1/root/delta?token=abc"
         stored = {
             PERMISSION_MODEL_SYNC_POINT_KEY: {"version": PERMISSION_MODEL_VERSION},
-            PERMISSION_RESCAN_SYNC_POINT_KEY: {"at": now - hours_ago * _HOUR_MS},
+            PERMISSION_RESCAN_SYNC_POINT_KEY: {"at": now - minutes_ago * _MINUTE_MS},
         }
 
         async def read(key: str) -> dict:
@@ -517,6 +529,137 @@ class TestPermissionRescan:
 
         emails = [p.email for _record, permissions, _update in written for p in permissions]
         assert emails == (["bob@contoso.com"] if reflected else [])
+
+
+_SITE_A = "contoso.sharepoint.com," + "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12 + "," + "b" * 8 + "-bbbb-bbbb-bbbb-" + "b" * 12
+_SITE_B = "contoso.sharepoint.com," + "c" * 8 + "-cccc-cccc-cccc-" + "c" * 12 + "," + "d" * 8 + "-dddd-dddd-dddd-" + "d" * 12
+
+
+def _site(site_id: str, name: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=site_id, name=name, display_name=name, web_url=f"https://contoso.sharepoint.com/sites/{name}",
+        created_date_time=None, last_modified_date_time=None,
+    )
+
+
+def _selected_sites_graph(granted: dict[str, object]) -> SimpleNamespace:
+    """A Graph client whose app holds Sites.Selected: only the granted sites read; the root site, the full site
+    list and every other site answer 403. A granted value that is an exception is the answer for that site."""
+    empty = SimpleNamespace(value=[], odata_next_link=None)
+
+    def by_site_id(site_id: str) -> SimpleNamespace:
+        answer = granted.get(site_id, _GraphError(403))
+        get = AsyncMock(side_effect=answer) if isinstance(answer, Exception) else AsyncMock(return_value=answer)
+        return SimpleNamespace(get=get, sites=SimpleNamespace(get=AsyncMock(return_value=empty)),
+                               permissions=SimpleNamespace(get=AsyncMock(side_effect=_GraphError(403))))
+
+    return SimpleNamespace(sites=SimpleNamespace(by_site_id=by_site_id, get=AsyncMock(side_effect=_GraphError(403))))
+
+
+def _site_filter(*site_ids: str) -> SimpleNamespace:
+    chosen = SimpleNamespace(value=list(site_ids), is_empty=lambda: not site_ids,
+                             get_operator=lambda: SimpleNamespace(value=FilterOperator.IN))
+    return SimpleNamespace(get=lambda key, default=None: chosen if key == SyncFilterKey.SITE_IDS else default)
+
+
+def _selected_sites_connector(granted: dict[str, object], *chosen: str) -> object:
+    from app.connectors.sources.microsoft.sharepoint_online.connector import (
+        SharePointConnector,
+    )
+
+    connector = SharePointConnector.__new__(SharePointConnector)
+    connector.client = _selected_sites_graph(granted)
+    connector.rate_limiter = asyncio.Semaphore(1)
+    connector.logger = MagicMock()
+    connector.site_cache = {}
+    connector.filters = {}
+    connector.enable_subsite_discovery = True
+    connector.sync_filters = _site_filter(*chosen)
+    connector._health = SyncHealth()
+    connector.sharepoint_domain = "https://contoso.sharepoint.com"
+    connector.connector_id = "conn-sp-1"
+    connector.config_service = MagicMock()
+    return connector
+
+
+class TestSitesSelected:
+    """An app granted full control on chosen sites only (Sites.Selected): it reads those sites and nothing else."""
+
+    async def test_the_chosen_sites_are_read_by_id_without_listing_every_site(self) -> None:
+        site = _site(_SITE_A, "pilot")
+        connector = _selected_sites_connector({_SITE_A: site}, _SITE_A)
+
+        sites = await connector._get_all_sites()
+
+        assert [s.id for s in sites] == [_SITE_A]
+        assert connector._health.complete
+        assert connector._discovered_site_ids == {_SITE_A}
+        connector.client.sites.get.assert_not_awaited()
+
+    async def test_a_chosen_site_the_app_cannot_read_leaves_the_run_incomplete(self) -> None:
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot")}, _SITE_A, _SITE_B)
+
+        sites = await connector._get_all_sites()
+
+        assert [s.id for s in sites] == [_SITE_A]
+        assert not connector._health.complete
+        assert connector._discovery_complete is False
+
+    async def test_a_chosen_site_that_is_gone_is_not_found_and_the_discovery_completes(self) -> None:
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: _GraphError(404)},
+                                              _SITE_A, _SITE_B)
+
+        await connector._get_all_sites()
+
+        assert connector._discovery_complete is True
+        assert _SITE_B not in connector._discovered_site_ids
+
+    async def test_the_connection_test_reads_the_chosen_site_and_its_permissions(self) -> None:
+        site = _site(_SITE_A, "pilot")
+        connector = _selected_sites_connector({_SITE_A: site}, _SITE_A)
+        read: list[str] = []
+
+        async def rest_pages(url: str) -> AsyncIterator[dict]:
+            read.append(url)
+            yield {}
+
+        connector._sharepoint_rest_pages = rest_pages
+        with patch("app.connectors.sources.microsoft.sharepoint_online.connector.load_connector_filters",
+                   AsyncMock(return_value=(connector.sync_filters, MagicMock()))):
+            assert await connector.test_connection_and_access() is True
+
+        assert read == [f"{site.web_url}/_api/web/roleassignments?$top=1"]
+        connector.client.sites.get.assert_not_awaited()
+
+    @pytest.mark.parametrize(("chosen", "removed"), [((_SITE_A,), True), ((), False)])
+    async def test_a_site_the_filter_excludes_is_removed_even_when_it_no_longer_reads(
+        self, chosen: tuple[str, ...], removed: bool
+    ) -> None:
+        """The grant on a site taken out of the filter was withdrawn too, so it answers 403. Its records go: kept,
+        they would hold the access the site had when last read."""
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot")}, *chosen)
+        if not chosen:
+            connector.sync_filters = SimpleNamespace(get=lambda key, default=None: default)
+        connector._discovered_site_ids = {_SITE_A}
+        connector._discovery_complete = True
+        connector._filtered_out_site_ids = set()
+        connector._filtered_out_sites = []
+        connector.data_entities_processor = MagicMock(full_sync_running=MagicMock(return_value=False))
+        connector.drive_delta_sync_point = SimpleNamespace(
+            read_sync_point=AsyncMock(return_value={"ids": [_SITE_A, _SITE_B]}), update_sync_point=AsyncMock()
+        )
+
+        with pytest.MonkeyPatch.context() as patched:
+            from app.connectors.sources.microsoft.sharepoint_online import (
+                connector as module,
+            )
+
+            known = AsyncMock(return_value={_SITE_A, _SITE_B})
+            patched.setattr(module.ContainerTracker, "known", known)
+            patched.setattr(module.ContainerTracker, "remember", AsyncMock())
+            await connector._remove_deleted_sites()
+
+        assert (_SITE_B in connector._filtered_out_site_ids) is removed
 
 
 class TestTokenFailure:

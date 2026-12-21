@@ -507,7 +507,7 @@ config:
   # and runs stop using any already set up. The connectors only read either way.
   readOnlySources: false
   # SHAREPOINT_PERMISSION_RESCAN_HOURS: hours between full re-reads of SharePoint permissions when the app has no
-  # Microsoft Graph Sites.FullControl.All. Empty means 24.
+  # Microsoft Graph Sites.FullControl.All. Empty means 1.
   sharepointPermissionRescanHours: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is

@@ -310,6 +310,7 @@ class TestSharePointTestConnection:
         c.client.sites.get = AsyncMock(return_value=MagicMock(value=[]))
         c.client.sites.by_site_id.return_value.permissions.get = AsyncMock(return_value=MagicMock(value=[]))
         c._sharepoint_rest_pages = _rest_pages({"results": []})
+        c.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await c.test_connection_and_access()
         assert result is True
         # Graph Sites.FullControl.All is optional (a read-only app re-reads permissions), so it is not checked here.

@@ -168,7 +168,7 @@ from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check i
     GRAPH_PERMISSION,
     graph_sites_fullcontrol_missing,
     permission_rescan_due,
-    permission_rescan_hours,
+    permission_rescan_interval_text,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -1300,10 +1300,58 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         lists. Sites.* application permissions can't read it: a live tenant answered 403 for its subsites."""
         return '/contentstorage/' in (getattr(site, 'web_url', None) or '')
 
+    def _chosen_site_ids(self, filters: FilterCollection | None = None) -> list[str] | None:
+        """The sites the site filter names under In; None when it names none (no filter, Not in, or empty)."""
+        site_filter = (filters if filters is not None else self.sync_filters).get(SyncFilterKey.SITE_IDS)
+        if site_filter is None or site_filter.is_empty() or not isinstance(site_filter.value, list):
+            return None
+        operator = site_filter.get_operator()
+        operator_str = operator.value if hasattr(operator, 'value') else str(operator)
+        return [str(value) for value in site_filter.value] if operator_str == FilterOperator.IN else None
+
     async def _discover_sites(self) -> tuple[list[Site], bool]:
         """Every site of the tenant but OneDrive sites, subsites at any depth included, and whether the
-        listing is complete. Graph's site list leaves subsites out, so each site's subsites are walked."""
+        listing is complete. Graph's site list leaves subsites out, so each site's subsites are walked.
+
+        Under an In site filter only the chosen sites are read, each by its id: an app granted only those sites
+        (Sites.Selected) can read neither the list of all sites nor the root site."""
         sites: dict[str, Site] = {}
+        chosen = self._chosen_site_ids()
+        if chosen is not None:
+            complete = await self._read_chosen_sites(chosen, sites)
+        else:
+            complete = await self._list_all_sites(sites)
+
+        if self.enable_subsite_discovery:
+            pending = list(sites.values())
+            while pending:
+                parent = pending.pop()
+                subsites = await self._get_subsites(parent.id)
+                if subsites is None:
+                    complete = False
+                    continue
+                for subsite in subsites:
+                    if subsite.id not in sites:
+                        sites[subsite.id] = subsite
+                        pending.append(subsite)
+        return list(sites.values()), complete
+
+    async def _read_chosen_sites(self, chosen: list[str], sites: dict[str, Site]) -> bool:
+        """Read each chosen site into ``sites``; whether every one gave an answer. One Graph answers 404 for is not
+        found (the site filter holds, _site_filter_held); any other failure leaves the discovery incomplete."""
+        complete = True
+        for site_id in chosen:
+            gone, site = await self._graph_probe(lambda s=site_id: self.client.sites.by_site_id(s).get())
+            if site is not None and getattr(site, 'id', None):
+                sites[site.id] = site
+                self._cache_site(site)
+            elif not gone:
+                self.logger.warning(f"⚠️ Chosen site {site_id} could not be read")
+                complete = False
+        return complete
+
+    async def _list_all_sites(self, sites: dict[str, Site]) -> bool:
+        """The root site and Graph's list of all sites into ``sites``; whether both were read."""
         complete = True
         try:
             root_site = await self._graph_read(self.client.sites.by_site_id("root").get)
@@ -1332,20 +1380,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self.logger.warning(f"⚠️ Site listing failed: {e}")
             complete = False
-
-        if self.enable_subsite_discovery:
-            pending = list(sites.values())
-            while pending:
-                parent = pending.pop()
-                subsites = await self._get_subsites(parent.id)
-                if subsites is None:
-                    complete = False
-                    continue
-                for subsite in subsites:
-                    if subsite.id not in sites:
-                        sites[subsite.id] = subsite
-                        pending.append(subsite)
-        return list(sites.values()), complete
+        return complete
 
     async def _get_all_sites(self) -> List[Site]:
         """Sites in the sync's scope: valid ids that pass the site filter. A site that could not be listed is
@@ -1427,6 +1462,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     self._filtered_out_sites.append(site)
             else:
                 self._unread_site_ids.add(site_id)
+                if not self._pass_site_ids_filters(site_id):
+                    # The filter excludes it whether or not it reads (an app whose grant on it was withdrawn cannot):
+                    # kept, its records would hold the access it had when last read.
+                    self._filtered_out_site_ids.add(site_id)
         await tracker.remember(keep)
         return found
 
@@ -2138,15 +2177,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         removes nothing, as a folder filter with an entry not found does (``_folder_filter_held``): a mistyped or
         deleted site would otherwise remove every other site. The admin is told once which entries were not found,
         after a complete discovery; an incomplete one holds without telling, as the run reports what it missed."""
-        site_filter = self.sync_filters.get(SyncFilterKey.SITE_IDS)
-        operator = site_filter.get_operator() if site_filter is not None else None
-        under_in = (
-            site_filter is not None and not site_filter.is_empty() and isinstance(site_filter.value, list)
-            and (operator.value if hasattr(operator, 'value') else str(operator)) == FilterOperator.IN
-        )
+        chosen = self._chosen_site_ids()
         # Cleared, or not In: nothing is missing, so the notice is reset and a later In tells its entries again.
-        not_found = [(position, str(value)) for position, value in enumerate(site_filter.value, start=1)
-                     if value not in self._discovered_site_ids] if under_in else []
+        not_found = [(position, value) for position, value in enumerate(chosen, start=1)
+                     if value not in self._discovered_site_ids] if chosen is not None else []
         complete = getattr(self, '_discovery_complete', False)
         if complete:
             await self._tell_sites_not_found(not_found)
@@ -4560,17 +4594,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         await self.run_sync()
 
     async def test_connection_and_access(self) -> bool:
-        """Whether the app can read what a sync needs: the sites (Graph) and site permissions (SharePoint REST).
-
-        Raises ConnectorInitError naming the Graph permission when the app is found without it.
-        """
+        """Whether the app can read what a sync needs: the sites (Graph) and site permissions (SharePoint REST), on the
+        first site the site filter chooses, else on the root site and the site list. Graph Sites.FullControl.All is
+        not needed (permission_rescan_due)."""
         try:
+            # An app granted only chosen sites (Sites.Selected) reads neither the root site nor the site list. Filters
+            # that cannot be read test the root, which such an app fails: the test never passes on less than it read.
+            sync_filters, _ = await load_connector_filters(
+                self.config_service, "sharepointonline", self.connector_id, self.logger
+            )
+            chosen = self._chosen_site_ids(sync_filters)
             async with self.rate_limiter:
-                root_site = await self.client.sites.by_site_id("root").get()
-            root_url = (getattr(root_site, 'web_url', None) or self.sharepoint_domain or '').rstrip('/')
-            async with self.rate_limiter:
-                await self.client.sites.get()
-            async for _ in self._sharepoint_rest_pages(f"{root_url}/_api/web/roleassignments?$top=1"):
+                site = await self.client.sites.by_site_id(chosen[0] if chosen else "root").get()
+            site_url = (getattr(site, 'web_url', None) or self.sharepoint_domain or '').rstrip('/')
+            if not chosen:
+                async with self.rate_limiter:
+                    await self.client.sites.get()
+            async for _ in self._sharepoint_rest_pages(f"{site_url}/_api/web/roleassignments?$top=1"):
                 pass
         except Exception as e:
             if is_source_outage(e):
@@ -4592,16 +4632,16 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
         )
         if missing:
-            hours = f"{permission_rescan_hours():g}"
-            self.logger.info(f"The app has no Microsoft Graph {GRAPH_PERMISSION}; permissions are re-read every {hours} hours")
+            interval = permission_rescan_interval_text()
+            self.logger.info(f"The app has no Microsoft Graph {GRAPH_PERMISSION}; permissions are re-read every {interval}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.INFO,
-                title=f"SharePoint: permission changes are re-read every {hours} hours",
+                title=f"SharePoint: permission changes are re-read every {interval}",
                 message=(
                     f"The SharePoint app does not have the Microsoft Graph application permission {GRAPH_PERMISSION}, "
                     "so Microsoft does not report when someone is added to or removed from an item that has its own "
-                    f"permissions. PipesHub reads every item's permissions again every {hours} hours instead, so such "
+                    f"permissions. PipesHub reads every item's permissions again every {interval} instead, so such "
                     "a change shows in PipesHub within that time. This is expected for a read-only app. Granting the "
                     "permission makes these changes show at the next sync."
                 ),

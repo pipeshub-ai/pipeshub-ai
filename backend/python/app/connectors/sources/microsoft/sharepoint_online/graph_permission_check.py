@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 GRAPH_PERMISSION = "Sites.FullControl.All"
 PERMISSION_RESCAN_HOURS_ENV = "SHAREPOINT_PERMISSION_RESCAN_HOURS"
-DEFAULT_PERMISSION_RESCAN_HOURS = 24.0
+DEFAULT_PERMISSION_RESCAN_HOURS = 1.0
 _MS_PER_HOUR = 3_600_000
 
 
@@ -36,6 +36,16 @@ def permission_rescan_hours() -> float:
     except ValueError:
         return DEFAULT_PERMISSION_RESCAN_HOURS
     return hours if math.isfinite(hours) and hours >= 0 else DEFAULT_PERMISSION_RESCAN_HOURS
+
+
+def permission_rescan_interval_text() -> str:
+    """The interval as an admin reads it: "hour", "6 hours", "30 minutes", "sync" for 0."""
+    hours = permission_rescan_hours()
+    if hours == 0:
+        return "sync"
+    if hours < 1:
+        return f"{hours * 60:g} minutes"
+    return "hour" if hours == 1 else f"{hours:g} hours"
 
 
 def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int | None, now_ms: int) -> bool:

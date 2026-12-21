@@ -574,6 +574,7 @@ class TestSharePointTestConnection:
             yield {}
 
         c._sharepoint_rest_pages = rest_pages
+        c.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await c.test_connection_and_access()
         assert result is True
         c.client.sites.by_site_id.assert_called_with("root")
@@ -2613,6 +2614,7 @@ class TestTestConnectionAndAccess:
             yield {}
 
         connector._sharepoint_rest_pages = rest_pages
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await connector.test_connection_and_access()
         assert result is True
 

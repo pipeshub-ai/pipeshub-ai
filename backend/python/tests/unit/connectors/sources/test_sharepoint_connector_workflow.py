@@ -1302,6 +1302,7 @@ class TestConnectionTest:
             yield {"results": []}
 
         connector._sharepoint_rest_pages = rest_pages
+        connector.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await connector.test_connection_and_access()
         assert result is True
 
