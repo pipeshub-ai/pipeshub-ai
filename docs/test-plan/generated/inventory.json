@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50681,
+ "claimedTests": 50682,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13862,7 +13862,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2601,
+   "tests": 2602,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13879,7 +13879,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2278
+    "unit": 2279
    },
    "markers": {
     "docker": 63,
@@ -14155,7 +14155,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_instructions.py",
@@ -32332,7 +32332,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 293,
+   "tests": 294,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32345,7 +32345,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 247
+    "unit": 248
    },
    "markers": {
     "docker": 1
@@ -32471,7 +32471,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
