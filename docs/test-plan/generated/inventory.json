@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50682,
+ "claimedTests": 50684,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -6814,7 +6814,7 @@
    "name": "Model gateway and transports",
    "status": "built",
    "files": 84,
-   "tests": 660,
+   "tests": 662,
    "filesByLevel": {
     "cohesion": 1,
     "component": 1,
@@ -6831,7 +6831,7 @@
     "integration": 4,
     "integration-docker": 2,
     "replay": 1,
-    "unit": 595
+    "unit": 597
    },
    "markers": {
     "docker": 1,
@@ -7248,7 +7248,7 @@
      "path": "backend/python/tests/unit/harness_core/models/test_bedrock_converse.py",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/harness_core/models/test_c13_03_model_capabilities.py",
