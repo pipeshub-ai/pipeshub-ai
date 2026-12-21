@@ -48,7 +48,8 @@ def _neo4j() -> Neo4jProvider:
 class TestRetrievalCountsTheLinkedAccount:
     async def test_arango_query_iterates_the_principals_of_that_connector(self) -> None:
         provider = _arango()
-        provider.execute_query = AsyncMock(return_value=[{"virtualRecordId": "v1", "recordId": "r1"}])
+        # The connector read answers one row: whether the app-level arm ran, the user's key, and the pairs.
+        provider.execute_query = AsyncMock(return_value=[{"appWide": False, "rows": [{"virtualRecordId": "v1", "recordId": "r1"}]}])
 
         result = await provider._get_virtual_ids_for_connector(CREATOR_ID, ORG, "jira-1", None)
 

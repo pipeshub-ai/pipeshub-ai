@@ -1,8 +1,8 @@
 """Process-wide request id context for distributed tracing.
 
 A ``ContextVar`` holds the root request id for the work in flight; the logging
-layer reads it at emit time so call sites never pass the id. The per-service
-suffix is a process-global set once per service via :func:`set_service_suffix`.
+layer reads it at emit time so call sites never pass the id. Every service logs
+the same id: the service is the line's ``service_name``, not part of the id.
 """
 
 import contextvars
@@ -10,11 +10,19 @@ import re
 import uuid
 from collections.abc import Awaitable
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Dict, Optional, TypeVar
 
 from app.utils import outbound_carriers
 
+if TYPE_CHECKING:
+    import httpx
+
 HEADER_REQUEST_ID = "x-request-id"
+# Which kind of client started the work, for logs only: web, mcp, sdk, api, slack or cli. Not
+# ``x-pipeshub-channel``, which Node's usage classification reads.
+HEADER_CHANNEL = "x-pipeshub-origin-channel"
+ENVELOPE_CHANNEL = "channel"
+CHANNELS = frozenset({"web", "mcp", "sdk", "api", "slack", "cli"})
 ENVELOPE_REQUEST_ID = "requestId"
 ENVELOPE_ORG_ID = "orgId"
 HEADER_ADMITTED_IN = "x-pipeshub-admitted-in"
@@ -44,6 +52,8 @@ class RequestContext:
     # The root of a long-lived detached task (spawn_detached), shared by everything it does:
     # a unit of work started under it (a sync) mints its own root instead of inheriting it.
     detached: bool = False
+    # The kind of client that started this chain (``CHANNELS``), as the gateway classified it.
+    channel: str | None = None
 
 
 _ctx: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
@@ -56,23 +66,24 @@ _admitted_in: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "admitted_in", default=None
 )
 
-_service_suffix: str = ""
-
-
-def set_service_suffix(suffix: str) -> None:
-    global _service_suffix
-    _service_suffix = suffix or ""
-
-
-def get_service_suffix() -> str:
-    return _service_suffix
-
-
 CtxToken = contextvars.Token["Optional[RequestContext]"]
 
 
-def set_context(root_id: str) -> CtxToken:
-    return _ctx.set(RequestContext(root_id=root_id))
+def set_context(root_id: str, channel: str | None = None) -> CtxToken:
+    return _ctx.set(RequestContext(root_id=root_id, channel=known_channel(channel)))
+
+
+def known_channel(value: object) -> str | None:
+    """``value`` when it is one of ``CHANNELS``; anything else is dropped, never kept as sent."""
+    return value if isinstance(value, str) and value in CHANNELS else None
+
+
+def current_channel() -> str | None:
+    """The client channel that started the work in flight. Machine work has none: its ``sys-`` id says so."""
+    ctx = _ctx.get()
+    if ctx is None:
+        return None
+    return ctx.channel
 
 
 def bind_context(ctx: RequestContext) -> CtxToken:
@@ -160,11 +171,11 @@ def new_anon_root() -> str:
 
 
 def current_display_id() -> str:
-    """The id stamped into log lines: ``<root><service-suffix>``, or ``-`` if none."""
+    """The id stamped into log lines: the root id, or ``-`` if none."""
     ctx = _ctx.get()
     if ctx is None:
         return NO_CONTEXT
-    return f"{ctx.root_id}{_service_suffix}"
+    return ctx.root_id
 
 
 def inject_request_headers(
@@ -174,12 +185,26 @@ def inject_request_headers(
     ctx = _ctx.get()
     if ctx is not None:
         out.setdefault(HEADER_REQUEST_ID, ctx.root_id)
+    channel = current_channel()
+    if channel is not None:
+        out.setdefault(HEADER_CHANNEL, channel)
     admitted_in = _admitted_in.get()
     if admitted_in is not None:
         out.setdefault(HEADER_ADMITTED_IN, admitted_in)
     if outbound_carriers.registered():
         outbound_carriers.inject(out, outbound_carriers.HTTP)
     return out
+
+
+def stamp_request(request: "httpx.Request") -> None:
+    """httpx ``request`` event hook: a client made once (no call site to pass headers) still sends the id."""
+    for key, value in inject_request_headers().items():
+        request.headers.setdefault(key, value)
+
+
+async def stamp_request_async(request: "httpx.Request") -> None:
+    """:func:`stamp_request` for an ``httpx.AsyncClient``."""
+    stamp_request(request)
 
 
 def inject_envelope(message: Dict[str, Any]) -> Dict[str, Any]:
@@ -193,6 +218,8 @@ def inject_envelope(message: Dict[str, Any]) -> Dict[str, Any]:
         out.setdefault(ENVELOPE_REQUEST_ID, ctx.root_id)
         if ctx.org_id:
             out.setdefault(ENVELOPE_ORG_ID, ctx.org_id)
+        if ctx.channel is not None:
+            out.setdefault(ENVELOPE_CHANNEL, ctx.channel)
     if carried:
         outbound_carriers.inject(out, outbound_carriers.MESSAGE)
     return out
@@ -206,7 +233,9 @@ def context_from_envelope(message: Dict[str, Any]) -> RequestContext:
         outbound_carriers.accept_message(message)
     root_id = sanitize_root_id(_envelope_str(message, ENVELOPE_REQUEST_ID))
     org_id = sanitize_root_id(_envelope_str(message, ENVELOPE_ORG_ID))
-    return RequestContext(root_id=root_id or new_anon_root(), org_id=org_id)
+    return RequestContext(
+        root_id=root_id or new_anon_root(), org_id=org_id, channel=known_channel(message.get(ENVELOPE_CHANNEL))
+    )
 
 
 def _envelope_str(message: dict[str, Any], key: str) -> str | None:
