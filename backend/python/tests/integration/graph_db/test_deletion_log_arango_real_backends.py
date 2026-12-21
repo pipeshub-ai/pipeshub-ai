@@ -274,12 +274,12 @@ TYPE_ROW_WRITERS = sorted(_type_row_writers())
 _OWN_UNIT_ONLY = {"update_nodes_if", "compare_and_set_nodes", "update_node_fields_if_match_clock"}
 
 
-@pytest.mark.parametrize("caller_txn", [False, True], ids=["own", "caller"])
-@pytest.mark.parametrize("writer", TYPE_ROW_WRITERS)
+@pytest.mark.parametrize(("writer", "caller_txn"), [
+    pytest.param(writer, caller_txn, id=f"{writer}-{'caller' if caller_txn else 'own'}")
+    for writer in TYPE_ROW_WRITERS for caller_txn in (False, True) if not (caller_txn and writer in _OWN_UNIT_ONLY)
+])
 async def test_a_type_row_write_by_any_generic_writer_bumps_its_record(arango, writer: str, caller_txn: bool) -> None:
     provider, org = arango
-    if caller_txn and writer in _OWN_UNIT_ONLY:
-        pytest.skip(f"{writer} takes no caller transaction")
     [key] = await _tickets(provider, org, 1)
     before = await provider.get_document(key, RECORDS)
     write = _type_row_writers()[writer]

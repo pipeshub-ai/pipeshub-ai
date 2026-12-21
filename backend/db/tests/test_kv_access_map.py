@@ -154,6 +154,8 @@ _COMMON_NOT_READ = {
                            "watch (licence_lift.py::watch_licence)",
     "/services/attributeCatalog/*": "the attribute catalog v2 (attributes/catalog_store.py): reachable through the org purge "
                                     "(org_purge.py::org_keyed_directories), which runs in the connectors service; no reader yet",
+    "/services/attributeCoverage/*": "each connector's attribute coverage (attributes/coverage.py): written by the connectors service's "
+                                     "syncs and deleted by its org purge; reachable here through the attribute modules, no reader yet",
     "/services/mongodb": _ADMIN, "/services/smtp": _ADMIN, "/services/slackBot": _ADMIN, "/services/auth/*": _ADMIN, "crawl:*": _ADMIN,
 }
 NOT_READ = {
