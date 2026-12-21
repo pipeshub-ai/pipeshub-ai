@@ -32,9 +32,10 @@ _DEADLINE: ContextVar[float | None] = ContextVar("request_deadline", default=Non
 # Inside the MCP server's default 60 s, with room for the gateway to save the
 # search and send it on.
 _DEFAULT_SEARCH_DEADLINE_SECONDS = 50.0
-# Inside the web app's 90 s request timeout (`API_TIMEOUT` in frontend/lib/api/axios-instance.ts), with room for
-# the gateway to send the answer on. Past it nobody reads the listing: the browser has already shown a failure.
-_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 80.0
+# Inside the gateway's 60 s for a listing (`KNOWLEDGE_HUB_NODES_TIMEOUT_MS` in the Node API's kb_controllers.ts), with
+# room to send the answer on. Past it nobody reads the listing: the gateway has answered 504, and a query that ran on
+# would take the graph store's CPU from the requests still waiting.
+_DEFAULT_KNOWLEDGE_HUB_DEADLINE_SECONDS = 55.0
 
 
 def _deadline_from_env(name: str, default: float) -> float | None:

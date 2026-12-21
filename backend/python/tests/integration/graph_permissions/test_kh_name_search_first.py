@@ -29,11 +29,24 @@ from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from . import test_hidden_above_declared as hidden
 from .conftest import _wipe_neo4j
-from .fixture_graph import ORG, USER_U, USER_V, build_fixture
+from .fixture_graph import (
+    ORG,
+    USER_U,
+    USER_V,
+    _principals,
+    app,
+    build_fixture,
+    ip,
+    nr,
+    perm,
+    rec,
+    rg,
+    user_app,
+)
 from .loaders import arango_shape, load_into_arango, load_into_neo4j
 from .test_provider_v2_search import production_shaped
 from .test_provider_v3_listing_parity import PARENT_FIELDS
-from .test_provider_v3_scope_arms import APP, KB_APP, _graph
+from .test_provider_v3_scope_arms import APP, GROUP, ITEM, KB_APP, _graph
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -93,9 +106,31 @@ def _renamed(graph: tuple[list, list], names: dict[str, str]) -> tuple[list, lis
     return nodes, edges
 
 
+def _loops() -> tuple[list, list]:
+    """Three folders in a ring, so that each is a start the walk below it comes back to, with a leaf of two parents below them. Beside
+    them, under names that share the word: a group that hides its children, a node nothing opens, and a granted node below it."""
+    principal_nodes, principal_edges = _principals()
+    ring = ["lp-f1", "lp-f2", "lp-f3"]
+    nodes = [
+        *principal_nodes, app(APP, "Loops", connector="DRIVE", app_group="Google Workspace"),
+        rg("lp-top", "Shared top", **GROUP), rg("lp-closed", "Shared closed", hideChildren=True, **GROUP),
+        *(rec(f, f"Shared ring {i}", **ITEM) for i, f in enumerate(ring)),
+        rec("lp-leaf", "Shared leaf", **ITEM), rec("lp-closed-r1", "Shared under the closed one", **ITEM),
+        rec("lp-gap", "Shared gap", **ITEM), rec("lp-gap-r1", "Shared under the gap", **ITEM),
+        rec("lp-seed", "Shared seed", **ITEM), rec("lp-seed-r1", "Shared under the seed", **ITEM),
+    ]
+    opened = [(APP, "lp-top"), ("lp-top", "lp-closed"), ("lp-top", "lp-f1"), ("lp-f1", "lp-f2"), ("lp-f2", "lp-f3"), ("lp-f3", "lp-f1"),
+              ("lp-f2", "lp-leaf"), ("lp-f3", "lp-leaf"), ("lp-closed", "lp-closed-r1"), ("lp-gap", "lp-gap-r1"), ("lp-seed", "lp-seed-r1")]
+    edges = [
+        *principal_edges, user_app(USER_U, APP), perm(USER_U, "lp-seed"), nr("lp-f1", "lp-gap"), nr("lp-gap", "lp-seed"),
+        *(e for parent, child in opened for e in (nr(parent, child), ip(child, parent))),
+    ]
+    return nodes, edges
+
+
 def _graphs() -> dict[str, tuple[list, list]]:
     return {
-        "arms": _graph(), "synced": production_shaped(), "as-built": build_fixture(), "hidden": hidden._graph(),
+        "arms": _graph(), "synced": production_shaped(), "as-built": build_fixture(), "hidden": hidden._graph(), "loops": _loops(),
         # Names holding a "." and a capital sigma before one, which lowercases unlike one before a space.
         "separators": _renamed(production_shaped(), {"pl-r5": "Reachable.child", "pl-r11": "ΝΟΜΟΣ.Α second gap"}),
     }
@@ -163,6 +198,64 @@ async def test_a_name_search_is_the_full_listing_filtered(arms_graph, provider, 
         assert [r["id"] for r in got["rows"]] == expected_ids, term
         assert _without_parent(got["rows"], multi) == _without_parent(want["rows"], multi), term
         assert (got["total"], got.get("counts")) == (want["total"], want.get("counts")), term
+
+
+def _starts(nodes: list[dict], edges: list[dict]) -> list[tuple[str, str]]:
+    """Every group, and every record something hangs below, as a listing's start."""
+    parents = {e["from"] for e in edges if e["type"] == "NODE_RELATION"}
+    return [(n["id"], "recordGroup" if n["kind"] == "RecordGroup" else "folder") for n in nodes
+            if n["kind"] == "RecordGroup" or (n["kind"] == "Record" and n["id"] in parents)]
+
+
+@pytest.mark.parametrize(("graph", "max_depth"), [
+    ("arms", 50), ("arms", 2), ("synced", 50), ("as-built", 50), ("hidden", 50), ("loops", 50), ("loops", 2)])
+async def test_a_name_search_inside_a_folder_is_its_full_listing_filtered(load_graph, provider, monkeypatch, graph, max_depth) -> None:
+    """From every group and folder and for both viewers, the walk up from each match lists what the walk down lists under that name.
+    Three of the words found below each start, spread over them, and one that is not there."""
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 1)
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_BELOW_PER_MATCH", 0)
+    loaded = await load_graph(graph)
+    nodes, edges = _graphs()[graph]
+    app_of = {n["id"]: n["props"].get("connectorId") for n in nodes}
+    name_first, read, listed = provider._kh_v3_name_matches, 0, 0
+
+    async def counted(*args: Any, **kwargs: Any) -> list[str] | None:  # noqa: ANN401
+        nonlocal read
+        read += 1
+        return await name_first(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "_kh_v3_name_matches", counted)
+    for user, org in [(hidden.USER, hidden.ORG)] if graph == "hidden" else [(USER_U, ORG), (USER_V, ORG)]:
+        for start_id, start_type in _starts(nodes, edges):
+            app_id = app_of[start_id] or APP
+            page = {"user": user, "org": org, "start_id": start_id, "start_type": start_type, "max_depth": max_depth}
+            everything = (await _connector_page(provider, app_id, **page))["rows"]
+            here = [w for w in _words(nodes) if any(w in (r["name"] or "").lower() for r in everything)]
+            other = next(w for w in _words(nodes) if w not in here)
+            for term in [*here[::max(1, len(here) // 3)][:3], other]:
+                got = await _connector_page(provider, app_id, **page, filters={"search_query": term})
+                # A stub holds no content, so a search never lists one.
+                want = [r for r in everything if term in (r["name"] or "").lower() and not r.get("isPlaceholder")]
+                case = (user, start_id, term)
+                assert _without_parent(got["rows"], loaded["multi_parent"]) == _without_parent(want, loaded["multi_parent"]), case
+                assert got["total"] == len(want), case
+                listed += len(want)
+    # The searches took the walk under test, and it had something to list (the hidden graph shows this viewer nothing).
+    assert read
+    assert (listed == 0) is (graph == "hidden")
+
+
+async def test_a_name_search_from_a_folder_on_a_ring_lists_the_nodes_it_may_and_no_other(load_graph, provider, monkeypatch) -> None:
+    """Known rows, not a comparison: what the ring opens, and nothing the closed group hides or the gap holds. A listing leaves out its start."""
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 1)
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_BELOW_PER_MATCH", 0)
+    await load_graph("loops")
+    page = {"start_type": "folder", "filters": {"search_query": "shared"}}
+    for start in ("lp-f1", "lp-f2", "lp-f3"):
+        got = {r["id"] for r in (await _connector_page(provider, APP, start_id=start, **page))["rows"]}
+        assert got == {"lp-f1", "lp-f2", "lp-f3", "lp-leaf"} - {start}, start
+    top = await _connector_page(provider, APP, start_id="lp-top", start_type="recordGroup", filters=page["filters"])
+    assert {r["id"] for r in top["rows"]} == {"lp-closed", "lp-f1", "lp-f2", "lp-f3", "lp-leaf"}
 
 
 async def test_a_listing_reads_no_property_key_neo4j_has_never_stored(arms_graph, neo4j_provider, full_listing,

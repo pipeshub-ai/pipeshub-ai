@@ -23423,8 +23423,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             start_handle = starts[0]["handle"]
             step_bind = {"kh_opens": bind["kh_opens"], "app_id": app_id, **{k: v for k, v in row_ctx.items() if k != "kh_seeded"}}
             if flatten:
-                visible = _Visible(nodes=list(dict.fromkeys([
-                    *await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction), *placed])))
+                within: set[str] | None = None
+                matches = await self._kh_v3_names_below(start_handle, app_id, org_id, filters, max_depth, transaction)
+                if matches is not None:
+                    # Every way from the start to a match runs through the match's ancestors.
+                    within = {*matches, *await self._kh_v3_walk(matches, "step_up", {}, 50, transaction)}
+                below = await self._kh_v3_walk([start_handle], "step_browse", step_bind, max_depth, transaction, within=within)
+                if matches is not None:
+                    named = set(matches)
+                    below = [h for h in below if h in named]
+                visible = _Visible(nodes=list(dict.fromkeys([*below, *placed])))
             else:
                 nodes, undecided, has_stubs = await self._kh_v3_with_undecided(
                     "step_browse", step_bind, start_handle, placed, org_id, transaction, hiding=hiding)
@@ -23527,14 +23535,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             rows = [r for r in rows if self._kh_v3_past(r, after, descending=descending, direction=direction)]
         return rows[::-1] if direction == "prev" else rows
 
-    async def _kh_v3_name_matches(self, org_id: str, search: str, transaction: str | None) -> list[str] | None:
+    async def _kh_v3_name_matches(
+        self, org_id: str, search: str, transaction: str | None, *, app_id: str | None = None,
+    ) -> list[str] | None:
         """The org's live records and groups whose name holds ``search``, read as
         the listing's name filter reads it, or None past ``_KH_NAME_FIRST_MAX``.
-        Any connector may list them: the walks, not the connectorId, place a node."""
-        found = await self._kh_v3_run("name_matches", {
+        Any connector may list them: the walks, not the connectorId, place a node.
+        ``app_id`` keeps to that connector's, for a walk that passes no other's."""
+        found = await self._kh_v3_run("name_matches" if app_id is None else "name_matches_app", {
             "org_id": org_id, **name_query_params(search), "kh_cap": self._KH_NAME_FIRST_MAX + 1,
+            **({} if app_id is None else {"app_id": app_id}),
         }, transaction)
         return None if len(found) > self._KH_NAME_FIRST_MAX else found
+
+    async def _kh_v3_names_below(
+        self, start_handle: str, app_id: str, org_id: str, filters: dict[str, Any] | None, max_depth: int, transaction: str | None,
+    ) -> list[str] | None:
+        """The connector's name matches, for a name search inside a group or folder, or None when the walk down is the
+        cheaper one: few nodes below the start, or few for each match. As ``_kh_v3_flatten`` does, a walk deeper than
+        the 50 hops a match's ancestors are looked for takes the full one."""
+        search = (filters or {}).get("search_query")
+        if not search or max_depth > 50:
+            return None
+
+        async def many_below(many: int) -> bool:
+            below = await self._kh_v3_run(
+                "count_below", {"kh_start": start_handle, "kh_cap": many, "kh_depth": max_depth}, transaction)
+            return int((below or [0])[0] or 0) >= many
+
+        if not await many_below(self._KH_NAME_FIRST_MIN_BELOW):
+            return None
+        matches = await (
+            self._kh_v3_shared(("name-matches", org_id, search.lower(), app_id),
+                               lambda: self._kh_v3_name_matches(org_id, search, None, app_id=app_id))
+            if transaction is None else self._kh_v3_name_matches(org_id, search, transaction, app_id=app_id)
+        )
+        enough = len(matches or ()) * self._KH_NAME_FIRST_BELOW_PER_MATCH
+        if enough > self._KH_NAME_FIRST_MIN_BELOW and not await many_below(enough):
+            return None
+        return matches
 
     async def _kh_v3_flatten(
         self, app: dict[str, Any], bind: dict[str, Any], granted_ids: list[str], transaction: str | None,
@@ -24229,6 +24268,41 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN DISTINCT kh_c._id
             """
 
+        def children_within_by_parent(child_filter: str, parent_let: str) -> str:
+            """``children_within``, grouped so that ``parent_let`` is made once for each parent, as ``children`` makes it,
+            not again for each of its children."""
+            return f"""
+            FOR kh_ch IN @kh_within
+                LET kh_cd = DOCUMENT(kh_ch)
+                FILTER kh_cd != null
+                FOR kh_pd, kh_e IN 1..1 INBOUND kh_cd {relations}
+                    FILTER HAS(@kh_front, kh_pd._id)
+                    FILTER kh_e.relationshipType IN {hierarchy}
+                    COLLECT kh_ph = kh_pd._id INTO kh_chs = kh_cd._id
+                    LET kh_p = DOCUMENT(kh_ph){parent_let}
+                    FOR kh_cc IN kh_chs
+                        LET kh_c = DOCUMENT(kh_cc)
+                        FILTER {listable}
+                        FILTER {child_filter}
+                        RETURN DISTINCT kh_c._id
+            """
+
+        def name_matches(only: str) -> str:
+            return f"""
+            FOR kh_n IN UNION(
+                (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true{only}
+                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                    LIMIT @kh_cap
+                    RETURN x._id),
+                (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true{only}
+                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
+                    LIMIT @kh_cap
+                    RETURN x._id)
+            )
+                LIMIT @kh_cap
+                RETURN kh_n
+            """
+
         def own_line(v: str) -> str:
             """``v``'s own record groups and their hierarchy ancestors."""
             return f"""(
@@ -24259,6 +24333,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         declared_stop = f"""
                 FILTER NOT (@kh_declared_stop AND IS_SAME_COLLECTION("{groups}", kh_p)
                     AND kh_p.permissionModel == "RECORD_GROUP_LEVEL" AND kh_p.connectorId == @app_id)"""
+        browse_child = _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", "kh_pr", hiding=hiding)
+        browse_let = (f"\n                LET kh_pm = {_aql_is_member('kh_p')}"
+                      f"\n                LET kh_pr = @kh_from_app ? false : {_aql_below_a_seed('kh_p', 'br')}")
         open_parent = "\n                FILTER kh_p.hideChildren != true"
         open_hop = _aql_open_hop("kh_c", "kh_p", "o")
         queries = {
@@ -24286,20 +24363,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     RETURN DISTINCT kh_g._id
             """,
             # As the slim query's name and node filters read them.
-            "name_matches": f"""
-            FOR kh_n IN UNION(
-                (FOR x IN {records} FILTER x.orgId == @org_id AND x.isDeleted != true
-                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
-                    LIMIT @kh_cap
-                    RETURN x._id),
-                (FOR x IN {groups} FILTER x.orgId == @org_id AND x.isDeleted != true
-                    FILTER CONTAINS({aql_name_key("NOT_NULL(x.name, x.recordName, x.groupName)")}, @kh_search)
-                    LIMIT @kh_cap
-                    RETURN x._id)
-            )
-                LIMIT @kh_cap
-                RETURN kh_n
-            """,
+            "name_matches": name_matches(""),
+            "name_matches_app": name_matches(" FILTER x.connectorId == @app_id"),
             "declared": f"""
             FOR g IN {groups}
                 FILTER g._key IN @kh_keys AND g.connectorId == @app_id
@@ -24505,10 +24570,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             }}
             """,
             # Below a browse start: what a row's arrow reads too.
-            "step_browse": "LET kh_opens = @kh_opens" + children(
-                "", _aql_browse_child("kh_c", "kh_p", "b", "@kh_from_app", "kh_pm", "kh_pr", hiding=hiding),
-                f"\n                LET kh_pm = {_aql_is_member('kh_p')}"
-                f"\n                LET kh_pr = @kh_from_app ? false : {_aql_below_a_seed('kh_p', 'br')}"),
+            "step_browse": "LET kh_opens = @kh_opens" + children("", browse_child, browse_let),
+            "step_browse_within": "LET kh_opens = @kh_opens" + children_within_by_parent(browse_child, browse_let),
+            "count_below": f"""
+            RETURN LENGTH(FOR kh_c, kh_e, kh_cp IN 1..@kh_depth OUTBOUND @kh_start {relations}
+                PRUNE kh_e != null AND kh_e.relationshipType NOT IN {hierarchy}
+                FILTER kh_e.relationshipType IN {hierarchy}
+                LIMIT @kh_cap
+                RETURN 1)
+            """,
             "enrich": f"""
             LET kh_app = DOCUMENT("{apps}", @app_id)
             LET kh_opens = {_AQL_APP_OPENS}
@@ -24566,7 +24636,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                             f"RETURN {{walked: kh_walked, stubs: {_aql_has_stub_child('DOCUMENT(@kh_frontier[0])')},"
                                             f" undecided: {_aql_undecided('DOCUMENT(@kh_frontier[0])', decided='APPEND(kh_walked, @kh_placed)', hiding=hiding)}}}")
         # The browse step reads the open check's walk from the App (`_aql_below_a_seed`), which needs the App; the undecided form above has it already.
-        queries["step_browse"] = f'LET kh_app = DOCUMENT("{apps}", @app_id)\n            ' + queries["step_browse"]
+        for step in ("step_browse", "step_browse_within"):
+            queries[step] = f'LET kh_app = DOCUMENT("{apps}", @app_id)\n            ' + queries[step]
         # A browse answers a declared group's arrow exactly; a flatten reads arrows by the stricter rule.
         template = queries["enrich"]
         exact_row = template.replace("KH_ROW_FIELDS", ArangoHTTPProvider._kh_v3_row_aql(exact=True, hiding=hiding)).replace(

@@ -1,6 +1,8 @@
 """A request's deadline, set by a route and read by the steps under it."""
 
 import asyncio
+import re
+from pathlib import Path
 
 import pytest
 
@@ -60,12 +62,22 @@ def test_the_search_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str |
 
 @pytest.mark.parametrize(
     ("raw", "expected"),
-    [(None, 80.0), ("", 80.0), ("45", 45.0), ("0", None), ("-1", None), ("soon", 80.0), ("nan", 80.0)],
+    [(None, 55.0), ("", 55.0), ("45", 45.0), ("0", None), ("-1", None), ("soon", 55.0), ("nan", 55.0)],
 )
 def test_the_knowledge_hub_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: float | None) -> None:
-    """Inside the web app's 90 s request timeout by default; 0 or less turns it off."""
+    """Inside the gateway's timeout for a listing by default; 0 or less turns it off."""
     if raw is None:
         monkeypatch.delenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raising=False)
     else:
         monkeypatch.setenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raw)
     assert knowledge_hub_deadline_seconds() == expected
+
+
+def test_a_listing_ends_before_the_gateway_answers_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gateway answers 504 at its own limit. A listing allowed to run past it keeps the graph store busy for nobody,
+    so under load the abandoned ones slow the ones still waited for."""
+    monkeypatch.delenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raising=False)
+    controllers = Path(__file__).parents[4] / "nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts"
+    gateway = re.search(r"KNOWLEDGE_HUB_NODES_TIMEOUT_MS = ([\d_]+);", controllers.read_text())
+    assert gateway, "the gateway's listing timeout moved: point this test at it"
+    assert knowledge_hub_deadline_seconds() < int(gateway.group(1).replace("_", "")) / 1000

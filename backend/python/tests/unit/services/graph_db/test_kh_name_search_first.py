@@ -148,6 +148,73 @@ async def test_neo4j_the_matches_are_read_once_for_concurrent_pages() -> None:
     assert len(reads) == 1
 
 
+async def _folder_statements(
+    below: int, candidates: list[str], filters: dict | None, monkeypatch: pytest.MonkeyPatch, **overrides,
+) -> list[tuple[str, dict]]:
+    """The statements of a flat listing inside group ``g1``, which holds ``below`` nodes."""
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 100)
+    provider = _neo4j(candidates)
+    provider._kh_v3_connector_and_size = AsyncMock(return_value=(APP, 0))
+    provider._kh_v3_scoped_start_access = AsyncMock(return_value=(True, [], []))
+    answer = provider.client.execute_query.side_effect
+
+    async def execute(query: str, parameters: dict | None = None, txn_id: str | None = None, **kwargs: object) -> list[dict]:
+        if "RETURN count(*) AS below" in query:
+            return [{"below": min(below, parameters["kh_cap"])}]
+        return await answer(query, parameters, txn_id, **kwargs)
+
+    provider.client.execute_query = AsyncMock(side_effect=execute)
+    return await _statements(provider, filters, start_id="g1", start_type="recordGroup", **overrides)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_depth", [50, 2])
+async def test_neo4j_a_name_search_in_a_large_folder_walks_up_from_the_matches(max_depth, monkeypatch) -> None:
+    statements = await _folder_statements(100, ["r1", "r2"], {"search_query": "Shipping"}, monkeypatch, max_depth=max_depth)
+    match, params = next((q, p) for q, p in statements if "AS kh_name_matches" in q)
+    # Only this connector's names: nothing below the folder is listed under another's rules.
+    assert "kh_c.connectorId = $app_id" in match and params["app_id"] == APP
+    listing, listing_params = _listing(statements)
+    assert listing_params["kh_lists"]["kh_candidates"] == ["r1", "r2"]
+    assert "UNWIND $kh_lists.kh_candidates" in listing
+    # No walk down from the folder; each walk up stops at it, within the depth asked for.
+    assert "collect(DISTINCT na)" not in listing
+    assert "AND ca <> start" in listing
+    assert f"{{1,{max_depth}}} (kh_top) WHERE kh_top = start" in listing
+    # What makes the folder large is counted no deeper than the listing goes.
+    assert f"{{1,{max_depth}}} (kh_b)" in next(q for q, _ in statements if "AS below" in q)
+
+
+@pytest.mark.asyncio
+async def test_neo4j_a_name_search_in_a_small_folder_walks_down_it(monkeypatch) -> None:
+    statements = await _folder_statements(99, ["r1"], {"search_query": "x"}, monkeypatch)
+    assert not any("AS kh_name_matches" in q for q, _ in statements)
+    assert "collect(DISTINCT na)" in _listing(statements)[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("below", "walks_up"), [(119, False), (120, True)])
+async def test_neo4j_a_folder_holding_few_nodes_for_each_match_is_walked_down(below, walks_up, monkeypatch) -> None:
+    """A match costs a walk up wherever it lies in the connector, so a common word is not worth it in a folder barely over the minimum."""
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_BELOW_PER_MATCH", 60)
+    statements = await _folder_statements(below, ["r1", "r2"], {"search_query": "x"}, monkeypatch)
+    assert ("collect(DISTINCT na)" not in _listing(statements)[0]) is walks_up
+
+
+@pytest.mark.asyncio
+async def test_neo4j_a_folder_listed_without_a_name_is_not_counted(monkeypatch) -> None:
+    statements = await _folder_statements(100, ["r1"], None, monkeypatch)
+    assert not any("AS below" in q or "AS kh_name_matches" in q for q, _ in statements)
+    assert "collect(DISTINCT na)" in _listing(statements)[0]
+
+
+@pytest.mark.asyncio
+async def test_neo4j_too_many_matches_in_a_folder_fall_back_to_the_walk_down(monkeypatch) -> None:
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MAX", 1)
+    statements = await _folder_statements(100, ["r1", "r2"], {"search_query": "x"}, monkeypatch)
+    assert "collect(DISTINCT na)" in _listing(statements)[0]
+
+
 # ------------------------------------------------------------------ arango
 
 def _arango(candidates: list[str]) -> ArangoHTTPProvider:
@@ -225,3 +292,54 @@ async def test_neo4j_the_page_is_cut_from_rows_sorted_before_they_are_collected(
     assert "ORDER BY nullRank" in head
     assert "UNWIND range(0, size(rows[0..$kh_limit]) - 1) AS kh_i" in cut and "ORDER BY kh_i" in cut
     assert "LIMIT $kh_limit" not in cut
+
+
+async def _arango_folder_steps(below: int, matches: list[str], monkeypatch: pytest.MonkeyPatch, **overrides) -> list[tuple[str, dict]]:
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_MIN_BELOW", 100)
+    provider = _arango(matches)
+    provider._kh_v3_connector_id = AsyncMock(return_value=APP)
+    provider._kh_v3_scoped_start_access = AsyncMock(return_value=(True, [], []))
+    answer = provider._kh_v3_run.side_effect
+
+    async def run(name: str, bind: dict, transaction: str | None = None) -> list:
+        found = await answer(name, bind, transaction)
+        if name == "browse_start":
+            return [{"handle": "recordGroups/g1", "fromApp": True, "crumbNodes": [], "crumbEdges": []}]
+        if name == "count_below":
+            return [min(below, bind["kh_cap"])]
+        return matches if name == "name_matches_app" else found
+
+    provider._kh_v3_run = AsyncMock(side_effect=run)
+    return await _arango_steps(provider, {"search_query": "x"}, start_id="g1", start_type="recordGroup", **overrides)
+
+
+@pytest.mark.asyncio
+async def test_arango_a_name_search_in_a_large_folder_walks_only_towards_the_matches(monkeypatch) -> None:
+    steps = await _arango_folder_steps(100, ["records/r1"], monkeypatch)
+    names = [name for name, _ in steps]
+    assert "step_browse" not in names and "step_browse_within" in names
+    assert next(b for n, b in steps if n == "name_matches_app")["app_id"] == APP
+    assert next(b for n, b in steps if n == "count_below")["kh_depth"] == 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("below", "walks_up"), [(119, False), (120, True)])
+async def test_arango_a_folder_holding_few_nodes_for_each_match_is_walked_down(below, walks_up, monkeypatch) -> None:
+    monkeypatch.setattr(IGraphDBProvider, "_KH_NAME_FIRST_BELOW_PER_MATCH", 60)
+    names = [n for n, _ in await _arango_folder_steps(below, ["records/r1", "records/r2"], monkeypatch)]
+    assert ("step_browse_within" in names) is walks_up
+    assert ("step_browse" in names) is not walks_up
+
+
+def test_arango_the_walk_towards_the_matches_asks_about_a_parent_once() -> None:
+    """Whether a parent hangs below a seed is a walk of its own: made for each distinct parent, not for each of its children."""
+    step = ArangoHTTPProvider._kh_v3_listing_aql()["step_browse_within"]
+    grouped, facts, children = step.index("COLLECT kh_ph = kh_pd._id"), step.index("LET kh_pr = "), step.index("FOR kh_cc IN kh_chs")
+    assert grouped < step.index("LET kh_pm = ") < facts < children
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("below", "max_depth"), [(99, 50), (100, 60)])
+async def test_arango_a_small_folder_or_a_deeper_walk_reads_down(below, max_depth, monkeypatch) -> None:
+    names = [n for n, _ in await _arango_folder_steps(below, ["records/r1"], monkeypatch, max_depth=max_depth)]
+    assert "step_browse" in names and "step_browse_within" not in names
