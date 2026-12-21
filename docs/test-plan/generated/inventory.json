@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2161,
- "claimedTestFiles": 4621,
- "claimedTests": 50685,
+ "claimedTestFiles": 4623,
+ "claimedTests": 50697,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3841
+  "unit": 3843
  },
  "components": [
   {
@@ -18088,15 +18088,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 983,
-   "tests": 21019,
+   "files": 985,
+   "tests": 21031,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 964
+    "unit": 966
    },
    "testsByLevel": {
     "contract": 93,
@@ -18104,7 +18104,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20838
+    "unit": 20850
    },
    "markers": {
     "ai_agents": 6,
@@ -21168,6 +21168,12 @@
      "tests": 10
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_provider_failures.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_qafix4_artifact_types.py",
      "level": "unit",
      "markers": [],
@@ -23723,6 +23729,12 @@
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_switched_off_account_cannot_chat.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_auth_notice.py",
      "level": "unit",
      "markers": [],
      "tests": 3
