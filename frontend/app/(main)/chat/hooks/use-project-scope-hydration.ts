@@ -141,6 +141,9 @@ export function buildProjectChatScope(
  * object changes (settings edits, refetch), so the composer reflects new connectors/tools
  * without a reload. Clears the scope when `project` is null or on unmount.
  */
+/** Project answers already hydrated: hydrating one again (the catalog arrived, a remount) is not a fresh answer. */
+const hydratedProjects = new WeakSet<ProjectDetail>();
+
 export function useProjectScopeHydration(project: ProjectDetail | null): void {
   const mcpEnabled = useFeatureFlagsStore(selectMcpEnabled);
   // Plain chat (no project) has no tool allow-list to build, so it asks for nothing.
@@ -164,7 +167,13 @@ export function useProjectScopeHydration(project: ProjectDetail | null): void {
     const learnt = Object.fromEntries(learntKey ? learntKey.split('\u0001').map((pair) => pair.split('\u0000')) : []);
     // Connectors/collections need no fetch, so they show at once; tools fill in when the
     // catalog arrives and stay empty if it fails.
-    setProjectScope(project ? buildProjectChatScope(project, catalog ?? EMPTY_CATALOG, learnt) : null);
+    if (!project) {
+      setProjectScope(null);
+      return;
+    }
+    const fresh = !hydratedProjects.has(project);
+    hydratedProjects.add(project);
+    setProjectScope(buildProjectChatScope(project, catalog ?? EMPTY_CATALOG, learnt), { fresh });
   }, [project, catalog, learntKey, setProjectScope]);
 
   useEffect(() => () => setProjectScope(null), [setProjectScope]);

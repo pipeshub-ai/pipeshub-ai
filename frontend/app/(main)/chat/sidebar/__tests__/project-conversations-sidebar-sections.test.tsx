@@ -64,6 +64,7 @@ vi.mock('@/lib/api', async (importActual) => ({
 }));
 
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { ErrorType } from '@/lib/api/api-error';
 import { useChatStore } from '@/chat/store';
 import { useUserStore } from '@/lib/store/user-store';
 import type { ProjectConversationRow } from '@/chat/project-api';
@@ -625,6 +626,21 @@ describe('each section lists its own pages', () => {
     fireEvent.click(more(yourSection())!);
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(13));
     expect(requests().filter((r) => r === 'own:2')).toHaveLength(2);
+  });
+
+  it.each([403, 404] as const)('says the project is gone when a next page answers %i, as a reload would', async (statusCode) => {
+    listRows(privateChats(13));
+    renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
+    h.listConversations.mockImplementationOnce(() =>
+      Promise.reject({ type: statusCode === 404 ? ErrorType.NOT_FOUND : ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode }),
+    );
+
+    fireEvent.click(more(yourSection())!);
+
+    expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
+    expect(titlesIn(yourSection())).toEqual([]);
+    expect(more(yourSection())).toBeNull();
   });
 
   it('keeps a section with a next page, and its More, when every chat it shows moved out', async () => {

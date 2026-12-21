@@ -197,6 +197,13 @@ let projectRailCache: ProjectRailCache | null = null;
 /** Loads numbered as they start, and the one whose rows the rail has: a load older than that is dropped when it lands. */
 let projectRailLoads = 0;
 let projectRailShownLoad = 0;
+/** The read-over slots (see `readOverSlots`) of the last project rail shown, kept with its cached rows. */
+let projectRailReadOver: { projectId: string; userId: string | null; slots: ReadonlyMap<string, string> } | null = null;
+
+function cachedReadOver(projectId: string): ReadonlyMap<string, string> {
+  const kept = projectRailReadOver;
+  return kept && kept.projectId === projectId && kept.userId === getCurrentUserId() ? kept.slots : new Map();
+}
 
 function cachedProjectRail(projectId: string): ProjectRailCache | null {
   const cache = projectRailCache;
@@ -246,6 +253,9 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const { project, unavailable: projectUnavailable, gone: projectGone } = projectDetail;
   const [lists, setLists] = useState<RailLists>(() => cachedProjectRail(projectId)?.lists ?? NO_LISTS);
   const [isLoading, setIsLoading] = useState(() => !cachedProjectRail(projectId));
+  // What the open slots of chats said when a read after an event about them landed: the read is newer than that, so
+  // the slot's sharing no longer refiles the chat until the slot says something else. Kept with the cached rows.
+  const [readOverSlots, setReadOverSlots] = useState<ReadonlyMap<string, string>>(() => cachedReadOver(projectId));
   const [conversationsFailed, setConversationsFailed] = useState(false);
   // Its chats answered 403/404: deleted, or no longer this person's to open (how someone watching learns of a delete).
   const [listGone, setListGone] = useState(false);
@@ -258,6 +268,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     setShownProjectId(projectId);
     setLists(cached?.lists ?? NO_LISTS);
     setIsLoading(!cached);
+    setReadOverSlots(cachedReadOver(projectId));
     setConversationsFailed(false);
     setListGone(false);
   }
@@ -361,18 +372,20 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
         };
         projectRailCache = { ...now, lists: extended };
         if (shownProject.current === projectId) setLists(extended);
-      } catch {
-        // The request already told the user why; "More" stays, so a click asks again.
+      } catch (error) {
+        // Deleted, or no longer theirs to open: gone, as a reload says it.
+        if (isGoneError(error) && getCurrentUserId() === userId && projectRailShownLoad === shownLoad && shownProject.current === projectId) {
+          if (projectRailCache?.projectId === projectId) projectRailCache = null;
+          setListGone(true);
+          setLists(NO_LISTS);
+        }
+        // Otherwise the request already told the user why; "More" stays, so a click asks again.
       } finally {
         moreOut.current.delete(key);
       }
     },
     [projectId],
   );
-
-  // What the open slots of chats said when a read after an event about them landed: the read is newer than that, so
-  // the slot's sharing no longer refiles the chat until the slot says something else.
-  const [readOverSlots, setReadOverSlots] = useState<ReadonlyMap<string, string>>(() => new Map());
 
   // A chat of this project changed section somewhere else, or the socket was down: the sections are read again, once
   // for a burst.
@@ -391,6 +404,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
           setReadOverSlots((before) => {
             const next = new Map(before);
             for (const [convId, part] of parts) next.set(convId, part);
+            projectRailReadOver = { projectId, userId: getCurrentUserId(), slots: next };
             return next;
           });
         },

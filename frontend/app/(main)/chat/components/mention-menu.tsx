@@ -27,6 +27,7 @@ import {
   type MentionMenuSection,
 } from '@/chat/utils/mention-groups';
 import { readRecentSources, recentSourceTimes, rememberRecentSources } from '@/chat/utils/recent-sources';
+import { checkStateOf } from '@/chat/utils/tree-selection';
 import { CollectionLeadingIcon } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/collection-row';
 import {
   NodeCheckbox,
@@ -615,6 +616,11 @@ function useScopedSearch(query: string, scopes: readonly SearchScope[] | null, o
 
 // ── Rows ──
 
+function ariaCheckedOf(filters: ChatKnowledgeFilters, node: KnowledgeTreeNode, metaCache: Record<string, { ancestorIds?: string[] }>): boolean | 'mixed' {
+  const state = checkStateOf(filters, node, (id) => metaCache[id]?.ancestorIds);
+  return state === 'indeterminate' ? 'mixed' : state !== 'unchecked';
+}
+
 function RowCheckbox({
   node,
   filters,
@@ -678,6 +684,7 @@ function ItemRow({
   onPick,
   onOpen,
   checkbox,
+  checked,
 }: {
   id: string;
   item: MentionMenuItem;
@@ -687,6 +694,8 @@ function ItemRow({
   onPick: () => void;
   onOpen: () => void;
   checkbox?: React.ReactNode;
+  /** The row's tick, said on the option: the box in it is inert, out of the accessibility tree. */
+  checked?: boolean | 'mixed';
 }) {
   const wraps = Boolean(item.wrapDescription && item.description);
   return (
@@ -699,6 +708,7 @@ function ItemRow({
       // scrollable-region-focusable). The composer keeps focus and takes Tab to pick, so focus never moves here.
       tabIndex={active ? 0 : -1}
       aria-selected={active}
+      aria-checked={checked}
       aria-disabled={item.disabled || undefined}
       aria-label={item.ariaLabel}
       data-mention-active={active ? '' : undefined}
@@ -1088,13 +1098,6 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
   const rootsPending = scopeRoots.some(
     (node) => metaCache[node.id]?.ancestorIds === undefined && !metaCache[node.id]?.unavailable && !rootPlaces.failing.includes(node.id)
   );
-  const rootsNotice =
-    scoped && rootPlaces.failing.length > 0
-      ? {
-          text: t('chat.atMenu.projectSourcesFailed', { defaultValue: "Some project sources couldn't be loaded." }),
-          onRetry: rootPlaces.retry,
-        }
-      : undefined;
   // Every project source is searched, placed or not: the server answers nothing under one the user cannot open, so a
   // lookup that settles never restarts a search. Those already known refused, or whose lookup gave up, are left out
   // when a search starts. The project's files are searched with them, and asked first. The search keys on the ids, so
@@ -1113,6 +1116,18 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
     projectFilesId,
     rootLeftOut
   );
+  const rootsNotice =
+    scoped && rootPlaces.failing.length > 0
+      ? {
+          text: t('chat.atMenu.projectSourcesFailed', { defaultValue: "Some project sources couldn't be loaded." }),
+          onRetry: () => {
+            // A source whose lookup gave up is left out of a search: asked again, it is searched again too.
+            const searchAgain = failedRoots.length > 0;
+            rootPlaces.retry();
+            if (searchAgain) scopedSearch.retry();
+          },
+        }
+      : undefined;
   const hubSearch = useMentionSearch(sourcesShown && searching && !(scoped && level === null) ? filter : '', level);
   const search = scoped && level === null ? scopedSearch : hubSearch;
   const searchNote =
@@ -1785,6 +1800,7 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
                             />
                           ) : undefined
                         }
+                        checked={source && selection && onSelectionChange ? ariaCheckedOf(selection, source.node, metaCache) : undefined}
                       />
                     );
                   })

@@ -350,6 +350,25 @@ describe('project rail: a chat changed section somewhere else', () => {
     expect(titlesIn(sharedSection())).toEqual(['Already shared']);
   });
 
+  it('keeps the chat where the read after the event put it when the rail is shown again from its cache', async () => {
+    const rows = world();
+    serve(rows);
+    openSlot('Mine 1');
+    const first = renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toContain('Mine 1'));
+    rows[0]!.isShared = true;
+    await serverSends({ conversationId: 'Mine 1', projectId });
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    first.unmount();
+
+    const before = listCalls();
+    renderRail();
+    await settle();
+    expect(listCalls(), 'shown from the cache').toBe(before);
+    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(yourSection())).not.toContain('Mine 1');
+  });
+
   it('reads the sections once when the socket comes back after a drop, as it may have missed an event', async () => {
     const rows = world();
     serve(rows);
@@ -409,6 +428,26 @@ describe('project rail: a chat changed section somewhere else', () => {
     act(() => useChatStore.getState().updateSlot(slotId, { isOwner: true }));
     await settle();
     expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+  });
+
+  it('an event landing before the reconnect read starts still lets that read win over every older slot', async () => {
+    const rows = world();
+    serve(rows);
+    const slotId = openSlot('Mine 1');
+    renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toContain('Mine 1'));
+
+    await socketEmits('disconnect');
+    // Mine 1 changed while the socket was down; then Mine 2's event lands before the reconnect's read starts.
+    rows[0]!.projectVisibility = 'project';
+    await socketEmits('connect');
+    await serverSends({ conversationId: 'Mine 2', projectId });
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+
+    act(() => useChatStore.getState().updateSlot(slotId, { isOwner: true }));
+    await settle();
+    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(yourSection())).not.toContain('Mine 1');
   });
 
   it('a socket not yet connected when the rail began listening reads both sections once on its first connect: a change before it reached nobody', async () => {

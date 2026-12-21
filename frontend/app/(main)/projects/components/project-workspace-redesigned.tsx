@@ -14,6 +14,7 @@ import { ChatInput } from '@/chat/components/chat-input';
 import { ChatApi } from '@/chat/api';
 import type { AttachmentRef, AppliedFilters } from '@/chat/types';
 import { ProjectApi, projectDetailKey } from '@/chat/project-api';
+import { noteDetailWrite } from '@/chat/project-detail-writes';
 import { writeSwrKey } from '@/lib/api/swr-cache';
 import type { ComposerSendExtra } from '@/chat/chat-extension';
 import type { MentionNode } from '@/chat/utils/node-mentions';
@@ -184,7 +185,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   // The project chat and the project sidebar read this project from the shared
   // cache: keep it equal to what is on screen here, without asking again.
   useEffect(() => {
-    if (project) writeSwrKey(projectDetailKey(projectId), project);
+    if (!project) return;
+    noteDetailWrite(projectId);
+    writeSwrKey(projectDetailKey(projectId), project);
   }, [project, projectId]);
 
   // Preload org models so the composer's model pill (and the "Chat defaults"

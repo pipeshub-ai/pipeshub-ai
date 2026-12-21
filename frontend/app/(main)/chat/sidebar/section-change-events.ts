@@ -47,6 +47,8 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
   let readAgain = false;
   let stopped = false;
   let pending = new Set<string>();
+  // A reconnect or a new socket asked for a read of everything: events joining the burst do not narrow it.
+  let full = false;
 
   const read = async () => {
     timer = null;
@@ -55,8 +57,9 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
       return;
     }
     reading = true;
-    const changed = pending;
+    const changed = full ? new Set<string>() : pending;
     pending = new Set();
+    full = false;
     try {
       await reread(changed);
     } catch {
@@ -69,7 +72,8 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
       }
     }
   };
-  const settle = () => {
+  const settle = (everything = false) => {
+    if (everything) full = true;
     if (!stopped && timer === null) timer = setTimeout(() => void read(), SECTION_CHANGE_SETTLE_MS);
   };
 
@@ -87,7 +91,7 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
   const onConnect = () => {
     if (!missed) return;
     missed = false;
-    settle();
+    settle(true);
   };
 
   let listeningOn: Socket | null = null;
@@ -105,7 +109,7 @@ export function listenForSectionChanges({ accepts, reread }: SectionChangeListen
     // Events before a socket is up reach nobody. One not up yet reads when it connects. One that came up while the
     // lists were shown, unheard (it replaced the one listened on, or there was none), reads now.
     missed = !socket.connected;
-    if (socket.connected && begun) settle();
+    if (socket.connected && begun) settle(true);
     socket.on(CHAT_SECTION_CHANGED_EVENT, onChange);
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);

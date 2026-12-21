@@ -902,9 +902,10 @@ interface ChatState {
   setAgentKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /**
    * Replace the project allow-list (or clear with null). Resets per-turn narrowing and seeds
-   * the collection name/meta caches so pills and `appliedFilters` resolve labels.
+   * the collection name/meta caches so pills and `appliedFilters` resolve labels. `fresh`: built from a project
+   * answer not hydrated before, whose names the server checked just now.
    */
-  setProjectScope: (scope: ProjectChatScope | null) => void;
+  setProjectScope: (scope: ProjectChatScope | null, options?: { fresh?: boolean }) => void;
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /** A reopened project conversation's last scope; survives that project's first `setProjectScope`. */
   restoreProjectKnowledgeScope: (projectId: string, scope: ChatKnowledgeFilters) => void;
@@ -1712,7 +1713,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setAgentKnowledgeScope: (scope) => set({ agentKnowledgeScope: scope }),
 
-  setProjectScope: (scope) =>
+  setProjectScope: (scope, options) =>
     set((state) => {
       if (!scope) {
         return {
@@ -1740,7 +1741,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         if (name) {
           names[id] = name;
-          meta[id] = { ...known, name, nodeType, connector };
+          // A fresh answer naming it says it can be opened now: an older refusal no longer holds.
+          meta[id] = { ...known, name, nodeType, connector, ...(options?.fresh && { unavailable: undefined }) };
           return;
         }
         const placed = known?.ancestorIds && !known.unavailable ? known.name : '';

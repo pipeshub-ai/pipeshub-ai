@@ -291,6 +291,22 @@ describe('useOpenProjectDetail: only what this open was told counts', () => {
     expect(seen.filter((s) => s.project)).toEqual([]);
   });
 
+  it.each([
+    ['deleting it', () => ProjectApi.remove('p1')],
+    ['leaving it', () => ProjectApi.leave('p1', 'me')],
+  ])('a yes asked before %s in this tab lands after it: the project stays gone', async (_name, write) => {
+    await navigate('projectId=p1&conversationId=c-1');
+    answer(300);
+    const { view } = openReader();
+    await settle(50);
+    await act(async () => {
+      await write();
+    });
+    await settle(400);
+    expect(view.result.current).toMatchObject({ project: null, gone: true });
+    expect(mountReader().result.current).toMatchObject({ project: null, gone: true });
+  });
+
   it('an older yes landing while a newer read is out waits for it, and the newer no holds', async () => {
     await navigate('projectId=p1&conversationId=c-1');
     answer(300);

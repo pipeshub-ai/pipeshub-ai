@@ -491,8 +491,12 @@ describe('@ menu — ticking from the keyboard', () => {
     expect(first.preventDefault).toHaveBeenCalled();
     expect(onScope).toHaveBeenLastCalledWith(expect.objectContaining({ apps: ['app-jira'] }));
     await waitFor(() => expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('true'));
+    // The box in an option is inert, out of the accessibility tree: the option itself says whether it is ticked.
+    const option = () => screen.getByRole('checkbox').closest('[role="option"]');
+    expect(option()?.getAttribute('aria-checked')).toBe('true');
     press(handle, alt('Enter'));
     expect(onScope).toHaveBeenLastCalledWith(expect.objectContaining({ apps: [] }));
+    await waitFor(() => expect(option()?.getAttribute('aria-checked')).toBe('false'));
     expect(onPick).not.toHaveBeenCalled();
     expect(screen.getByRole('listbox')).toBeTruthy();
   });

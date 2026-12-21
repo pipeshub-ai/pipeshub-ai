@@ -181,3 +181,32 @@ describe('useProjectScopeHydration: a source named earlier that the person canno
     expect(rowName(id)).toBe('');
   });
 });
+
+describe('useProjectScopeHydration: a source refused before that the project now names', () => {
+  it('a fresh answer from the server naming it lifts the refusal; the same answer hydrated again does not', async () => {
+    const id = `regained-${n}`;
+    // A lookup refused it while this person could not open it.
+    useChatStore.setState({
+      collectionMetaCache: { [id]: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } },
+    });
+    const older = {
+      _id: `p-${n}`,
+      knowledgeScope: { apps: [], kb: [id] },
+      appliedFilters: { apps: [], kb: [{ id, name: 'Launch Notes', nodeType: 'app', connector: 'KB' }] },
+      tools: [],
+    } as unknown as ProjectDetail;
+    const view = renderHook(({ project }) => useProjectScopeHydration(project), { initialProps: { project: older } });
+    // Catalog-only hydrations of this older answer keep the refusal a lookup made after it.
+    useChatStore.getState().setCollectionMetaCache({ [id]: { name: '', nodeType: 'app', connector: 'KB', ancestorIds: [], unavailable: true } });
+    await settle();
+    expect(useChatStore.getState().collectionMetaCache[id]?.unavailable).toBe(true);
+
+    // The project is read again and the server, which checked access, names it.
+    view.rerender({ project: { ...older } });
+    await settle();
+    const s = useChatStore.getState();
+    expect(s.collectionMetaCache[id]?.unavailable).toBeFalsy();
+    expect(s.collectionMetaCache[id]?.name).toBe('Launch Notes');
+    expect(s.collectionNamesCache[id]).toBe('Launch Notes');
+  });
+});

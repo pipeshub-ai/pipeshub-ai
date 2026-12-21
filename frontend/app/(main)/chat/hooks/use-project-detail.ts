@@ -6,6 +6,7 @@ import { isSwrReadUnavailable, SWR_POLICY, writeSwrKey } from '@/lib/api/swr-cac
 import { isGoneError } from '@/lib/api/api-error';
 import { captureSession, onSessionEnd } from '@/lib/api/session-cache';
 import { ProjectApi, projectDetailKey } from '@/chat/project-api';
+import { detailWritesOf } from '@/chat/project-detail-writes';
 import type { ProjectDetail } from '@/chat/project-types';
 import { currentOpenSeq, useChatOpen } from '@/chat/chat-open';
 
@@ -27,6 +28,8 @@ interface ProjectRead {
   n: number;
   open: number;
   projectId: string;
+  /** This tab's own writes of the cached detail when it was asked (`noteDetailWrite`). */
+  writes: number;
   promise: Promise<ProjectDetail>;
   answer?: Answer;
 }
@@ -87,7 +90,10 @@ function settle(read: ProjectRead, answer: Answer): void {
     (answer.kind === 'failed' && held?.open === read.open && held.answer?.kind !== 'failed');
   if (!outOfDate) {
     decided.set(read.projectId, read);
-    if (answer.kind === 'ok') writeSwrKey(projectDetailKey(read.projectId), answer.detail);
+    // A save, delete or leave in this tab since it was asked is newer than this answer.
+    if (answer.kind === 'ok' && detailWritesOf(read.projectId) === read.writes) {
+      writeSwrKey(projectDetailKey(read.projectId), answer.detail);
+    }
   }
   readsChanged();
 }
@@ -99,6 +105,7 @@ function readProject(projectId: string): ProjectRead {
     n: readsAsked,
     open: currentOpenSeq(),
     projectId,
+    writes: detailWritesOf(projectId),
     promise: ProjectApi.get(projectId, { suppressErrorToast: true }),
   };
   outstanding.set(projectId, [...(outstanding.get(projectId) ?? []), read]);

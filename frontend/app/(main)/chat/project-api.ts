@@ -2,6 +2,7 @@ import { apiClient } from '@/lib/api';
 import type { ProcessedError } from '@/lib/api/api-error';
 import { useChatStore } from './store';
 import { revalidateSwrKey, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
+import { noteDetailWrite } from './project-detail-writes';
 import type {
   CreateProjectInput,
   ListProjectsParams,
@@ -23,6 +24,7 @@ export const projectDetailKey = (projectId: string) => [SWR_NS.projectDetails, p
  * that would only bring back a 404. Readers treat `null` like that 404.
  */
 function forgetProject(projectId: string): void {
+  noteDetailWrite(projectId);
   writeSwrKey<ProjectDetail | null>(projectDetailKey(projectId), null);
 }
 

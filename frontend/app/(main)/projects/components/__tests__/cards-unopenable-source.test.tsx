@@ -77,7 +77,7 @@ describe('the Collections card', () => {
     expect(shown()).not.toContain('Board Only');
     expect(shown()).not.toContain('kb-board');
     const box = rowOf(CANT_OPEN);
-    expect(box.getAttribute('data-state') ?? box.getAttribute('aria-checked')).toMatch(/checked|true/);
+    expect(box.getAttribute('data-state') ?? box.getAttribute('aria-checked')).toMatch(/^(checked|true)$/);
     fireEvent.click(box);
     const patch = onChange.mock.calls.at(-1)?.[0];
     expect(patch.knowledgeScope.kb).toEqual(['kb-notes']);
@@ -96,6 +96,23 @@ describe('the Collections card', () => {
     const patch = onChange.mock.calls.at(-1)?.[0];
     expect(patch.knowledgeScope.kb).toEqual(['kb-board']);
     expect(patch.appliedFilters.kb).toEqual([expect.objectContaining({ id: 'kb-board', name: '' })]);
+  });
+
+  it("shows a saved folder whose name the server could not check as loading, never its id", async () => {
+    render(
+      <Theme>
+        <CollectionsCard
+          knowledgeScope={{ apps: [], kb: ['kb-notes'], records: ['folder-plans'] }}
+          appliedFilters={{ ...applied, records: [{ id: 'folder-plans', name: '', nodeType: 'folder', connector: 'KB' }] }}
+          canEdit
+          onChange={vi.fn()}
+        />
+      </Theme>
+    );
+    await waitFor(() => expect(screen.getByText('Launch Notes')).toBeTruthy());
+    expect(screen.getByText('Loading…')).toBeTruthy();
+    expect(screen.queryByText(CANT_OPEN)).toBeNull();
+    expect(shown()).not.toContain('folder-plans');
   });
 });
 
