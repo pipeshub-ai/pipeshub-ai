@@ -21,6 +21,7 @@ import { SharedCitationService } from '../../../src/modules/agent-harness/applic
 import { InMemoryMemoryStore } from '../../../src/modules/agent-harness/adapters/in-memory-memory-store';
 import { InMemoryRecordReadAccess } from '../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { MemoryStore } from '../../../src/modules/agent-harness/ports/memory-store';
+import { SourceReadQuery, SourceStatus } from '../../../src/modules/agent-harness/ports/record-access';
 import { MongoMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/mongo';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 import { AgentMemoryModel } from '../../../src/libs/repositories/agent-harness/memory/schema/memory.schema';
@@ -42,6 +43,15 @@ const SCALES = [
 const CLIENTS = [1, 16];
 const WARM_CALLS = 200;
 const ORG_ARGS = { get: 0, byIds: 0, list: 0, update: 0, delete: 0, eraseSession: 0, eraseUser: 0, eraseOrg: 0, eraseAgent: 0 };
+
+/** The fake without its call log: at 40,000 sources a call the log held about 2 GB, and its collection was timed. */
+class UnloggedRecordReadAccess extends InMemoryRecordReadAccess {
+  override async decide(query: SourceReadQuery): Promise<ReadonlyMap<string, SourceStatus>> {
+    const decided = await super.decide(query);
+    this.queries.length = 0;
+    return decided;
+  }
+}
 
 const percentile = (values: number[], p: number): number => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -93,7 +103,7 @@ async function measure(storeName: string, make: () => Promise<MemoryStore>): Pro
   for (const scale of SCALES) {
     const store = await make();
     const orgId = hexOrg();
-    const records = new InMemoryRecordReadAccess();
+    const records = new UnloggedRecordReadAccess();
     const kept = await seed(store, records, orgId, scale);
     let subject: unknown = null;
     const service = new MemoryService({
