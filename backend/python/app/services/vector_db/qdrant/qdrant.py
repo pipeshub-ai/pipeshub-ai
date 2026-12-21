@@ -78,6 +78,7 @@ from app.services.vector_db.filters import (
     require_filter_org,
     split_metadata_keys,
 )
+from app.services.vector_db.fusion import MAX_TIE_READ
 from app.services.vector_db.interface.vector_db import (
     IVectorDBService,
     strong_reads_active,
@@ -126,7 +127,6 @@ from app.services.vector_db.qdrant.memory_sizing import (
 )
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
-    MAX_TIE_READ,
     QdrantUtils,
     env_number,
 )

@@ -410,10 +410,12 @@ class BaseConnector(ABC):
         raise NotImplementedError(f"{cls.__name__} has no connection check")
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         """What is wrong with auth settings about to be saved, each fit to show the user.
 
-        Called with the merged settings a save would store. None by default."""
+        Called with the merged settings a save would store. ``public_only`` is the address
+        rule of the instance's scope, taken from the server's record (see
+        ``public_only_for_scope``), never from the settings. None by default."""
         return []
 
     @classmethod
@@ -426,14 +428,15 @@ class BaseConnector(ABC):
 
     @classmethod
     def auth_save_problem(
-        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None
+        cls, auth_config: dict[str, Any], stored_auth_config: dict[str, Any] | None, *, public_only: bool = True
     ) -> str | None:
         """Why these auth settings may not be saved, in words for the user; None when they may.
 
         Unlike ``auth_config_problems``, it also sees what is saved now: ``auth_config`` is
         what the save would store, laid over ``stored_auth_config``, which is None while
         the instance is being created. Checked on the server for every save, so a rule
-        holds for API callers as well as the setup form."""
+        holds for API callers as well as the setup form. ``public_only`` is as for
+        ``auth_config_problems``."""
         return None
 
     @classmethod

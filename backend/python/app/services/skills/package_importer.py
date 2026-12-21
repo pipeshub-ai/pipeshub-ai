@@ -25,11 +25,12 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from http import HTTPStatus
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
@@ -75,11 +76,16 @@ from harness_core.archive_reader import (
 )
 from harness_core.skills import skill_bundle_digest
 
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
 __all__ = [
+    "INTERNET_IMPORT_ENV",
     "MAX_UPLOAD_BYTES",
     "ImportPreview",
     "PackageImportError",
     "SkillPackageImporter",
+    "internet_import_enabled",
 ]
 
 logger = create_logger(__name__)
@@ -426,6 +432,33 @@ def _files_to_preview(
     )
 
 
+INTERNET_IMPORT_ENV = "SKILL_IMPORT_FROM_INTERNET"
+_INTERNET_IMPORT_OFF_MESSAGE = (
+    "Importing skills from npm, GitHub, the skill catalog or a URL is turned off on this server. "
+    "Upload the skill as a .zip or .tar.gz instead."
+)
+
+
+def internet_import_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """Whether a skill may be fetched from npm, GitHub, the skill catalog or a URL: ``SKILL_IMPORT_FROM_INTERNET``
+    (``true`` or ``false``), else the build's default. An upload never reaches the network and is not affected."""
+    raw = (os.environ if env is None else env).get(INTERNET_IMPORT_ENV, "").strip().lower()
+    if raw in ("true", "1", "yes", "on"):
+        return True
+    if raw in ("false", "0", "no", "off"):
+        return False
+    if raw:
+        logger.warning("%s=%r is not true or false; using the default", INTERNET_IMPORT_ENV, raw)
+    from app import edition_services
+
+    return edition_services.skill_internet_import_default()
+
+
+def _require_internet_import() -> None:
+    if not internet_import_enabled():
+        raise PackageImportError(_INTERNET_IMPORT_OFF_MESSAGE)
+
+
 class SkillPackageImporter:
     """Stateless fetch+parse for all three import sources — see module
     docstring for why there's no `confirm(staging_id)`; callers persist the
@@ -468,6 +501,7 @@ class SkillPackageImporter:
         return response.content
 
     async def preview_npm(self, spec: PackageSpec) -> ImportPreview:
+        _require_internet_import()
         raw_manifest = await self._download(
             f"{_NPM_REGISTRY_BASE}/{spec.name}/{spec.version}",
             _MANIFEST_LIMITS,
@@ -557,6 +591,7 @@ class SkillPackageImporter:
         return files or None
 
     async def preview_url(self, url: str, skill_filter: str | None = None) -> ImportPreview:
+        _require_internet_import()
         if not url.lower().startswith(("https://", "http://")):
             raise PackageImportError("Only http(s) URLs are supported.")
 
@@ -595,6 +630,7 @@ class SkillPackageImporter:
         return await asyncio.to_thread(_files_to_preview, files, source_label=f"url:{url}", skill_filter=skill_filter)
 
     async def preview_catalog_slug(self, slug: str, skill_filter: str | None = None) -> ImportPreview:
+        _require_internet_import()
         raw = await self._download(
             _CATALOG_INSTALL_URL.format(slug=slug),
             _MANIFEST_LIMITS,

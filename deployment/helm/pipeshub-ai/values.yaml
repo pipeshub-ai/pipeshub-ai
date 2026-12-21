@@ -225,6 +225,12 @@ telemetry:
   collection:
     enabled: ""
 
+# Update check (UPDATE_CHECK): once a day, when an admin opens the app, asks GitHub for the latest
+# release and tells admins when a newer one is out. It sends no data about the install. Empty keeps
+# it on; "off" turns it off (air-gapped clusters).
+updateCheck:
+  enabled: ""
+
 # Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
 # the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
 dataExplorer:
@@ -479,6 +485,18 @@ persistence:
     - ReadWriteOnce
   size: 10Gi
 
+# The code graph's scratch tables, for a repository too large to build in the memory the host has free: an ephemeral volume
+# of its own (an emptyDir with a size limit), never the shared data volume, so the build's disk is accounted and a full one
+# defers the build (`deferred_disk`) instead of filling the claim that holds uploads.
+codeGraph:
+  scratch:
+    # Blocks of the largest repository whose code graph is built here (the Chromium tree has 4.5M): the limit is
+    # blocks x 3,250 bytes (the build's own estimate, 2,600 + 25 % headroom) rounded up to Gi: 500000 -> 2Gi, 4500000 -> 14Gi.
+    # 0 (the default) adds no volume: upgrading changes nothing.
+    maxBlocks: 0
+    # Or a size of your own, any Kubernetes quantity (20Gi, 500Mi, 1Ti, 10G). It wins over maxBlocks.
+    size: ""
+
 # Node logs to stdout; the kubelet keeps it and a log collector ships it.
 # enabled also writes Node's error.log and combined.log to an emptyDir at
 # path (writable through the pod's fsGroup), kept only as long as the pod.
@@ -676,8 +694,8 @@ config:
   codeEdgeFullRebuildIntervalSeconds: ""  # (604800)
   codeEdgeBuildMaxConcurrent: ""  # (2)
   codeEdgeBuildMaxPerOrg: ""  # (1)
-  codeEdgeBuildMaxBlocks: ""  # (3000000)
   codeEdgeBuildChunkFiles: ""  # (2000)
+  codeGraphScratchDir: ""  # (a folder under the service data directory)
   codeEdgeBuildMaxFailures: ""  # (6)
   codeGraphEnabled: "true"  # false: code indexed for search, no blocks or edges
   codeGraphBackfill: "false"  # true: re-index repos of an older code-graph version on start
@@ -743,6 +761,10 @@ config:
   # is left to the proxy. Set the proxy variables, and for a TLS-inspecting proxy SSL_CERT_FILE
   # (a bundle with the public CAs and the proxy's), on the pod, and set WEB_FETCH_RENDER_JS=off.
   webFetchViaProxy: ""
+  # "false" refuses skill import from npm, GitHub, the skill catalog or a URL before any request is
+  # made; uploading a skill as a .zip or .tar.gz still works. Set "false" on a network with no route
+  # to the internet. "true" allows them; empty (not rendered) uses the default.
+  skillImportFromInternet: ""
   # Private AI modes (Settings → AI Models → Mode): lets an admin choose a Private mode, which saves
   # the mode and its settings and moves model defaults and roles to models marked local after a health
   # check; in a Private mode every model call stays on models marked local. Off by default; a mode
@@ -1653,6 +1675,13 @@ parsing:
   clientConcurrency: ""
   # Parse pods are CPU-bound (Docling layout analysis). The CPU request must
   # stay set: the pod's CPU use is measured against it.
+  # Memory: a parse pod holds the parsing service, the Docling service with its models and a parse-pool worker in one
+  # cgroup, 1.1 to 1.6 GiB at rest and up to 2.5 GiB while a PDF over 30 pages is parsed beside Docling's residue. The
+  # pod refuses a PDF it cannot hold now (429, retried) and answers a terminal 422 only when an idle pod could never
+  # hold the file. The limit must be at least the highest reading of any measured parse plus the headroom: 3 GiB for
+  # the measured corpus (docs/parse-memory-estimate.md, "Parse pod"); add about 1.1 to 1.7 GiB for every further PDF in
+  # flight. A parse that falls back from Docling to the pool is priced when the fallback starts (940 MiB plus 6.3 MiB per MiB of file, one measurement) and runs anyway when it is the only parse, or is answered 429 when another parse is running, if the pod cannot hold it.
+  # The request is the working set a warm pod holds.
   resources:
     requests:
       cpu: "1"

@@ -10,6 +10,7 @@ from pathlib import PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
+from app import platform_events
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -91,6 +92,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.sql.graph_links import move_incoming_relations
+from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
@@ -98,6 +100,7 @@ from app.connectors.core.sync.full_sync_coverage import (
     PERMISSIONS_REWRITTEN,
     FullSyncSeen,
 )
+from app.connectors.core.sync.record_changes import RecordChange
 from app.connectors.core.sync.run_context import (
     RecordOutcome,
     SkipReason,
@@ -194,12 +197,6 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
-from app.telemetry.modules.schema_metrics import record_schema_rejection
-from app.telemetry.modules.soft_delete_metrics import (
-    record_restored,
-    record_soft_deleted,
-)
-from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -229,6 +226,22 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
 )
+
+# The records the writes inside one _sync_transaction created or changed, as (record, outcome), while a record change
+# listener wants the write (None otherwise). Folded into the enclosing transaction, and handed to the listeners only when
+# the outermost one commits.
+_PENDING_RECORD_CHANGES: contextvars.ContextVar[list[tuple[Record, RecordOutcome]] | None] = contextvars.ContextVar(
+    "pending_record_changes", default=None
+)
+_REPORTED_OUTCOMES = (RecordOutcome.NEW, RecordOutcome.UPDATED)
+
+
+def _collect_record_change(record: Record, outcome: RecordOutcome | None) -> None:
+    """Note a record write for the record change listeners, when one wants the transaction's writes."""
+    # Flagged again only by the listeners' answer to this write, after its commit; with no listener, never.
+    record._record_events = False
+    if outcome in _REPORTED_OUTCOMES and (changes := _PENDING_RECORD_CHANGES.get()) is not None:
+        changes.append((record, outcome))
 
 
 class AuthenticatorLink(str, Enum):
@@ -882,11 +895,17 @@ class DataSourceEntitiesProcessor:
     @contextlib.asynccontextmanager
     async def _sync_transaction(self, *, explicit: bool | None = None) -> AsyncIterator[TransactionStore]:
         """``data_store_provider.transaction()``, noting what it wrote for a running
-        full sync only once it has committed."""
+        full sync only once it has committed, and telling the record change listeners
+        what it created or changed once the outermost transaction has committed."""
         pending: set[tuple[str, str, str]] = set()
         token = _PENDING_FULL_SYNC_SEEN.set(pending)
         pending_stats = SyncRunStats()
+        nested = _PENDING_RUN_STATS.get() is not None
         stats_token = _PENDING_RUN_STATS.set(pending_stats)
+        # Nested: collects when the enclosing transaction does. Outermost: when a listener wants the write.
+        collects = _PENDING_RECORD_CHANGES.get() is not None if nested else record_changes.collecting()
+        changes: list[tuple[Record, RecordOutcome]] | None = [] if collects else None
+        changes_token = _PENDING_RECORD_CHANGES.set(changes) if collects else None
         stamp = _REINDEX_STAMP.get()
         try:
             # A reindex's block must be able to roll back whole when its stamp check fails.
@@ -899,11 +918,21 @@ class DataSourceEntitiesProcessor:
         finally:
             _PENDING_FULL_SYNC_SEEN.reset(token)
             _PENDING_RUN_STATS.reset(stats_token)
+            if changes_token is not None:
+                _PENDING_RECORD_CHANGES.reset(changes_token)
         _stats_sink().add(pending_stats)
         for connector_id, collection, node_id in pending:
             run = self._full_sync_run(connector_id)
             if run is not None:
                 run.add(collection, node_id)
+        if changes:
+            if nested:
+                _PENDING_RECORD_CHANGES.get().extend(changes)
+            else:
+                # Before the caller publishes the indexing requests of these records, which carry the listeners' answer.
+                reported = record_changes.dispatch([RecordChange.written(record, outcome) for record, outcome in changes])
+                for record, _ in changes:
+                    record._record_events = record.id in reported
 
     @contextlib.asynccontextmanager
     async def _delete_transaction(self, **options: object) -> AsyncIterator[TransactionStore]:
@@ -941,7 +970,7 @@ class DataSourceEntitiesProcessor:
             "Graph write rejected by schema validation (collection=%s)", error.collection,
             extra={"schema_path": getattr(rule, "json_path", None), "validator": getattr(rule, "validator", None)},
         )
-        record_schema_rejection(error.collection)
+        platform_events.emit("graph.write.rejected", collection=error.collection)
 
     def _must_propagate(self, error: Exception, tx_store: TransactionStore | None) -> bool:
         """Whether a handler that logs a failure and goes on has to let this one
@@ -1113,6 +1142,9 @@ class DataSourceEntitiesProcessor:
         correlated with the sync that produced the record."""
         payload = record.to_kafka_record()
         payload["runSyncId"] = get_run_sync_id()
+        if getattr(record, "_record_events", False) is True:
+            # A record change listener asked that the indexing outcome of this request be reported.
+            payload["recordEvents"] = True
         return payload
 
     def _record_event(self, record: Record, event_type: str) -> dict[str, Any]:
@@ -1122,6 +1154,9 @@ class DataSourceEntitiesProcessor:
         """``record-events`` inside the write's own transaction where the stores allow it (see
         ``GraphTransactionStore.publish_with_commit``); False when the caller must publish after the commit."""
         if not messages:
+            return False
+        if _PENDING_RECORD_CHANGES.get():
+            # The listeners answer only after the commit, and their answer goes into these requests.
             return False
         return await tx_store.publish_with_commit(self.messaging_producer, "record-events", messages) is True
 
@@ -3847,7 +3882,7 @@ class DataSourceEntitiesProcessor:
                 # leaves is what the sweep sees if the index event is then lost.
                 record.md5_hash = None
             restored_from_trash = True
-            record_restored(DeleteSource.CONNECTOR.value, 1)
+            platform_events.emit("record.restored", source=DeleteSource.CONNECTOR.value, count=1)
             self.logger.info(
                 "Restoring %s (%s) from the trash: the source has it again", record.record_name, existing_record.id
             )
@@ -3894,6 +3929,7 @@ class DataSourceEntitiesProcessor:
             record, existing_record, restored=restored_from_trash, renamed=stored_under_its_id,
         ):
             _stats_sink().records[outcome] += 1
+        _collect_record_change(record, outcome)
         if existing_record is None:
             # A brand-new record must be stored NOT_STARTED, not the model's
             # QUEUED default. `_mark_queued_after_publish` is a CAS from
@@ -4283,7 +4319,7 @@ class DataSourceEntitiesProcessor:
             if lost:
                 # Each such record stays AUTO_INDEX_OFF with its virtual record id set, which the next sync re-sends.
                 self.logger.warning("deindex: %d of %d event(s) not published; the next sync retries them", lost, len(deindex_events))
-                record_deindex("publish_failed", lost)
+                platform_events.emit("indexing_filter.records.deindexed", outcome="publish_failed", count=lost)
 
         await self._publish_membership_sync(moved_virtual_record_ids)
 
@@ -4343,7 +4379,7 @@ class DataSourceEntitiesProcessor:
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
             self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
-            record_deindex(outcome, count)
+            platform_events.emit("indexing_filter.records.deindexed", outcome=outcome, count=count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
         await notify_connector_slice_committed((record.connector_id for record, _ in batch_slice), self.org_id or None)
@@ -4990,10 +5026,12 @@ class DataSourceEntitiesProcessor:
                         await tx_store.upsert_record_under_parent(
                             new_record, new_record.parent_external_record_id or None
                         )
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
                     else:
                         # The release shares this write: on Neo4j each statement commits on
                         # its own, so a release written first outlived a refused move.
                         await tx_store.batch_upsert_records([new_record], release_trashed_external_ids=True)
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
 
                         # existing_record=None forces _handle_parent_record to build a
                         # fresh parent edge (the stale one was deleted above). It runs
@@ -5191,7 +5229,7 @@ class DataSourceEntitiesProcessor:
             if set(restored) != set(ids):
                 # Raising rolls the whole batch back, so it is never half restored.
                 raise await self._restore_refusal(tx_store, connector_id, items, reclaim, ids, restored)
-        record_restored(DeleteSource(restore_source).value, len(restored))
+        platform_events.emit("record.restored", source=DeleteSource(restore_source).value, count=len(restored))
         await notify_kb_records_changed(connector_id, getattr(self, "org_id", None) or None)
         # The trash dropped the title points; write them back (after the commit).
         await self._publish_record_titles((await self.get_typed_records_by_ids(restored)).values())
@@ -5871,7 +5909,7 @@ class DataSourceEntitiesProcessor:
         delete_source: DeleteSource,
     ) -> None:
         """After the trash transaction commits: count it and refresh the search caches."""
-        record_soft_deleted(DeleteSource(delete_source).value, marked)
+        platform_events.emit("record.soft_deleted", source=DeleteSource(delete_source).value, count=marked)
         if marked:
             await notify_kb_records_changed(connector_id, org_id)
             await self._access_changed([connector_id], org_id)
