@@ -23,6 +23,13 @@ from app.services.messaging.interface.producer import IMessagingProducer
 from harness_core.clock import SystemClock
 
 
+def _give_graph_provider(service: object, graph_provider: Any) -> None:  # noqa: ANN401
+    """Hand the graph provider to a refresh service that takes one; a replacement class with only start/stop is left as is."""
+    set_graph_provider = getattr(service, "set_graph_provider", None)
+    if set_graph_provider is not None:
+        set_graph_provider(graph_provider)
+
+
 class StartupService:
     """Service for application startup tasks"""
 
@@ -75,7 +82,7 @@ class StartupService:
                     toolset_token_refresh_service = ToolsetTokenRefreshService(
                         configuration_service
                     )
-                    toolset_token_refresh_service.set_graph_provider(graph_provider)
+                    _give_graph_provider(toolset_token_refresh_service, graph_provider)
                     if oauth_config_resolver is not None:
                         toolset_token_refresh_service._oauth_config_resolver = (
                             oauth_config_resolver
@@ -86,7 +93,7 @@ class StartupService:
 
                     # Initialize MCP server token refresh service (separate from connectors/toolsets)
                     mcp_token_refresh_service = MCPTokenRefreshService(configuration_service)
-                    mcp_token_refresh_service.set_graph_provider(graph_provider)
+                    _give_graph_provider(mcp_token_refresh_service, graph_provider)
                     await mcp_token_refresh_service.start(wait_for_initial_refresh=False)
                     self._mcp_token_refresh_service = mcp_token_refresh_service
                     self.logger.info("✅ MCP token refresh service initialized")

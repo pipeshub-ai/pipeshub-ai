@@ -255,21 +255,25 @@ _MOD = "app.connectors.core.base.token_service.startup_service"
 def _one_argument_subclasses() -> tuple[type, type]:
     """Subclasses that override ``__init__(self, configuration_service)``, as a replacement class may, and do not start
     background work."""
-    from app.connectors.core.base.token_service.mcp_token_refresh_service import MCPTokenRefreshService
-    from app.connectors.core.base.token_service.toolset_token_refresh_service import ToolsetTokenRefreshService
+    from app.connectors.core.base.token_service.mcp_token_refresh_service import (
+        MCPTokenRefreshService,
+    )
+    from app.connectors.core.base.token_service.toolset_token_refresh_service import (
+        ToolsetTokenRefreshService,
+    )
 
     class Toolset(ToolsetTokenRefreshService):
-        def __init__(self, configuration_service) -> None:  # noqa: ANN001
+        def __init__(self, configuration_service: object) -> None:
             super().__init__(configuration_service)
 
-        async def start(self, wait_for_initial_refresh: bool = True) -> None:  # noqa: FBT001, FBT002
+        async def start(self, wait_for_initial_refresh: bool = True) -> None:
             self._running = True
 
     class Mcp(MCPTokenRefreshService):
-        def __init__(self, configuration_service) -> None:  # noqa: ANN001
+        def __init__(self, configuration_service: object) -> None:
             super().__init__(configuration_service)
 
-        async def start(self, wait_for_initial_refresh: bool = True) -> None:  # noqa: FBT001, FBT002
+        async def start(self, wait_for_initial_refresh: bool = True) -> None:
             self._running = True
 
     return Toolset, Mcp
@@ -296,6 +300,28 @@ class TestGraphProviderPassThrough:
         assert toolset.configuration_service is mcp.configuration_service is config_service
         assert toolset._graph_provider is graph_provider
         assert mcp._graph_provider is graph_provider
+
+    async def test_replacements_without_the_setter_still_start(self) -> None:
+        class StartStopOnly:
+            def __init__(self, configuration_service: object) -> None:
+                self.started = False
+
+            async def start(self, wait_for_initial_refresh: bool = True) -> None:
+                self.started = True
+
+            async def stop(self) -> None:
+                self.started = False
+
+        svc = _make_service()
+        with patch(f"{_MOD}.credentials_switch_on", return_value=False), patch(
+            f"{_MOD}.TokenRefreshService", return_value=AsyncMock()
+        ), patch(f"{_MOD}.ToolsetTokenRefreshService", StartStopOnly), patch(f"{_MOD}.MCPTokenRefreshService", StartStopOnly):
+            await svc.initialize(_make_mock_config_service(), _make_mock_graph_provider())
+
+        assert svc._initialized is True
+        assert svc.get_toolset_token_refresh_service().started is True
+        assert svc.get_mcp_token_refresh_service().started is True
+        assert not hasattr(svc.get_toolset_token_refresh_service(), "_graph_provider")
 
     @pytest.mark.parametrize(
         "cls_path",
