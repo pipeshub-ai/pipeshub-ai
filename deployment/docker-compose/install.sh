@@ -3336,6 +3336,10 @@ if $FLAG_UNINSTALL; then
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
+  # A one-click upgrade still running would start the stack again once this has removed it.
+  if [[ -f "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" ]] && bash "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" --busy; then
+    die "A one-click upgrade is running (see .pipeshub-upgrade.log); uninstall once it has finished. Nothing was changed."
+  fi
   update_helper --remove
   # Enable ALL profiles so down -v includes every profile-gated service's
   # volume (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which

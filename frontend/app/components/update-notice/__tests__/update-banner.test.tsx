@@ -197,8 +197,39 @@ describe('UpdateBanner', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Upgrade to 1.4.0' }));
       await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole('button', { name: 'Upgrade now' })).toBeNull();
+      api.get.mockResolvedValue({ data: status({ oneClick: { ...ready, requested: true } }) });
       land({ data: { requested: '1.4.0' } });
-      expect(await screen.findByRole('button', { name: 'Upgrade now' })).toBeTruthy();
+      expect(await screen.findByText(/Upgrade to 1\.4\.0 requested/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Upgrade now' })).toBeNull();
+      expect(api.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('follows an accepted request even when the next status read fails', async () => {
+      api.get.mockResolvedValueOnce({ data: status({ oneClick: ready }) }).mockRejectedValue(new Error('restarting'));
+      api.post.mockResolvedValue({ data: { requested: '1.4.0' } });
+      show();
+      fireEvent.click(await screen.findByRole('button', { name: 'Upgrade now' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Upgrade to 1.4.0' }));
+      expect(await screen.findByText(/Upgrade to 1\.4\.0 requested/)).toBeTruthy();
+      await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole('button', { name: 'Upgrade now' })).toBeNull();
+    });
+
+    it('says how the upgrade ended once the new release runs and nothing is on offer', async () => {
+      const done = (report: NonNullable<UpdateStatus['oneClick']>['report']) =>
+        status({ current: '1.4.0', updateAvailable: false, oneClick: { ...ready, report } });
+      api.get.mockResolvedValue({ data: done({ state: 'failed', version: '1.4.0' }) });
+      show();
+      expect(await screen.findByText(/upgrade to 1\.4\.0 failed/)).toBeTruthy();
+      cleanup();
+      api.get.mockResolvedValue({ data: done({ state: 'running', version: '1.4.0' }) });
+      show();
+      expect(await screen.findByText(/Upgrading to 1\.4\.0/)).toBeTruthy();
+      cleanup();
+      api.get.mockResolvedValue({ data: done({ state: 'succeeded', version: '1.4.0' }) });
+      show();
+      await waitFor(() => expect(api.get).toHaveBeenCalled());
+      expect(screen.queryByTestId('update-banner')).toBeNull();
     });
 
     it('follows a running upgrade even after a newer release is offered', async () => {

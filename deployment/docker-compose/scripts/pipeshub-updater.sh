@@ -89,17 +89,25 @@ newer() {
   (( 10#$a3 > 10#$b3 ))
 }
 
-# The version label of this install's running app container (release builds carry it, local builds leave it
-# empty). Not the image .env names: install.sh pins the new image before Compose replaces the container, so after
-# a failed upgrade .env can name a release that never started. -ef: the same folder, whatever symlinks lead to it.
+# The release this install's running app container has: its image's version label, else the release in the tag
+# it was started from (1.3.0 was published without the label; a rolling tag such as slim or latest names none).
+# Empty when neither says. Not the image .env names: install.sh pins the new image before Compose replaces the
+# container, so after a failed upgrade .env can name a release that never started. -ef: the same folder, whatever
+# symlinks lead to it.
 running_version() {
-  local cid wd
+  local cid wd v ref
   for cid in $(docker ps -q --filter label=com.docker.compose.service=pipeshub-ai 2>/dev/null); do
     wd="$(docker inspect "$cid" --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' 2>/dev/null)" || continue
-    if [[ -n "$wd" && "$wd" -ef "$COMPOSE_DIR" ]]; then
-      docker inspect "$cid" --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null || true
-      return 0
+    [[ -n "$wd" && "$wd" -ef "$COMPOSE_DIR" ]] || continue
+    v="$(docker inspect "$cid" --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null || true)"
+    if [[ ! "$v" =~ $RELEASE_RE ]]; then
+      ref="$(docker inspect "$cid" --format '{{ .Config.Image }}' 2>/dev/null || true)"
+      ref="${ref%%@*}"
+      v=""
+      [[ "${ref##*/}" == *:* ]] && v="${ref##*:}" && v="${v%-slim}"
     fi
+    printf '%s\n' "$v"
+    return 0
   done
 }
 
@@ -129,8 +137,17 @@ take_request() {
   rm -rf "$TAKEN"
 }
 
-# Anything else in the inbox goes too: launchd runs this for as long as the folder is not empty.
-clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true; }
+# Anything else in the inbox goes too: launchd runs this for as long as the folder is not empty. A request that
+# arrived meanwhile stays, for the next run (systemd and launchd start one while it is there).
+clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 ! -name request -exec rm -rf {} + 2>/dev/null || true; }
+
+# 0 while an upgrade holds the lock (its owner still running), for install.sh --uninstall.
+busy() {
+  local pid started
+  pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
+  started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]
+}
 
 proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: pid -> when it started, or ""
 
@@ -138,11 +155,8 @@ proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: 
 # another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
 # lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
 lock() {
-  local pid started
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
-    started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]; then return 1; fi
+    busy && return 1
     rm -rf "$LOCK_DIR"
     mkdir "$LOCK_DIR" 2>/dev/null || return 1
   fi
@@ -150,13 +164,14 @@ lock() {
   trap 'rm -rf "$LOCK_DIR"' EXIT
 }
 
-# rollback.sh goes back to the last line here; a rolling tag (slim, latest) would not go back, so record the release.
+# rollback.sh goes back to the last line here: the release that ran. Not IMAGE_TAG as such: a rolling tag (slim,
+# latest) would not go back, and after a failed upgrade a release tag can already name the release not yet running.
 record_history() { # args: running release, IMAGE_TAG
   local prev
   case "$2" in
     slim|*-slim) prev="$1-slim" ;;
     latest|'') prev="$1" ;;
-    *) prev="$2" ;;
+    *) if [[ "$2" =~ $RELEASE_RE ]]; then prev="$1"; else prev="$2"; fi ;;
   esac
   if [[ "$(tail -1 "$HISTORY_FILE" 2>/dev/null | cut -d' ' -f2 || true)" != "$prev" ]]; then
     printf '%s %s\n' "$(now)" "$prev" >>"$HISTORY_FILE"
@@ -245,6 +260,9 @@ install_watcher() {
   fi
   # Run by an upgrade this watcher started: reloading it now would stop that upgrade (launchd kills the job).
   if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]]; then write_outbox helper.json '{"protocol":1}'; return 0; fi
+  # Set up only where the app can tell its own release (and so offers upgrades) and this helper can check it.
+  [[ "$(running_version)" =~ $RELEASE_RE ]] \
+    || skip "the running app image does not say which release it is (no version label, and a tag such as slim or latest)"
   # Unit files and plists name these paths as they are: no spaces, quotes or systemd specifiers.
   # shortcut: install folders with other characters get the copy-paste command; quote them when someone needs it.
   [[ "$SCRIPT_PATH" =~ ^[A-Za-z0-9._/-]+$ ]] || skip "the install folder's path has characters the watcher cannot name"
@@ -253,6 +271,10 @@ install_watcher() {
       grep -qi microsoft /proc/version 2>/dev/null && skip "Windows (WSL) is not supported yet"
       [[ -d "${PIPESHUB_SYSTEMD_RUNTIME:-/run/systemd/system}" ]] || skip "this Linux host does not run systemd"
       [[ "$(id -u)" == 0 ]] || skip "setting up the watcher needs root (run install.sh with sudo)"
+      # It runs these files as root later, unattended: none of them may be writable by every user on the host.
+      [[ -z "$(find "$COMPOSE_DIR" "$COMPOSE_DIR/scripts" "$SCRIPT_PATH" "$COMPOSE_DIR/install.sh" "$ENV_FILE" \
+        "$COMPOSE_DIR/docker-compose.yml" -maxdepth 0 -perm -0002 2>/dev/null)" ]] \
+        || skip "the install folder or its files are writable by every user; chmod o-w them first"
       chown "$APP_UID:$APP_UID" "$INBOX"
       chmod 700 "$INBOX"
       systemd_units path >"$SYSTEMD_DIR/${UNIT}.path"
@@ -282,6 +304,7 @@ remove_watcher() {
   rm -f "$OUTBOX/helper.json"
   # A request left waiting is dropped too, so turning the helper back on never acts on an old click.
   clear_inbox
+  rm -rf "$INBOX/request"
   case "$os" in
     Linux)
       if [[ -f "$SYSTEMD_DIR/${UNIT}.path" ]]; then
@@ -303,6 +326,7 @@ main() {
   case "${1:-}" in
     --install) install_watcher ;;
     --remove) remove_watcher ;;
+    --busy) busy ;;
     '') handle ;;
     *) echo "usage: $0 [--install|--remove]" >&2; exit 2 ;;
   esac

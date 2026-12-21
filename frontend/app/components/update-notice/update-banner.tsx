@@ -77,30 +77,71 @@ export function UpdateBanner() {
   // From the click until the status refresh: the cached status still reads idle, so no second request meanwhile.
   const [submitting, setSubmitting] = useState(false);
 
+  const remember = (version: string) => {
+    try {
+      window.localStorage.setItem(DISMISSED_KEY, version);
+    } catch {
+      // Not remembered: it shows again on the next page load.
+    }
+    setDismissed(version);
+  };
+
+  // Once the new release runs, nothing is on offer, but the helper can still be finishing (running) or have found
+  // the new release unhealthy (failed): say so.
+  const last = data?.oneClick?.report;
+  const finishing =
+    !data?.updateAvailable && last && (last.state === 'running' || last.state === 'failed') && last.version === data?.current
+      ? last
+      : null;
+  if (isAdmin && finishing && dismissed !== finishing.version) {
+    return (
+      <Callout.Root color="blue" size="1" role="status" data-testid="update-banner" style={{ borderRadius: 0, flexShrink: 0 }}>
+        <Callout.Icon>
+          <MaterialIcon name="system_update_alt" size={16} />
+        </Callout.Icon>
+        <Flex align="start" justify="between" gap="2" style={{ width: '100%' }}>
+          <Text size="2">
+            {t(finishing.state === 'running' ? 'updateNotice.upgrading' : 'updateNotice.upgradeFailed', {
+              latest: finishing.version,
+            })}
+          </Text>
+          <IconButton
+            size="1"
+            variant="ghost"
+            color="gray"
+            className="touch-hit"
+            onClick={() => remember(finishing.version)}
+            aria-label={t('updateNotice.dismiss')}
+          >
+            <MaterialIcon name="close" size={16} />
+          </IconButton>
+        </Flex>
+      </Callout.Root>
+    );
+  }
+
   const latest = data?.updateAvailable ? data.latest : null;
   if (!isAdmin || !latest || dismissed === latest.version) return null;
   const command = upgradeCommand(data?.upgradeTag ?? latest.version);
 
-  const dismiss = () => {
-    try {
-      window.localStorage.setItem(DISMISSED_KEY, latest.version);
-    } catch {
-      // Not remembered: it shows again on the next page load.
-    }
-    setDismissed(latest.version);
-  };
+  const dismiss = () => remember(latest.version);
 
   const upgrade = async () => {
     setConfirming(false);
     setRequestFailed(false);
     setSubmitting(true);
+    let accepted = false;
     try {
       await apiClient.post('/api/v1/health/updates/upgrade', { version: latest.version }, { suppressErrorToast: true });
+      accepted = true;
     } catch {
       setRequestFailed(true);
     }
     try {
-      await mutate();
+      // Accepted: mark it requested in the cache before asking again, so a status read that fails (the restart can
+      // begin within seconds) leaves the banner following the upgrade, and retrying, rather than offering it again.
+      if (accepted) await mutate((d) => (d?.oneClick ? { ...d, oneClick: { ...d.oneClick, requested: true } } : d));
+      else await mutate();
     } finally {
       setSubmitting(false);
     }

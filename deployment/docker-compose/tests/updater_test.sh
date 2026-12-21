@@ -25,7 +25,8 @@ refute() { # args: name haystack needle
 # A fresh install folder with the helper, a stub installer and stub docker/curl on PATH.
 # FAKE_RUNNING: the running app container's version label. FAKE_RELEASE: GitHub's answer (empty: 404).
 # FAKE_INSTALL_EXIT: the stub installer's exit code. FAKE_STAYS: set, the installer leaves the old container
-# running. FAKE_INSTALL_SLEEP: seconds the installer takes.
+# running. FAKE_INSTALL_SLEEP: seconds the installer takes. FAKE_IMAGE: the image ref the container was started
+# from. FAKE_UNLABELED: the new release's image has no version label (1: started from its release tag; rolling: from slim).
 setup() { # args: IMAGE_TAG
   WORK="$(mktemp -d "$TMP_ROOT/install.XXXXXX")"
   mkdir -p "$WORK/scripts" "$WORK/updates/inbox" "$WORK/updates/outbox" "$WORK/bin"
@@ -39,7 +40,10 @@ if [[ -n "${FAKE_INSTALL_SLEEP:-}" ]]; then
   rm -f "$(dirname "$0")/updates/outbox/status.json"; sleep "$FAKE_INSTALL_SLEEP"
   cp "$(dirname "$0")/updates/outbox/status.json" "$(dirname "$0")/install.saw" 2>/dev/null
 fi
-if [[ -n "${FAKE_UNLABELED:-}" ]]; then : >"$(dirname "$0")/running.version"
+if [[ -n "${FAKE_UNLABELED:-}" ]]; then
+  : >"$(dirname "$0")/running.version"
+  if [[ "$FAKE_UNLABELED" == rolling ]]; then tag=slim; else tag="$3"; fi
+  printf 'pipeshubai/pipeshub-ai:%s@sha256:new\n' "$tag" >"$(dirname "$0")/running.image"
 elif [[ -z "${FAKE_STAYS:-}" ]]; then printf '%s\n' "${3%-slim}" >"$(dirname "$0")/running.version"; fi
 exit "${FAKE_INSTALL_EXIT:-0}"
 EOF
@@ -53,6 +57,8 @@ case "$*" in
   "inspect mine "*working_dir*) printf '%s\n' "$FAKE_WORK" ;;
   "inspect mine "*image.version*)
     if [[ -f "$FAKE_WORK/running.version" ]]; then cat "$FAKE_WORK/running.version"; else printf '%s\n' "${FAKE_RUNNING:-}"; fi ;;
+  "inspect mine "*Config.Image*)
+    if [[ -f "$FAKE_WORK/running.image" ]]; then cat "$FAKE_WORK/running.image"; else printf '%s\n' "${FAKE_IMAGE:-}"; fi ;;
 esac
 EOF
   cat >"$WORK/bin/curl" <<'EOF'
@@ -64,6 +70,7 @@ EOF
   chmod +x "$WORK/bin/docker" "$WORK/bin/curl"
   export FAKE_LOG="$WORK/fake.log" FAKE_WORK="$WORK" FAKE_RUNNING=1.3.0 FAKE_INSTALL_EXIT=0 PIPESHUB_UPDATER_SETTLE_SECS=0
   unset FAKE_STAYS FAKE_INSTALL_SLEEP FAKE_UNLABELED
+  export FAKE_IMAGE="pipeshubai/pipeshub-ai:slim@sha256:old"
   export FAKE_RELEASE='{"tag_name": "v1.4.0", "draft": false, "prerelease": false}'
   : >"$FAKE_LOG"
 }
@@ -118,7 +125,13 @@ setup slim
 export FAKE_RUNNING=""
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
-check "a local build (no version label) is never upgraded" "$(status)" '"reason":"unknown-current"'
+check "a container that does not say its release (no label, a rolling tag) is never upgraded" "$(status)" '"reason":"unknown-current"'
+setup slim
+export FAKE_RUNNING="" FAKE_IMAGE="pipeshubai/pipeshub-ai:1.3.0-slim@sha256:old"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "one with no label started from a release tag (as published 1.3.0) is read from the tag and upgraded" "$(args)" "--version 1.4.0-slim"
+check "and that release is what rollback.sh goes back to" "$(cat "$WORK/.pipeshub-image-history")" " 1.3.0-slim"
 setup slim
 printf 'IMAGE_SOURCE=local\nIMAGE_TAG=slim\n' >"$WORK/.env"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
@@ -139,10 +152,19 @@ printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "an exported, quoted IMAGE_TAG is read as install.sh reads it" "$(args)" "--version 1.4.0-slim"
 
+setup 1.4.0
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "a release tag .env already moved on is recorded as the release that ran" "$(cat "$WORK/.pipeshub-image-history")" " 1.3.0"
+refute "not as the tag .env names" "$(cat "$WORK/.pipeshub-image-history")" " 1.4.0"
+
 echo "== a request whose text has not landed yet is waited for"
 setup slim
 : >"$WORK/updates/inbox/request"
-( sleep 1; printf '1.4.0\n' >>"$WORK/.pipeshub-upgrade-request" ) &
+( for _ in $(seq 50); do
+    if [[ -e "$WORK/.pipeshub-upgrade-request" ]]; then printf '1.4.0\n' >>"$WORK/.pipeshub-upgrade-request"; break; fi
+    sleep 0.1
+  done ) &
 run >/dev/null
 wait
 check "it runs once the text arrives" "$(args)" "--version 1.4.0-slim"
@@ -209,7 +231,28 @@ setup slim
 export FAKE_UNLABELED=1
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
-check "so is a new container with no version label: what runs cannot be confirmed" "$(status)" '"state":"failed","version":"1.4.0","reason":"not-running"'
+check "a new container with no version label, started from the release tag, is that release" "$(status)" '"state":"succeeded"'
+setup slim
+export FAKE_UNLABELED=rolling
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "one that names no release at all is not a success: what runs cannot be confirmed" "$(status)" '"state":"failed","version":"1.4.0","reason":"not-running"'
+
+echo "== the inbox"
+setup slim
+mkdir -p "$WORK/updates/inbox/junk"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+(cd "$WORK" && bash -c 'source scripts/pipeshub-updater.sh; clear_inbox')
+[[ -f "$WORK/updates/inbox/request" && ! -e "$WORK/updates/inbox/junk" ]] \
+  && pass "clearing it keeps a request that arrived meanwhile, for the next run" \
+  || fail "clearing it keeps a request that arrived meanwhile, for the next run"
+
+echo "== --busy, for install.sh --uninstall"
+setup slim
+run --busy >/dev/null && fail "no upgrade running: not busy" || pass "no upgrade running: not busy"
+mkdir "$WORK/.pipeshub-upgrade.lock"
+printf '%s\n%s\n' "$$" "$(ps -o lstart= -p $$ | tr -s ' ')" >"$WORK/.pipeshub-upgrade.lock/owner"
+run --busy >/dev/null && pass "a running upgrade: busy" || fail "a running upgrade: busy"
 
 echo "== a long upgrade keeps reporting"
 setup slim
@@ -254,7 +297,7 @@ check "an install built from source is skipped, with the reason" "$out" "builds 
 [[ ! -e "$WORK/updates/outbox/helper.json" ]] && pass "and a helper set up before is taken away" || fail "and a helper set up before is taken away"
 
 setup slim
-out="$(HOME="$TMP_ROOT/home-docs" PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" bash -c '
+out="$(HOME="$TMP_ROOT/home-docs" FAKE_WORK="$TMP_ROOT/home-docs/Documents/pipeshub" PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" bash -c '
   mkdir -p "$HOME/Documents/pipeshub" && cp -R "'"$WORK"'/." "$HOME/Documents/pipeshub/" &&
   PATH="'"$WORK"'/bin:$PATH" bash "$HOME/Documents/pipeshub/scripts/pipeshub-updater.sh" --install' 2>&1)"
 check "macOS: an install under Documents is skipped, with the reason" "$out" "keeps background helpers out of Documents"
@@ -268,6 +311,19 @@ if [[ "$(id -u)" != 0 ]]; then
   out="$(PIPESHUB_UPDATER_OS=Linux PIPESHUB_SYSTEMD_RUNTIME="$TMP_ROOT/systemd-run" run --install)"
   check "Linux without root is skipped, with the reason" "$out" "needs root"
 fi
+printf '#!/usr/bin/env bash\n[[ "$1" == -u ]] && echo 0 || exec /usr/bin/id "$@"\n' >"$WORK/bin/id"
+chmod +x "$WORK/bin/id"
+mkdir -p "$TMP_ROOT/systemd-run"
+chmod o+w "$WORK/install.sh"
+out="$(PIPESHUB_UPDATER_OS=Linux PIPESHUB_SYSTEMD_RUNTIME="$TMP_ROOT/systemd-run" run --install)"
+check "Linux: an install whose files every user can write is skipped, since root runs them later" "$out" "writable by every user"
+chmod o-w "$WORK/install.sh"
+rm -f "$WORK/bin/id"
+setup slim
+export FAKE_RUNNING=""
+out="$(PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install)"
+check "an app image that does not say its release is skipped, with the reason" "$out" "does not say which release it is"
+export FAKE_RUNNING=1.3.0
 out="$(PIPESHUB_UPDATER_OS=FreeBSD run --install)"
 check "another system is skipped, with the reason" "$out" "FreeBSD is not supported yet"
 
