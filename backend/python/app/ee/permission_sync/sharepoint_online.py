@@ -127,6 +127,14 @@ def merge_permission(permissions: dict[tuple[str, str], Permission], permission:
         permissions[key] = permission
 
 
+class GrantsUnknown(RuntimeError):
+    """What a part grants is unknown because a read it depends on failed earlier in the run (a site's groups, a
+    group's members, the user listing), where that failure was recorded with its own class. Declared ``unavailable``
+    so this consequence never turns a SharePoint refusal into our own failure."""
+
+    log_error_class = "unavailable"
+
+
 class SharePointPermissionsMixin:
     """The permission-reading half of ``SharePointConnector``."""
 
@@ -169,7 +177,7 @@ class SharePointPermissionsMixin:
         """Raises while no disabled set is known: a member list filtered by an incomplete set could include an
         account the tenant has disabled, so what it grants is unknown and the caller keeps what is stored."""
         if self._disabled_set_unknown:
-            raise RuntimeError("the disabled accounts are not known yet; no group member list is read")
+            raise GrantsUnknown("the disabled accounts are not known yet; no group member list is read")
 
     async def _fetch_graph_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
         """The enabled user accounts of an Entra group (through nested groups), or of its owners.
@@ -435,9 +443,9 @@ class SharePointPermissionsMixin:
         if group_id is None or not site_id:
             return []
         if site_id not in self._site_groups_read:
-            raise RuntimeError(f"the SharePoint groups of site {site_id} were not read in this run")
+            raise GrantsUnknown(f"the SharePoint groups of site {site_id} were not read in this run")
         if str(group_id) in self._unreadable_site_groups.get(site_id, set()):
-            raise RuntimeError(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
+            raise GrantsUnknown(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
         permissions = [Permission(
             external_id=f"{site_id}-{group_id}",
             email=None,

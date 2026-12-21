@@ -37,6 +37,7 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SyncHealth,
 )
 from app.models.entities import AppUser
+from app.models.permission import PermissionType
 from app.services.notification.types import NotificationOutcome
 from app.utils.error_class import classify_error, level_for
 
@@ -123,6 +124,18 @@ class TestSyncHealth:
         connector._note_unreadable(raised.value)
 
         assert connector._health.error_class == error_class
+
+    async def test_a_group_whose_members_were_refused_does_not_make_its_grants_our_failure(self) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector._health.skipped("members of SharePoint group Owners on site s", "Forbidden", cause=_graph_error(403))
+        connector._site_groups_read, connector._unreadable_site_groups = {"s"}, {"s": {"3"}}
+
+        with pytest.raises(RuntimeError) as raised:
+            connector._site_group_permissions("s", 3, PermissionType.READ)
+        connector._note_unreadable(raised.value)
+
+        assert connector._health.error_class == "forbidden"
 
     async def test_an_unreadable_item_permission_read_takes_the_class_of_what_failed(self) -> None:
         connector = _permission_connector([])

@@ -1309,6 +1309,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 self._cache_site(root_site, is_root=True)
         except Exception as e:
             self.logger.warning(f"⚠️ Root site access failed: {e}")
+            self._health.note(e)  # the class of what failed, ahead of the "site discovery" skip
             complete = False
 
         try:
@@ -1328,6 +1329,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response = await self._graph_read(self.client.sites.with_url(next_link).get)
         except Exception as e:
             self.logger.warning(f"⚠️ Site listing failed: {e}")
+            self._health.note(e)
             complete = False
 
         if self.enable_subsite_discovery:
@@ -1384,6 +1386,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response = await self._graph_read(builder.with_url(next_link).get)
         except Exception as e:
             self.logger.warning(f"⚠️ Subsite discovery failed for site {site_id}: {e}")
+            self._health.note(e)
             return None
         return subsites
 
