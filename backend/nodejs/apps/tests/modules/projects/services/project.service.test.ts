@@ -8,6 +8,8 @@ import { getProjectRepository } from '../../../../src/libs/repositories/project'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { MongoConversationRepository } from '../../../../src/libs/repositories/conversation/mongo';
 import { matchesFilter } from '../../enterprise_search/controller/chat-test-harness';
+import { setNotificationRepository } from '../../../../src/libs/repositories/notification';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { testAcl } from '../../enterprise_search/helpers/test-extensions';
@@ -1221,8 +1223,22 @@ describe('ProjectService', () => {
 
   describe('upsertMembers', () => {
     let bumps: ReturnType<typeof stubAclBumps>;
+    /** Who was told they were added. */
+    let noticesFor: unknown[];
     beforeEach(() => {
       bumps = stubAclBumps();
+      noticesFor = [];
+      setUserRepository({ getAny: async () => ({ fullName: 'Asha' }) } as never);
+      setNotificationRepository({
+        insertNew: async (rows: Array<{ assignedTo: unknown }>) => {
+          noticesFor.push(...rows.map((row) => row.assignedTo));
+          return { inserted: [], duplicates: 0, refused: [] };
+        },
+      } as never);
+    });
+    afterEach(() => {
+      setUserRepository();
+      setNotificationRepository();
     });
 
     it('stores a team id as the graph id string, not an ObjectId', async () => {
@@ -1312,6 +1328,7 @@ describe('ProjectService', () => {
       );
       expect(added?.role).to.equal('viewer');
       expect(added?.addedBy.toString()).to.equal(OWNER_ID);
+      expect(noticesFor).to.deep.equal([OUTSIDER_ID]);
     });
 
     it('adds a team member distinctly from a user member sharing the same principalId', async () => {

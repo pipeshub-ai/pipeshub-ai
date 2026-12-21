@@ -28,6 +28,7 @@ import {
   ProjectRole,
 } from '../types/project.interfaces';
 import { envFlag } from '../../../libs/utils/env-flags';
+import { notifyAddedToProject } from '../utils/project-added-notice';
 import { keepSavedSourceNames } from '../utils/saved-source-names';
 import {
   ConversationAclExtension,
@@ -727,6 +728,7 @@ export class ProjectService {
       throw new NotFoundError('Project not found');
     }
     await bumpAclVersions('project', orgId, [projectId]);
+    await notifyAddedToProject(project, saved, userId);
     return saved;
   }
 
