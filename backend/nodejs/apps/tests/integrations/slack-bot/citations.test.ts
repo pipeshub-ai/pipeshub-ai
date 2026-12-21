@@ -119,4 +119,15 @@ describe('slack-bot citations: rewriteCitationsForSlack', () => {
       expect(sources).to.not.include('/record/r1');
     }
   });
+
+  it('reads a stored kind that is no string as an ordinary citation, in the answer and under Sources', () => {
+    for (const sourceKind of [42, null, { kind: 'chat' }, ['chat']]) {
+      const record = {
+        citationId: 'c1',
+        citationData: { chunkIndex: 1, metadata: { recordId: 'r1', recordName: 'Launch plan', webUrl: 'https://drive.test/plan', sourceKind } },
+      };
+      expect(rewriteCitationsForSlack('Q3 grew [1](/record/r1).', [record] as never, 'https://app.test')).to.include('https://drive.test/plan');
+      expect(JSON.stringify(citationSourceBlocks([record] as never))).to.include('https://drive.test/plan');
+    }
+  });
 });

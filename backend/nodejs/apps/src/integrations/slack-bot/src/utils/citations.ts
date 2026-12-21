@@ -117,9 +117,9 @@ export function stripTinyRefCitationLinks(text: string): string {
 
 /** A chat citation holds no text and names no record page, so the bot neither links it nor lists it as a source. */
 export function isChatCitation(citation: SlackCitationLike): boolean {
-  return (
-    citation.citationData.metadata.sourceKind?.trim().toLowerCase() === 'chat'
-  );
+  // A stored kind is whatever was written, a non-string included: only a string can name chat.
+  const kind: unknown = citation.citationData.metadata.sourceKind;
+  return typeof kind === 'string' && kind.trim().toLowerCase() === 'chat';
 }
 
 /**
