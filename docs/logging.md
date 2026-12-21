@@ -640,7 +640,8 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
 - A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
   customer's own, so the lines that record a refused model call (`llm_call.failed`, `structured_llm.failed`, and in indexing
   `document_classify.failed` and `document_extraction.failed`) log it at ERROR the first time for the org within an hour and
-  at WARNING after (`error_class.model_key_level`): one alert per org and hour, which still catches a key of ours. Table
+  at WARNING after (`error_class.model_key_level`): one alert per org and hour in each process (the gate is
+  `log_once`'s, process-local; each service worker and replica keeps its own), which still catches a key of ours. Table
   enrichment and named-entity extraction raise it; their job's end line (`index.end` or `message.end`) is a WARNING until the
   job is given up.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
