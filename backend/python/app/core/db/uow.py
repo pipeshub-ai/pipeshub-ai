@@ -37,7 +37,7 @@ from typing import Any, Literal, NamedTuple, TypeVar, cast
 
 import asyncpg
 
-from app import edition
+from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
 from app.core.db import catalog
@@ -63,20 +63,12 @@ from app.core.db.errors import (
 )
 from app.core.db.pool import connect_failure, create_pool, lost_state
 from app.services.graph_db import attr_rev
-from app.telemetry.backend import METRICS_BACKEND
 from app.utils import db_query_log, error_class, graph_call_metrics
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 Isolation = Literal["read_committed", "repeatable_read", "serializable"]
 
-_BUCKETS = (0.001, 0.005, 0.02, 0.1, 0.5, 2, 10, 60)
-QUERY_SECONDS = METRICS_BACKEND.histogram("pipeshub_pg_query_seconds", "Statement duration", ["service", "site", "class"], _BUCKETS)
-UOW_SECONDS = METRICS_BACKEND.histogram("pipeshub_pg_uow_seconds", "Unit of work duration", ["service", "outcome"], _BUCKETS)
-POOL_WAIT = METRICS_BACKEND.histogram("pipeshub_pg_pool_wait_seconds", "Wait for a pooled connection", ["service"], _BUCKETS)
-RETRIES = METRICS_BACKEND.counter("pipeshub_pg_retries_total", "Unit-of-work retries", ["code"])
-ROLE_LEAKS = METRICS_BACKEND.counter("pipeshub_pg_session_role_leak_total", "Session-level SET ROLE found on a pooled connection", ["service"])
-ORG_MISSING = METRICS_BACKEND.counter("pipeshub_org_context_missing_total", "Unit of work started without a usable org context", ["service"])
 
 # Frames the db.query records skip to find the caller: this runtime and the graph provider's plumbing.
 QUERY_LOG_SKIP = ("app.core.db", "app.services.graph_db.postgres.base")
@@ -140,7 +132,7 @@ ABORT_TIMEOUT_S = 5.0
 # The statement is parsed as the LOGIN, which holds no privileges until the switch, so only write UoWs (which call the
 # fence function) reference ``kernel``; the login needs USAGE on that schema and EXECUTE on the fence for them.
 # pipeshub.attr_rev_write is the release switch attr_rev.ATTR_REV_WRITE, set in every unit so the graph triggers that write attrRev,
-# changedAt and the deletion log (graph_0042, graph_0043) follow the code that reads them, never a database default (see ``_check_release_settings``).
+# changedAt and the deletion log (graph_0043, graph_0044) follow the code that reads them, never a database default (see ``_check_release_settings``).
 # JIT is off in every unit: its statements read rows by key, and the planner's estimate for a list of keys (or a plan with nodes disabled) passes
 # jit_above_cost at a few thousand keys, where compiling costs 100-400 ms for a read of a few ms. Set here, it holds on any server (a managed one's configuration and roles are not ours to change).
 _PROLOGUE = """
@@ -275,7 +267,13 @@ class Tx:
                 raise mapped from e
             raise
         finally:
-            QUERY_SECONDS.observe(self._db.cfg.service, site, self._class, value=time.perf_counter() - t0)
+            platform_events.emit(
+                "db.statement.completed",
+                service=self._db.cfg.service,
+                site=site,
+                statement_class=self._class,
+                duration_seconds=time.perf_counter() - t0,
+            )
         threshold = db_query_log.slow_query_ms()
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
@@ -598,7 +596,7 @@ class KernelDB:
             except (RetryableConflict, ConnectionLost) as e:
                 if attempt == RETRIES_MAX or (isinstance(e, ConnectionLost) and not e.retry_safe):
                     raise
-                RETRIES.inc(type(e).__name__)
+                platform_events.emit("db.unit_of_work.retried", error_code=type(e).__name__)
                 await asyncio.sleep(BACKOFF_BASE_S * 2**attempt * (1 + random.random()))
         raise AssertionError("unreachable")
 
@@ -615,7 +613,7 @@ class KernelDB:
             else:
                 ctx = org_context.current()
         except (org_context.MissingOrgContext, org_context.SystemContextNotAllowed):
-            ORG_MISSING.inc(self.cfg.service)
+            platform_events.emit("db.unit_of_work.started_without_org", service=self.cfg.service)
             raise
         pool = await self._pool_here(jobs=jobs)
         if pool is None:
@@ -726,7 +724,15 @@ class KernelDB:
                 raise
             raise lost from e
         waited = time.perf_counter() - t_start
-        POOL_WAIT.observe(self.cfg.service, value=waited)
+        platform_events.emit("db.connection.acquired", service=self.cfg.service, wait_seconds=waited)
+        if platform_events.has_listeners("db.pool.sampled"):
+            platform_events.emit(
+                "db.pool.sampled",
+                service=self.cfg.service,
+                pool_size=pool.get_size(),
+                pool_idle=pool.get_idle_size(),
+                pool_max=pool.get_max_size(),
+            )
         if timeout_ms and statement_ms <= timeout_ms:      # the caller's budget covers the wait for a connection and the statement together
             statement_ms = max(1, statement_ms - int(waited * 1000))
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
@@ -773,7 +779,12 @@ class KernelDB:
         finally:
             tx._close()
             await self._release(pool, con)
-            UOW_SECONDS.observe(self.cfg.service, outcome, value=time.perf_counter() - t_start)
+            platform_events.emit(
+                "db.unit_of_work.completed",
+                service=self.cfg.service,
+                outcome=outcome,
+                duration_seconds=time.perf_counter() - t_start,
+            )
 
     async def _check_alive(self, con: asyncpg.Connection, tx: Tx, *, write: bool) -> None:
         """COMMIT of an aborted transaction answers ROLLBACK without an error, so ask first. The flag is the fast path;
@@ -813,7 +824,7 @@ class KernelDB:
         if row:
             tx.started = row["started"]
         if pre != "none":
-            ROLE_LEAKS.inc(self.cfg.service)
+            platform_events.emit("db.session_role.leaked", service=self.cfg.service)
             logger.error("session role %r found on a pooled connection; discarding it", pre)
             raise SessionRoleLeak("a session-level role was left on the pooled connection")
 

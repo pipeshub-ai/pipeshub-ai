@@ -328,13 +328,26 @@ describe('setProjectScope', () => {
 describe('buildStreamChatRequestForSlot — project scope', () => {
   afterEach(() => useChatStore.getState().setProjectScope(null));
 
-  it('sends the whole project knowledge scope as filters when nothing is narrowed', () => {
+  // The server expands the project's sources, so they never count against the id limit with the composer's people.
+  it('sends no source when nothing is narrowed, and still shows the whole project scope on the question', () => {
     useChatStore.getState().setProjectScope(makeScope());
     useChatStore.getState().setFilters({ apps: ['org-wide-app'], kb: [] });
     const slotId = useChatStore.getState().createSlot(null);
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
-    expect(request?.filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request).not.toHaveProperty('noSources');
     expect(request?.appliedFilters?.apps[0]).toMatchObject({ id: 'app-1', name: 'Slack', nodeType: 'app' });
+  });
+
+  it('says so when every project source is turned off, which is not the same as nothing narrowed', () => {
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+    const slotId = useChatStore.getState().createSlot(null);
+    const request = buildStreamChatRequestForSlot(slotId, 'hello');
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request?.noSources).toBe(true);
+    // Kept on the question, so a retry or a regenerate asks the same way.
+    expect(request?.appliedFilters).toEqual({ apps: [], kb: [] });
   });
 
   it('sends the per-turn narrowed project scope when set', () => {

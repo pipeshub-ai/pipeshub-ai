@@ -532,7 +532,7 @@ def _unsupported_container_filters(
 def _containers_from_row(
     row: "dict | None",
     *,
-    logger: Any,
+    logger: Any,  # noqa: ANN401
     scope_connector_ids: frozenset[str] | None,
 ) -> AccessibleContainers:
     """Turn one provider result row into ``AccessibleContainers``.
@@ -995,7 +995,7 @@ class IGraphDBProvider(ABC):
     # ==================== Transaction Management ====================
 
     @abstractmethod
-    def begin_transaction(self, read: list[str], write: list[str], explicit: bool | None = None) -> str:
+    def begin_transaction(self, read: list[str], write: list[str], explicit: bool | None = None) -> str:  # noqa: FBT001
         """
         Begin a database transaction.
 
@@ -1376,7 +1376,7 @@ class IGraphDBProvider(ABC):
         collection: str,
         node: dict,
         match_field: str,
-        match_value: Any,
+        match_value: Any,  # noqa: ANN401
         transaction: str | None = None,
         *,
         expected: dict[str, Any] | None = None,
@@ -1490,6 +1490,24 @@ class IGraphDBProvider(ABC):
         """
         pass
 
+    async def max_edge_generation(
+        self,
+        edge_collection: str,
+        filters: dict[str, Any],
+        transaction: str | None = None,
+    ) -> int:
+        """The highest ``buildGeneration`` among the edges of ``edge_collection`` whose properties equal ``filters`` (0 when none
+        carries one): where a repo's build counter must start again when its build state was deleted, so it never goes below
+        what its edges already say.
+
+        ``edge_collection`` must be a collection the store maps to relationships (the record links the code graph writes), and the
+        keys of ``filters`` only ``source``, ``orgId`` and ``recordGroupId`` (``common.query_shape.MAX_GENERATION_FILTER_KEYS``): the keys
+        are written into the statement text, so any other key, or an unmapped collection, raises ``ValueError`` on Neo4j and ArangoDB
+        before anything is sent; the values are parameters. A read that fails raises the store's own error (this method has no
+        ``raise_on_error``: an unreadable counter must stop the build that asked, never read as 0). A store without the statement
+        raises ``NotImplementedError`` (the default), which a caller may read as "nothing to start above"."""
+        raise NotImplementedError("max_edge_generation")
+
     @abstractmethod
     async def batch_upsert_node_relations(
         self,
@@ -1497,6 +1515,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         count_created: bool = False,
+        keep_newer: bool = False,
     ) -> bool | int:
         """
         Batch upsert record relation edges.
@@ -1504,6 +1523,11 @@ class IGraphDBProvider(ABC):
         Upserts rather than inserts, matching on _from, _to, relationshipType
         and constraintName, so the same edge written twice is one edge while
         two relation types (or two constraints) between the same pair coexist.
+
+        ``keep_newer`` leaves an existing edge as it is when its numeric
+        ``buildGeneration`` (a counter, not a clock) is greater than the incoming edge's: a writer
+        that lost its lease and writes late must not replace what the next
+        owner wrote (an edge that does not exist yet is created either way).
 
         Args:
             edges: Edge documents with _from, _to, relationshipType and
@@ -2393,11 +2417,20 @@ class IGraphDBProvider(ABC):
         filters: dict[str, Any] | None = None,
         transaction: str | None = None,
         exclude: dict[str, Any] | None = None,
+        older_than: dict[str, int] | None = None,
     ) -> int:
         """Delete filtered edges originating from any requested node.
 
         ``exclude`` keeps the edges whose field holds that value; an edge
-        without the field is not kept.
+        without the field is not kept. ``older_than`` deletes only edges whose
+        numeric field is below the given value (an edge without the field
+        qualifies): a delete that must not reach edges a newer build wrote. It takes one property: more than one raises
+        ``ValueError`` on every store (the bound is a test of the edge's own row, read again once a competing write's lock is
+        released).
+
+        Raises:
+            ValueError: ``older_than`` names more than one property, or a filter or property name is not a plain name.
+            Exception: on query failure, including a write conflict with a concurrent writer (the caller decides whether it lost its lease).
         """
         pass
 
@@ -2794,7 +2827,7 @@ class IGraphDBProvider(ABC):
         offset: int = 0,
         transaction: str | None = None,
         record_group_id: str | None = None,
-        is_placeholder: bool | None = None,
+        is_placeholder: bool | None = None,  # noqa: FBT001
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
@@ -2834,7 +2867,7 @@ class IGraphDBProvider(ABC):
             GraphQueryError: The listing could not be read (database unreachable,
                 malformed query, expired transaction). Callers must not treat this
                 as "no matching records".
-        """
+        """  # noqa: W291
         pass
 
     @abstractmethod
@@ -4653,7 +4686,7 @@ class IGraphDBProvider(ABC):
     async def get_account_type(
         self,
         org_id: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
         transaction: str | None = None,
     ) -> str | None:
         """
@@ -6150,6 +6183,7 @@ class IGraphDBProvider(ABC):
         *,
         raise_on_error: bool = False,
         exclude_app_ids: frozenset[str] = frozenset(),
+        virtual_record_ids: Iterable[str] | None = None,
     ) -> dict[str, str]:
         """
         Get a mapping of virtualRecordId -> recordId for all records accessible to a user.
@@ -6160,6 +6194,11 @@ class IGraphDBProvider(ABC):
         When several accessible records carry one virtualRecordId, the smallest record id is the one
         returned (the rule ``check_access`` states), whatever grant or app reached it: readers with the
         same access are given the same record.
+        With ``virtual_record_ids``, only those virtual record ids are read: the answer equals the whole map cut
+        to them (the same filters, dates, exclusions and smallest record id, by the same strategy the whole read
+        takes), and the work starts from their records instead of from everything the user can reach. A cached
+        whole map may answer it, cut to the ids (the staleness the whole read accepts); a pinned read never
+        writes the cache, as its part of a map is not the whole. An empty set answers ``{}`` with no read.
 
         Args:
             user_id (str): The userId field value in users collection
@@ -6634,6 +6673,14 @@ class IGraphDBProvider(ABC):
         or any expected field has changed since the caller read it.
         """
         pass
+
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict, collection: str) -> bool:
+        """Create the sync point only when none exists for ``sync_point_key``; True when this call created it.
+
+        Atomic: of any number of concurrent callers on a missing point, exactly one gets True. Used where the first writer must be
+        the only one, such as the first claim of a build counter. Stores that cannot give that guarantee raise.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot create a sync point if absent")
 
     @abstractmethod
     async def remove_sync_point(
@@ -7307,7 +7354,7 @@ class IGraphDBProvider(ABC):
         record_ids: list[str],
         connector_id: str,
         transaction: str | None = None,
-        cascade_children: bool = True,
+        cascade_children: bool = True,  # noqa: FBT001, FBT002
         within_folder_id: str | None = None,
         *,
         include_trashed_roots: bool = False,
@@ -7797,7 +7844,7 @@ class IGraphDBProvider(ABC):
     async def organization_exists(
         self,
         organization_name: str,
-        is_external: bool = False,
+        is_external: bool = False,  # noqa: FBT001, FBT002
     ) -> bool:
         """
         Check if an organization exists.
@@ -8422,6 +8469,9 @@ class IGraphDBProvider(ABC):
         relation_types: list[str],
         limit: int = 10,
         transaction: str | None = None,
+        *,
+        created_at: dict[str, int | None] | None = None,
+        updated_at: dict[str, int | None] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Return cross-reference edges (anything except PARENT_CHILD / ATTACHMENT)
@@ -8435,6 +8485,9 @@ class IGraphDBProvider(ABC):
             relation_types: Relation types to include (e.g. LINKED_TO, RELATED, BLOCKS …)
             limit: Maximum number of results to return
             transaction: Optional transaction context
+            created_at / updated_at: ``{"gte", "lte"}`` bounds (a chat turn's dates) on each linked record's date as
+                the knowledge hub listing dates it, applied in the read before any cut. None (the default): the read is
+                exactly the undated one.
 
         Returns:
             List of dicts with id, name, recordType, connectorName, webUrl,
@@ -9122,6 +9175,11 @@ class IGraphDBProvider(ABC):
     # Rows one read of the rows before a numbered page may take (``KnowledgeHubService._walk_pages``); 0 is a page's worth, a read per page. Raised by a backend
     # whose connector page costs about the same for a large window as for one page: its cost is per read, not per row (and whose memory does not grow with it).
     kh_skip_rows = 0
+
+    # How a dated knowledge hub listing dates a collection (connector name KB) item: by when it was added (True), or, like any
+    # other record, by its own date when it has one, else when it was added (False). A tool that lists records beside the hub
+    # (the turn's selection) dates them the same way, so the two never disagree on the same store.
+    kh_collection_dated_by_ingest = True
 
     @property
     def kh_browse_skip_rows(self) -> int:
@@ -10601,6 +10659,7 @@ class IGraphDBProvider(ABC):
         any_order: bool = False,
         by_key: bool = False,
         listed: bool = False,
+        time_range: Mapping[str, Any] | None = None,
     ) -> "dict[tuple[str, str], PermittedEntityRows]":
         """One window of each entity's candidate records, filtered inside the
         query by connector or permission role. Not the access decision: the
@@ -10664,6 +10723,15 @@ class IGraphDBProvider(ABC):
                 record) whether or not their content is indexed, in place of
                 the indexed records: the people filter's picker offers a
                 person by the records the listing's Author filter finds.
+            time_range: Date bounds every candidate must meet, in the keys and
+                with the rules of a search's ``time_range``
+                (``source_created_after_ms`` ... ``source_updated_before_ms``
+                on ``sourceCreatedAtTimestamp`` / ``sourceLastModifiedTimestamp``;
+                an upload passes a before-bound while upload times are undated,
+                unless ``dated_only``). Applied with ``within``, before the scan
+                cap, the order and the window, so ``capped``, ``window_size``
+                and every offset are those of the dated candidates. None or
+                empty bounds nothing, and the statement is the undated one.
 
         Returns:
             ``{(entity_type, entity_id): PermittedEntityRows}`` for every ref
@@ -11391,7 +11459,7 @@ class IGraphDBProvider(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def query_named_entities(self, org_id: str, query) -> dict:
+    async def query_named_entities(self, org_id: str, query) -> dict:  # noqa: ANN001
         raise NotImplementedError
 
     @abstractmethod
@@ -11399,12 +11467,17 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         entity_ids: list[str] | None = None,
-        query=None,
+        query=None,  # noqa: ANN001
         limit: int = 5000,
         within: list[str] | None = None,
+        time_range: Mapping[str, Any] | None = None,
     ) -> dict:
         """Records matching every constraint. With ``within``, only those record ids
-        are considered, so a caller's answer never depends on records it cannot read."""
+        are considered, so a caller's answer never depends on records it cannot read.
+        With ``time_range`` (a search's date bounds, as for
+        ``get_permitted_entity_records``) only the matched records inside it are
+        returned; whether the filter is too broad (``truncated``) is still decided
+        on the filter alone."""
         raise NotImplementedError
 
     @abstractmethod

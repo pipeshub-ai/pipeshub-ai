@@ -30,6 +30,7 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.neo4j import collection_to_label
+from app.services.graph_db.conditions import EQ, NULL_OR_EQ, Cond
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -186,6 +187,40 @@ async def test_update_node_if_match_also_checks_every_expected_field(graph) -> N
         )
         assert sum(bool(r) for r in results) == 1, (trial, results)
         assert (await _stored(provider, key))["writer"] == f"w{results.index(True)}"
+
+
+async def expect_a_nested_value_as_read(provider: IGraphDBProvider, key: str) -> None:
+    """A write guarded on a list of maps passes while the node holds it as it was read, and not once it moved on.
+    (Neo4j keeps such a value as JSON text, so the expectation is compared in that form.)"""
+    retired = [{"documentId": "d1", "at": 1, "note": "é"}, {"documentId": "d2", "parts": [1, 2], "gone": None}]
+    assert await provider.create_node_if_absent(
+        key, MAPPING, {"id": key, "switchSeq": 1, "documentId": "seed", "retired": retired},
+    )
+    read = (await _stored(provider, key))["retired"]
+    assert read == retired
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "first"}, {"retired": read})
+    moved = [*read, {"documentId": "d3"}]
+    assert await provider.update_node_fields_if_match(key, MAPPING, {"retired": moved}, {"retired": read, "switchSeq": 1})
+    assert not await provider.update_node_fields_if_match(key, MAPPING, {"documentId": "stale"}, {"retired": read})
+    stored = await _stored(provider, key)
+    assert (stored["documentId"], stored["retired"]) == ("first", moved)
+    # The same for the many-node write and for the match field of the whole-node write.
+    assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "rows"}, {"retired": moved})]) == [key]
+    assert await provider.update_nodes_fields_if_match(MAPPING, [(key, {"documentId": "stale"}, {"retired": read})]) == []
+    node = {"id": key, "switchSeq": 2, "documentId": "node", "retired": read}
+    assert not await provider.update_node_if_match(key, MAPPING, node, "retired", read)
+    assert await provider.update_node_if_match(key, MAPPING, node, "retired", moved)
+    assert await _stored(provider, key) == {**await _stored(provider, key), "documentId": "node", "retired": read}
+    # And for the writes guarded with named operators.
+    assert not await provider.update_node_fields_if(key, MAPPING, {"documentId": "stale"}, [Cond("retired", EQ, moved)])
+    assert await provider.update_node_fields_if(key, MAPPING, {"documentId": "eq"}, [Cond("retired", EQ, read)])
+    assert await provider.update_node_fields_if(key, MAPPING, {"documentId": "or"}, [Cond("retired", NULL_OR_EQ, read)])
+    assert (await _stored(provider, key))["documentId"] == "or"
+
+
+async def test_update_node_fields_if_match_can_expect_a_nested_value(graph) -> None:
+    provider, run = graph
+    await expect_a_nested_value_as_read(provider, f"{run}-nested")
 
 
 def _skill(run: str, key: str, generation: str | None, updated_at: int = 1) -> dict:

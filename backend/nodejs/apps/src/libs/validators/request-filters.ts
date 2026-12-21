@@ -261,17 +261,12 @@ const peopleSchema = z
     }),
   );
 
-/** Ids a filter value selects: a list counts its entries, `people` its ids and emails. */
-const selectedIds = (key: string, value: unknown): number => {
-  if (key === 'people' && Array.isArray(value)) {
-    return value.reduce<number>(
-      (count, clause: PeopleClause) =>
-        count + (clause.ids?.length ?? 0) + (clause.emails?.length ?? 0),
-      0,
-    );
-  }
-  return Array.isArray(value) ? value.length : 0;
-};
+/**
+ * Ids a filter value selects: a list counts its entries. `people` counts none: its clauses have their own bounds
+ * (5 of 20 ids and 20 emails), and a refinement by person must not be refused for the sources it narrows.
+ */
+export const selectedIds = (key: string, value: unknown): number =>
+  key !== 'people' && Array.isArray(value) ? value.length : 0;
 
 const filtersShape = {
   apps: z

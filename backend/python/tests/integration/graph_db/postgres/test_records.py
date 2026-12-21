@@ -22,8 +22,13 @@ from app.models.entities import CodeFileRecord, FileRecord, Record, RecordType
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.postgres.records import RecordsMixin
 from tests.integration.graph_db.sync_point_contract import (
+    assert_a_begin_taken_over_before_it_reads_back_stops_as_lost,
+    assert_a_create_and_an_upsert_racing_on_a_missing_point_leave_one_point,
+    assert_a_first_begin_that_meets_a_request_mark_claims_it,
     assert_a_full_sync_prep_keeps_a_lasting_sync_point,
     assert_a_null_clears_a_sync_point_field,
+    assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed,
+    assert_exactly_one_concurrent_creator_wins,
 )
 
 from .pg_support import OrgBound, StandInProvider, new_org
@@ -270,6 +275,30 @@ async def test_a_sync_point_is_created_once_merged_cleared_and_removed(pg_db) ->
 
 async def test_a_field_written_as_none_reads_back_absent_as_on_every_store(pg_db) -> None:
     await assert_a_null_clears_a_sync_point_field(bound(pg_db), "cleared")
+
+
+async def test_of_concurrent_first_claims_of_a_sync_point_exactly_one_creates_it_as_on_every_store(pg_db) -> None:
+    await assert_exactly_one_concurrent_creator_wins(bound(pg_db), "claimed")
+
+
+async def test_a_create_and_an_upsert_racing_on_a_missing_sync_point_leave_one_point_as_on_every_store(pg_db) -> None:
+    await assert_a_create_and_an_upsert_racing_on_a_missing_point_leave_one_point(bound(pg_db), "racing")
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["no-state", "marked-state"])
+async def test_a_build_begun_and_taken_over_before_it_reads_back_stops_as_lost_as_on_every_store(pg_db, marked) -> None:
+    p = bound(pg_db)
+    await assert_a_begin_taken_over_before_it_reads_back_stops_as_lost(p, p.org, "conn-begin", "group-begin", marked=marked)
+
+
+async def test_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed_as_on_every_store(pg_db) -> None:
+    p = bound(pg_db)
+    await assert_a_repository_a_released_version_refused_for_its_size_is_listed_as_owed(p, p.org, "conn-big", "group-big")
+
+
+async def test_a_first_begin_that_meets_a_request_mark_claims_it_as_on_every_store(pg_db) -> None:
+    p = bound(pg_db)
+    await assert_a_first_begin_that_meets_a_request_mark_claims_it(p, p.org, "conn-mark", "group-mark")
 
 
 async def test_a_full_sync_prep_keeps_a_sync_point_stored_to_last_as_on_every_store(pg_db) -> None:

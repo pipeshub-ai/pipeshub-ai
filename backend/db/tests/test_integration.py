@@ -1217,6 +1217,14 @@ KV_MATRIX = [
     ("query", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", True, False),
     ("kv", "/services/janitor/conversationRecordRedaction/pending/o1/c1/k1", False, False),
     ("indexing", "/services/janitor/conversationRecordRedaction/state", False, False),
+    # the attribute catalog's generations and pointers (platform_0024): written by connectors, read by query too; indexing and kv neither
+    ("connectors", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, True), ("query", "/services/attributeCatalog/v2/o1/jira-1/pointer", True, False),
+    *[(r, "/services/attributeCatalog/v2/o1/jira-1/pointer", False, False) for r in ("indexing", "kv")],
+    ("connectors", "/services/attributeCatalogx", True, False),
+    # each connector's attribute coverage (platform_0025): written by connectors, read by query too; indexing and kv neither
+    ("connectors", "/services/attributeCoverage/v1/o1/c1", True, True), ("query", "/services/attributeCoverage/v1/o1/c1", True, False),
+    *[(r, "/services/attributeCoverage/v1/o1/c1", False, False) for r in ("indexing", "kv")],
+    ("connectors", "/services/attributeCoveragex", True, False),
     *[("kv", k, False, False) for k in ("/services/connectors/c1/config", "/services/oauth/jira", "/services/toolset-instances",
                                         "/services/mcp/credentials/i1/u1", "/services/webSearch", "/services/smtp", "crawl:reconcile:c1",
                                         "state:lock:x:leader", "/services/connectors/c1/metadataSchemas/latest",
@@ -1583,6 +1591,46 @@ def test_platform_0023_downgrades_to_the_matrix_of_platform_0022_and_upgrades_ag
     _set_mode(cluster, name, True)
     with _as(cluster, name, "indexing") as c:
         c.execute(UPSERT, (intent,))
+        c.rollback()
+
+
+def test_platform_0024_downgrades_to_the_matrix_of_platform_0023_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    pointer = "/services/attributeCatalog/v2/o1/jira-1/pointer2"
+    assert run_migrate(url, "downgrade", "platform_0023", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (pointer,))
+    with _as(cluster, name, "indexing") as c:                                    # platform_0023's grants are kept
+        c.execute(UPSERT, ("/services/janitor/conversationRecordRedaction/pending/o1/c1/k3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (pointer,))
+        c.rollback()
+
+
+def test_platform_0025_downgrades_to_the_matrix_of_platform_0024_and_upgrades_again(kv_db):
+    cluster, name = kv_db
+    url = cluster.url(name, MIGRATE)
+    coverage = "/services/attributeCoverage/v1/o1/c2"
+    assert run_migrate(url, "downgrade", "platform_0024", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            c.execute(UPSERT, (coverage,))
+    with _as(cluster, name, "connectors") as c:                                  # platform_0024's grants are kept
+        c.execute(UPSERT, ("/services/attributeCatalog/v2/o1/jira-1/pointer3",))
+        c.rollback()
+    _set_mode(cluster, name, False)
+    assert run_migrate(url).returncode == 0
+    _set_mode(cluster, name, True)
+    with _as(cluster, name, "connectors") as c:
+        c.execute(UPSERT, (coverage,))
         c.rollback()
 
 

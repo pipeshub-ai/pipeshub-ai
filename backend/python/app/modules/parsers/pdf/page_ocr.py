@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import OCRProvider
 from app.config.constants.service import config_node_constants
 from app.exceptions.indexing_exceptions import (
@@ -36,7 +37,6 @@ from app.modules.parsers.pdf.pdf_inspection import (
 from app.modules.pipeline.ai_mode import indexing_mode
 from app.services.paid_cache.orphan import RecordGone
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.modules.page_ocr_metrics import PAGES_UNREAD
 from app.utils import error_class
 from app.utils.aimodels import is_multimodal_llm
 from app.utils.env_config import env_int
@@ -257,7 +257,7 @@ class PageOcrPlan:
                 # Logged once, below, as the failure of every selected page.
                 unread(extracted, "error")
         for number in causes:
-            PAGES_UNREAD.inc(causes[number])
+            platform_events.emit("document.page.left_unread", reason=causes[number])
         asked = bool(extracted) and (self.handler is not None or self.handler_error is not None)
         asked = asked and not isinstance(raised, MultimodalModelNotConfiguredError)
         if asked and not (set(replaced) - set(causes)):
