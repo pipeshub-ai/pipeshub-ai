@@ -54,7 +54,7 @@ import { resolveSlackActor, type SlackActor } from "./identity/actor";
 import { dropPreOrgSlackUserLinkIndex } from "../../../libs/repositories/slack-user-link/mongo";
 import { asBotOrg, slackBotEdition } from "./edition";
 import { SLACK_REFUSAL_TEXT } from "./caller-identity";
-import { injectRequestHeaders } from "../../../libs/context/request-context";
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 
 import {
   type ConversationData,

@@ -4,7 +4,9 @@ import { Logger } from '../../../../libs/services/logger.service';
 const log = Logger.getInstance({ service: 'Slack Web API' });
 // An Error's message only: an axios failure carries its request config, Authorization header included.
 const detail = (msg: unknown[]): { detail: string } => ({
-  detail: msg.map((m) => (m instanceof Error ? m.message : String(m))).join(' '),
+  detail: msg
+    .map((m) => (m instanceof Error ? m.message : String(m)))
+    .join(' '),
 });
 
 /**
