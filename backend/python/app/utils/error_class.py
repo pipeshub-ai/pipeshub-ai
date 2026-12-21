@@ -194,6 +194,10 @@ def _classify_link(link: BaseException) -> str | None:
     ):
         return "misconfigured"
     status = extract_status_code(link)  # type: ignore[arg-type]
+    if status is None:
+        # The Microsoft Graph SDK's ODataError (Kiota) carries its HTTP status only here. Read for the log's class
+        # alone: extract_status_code also drives message retries, which this leaves as they are.
+        status = getattr(link, "response_status_code", None)
     error_code = getattr(link, "error_code", None)
     if isinstance(error_code, str) and error_code:
         if error_code.lower() in CLIENT_REJECTED_ERROR_CODES:

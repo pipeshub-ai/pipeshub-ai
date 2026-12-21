@@ -1349,7 +1349,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         reported to the run's health."""
         sites, complete = await self._discover_sites()
         if not complete:
-            self._health.skipped("site discovery", "part of the site listing failed")
+            self._health.skipped("site discovery", "part of the site listing failed", source=True)
         valid_sites = []
         self._filtered_out_site_ids = set()
         self._filtered_out_sites = []
@@ -1716,7 +1716,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """
         drives = await self._list_site_drives(site_id)
         if drives is None:
-            self._health.skipped(f"libraries of site {site_id}", "listing failed")
+            self._health.skipped(f"libraries of site {site_id}", "listing failed", source=True)
             return
 
         listed_drive_ids = {drive.id for drive in drives if getattr(drive, 'id', None)}
@@ -1744,7 +1744,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if drive_record_group:
                 drive_record_group.inherit_permissions, library_grants = await self._get_library_access(site_id, drive)
                 if library_grants is None:
-                    self._health.skipped(f"permissions of library {drive_id}", "unreadable")
+                    self._health.skipped(f"permissions of library {drive_id}", "unreadable", source=True)
                 drive_record_groups_with_permissions.append((drive_record_group, library_grants))
 
         await self._remove_filtered_out(
@@ -1804,7 +1804,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if await self._drive_root_id(drive_id) is None:
             # Without the root's id, the items at the top of the library can't be placed under it, and
             # stored ones would be moved under a placeholder; the library waits for the next run.
-            self._health.skipped(f"root folder of library {drive_id}", "unreadable")
+            self._health.skipped(f"root folder of library {drive_id}", "unreadable", source=True)
             return
         users = await self.data_entities_processor.get_all_active_users()
         # Only a listing that starts without a token in this very run sees every item.
@@ -1845,6 +1845,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     resynced, listing_everything, listed, url = True, True, set(), root_url
                     restores.clear()
                     continue
+                # The run's summary names only the first few parts: the library gets its own line.
+                error_class.log_failure(self.logger, "sharepoint.library_changes_unread", e, level=logging.WARNING,
+                                        drive_id=drive_id)
                 self._health.skipped(f"changes of library {drive_id}", e)
                 return
 
@@ -1899,7 +1902,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         # Before the folder is written: a run that stops after the write still lists the library in
                         # full. What was not listed is missing until then, so the run is not complete.
                         relist = True
-                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed")
+                        self._health.skipped(f"what is under folder {item.id} of library {drive_id}", "not listed", source=True)
                         await self._forget_library(site_id, drive_id)
                     elif listing.failed:
                         # The folder is written only after what is under it: left unwritten, it is listed again by
@@ -1914,7 +1917,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     item_failed = True
                     if drive_id not in unreadable_noted:
                         unreadable_noted.add(drive_id)
-                        self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                        self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True)
                 if below.holds_restore(external_id, record_update):
                     continue
                 written = self._to_write(record_update)
@@ -2411,7 +2414,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                         listing.failed = True
                         if drive_id not in unreadable_noted:
                             unreadable_noted.add(drive_id)
-                            self._health.skipped(f"permissions in library {drive_id}", "unreadable")
+                            self._health.skipped(f"permissions in library {drive_id}", "unreadable", source=True)
                     if below.holds_restore(external_id, record_update):
                         continue
                     written = self._to_write(record_update)
@@ -3679,7 +3682,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         """The site's pages: new and changed ones (by eTag), and deletions once the listing is complete."""
         pages = await self._list_site_pages(site_id)
         if pages is None:
-            self._health.skipped(f"pages of site {site_id}", "listing failed")
+            self._health.skipped(f"pages of site {site_id}", "listing failed", source=True)
             return
 
         pages_scope = await self._get_site_pages_scope(site_id)
@@ -3708,7 +3711,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
 
             page_access = await self._get_page_access(site_id, page_id, pages_scope)
             if page_access is None:
-                self._health.skipped(f"permissions of page {page_name}", "unreadable")
+                self._health.skipped(f"permissions of page {page_name}", "unreadable", source=True)
                 if not existing_record or not is_updated:
                     continue
             page_record = await self._create_page_record(page, site_id, site_name, existing_record)
@@ -4478,7 +4481,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 )
                 site_permissions = await self._get_site_permissions(site.id)
                 if site_permissions is None:
-                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable")
+                    self._health.skipped(f"permissions of site {site.display_name or site.name}", "unreadable", source=True)
                 site_record_groups_with_permissions.append((site_record_group, site_permissions))
 
             if site_record_groups_with_permissions:
@@ -4599,9 +4602,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         known = await self.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY)
         if bool((known or {}).get("missing")) == missing:
             return
-        await self.drive_delta_sync_point.update_sync_point(
-            GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
-        )
         if missing:
             # The tenant's setup, and its admin gets the notice below: a WARNING, not an alert.
             self.logger.warning(f"The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
@@ -4617,6 +4617,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 ),
                 recipient_user_ids=[self.created_by],
             )
+        # Saved after the notice: a notice that failed to go out is sent again by the next run.
+        await self.drive_delta_sync_point.update_sync_point(
+            GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
+        )
 
     async def stream_record(self, record: Record) -> StreamingResponse:
         """Stream record content (file or page) from SharePoint."""

@@ -19,16 +19,21 @@ class SharePointSyncIncomplete(Exception):
 @dataclass
 class SyncHealth:
     problems: list[str] = field(default_factory=list)
-    # The class of the first part the source refused or failed, or "internal" once one failed in our own code. A
-    # reason given as text ("unreadable") was logged where it happened and counts as the source's.
+    # The class of the first part the source refused or failed, or "internal" once one failed in our own code.
     error_class: str | None = None
 
-    def skipped(self, what: str, error: object) -> None:
+    def skipped(self, what: str, error: object, *, source: bool = False) -> None:
+        """``error``: the exception, or a reason as text. A text reason counts as our own failure unless ``source``
+        says a read of the source failed (and was logged where it did)."""
         self.problems.append(f"{what}: {error}")
-        if isinstance(error, BaseException) and self.error_class != "internal":
+        if self.error_class == "internal":
+            return
+        if isinstance(error, BaseException):
             cls = classify_error(error)
-            if self.error_class is None or cls == "internal":
-                self.error_class = cls
+        else:
+            cls = "unavailable" if source else "internal"
+        if self.error_class is None or cls == "internal":
+            self.error_class = cls
 
     @property
     def complete(self) -> bool:

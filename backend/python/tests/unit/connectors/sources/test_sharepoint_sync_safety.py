@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from azure.core.exceptions import ClientAuthenticationError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -43,6 +44,12 @@ class _Refused(Exception):
     log_error_class = "forbidden"
 
 
+def _graph_error(status: int) -> ODataError:
+    error = ODataError()
+    error.response_status_code = status
+    return error
+
+
 class TestSyncHealth:
     def test_a_run_that_skipped_nothing_is_complete(self) -> None:
         health = SyncHealth()
@@ -67,15 +74,18 @@ class TestSyncHealth:
         assert health.summary(limit=2) == "part 0: x; part 1: x; and 5 more"
 
     @pytest.mark.parametrize(("skipped", "error_class"), [
-        (["unreadable"], "unavailable"),                          # a reason as text: logged where it happened
-        ([_Refused("403")], "forbidden"),                         # what the source refused
-        ([_Refused("403"), RuntimeError("bug")], "internal"),     # our own failure outranks the source's
-        ([RuntimeError("bug"), _Refused("403")], "internal"),
+        ([("unreadable", True)], "unavailable"),                  # a failed read of the source, logged where it failed
+        ([("3 not removed", False)], "internal"),                 # a reason as text is ours unless the source's
+        ([(_graph_error(403), False)], "forbidden"),              # Graph's own refusal, status on response_status_code
+        ([(_graph_error(429), False)], "rate_limited"),
+        ([(_Refused("403"), False)], "forbidden"),                # a class the exception declares
+        ([(_Refused("403"), False), (RuntimeError("bug"), False)], "internal"),  # ours outranks the source's
+        ([(RuntimeError("bug"), False), (_graph_error(403), False)], "internal"),
     ])
     def test_the_run_fails_with_the_class_of_what_it_skipped(self, skipped: list, error_class: str) -> None:
         health = SyncHealth()
-        for n, error in enumerate(skipped):
-            health.skipped(f"part {n}", error)
+        for n, (error, source) in enumerate(skipped):
+            health.skipped(f"part {n}", error, source=source)
 
         with pytest.raises(SharePointSyncIncomplete) as raised:
             health.raise_if_incomplete()
@@ -382,6 +392,16 @@ class TestMissingGraphPermission:
         # The tenant's setup, told to its admin: a WARNING, never an alert.
         connector.logger.warning.assert_called_once()
         connector.logger.error.assert_not_called()
+
+    async def test_a_notice_that_did_not_go_out_is_sent_by_the_next_run(self) -> None:
+        connector = _permission_connector(_GraphError(403))
+        connector.notify = AsyncMock(side_effect=[RuntimeError("broker down"), None])
+
+        with pytest.raises(RuntimeError):
+            await connector._report_missing_graph_permission()
+        await connector._report_missing_graph_permission()
+
+        assert connector.notify.await_count == 2
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
         connector = _permission_connector(_GraphError(429))
