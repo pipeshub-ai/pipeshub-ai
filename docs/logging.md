@@ -1269,7 +1269,7 @@ run. Each says why it failed on the request's lines:
   A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
   `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
-  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+  redirect, the OIDC bearer check, and `/userinfo`) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
   `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
@@ -1277,7 +1277,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token

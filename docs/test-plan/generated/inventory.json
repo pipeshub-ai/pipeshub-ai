@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50709,
+ "claimedTests": 50713,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -13862,7 +13862,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2599,
+   "tests": 2602,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13879,7 +13879,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2276
+    "unit": 2279
    },
    "markers": {
     "docker": 63,
@@ -14155,7 +14155,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_instructions.py",
@@ -24696,14 +24696,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 695,
-   "tests": 6776,
+   "tests": 6777,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 614
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6421
+    "unit": 6422
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26945,7 +26945,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp89-outcome-words.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp99-time-plan-notice.test.tsx",
@@ -32332,7 +32332,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 291,
+   "tests": 294,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32345,7 +32345,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 245
+    "unit": 248
    },
    "markers": {
     "docker": 1
@@ -32471,7 +32471,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
