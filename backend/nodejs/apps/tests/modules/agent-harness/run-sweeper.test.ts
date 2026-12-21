@@ -380,6 +380,118 @@ describe('RunSweeper', () => {
       expect(log.lines.map(([, message]) => message)).to.include('sweeper.gap');
     });
 
+    const gapMeta = (log: { lines: Line[] }): Record<string, unknown>[] =>
+      log.lines
+        .filter(([, message]) => message === 'sweeper.gap')
+        .map(([, , meta]) => meta);
+
+    it('a gap behind a slow tick of this replica says so: how long that tick ran, when it ended, and the timer ticks skipped behind it', async () => {
+      const clock = contractClock();
+      const liveness = new InMemoryControlPlaneLiveness(clock);
+      let finish: () => void = () => undefined;
+      const sweep = sinon.stub().resolves(0);
+      sweep.onSecondCall().callsFake(
+        () =>
+          new Promise<number>((resolve) => {
+            finish = () => resolve(0);
+          }),
+      );
+      const log = recording();
+      const sweeper = new RunSweeper({
+        executions: { sweep },
+        lease: leader(),
+        liveness,
+        logger: log,
+        holderId: 'a',
+        now: () => clock.now(),
+      });
+      await sweeper.tick();
+
+      // The next tick stamps the record on time, then waits a minute on its sweep page.
+      clock.set(clock.now() + SWEEP_INTERVAL_MS);
+      const slow = sweeper.tick();
+      while (sweep.callCount < 2) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(await sweeper.tick()).to.equal(0);
+      expect(await sweeper.tick()).to.equal(0);
+      clock.set(clock.now() + 60_000);
+      finish();
+      await slow;
+      expect(gapMeta(log)).to.deep.equal([]);
+      const endedAt = clock.now();
+
+      clock.set(clock.now() + 1_000);
+      await sweeper.tick();
+      expect(gapMeta(log)).to.deep.equal([
+        {
+          event: 'sweeper.gap',
+          reason: 'control_plane_gap',
+          gapMs: 61_000,
+          holdoffMs: 0,
+          lastTickOutcome: 'swept',
+          lastTickMs: 60_000,
+          lastTickEndedAt: new Date(endedAt).toISOString(),
+          sinceLastTickMs: 1_000,
+          ticksSkipped: 2,
+        },
+      ]);
+    });
+
+    it('a gap this replica did not cause says what its last tick was: not leading, failed, or none yet', async () => {
+      const clock = contractClock();
+      const liveness = new InMemoryControlPlaneLiveness(clock);
+      const tryAcquire = sinon.stub().resolves(true);
+      const sweep = sinon.stub().resolves(0);
+      const log = recording();
+      const sweeper = new RunSweeper({
+        executions: { sweep },
+        lease: { tryAcquire, release: sinon.stub().resolves() },
+        liveness,
+        logger: log,
+        holderId: 'b',
+        now: () => clock.now(),
+      });
+      // Another replica stamped the record long ago; this process has not ticked yet.
+      await liveness.observe();
+      clock.set(clock.now() + 60_000);
+      await sweeper.tick();
+      expect(gapMeta(log)).to.deep.equal([
+        {
+          event: 'sweeper.gap',
+          reason: 'control_plane_gap',
+          gapMs: 60_000,
+          holdoffMs: 0,
+        },
+      ]);
+
+      // A follower's tick, then the lease comes to it after a silence.
+      tryAcquire.onSecondCall().resolves(false);
+      clock.set(clock.now() + SWEEP_INTERVAL_MS);
+      await sweeper.tick();
+      clock.set(clock.now() + 40_000);
+      await sweeper.tick();
+      expect(gapMeta(log)[1]).to.include({
+        gapMs: 45_000,
+        lastTickOutcome: 'not_leader',
+        lastTickMs: 0,
+        sinceLastTickMs: 40_000,
+        ticksSkipped: 0,
+      });
+
+      // A tick that threw (it logged sweeper.tick_failed), then a silence.
+      sweep.onThirdCall().rejects(new Error('store down'));
+      clock.set(clock.now() + SWEEP_INTERVAL_MS);
+      await sweeper.tick();
+      clock.set(clock.now() + 30_000);
+      await sweeper.tick();
+      expect(gapMeta(log)[2]).to.include({
+        gapMs: 30_000,
+        lastTickOutcome: 'failed',
+        sinceLastTickMs: 30_000,
+      });
+    });
+
     it('an explicit holdoff in the shared record still holds, across a leader change', async () => {
       const clock = contractClock();
       const liveness = new InMemoryControlPlaneLiveness(clock);
