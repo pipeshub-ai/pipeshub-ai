@@ -168,6 +168,27 @@ def _write(tmp_path: Path, name: str, body: str) -> Path:
     return path
 
 
+def test_the_python_route_reader_parses_only_files_with_a_route_decorator(tmp_path: Path) -> None:
+    (tmp_path / "api").mkdir()
+    _write(tmp_path, "api/routes.py", """
+        @router.get("/items")
+        async def list_items(): ...
+
+        class Views:
+            @  app.api.post( "/items/{item_id}" )
+            def create(self): ...
+    """)
+    _write(tmp_path, "api/helpers.py", """
+        def read(config):
+            return config.get("key")
+    """)
+    # The prefilter skips a file without parsing it; it must not change the answer.
+    assert discover_python_routes(tmp_path) == discover_python_routes(tmp_path, prefilter=False) == {
+        "api/routes.py::list_items": "GET /items",
+        "api/routes.py::create": "POST /items/{item_id}",
+    }
+
+
 def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) -> None:
     (tmp_path / "routes.py").write_text(textwrap.dedent("""
         @router.get("/{agent_id}")

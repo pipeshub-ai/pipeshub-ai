@@ -345,13 +345,24 @@ def _route_decorator(fn: ast.AST) -> tuple[str, str] | None:
     return None
 
 
-def discover_python_routes(app_root: Path = PYTHON_APP) -> dict[str, str]:
-    """``"<file under app>::<handler>"`` -> ``"<METHOD> <path>"`` for every FastAPI route handler."""
+# A line that starts a route decorator. A decorator is one expression on its own line, so a file with none has no route.
+_PY_ROUTE_DECORATOR = re.compile(r"^[ \t]*@[^\n]*\.(?:get|post|put|patch|delete)[ \t]*\(", re.M)
+
+
+def discover_python_routes(app_root: Path = PYTHON_APP, prefilter: bool = True) -> dict[str, str]:
+    """``"<file under app>::<handler>"`` -> ``"<METHOD> <path>"`` for every FastAPI route handler.
+
+    Only files with a route decorator line are parsed: the tree holds large generated modules with none, and parsing
+    them all ran past the unit-test timeout.
+    """
     found: dict[str, str] = {}
     for path in sorted(app_root.rglob("*.py")):
         if "/tests/" in str(path):
             continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+        text = path.read_text(encoding="utf-8-sig")
+        if prefilter and not _PY_ROUTE_DECORATOR.search(text):
+            continue
+        for node in ast.walk(ast.parse(text)):
             route = _route_decorator(node)
             if route:
                 found[f"{path.relative_to(app_root).as_posix()}::{node.name}"] = f"{route[0]} {route[1]}"
