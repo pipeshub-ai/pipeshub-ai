@@ -37,6 +37,7 @@ Copy this list into the PR description and tick each item, or say why it does no
 - [ ] Composed content (tickets, threads, CRM objects) streams as `MimeTypes.BLOCKS`; each comment carries its own link.
 - [ ] Content that arrives later (a comment, an attachment, a transcript) changes the parent's revision or is its own record, so the next sync indexes it.
 - [ ] Links between records, and people on a record (assignee, reporter, creator, mentions), are emitted through `related_external_records` and the ticket/message people fields ([02-low-level-design.md](./docs/connectors/02-low-level-design.md)).
+- [ ] The connector type has an address family, or is listed in `NO_ADDRESS_FAMILY` and its addresses are read as generic ones (`connectors/core/registry/address_families.py`; [02-low-level-design.md](./docs/connectors/02-low-level-design.md), "Address families"). A new family's scheme lives beside the connector; shared link code never names it. (`test_address_schemes.py`, `test_link_neutrality_guard.py`.)
 
 ## 4. Streaming and preview
 

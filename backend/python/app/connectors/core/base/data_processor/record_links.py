@@ -8,6 +8,10 @@ be joined by an exact, indexed lookup.
 Only the address is compared, never a guess from the text around it: a join is
 made when one record's ``webUrl`` is the address another record links to.
 
+The shape of a site's addresses belongs to its address scheme
+(``connectors.core.interfaces.connector.addresses``, registered in
+``connectors.core.registry.address_families``); this module names no site.
+
 Named-entity extraction keeps every address a record mentions as a ``url``
 entity (``app.modules.named_entities``). This is the other half: it finds the
 record that lives at the address. The generic form is built by the same
@@ -25,6 +29,13 @@ from markdown_it import MarkdownIt
 from markdown_it.common import html_re
 
 from app.config.constants.arangodb import RecordRelations
+from app.connectors.core.interfaces.connector.addresses import (
+    AddressScheme,
+    LinkTarget,
+    address_parts,
+    dedup,
+)
+from app.connectors.core.registry.address_families import REGISTRY
 from app.models.entities import RecordType, RelatedExternalRecord
 from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.normalizers.contacts import normalize_contact
@@ -37,35 +48,8 @@ if TYPE_CHECKING:
 # costs at most this many index reads when it is saved.
 MAX_LINKED_URLS = 25
 
-# Every form a record's address can be stored under is looked up exactly, so
-# this caps the reads per address as well.
-_MAX_CANDIDATES = 8
-
-# ``/{owner}/{repo}/pull/{n}`` or ``/issues/{n}``, then any tab or anchor.
-_GITHUB_PATH = re.compile(r"^/([^/]+)/([^/]+)/(pull|issues)/(\d+)(?:/.*)?$")
-# The tabs of a pull request page. A pasted link often opens one of them.
-_GITHUB_PR_TABS = ("files", "commits", "checks", "changes")
-# ``.../browse/KEY-123``. Jira serves an issue at this address on every site.
-_JIRA_PATH = re.compile(r"^(.*?)/browse/([A-Z][A-Z0-9_]+-\d+)/?$")
-# ``.../wiki/spaces/SPACE/pages/123/Title``. The title part changes with the page.
-_CONFLUENCE_PATH = re.compile(r"^(.*?/spaces/[^/]+/pages/\d+)(?:/[^/]*)?/?$")
-
 # Characters that end a sentence more often than an address.
 _TRAILING = ".,;:!?)]}>'\""
-
-
-@dataclass(frozen=True)
-class LinkTarget:
-    """Where a linked address can be found.
-
-    ``candidates`` are the exact ``webUrl`` values the linked record may be
-    stored under, most likely first. ``record_type`` is the kind of record the
-    address usually names; it is only a label, since a link never creates one.
-    """
-
-    url: str
-    candidates: tuple[str, ...]
-    record_type: RecordType
 
 
 def _clean(url: str) -> str:
@@ -75,77 +59,38 @@ def _clean(url: str) -> str:
     return url
 
 
-def _dedup(values: list[str], cap: int = _MAX_CANDIDATES) -> tuple[str, ...]:
-    seen: list[str] = []
-    for value in values:
-        if value and value not in seen:
-            seen.append(value)
-    return tuple(seen[:cap])
-
-
-def _is_github_host(host: str) -> bool:
-    # github.com, or a GitHub Enterprise server named for it (github.corp.example).
-    # Another site's /a/b/issues/1 is not a GitHub address.
-    return host == "github.com" or host.endswith(".github.com") or "github" in host.split(".")
-
-
-def _origin(parts: SplitResult) -> str:
-    # userinfo (``user:pass@``) is a credential, never part of the address.
-    host = parts.netloc.rsplit("@", 1)[-1].casefold()
-    return f"{(parts.scheme or 'https').casefold()}://{host}"
-
-
 def _without_fragment(parts: SplitResult) -> str:
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, parts.query, ""))
 
 
-def link_target(url: str) -> LinkTarget | None:
-    """The forms the record at ``url`` may be stored under, or None when ``url``
-    is not a web address."""
+def _read(url: str) -> tuple[AddressScheme | None, LinkTarget | None]:
+    """The scheme that reads ``url`` (None for a generic address) and its target."""
     if not isinstance(url, str):
-        return None
+        return None, None
     raw = _clean(url)
-    try:
-        parts = urlsplit(raw)
-    except ValueError:
-        return None
-    if parts.scheme.casefold() not in ("http", "https") or not parts.netloc:
-        return None
-    origin = _origin(parts)
-    path = parts.path
-
-    github = _GITHUB_PATH.match(path) if _is_github_host(origin.split("://", 1)[1]) else None
-    if github:
-        owner, repo, kind, number = github.groups()
-        base = f"{origin}/{owner}/{repo}"
-        pull, issue = f"{base}/pull/{number}", f"{base}/issues/{number}"
-        # GitHub serves a pull request at either address; the record keeps the
-        # one GitHub gave it.
-        if kind == "pull":
-            return LinkTarget(pull, _dedup([pull, issue]), RecordType.PULL_REQUEST)
-        return LinkTarget(issue, _dedup([issue, pull]), RecordType.TICKET)
-
-    jira = _JIRA_PATH.match(path)
-    if jira:
-        prefix, key = jira.groups()
-        browse = f"{origin}{prefix}/browse/{key}"
-        return LinkTarget(browse, _dedup([browse]), RecordType.TICKET)
-
-    confluence = _CONFLUENCE_PATH.match(path)
-    if confluence:
-        page = f"{origin}{confluence.group(1)}"
-        as_pasted = f"{origin}{path.rstrip('/')}"
-        return LinkTarget(page, _dedup([as_pasted, page]), RecordType.CONFLUENCE_PAGE)
+    parts = address_parts(raw)
+    if parts is None:
+        return None, None
+    found = REGISTRY.target(parts)
+    if found is not None:
+        return found
 
     contact = normalize_contact(EntityKind.URL, raw)
     if contact is None:
-        return None
+        return None, None
     canonical = contact.canonical
-    return LinkTarget(
+    return None, LinkTarget(
         canonical,
-        _dedup([_without_fragment(parts), canonical, canonical + "/"]),
+        dedup([_without_fragment(urlsplit(raw)), canonical, canonical + "/"]),
         RecordType.WEBPAGE,
     )
+
+
+def link_target(url: str) -> LinkTarget | None:
+    """The forms the record at ``url`` may be stored under, or None when ``url``
+    is not a web address. A registered address scheme reads it when one can;
+    otherwise it is a generic address."""
+    return _read(url)[1]
 
 
 def addresses_linking_to(weburl: str | None) -> tuple[str, ...]:
@@ -155,18 +100,18 @@ def addresses_linking_to(weburl: str | None) -> tuple[str, ...]:
     A link record keeps the canonical form of what was pasted (``link_target``),
     so the canonical forms of this record's own address match it whatever query,
     anchor or tab the paste carried. Link records written before that kept the
-    raw paste; the plain forms of it (trailing slash, a pull request tab) match
-    those too.
+    raw paste; the plain forms of it (trailing slash, a scheme's own extra forms)
+    match those too.
     """
     if not isinstance(weburl, str) or not weburl:
         return ()
-    target = link_target(weburl)
+    scheme, target = _read(weburl)
     if target is None:
         return ()
     forms = [target.url, *target.candidates, _clean(weburl), target.url + "/"]
-    if target.record_type is RecordType.PULL_REQUEST:
-        forms.extend(f"{target.url}/{tab}" for tab in _GITHUB_PR_TABS)
-    return _dedup(forms, cap=16)
+    if scheme is not None:
+        forms.extend(scheme.linking_forms(target))
+    return dedup(forms, cap=16)
 
 
 def canonical_address(url: str) -> str:
@@ -201,13 +146,9 @@ def related_for_urls(urls: list[str]) -> list[RelatedExternalRecord]:
     return related
 
 
-# A Jira issue key: project key, a dash, the number. Not preceded by a letter,
-# digit, "/" or "-", so the key inside ".../browse/PA-1" (an address) or
-# "X-PA-1" is not read again on its own.
-_ISSUE_KEY = re.compile(r"(?<![A-Za-z0-9_/\-])([A-Z][A-Z0-9_]{1,9}-[1-9]\d{0,6})(?![A-Za-z0-9_\-])")
 # Addresses in plain or Markdown text; Markdown's closing ")" is trimmed by _clean.
 _URL_IN_TEXT = re.compile(r"https?://[^\s<>\"'\]\[|]+", re.IGNORECASE)
-# Most issue keys read from one record's text.
+# Most bare keys read from one record's text.
 MAX_ISSUE_KEYS = 25
 
 
@@ -461,12 +402,12 @@ def markdown_prose(text: str) -> str:
 
 def mentions_in(*bodies: object) -> list[RelatedExternalRecord]:
     """The records a record's own text names: every web address it contains,
-    and every Jira issue key.
+    and every bare key a registered address family reads (a Jira issue key).
 
     ``bodies`` are plain or Markdown strings (a pull request's title and
     description) or Atlassian document trees (a Jira description). An address
     is resolved as a pasted link is (``related_for_urls``); a key is resolved
-    on every Jira site the org syncs, by the processor. Neither ever creates a
+    on every site of its family the org syncs, by the processor. Neither ever creates a
     placeholder: a key that names no synced issue ("UTF-8") joins nothing.
     """
     texts: list[str] = []
@@ -476,8 +417,11 @@ def mentions_in(*bodies: object) -> list[RelatedExternalRecord]:
     for text in texts:
         urls.extend(_URL_IN_TEXT.findall(text))
     related = related_for_urls(urls)
+    bare_key = REGISTRY.bare_key()
+    if bare_key is None:
+        return related
     keys = list(dict.fromkeys(
-        key for text in texts for key in _ISSUE_KEY.findall(_URL_IN_TEXT.sub(" ", text))
+        key for text in texts for key in bare_key.pattern.findall(_URL_IN_TEXT.sub(" ", text))
     ))
     related.extend(
         RelatedExternalRecord(

@@ -194,6 +194,14 @@ Everything lives in one config document, read with `await self.config_service.ge
 
 **`Permission`** (`models/permission.py`): `external_id` or `email`, `type` (`READ`, `WRITE`, `OWNER`), `entity_type` (`USER`, `GROUP`, `ROLE`, `ORG`, `TEAM`, ...).
 
+### Address families
+
+A record names another by its web address or, for Jira, by a bare issue key. How a site's addresses are read belongs to its **address scheme** (`AddressScheme`, `connectors/core/interfaces/connector/addresses.py`), registered per address family, not per connector type: the five Jira types share one scheme. `connectors/core/registry/address_families.py` registers the schemes (`ADDRESS_FAMILIES`) and maps each connector type to its family (`FAMILY_OF`); every other connector type is in `NO_ADDRESS_FAMILY`, and its addresses are generic ones. A test keeps the two covering every connector type.
+
+- A scheme lives beside its connector (`sources/atlassian/core/addresses.py`, `sources/github_teams/addresses.py`, `sources/slack/addresses.py`). `parse` turns an address into the `webUrl` forms the record there may be stored under. `linking_forms` adds older forms a link may carry. `bare_key` reads keys in prose. `keeps_link_records` marks connectors that keep pasted addresses as `LINK` records, so a record saved later finds who linked it.
+- Schemes are partitioned, never ordered. A host-bound scheme (GitHub) reads its hosts first; the host-free schemes (Jira, Confluence) read only what no host-bound scheme reads. Inside each group two schemes reading one address is a registration error: each scheme lists `samples`, and registration refuses a scheme that reads another's sample. A property test over generated addresses checks the same beyond the samples.
+- Shared link code (`record_links.py` and the processor's link methods) names no connector and no site; `test_link_neutrality_guard.py` enforces it.
+
 ## `DataSourceEntitiesProcessor`
 
 `connectors/core/base/data_processor/data_source_entities_processor.py`. The only way a connector writes to the graph. Write order matters: users and groups before the records that grant to them, parents before children where you can (the processor creates restricted placeholders for parents it has not seen, and fills them in later).
