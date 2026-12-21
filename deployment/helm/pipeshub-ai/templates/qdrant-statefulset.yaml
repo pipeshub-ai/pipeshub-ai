@@ -4,6 +4,10 @@
 certificates; the read-only volumes then join that list instead of opening a second one. */}}
 {{- $tls := "" }}
 {{- $readOnlyRoot := include "pipeshub-ai.storeReadOnlyRoot" (dict "root" . "securityContext" (include "pipeshub-ai.qdrantSecurityContext" . | fromYaml)) }}
+{{- $initFile := toString (index (.Values.qdrant.env | default dict) "QDRANT_INIT_FILE_PATH" | default "") }}
+{{- if and $readOnlyRoot $initFile (not (or (hasPrefix "/tmp/" $initFile) (hasPrefix "/qdrant/storage/" $initFile) (hasPrefix "/qdrant/snapshots/" $initFile))) }}
+{{- fail (printf "qdrant.env.QDRANT_INIT_FILE_PATH is %q, but Qdrant has a read-only root filesystem (storeSecurity.readOnlyRootFilesystem, on with hardened=true), so its start marker must be under /tmp/, /qdrant/storage/ or /qdrant/snapshots/. Unset it to use /tmp/.qdrant-initialized, or set qdrant.securityContext.readOnlyRootFilesystem=false" $initFile) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -186,7 +190,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "pipeshub-ai.qdrantSecretName" . }}
                   key: qdrant-api-key
-          {{- if $readOnlyRoot }}
+          {{- if and $readOnlyRoot (not $initFile) }}
             # Qdrant marks a finished start with a file in its working directory (/qdrant) unless this names another
             # place; with a read-only root that is the /tmp emptyDir. The image's entrypoint reads the same variable.
             - name: QDRANT_INIT_FILE_PATH

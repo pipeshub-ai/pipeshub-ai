@@ -153,7 +153,9 @@ securityContext:
 # The data stores the chart runs itself (Neo4j, Qdrant, ArangoDB, etcd, and the chart-owned MongoDB and Redis of
 # mongodb.builtin / redis.builtin). With a read-only root filesystem, every path a store writes outside its data volume
 # is an emptyDir: Neo4j's conf (seeded from the image on every start), plugins, run and /tmp; Qdrant's snapshots and
-# /tmp (its start marker goes there); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp (its socket) and /data/configdb.
+# /tmp (its start marker goes there, unless qdrant.env.QDRANT_INIT_FILE_PATH names a path under /tmp/,
+# /qdrant/storage/ or /qdrant/snapshots/; any other path is refused); ArangoDB's /tmp and Foxx apps; MongoDB's /tmp
+# (its socket) and /data/configdb.
 # Redis and etcd write only to their data volumes. readOnlyRootFilesystem unset (null) follows `hardened`; a store's
 # own securityContext.readOnlyRootFilesystem (neo4j, qdrant, arango, etcd) wins over it. The Bitnami MongoDB and Redis
 # subcharts already run read-only with their own emptyDirs (their containerSecurityContext.readOnlyRootFilesystem,
@@ -1557,7 +1559,8 @@ qdrant:
   # A non-empty podSecurityContext is yours and is used as given. On hardened, each
   # key you set in securityContext replaces only that key of the restricted
   # defaults (no privilege escalation, non-root, all capabilities dropped), so
-  # readOnlyRootFilesystem=false keeps the rest; on compatibility it is used as
+  # readOnlyRootFilesystem=false keeps the rest; runAsNonRoot is not added when
+  # this or podSecurityContext sets runAsUser: 0. On compatibility it is used as
   # given. For io_uring set qdrant.ioUring.localhostProfile rather than a
   # seccompProfile here: it keeps the settings above.
   podSecurityContext: {}

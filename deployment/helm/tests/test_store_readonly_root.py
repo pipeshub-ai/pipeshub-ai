@@ -20,6 +20,11 @@ A read-only root filesystem for the data stores the chart runs (storeSecurity.re
 - RO-7: a store securityContext set to null renders as null on the compatibility profile, as before this feature, so
   the pod template does not change; on hardened=true, Qdrant's container keeps the restricted defaults under any key
   the operator sets (readOnlyRootFilesystem=false opts out of the read-only root only), and an explicit value wins.
+- RO-8: a hardened Qdrant that runs as root (runAsUser 0 in its pod or container securityContext) is not given the
+  chart's runAsNonRoot, which Kubernetes would refuse to start; the other restricted settings stay.
+- RO-9: Qdrant's start marker (QDRANT_INIT_FILE_PATH) is one env entry: the operator's qdrant.env value when set, else
+  the chart's on a read-only root; on a read-only root the operator's must be under a writable mount, or the render
+  fails.
 
 The checks render the chart (skipped when helm is not on PATH).
 """
@@ -304,6 +309,41 @@ class StoreReadOnlyRootTest(unittest.TestCase):
         self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
         compat = workloads(render(*CHART_STORES, "--set", "qdrant.securityContext.runAsUser=1000"))
         self.assertEqual(containers(compat["ci-pipeshub-ai-qdrant"])["qdrant"]["securityContext"], {"runAsUser": 1000})
+
+    def test_ro8_a_hardened_qdrant_run_as_root_gets_no_run_as_non_root(self) -> None:
+        cases = {
+            "pod": ["--set", "qdrant.podSecurityContext.runAsUser=0", "--set", "qdrant.podSecurityContext.runAsGroup=0",
+                    "--set", "qdrant.securityContext.readOnlyRootFilesystem=false"],
+            "container": ["--set", "qdrant.securityContext.runAsUser=0"],
+        }
+        for case, args in cases.items():
+            found = workloads(render(*CHART_STORES, *HARDENED, *args))
+            for cname, container in containers(found["ci-pipeshub-ai-qdrant"]).items():
+                ctx = container["securityContext"]
+                with self.subTest(case=case, container=cname):
+                    self.assertNotIn("runAsNonRoot", ctx)
+                    self.assertIs(ctx["allowPrivilegeEscalation"], False)
+                    self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
+        explicit = workloads(render(*CHART_STORES, *HARDENED, "--set", "qdrant.securityContext.runAsUser=0",
+                                    "--set", "qdrant.securityContext.runAsNonRoot=true"))
+        self.assertIs(containers(explicit["ci-pipeshub-ai-qdrant"])["qdrant"]["securityContext"]["runAsNonRoot"], True)
+
+    def test_ro9_qdrant_start_marker_is_one_entry(self) -> None:
+        mine = "/qdrant/storage/.qdrant-initialized"
+        for profile in ([], HARDENED):
+            found = workloads(render(*CHART_STORES, *profile, "--set", f"qdrant.env.QDRANT_INIT_FILE_PATH={mine}"))
+            qdrant = containers(found["ci-pipeshub-ai-qdrant"])["qdrant"]
+            names = [e["name"] for e in qdrant["env"] if e["name"] == "QDRANT_INIT_FILE_PATH"]
+            with self.subTest(profile=profile):
+                self.assertEqual(names, ["QDRANT_INIT_FILE_PATH"])
+                self.assertEqual(env(qdrant)["QDRANT_INIT_FILE_PATH"], mine)
+        for path in ("/qdrant/.qdrant-initialized", ".qdrant-initialized", "/tmpfoo/x"):
+            with self.subTest(path=path):
+                done = helm(*CHART_STORES, *HARDENED, "--set", f"qdrant.env.QDRANT_INIT_FILE_PATH={path}")
+                self.assertNotEqual(done.returncode, 0)
+                self.assertIn("QDRANT_INIT_FILE_PATH", done.stderr)
+        compat = workloads(render(*CHART_STORES, "--set", "qdrant.env.QDRANT_INIT_FILE_PATH=/qdrant/.marker"))
+        self.assertEqual(env(containers(compat["ci-pipeshub-ai-qdrant"])["qdrant"])["QDRANT_INIT_FILE_PATH"], "/qdrant/.marker")
 
 
 if __name__ == "__main__":

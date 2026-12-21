@@ -2074,7 +2074,8 @@ Qdrant's pod and container securityContext. Unset, hardened runs the -unprivileg
 compatibility runs it as root, as upstream's root-running image did, so a volume that image wrote stays writable.
 A non-empty pod value is the operator's and wins whole: it names the uid and gid. On hardened, each key the operator
 sets in the container value replaces only that key of the restricted defaults, so turning off one setting (such as
-readOnlyRootFilesystem) keeps the others; on compatibility the container value is used as given.
+readOnlyRootFilesystem) keeps the others; runAsNonRoot is left out of those defaults when the container or pod value
+names uid 0. On compatibility the container value is used as given.
 */}}
 {{- define "pipeshub-ai.qdrantPodSecurityContext" -}}
 {{- if .Values.qdrant.podSecurityContext -}}
@@ -2096,11 +2097,21 @@ fsGroupChangePolicy: OnRootMismatch
 {{- end -}}
 
 {{- define "pipeshub-ai.qdrantSecurityContext" -}}
+{{- $own := .Values.qdrant.securityContext | default dict -}}
 {{- $ctx := dict -}}
 {{- if eq (include "pipeshub-ai.hardened" .) "true" -}}
-{{- $ctx = dict "allowPrivilegeEscalation" false "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $ctx = dict "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) -}}
+{{- $uid := get $own "runAsUser" -}}
+{{- if or (kindIs "invalid" $uid) (eq (toString $uid) "") -}}
+{{- $uid = get (include "pipeshub-ai.qdrantPodSecurityContext" . | fromYaml) "runAsUser" -}}
 {{- end -}}
-{{- range $key, $value := (.Values.qdrant.securityContext | default dict) -}}
+{{- $root := and (not (kindIs "invalid" $uid)) (ne (toString $uid) "") (eq (int64 $uid) 0) -}}
+{{- /* An operator who runs Qdrant as root keeps doing so: runAsNonRoot with uid 0 would never start. */ -}}
+{{- if not $root -}}
+{{- $_ := set $ctx "runAsNonRoot" true -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $value := $own -}}
 {{- $_ := set $ctx $key $value -}}
 {{- end -}}
 {{- toYaml $ctx -}}
