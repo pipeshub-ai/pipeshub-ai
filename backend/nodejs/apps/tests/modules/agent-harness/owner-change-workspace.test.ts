@@ -462,6 +462,73 @@ describe("a conversation's workspace when its owner changes", () => {
     expect((await service.head(claims(admin), own)).files).to.deep.equal([]);
   });
 
+  describe("a previous owner's late fork landing between the new owner's access check and its read", () => {
+    const reads = [
+      ['head', (forkId: string) => service.head(claims(admin), forkId)],
+      ['revision', (forkId: string) => service.revision(claims(admin), forkId, 1)],
+      [
+        'commit',
+        (forkId: string) =>
+          service.commit(claims(admin), forkId, {
+            baseRevision: 1,
+            reason: 'autosave',
+            changes: { upserts: [file('a.txt', 'a')], deletes: [] },
+          }),
+      ],
+      ['rollback', (forkId: string) => service.rollback(claims(admin), forkId, { toRevision: 1 })],
+      ['a merge of it', (forkId: string) => service.merge(claims(admin), ROOT, { forkId })],
+      [
+        'a fork from it',
+        (forkId: string) =>
+          service.fork(claims(admin), forkId, { atRevision: 1, forkId: childForkId('s1', 'c3') }),
+      ],
+    ] as const;
+    for (const [name, read] of reads) {
+      it(`refuses ${name}`, async () => {
+        const late = childForkId('s1', 'c2');
+        let reopened!: () => void;
+        const reopen = new Promise<void>((resolve) => {
+          reopened = resolve;
+        });
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const append = repository.append.bind(repository);
+        repository.append = async (write) => {
+          if (write.manifest.workspaceId === late) {
+            repository.append = append;
+            // The previous owner's run has read the source; the conversation moves and its root is erased and
+            // reopened, and the fork waits until the new owner's read has passed its access check.
+            await handOver();
+            expect((await service.reopenRetired(ORG, 's1', 'u9')).reopened).to.equal(true);
+            reopened();
+            await released;
+          }
+          return append(write);
+        };
+        const forking = service.fork(claims(previous), ROOT, { atRevision: 1, forkId: late });
+        await reopen;
+        const head = repository.head.bind(repository);
+        repository.head = async (orgId, workspaceId) => {
+          const seen = await head(orgId, workspaceId);
+          if (workspaceId === late) {
+            // The access check saw no fork; it lands before the read goes on.
+            repository.head = head;
+            release();
+            await forking;
+          }
+          return seen;
+        };
+        expect(await workspaceCode(read(late))).to.equal('WORKSPACE_FORBIDDEN');
+        expect(await repository.head(ORG, late), 'the late fork was written').to.not.equal(null);
+        expect(
+          lines.find(([message, meta]) => message === 'workspace.refused' && meta.reason === 'stale_fork')?.[1],
+        ).to.include({ workspaceId: late });
+      });
+    }
+  });
+
   it('an attempt that lost its run while its new writer lease is checked leaves the lease to the run', async () => {
     // The previous attempt takes a new lease; the run is reclaimed by a newer attempt, which renews it.
     const replacement = { ...admin, attemptId: 'attempt-run-admin-2', fence: 2 };

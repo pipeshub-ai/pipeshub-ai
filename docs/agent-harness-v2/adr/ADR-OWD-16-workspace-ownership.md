@@ -41,7 +41,9 @@ a write to the root's head that read it before the handover never lands, and onl
 deleted, so a later change of owner is never reopened unerased. A fork has no head to fence until it is created, so
 a fork in the root tree records the root's ownership its run's access check read (the root's latest retirement id,
 which stays once the root is reopened); one whose ownership is not the root's current one was made from what an
-earlier owner could read after the erase ran, and nobody reaches it. A root whose owner
+earlier owner could read after the erase ran, and nobody reaches it. The access check passes a fork that does not
+exist yet, so every read of a root-tree fork's manifest checks the fork's ownership again once it holds the manifest
+(`WorkspaceService.view`): a fork landing between the check and the read is refused there too. A root whose owner
 changed before roots were retired (no principal on its head) is retired by that step first, to the conversation's
 owner as the job reads it then (not the job's own recipient, which a later move may have replaced), and only while
 its head still names no principal, so a later change of owner that named its own is never overwritten. A failure is

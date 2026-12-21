@@ -1584,6 +1584,7 @@ export class WorkspaceService {
         ? await this.repository.manifest(bound.run.orgId, workspaceId, revision)
         : null;
     if (stored === null) throw notFound(workspaceId, revision);
+    await this.assertForkStillCurrent(bound, workspaceId);
     const files = JSON.parse(
       (
         await this.cipher.open(
@@ -1602,6 +1603,30 @@ export class WorkspaceService {
       files,
       createdAt: stored.createdAt,
     };
+  }
+
+  /**
+   * `bind` accepts a root-tree fork with no head yet, and a previous owner's fork can land between that check and
+   * the manifest read; so the head is read again once the manifest is in hand, against the ownership `bind` checked.
+   */
+  private async assertForkStillCurrent(
+    bound: Bound,
+    workspaceId: string,
+  ): Promise<void> {
+    if (
+      bound.rootGeneration === undefined ||
+      workspaceId === sessionWorkspaceId(bound.run.sessionId) ||
+      !workspaceInRootTree(workspaceId, bound.run.sessionId)
+    ) {
+      return;
+    }
+    const head = await this.repository.head(bound.run.orgId, workspaceId);
+    if (head !== null && currentInRootTree(head, bound.rootGeneration)) return;
+    this.refused(bound, 'stale_fork', { workspaceId });
+    throw new WorkspaceError(
+      'WORKSPACE_FORBIDDEN',
+      'The workspace belongs to another person in this conversation',
+    );
   }
 
   private async append(
