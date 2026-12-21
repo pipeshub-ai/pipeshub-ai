@@ -158,10 +158,11 @@ export const newChatProjectVisibility = (
       : 'private';
 
 /**
- * Who a chat moved into a project is visible to: a move keeps who can read it. It stays visible to the project only
- * when it was visible to the one it is in now and that project is live (`currentProjectLive`); a private chat, a chat
- * in no project, or one marked visible to a project that is gone grants no one through a project, so it moves in
- * private, whatever the target's default for new chats.
+ * The visibility of a chat moved into a project: a move keeps the setting, not the readers. It stays visible to the
+ * project only when it was visible to the one it is in now and that project is live (`currentProjectLive`); its
+ * project readers are then the target's members. A private chat, a chat in no project, or one marked visible to a
+ * project that is gone grants no one through a project, so it moves in private, whatever the target's default for
+ * new chats.
  */
 export const movedChatProjectVisibility = (
   chat: {

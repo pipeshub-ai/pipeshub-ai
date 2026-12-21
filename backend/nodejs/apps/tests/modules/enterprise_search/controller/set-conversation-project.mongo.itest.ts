@@ -1,5 +1,5 @@
 /**
- * Moving a chat into, between and out of projects on a MongoDB replica set: the move keeps who can read the chat. The
+ * Moving a chat into, between and out of projects on a MongoDB replica set: the move keeps the chat's visibility. The
  * chat is moved through the real route handler behind the real default guard, the store keeps the visibility the move
  * chose, and a member of the target project then reads the chat through the same guard only when it was visible to its
  * project before the move, and that project is still a live project of the org. Projects are real documents read through
@@ -25,7 +25,7 @@ const oid = () => new mongoose.Types.ObjectId()
 
 type Handler = (req: never, res: never, next: never) => Promise<void>
 
-describeIfMongo('moving a chat between projects on a real MongoDB keeps who can read it', function () {
+describeIfMongo('moving a chat between projects on a real MongoDB keeps its visibility', function () {
   this.timeout(60000)
 
   before(async () => {

@@ -2326,7 +2326,8 @@ export const setConversationProject = async (
         appConfig ? await resolveCallerTeamIds(req, appConfig) : [],
       );
       ProjectService.assertNotArchived(project);
-      // A move keeps who can read the chat: the target's default applies to new chats only.
+      // A move keeps the chat's visibility setting (project readers become the target's members); the target's
+      // default applies to new chats only.
       const projectVisibility = await resolveMovedChatProjectVisibility(
         String(orgId),
         conversation,

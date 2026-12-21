@@ -3,7 +3,7 @@
  * Project documents and the real project repository. Chats start in many states: in no project; private, visible or
  * with no visibility in a project; marked visible with no project, or in a project that is gone, deleted, archived or of
  * another org; archived; shared with a user; agent chats. After each move:
- *   - the stored visibility is the reference rule's (a move keeps who can read the chat: it stays visible to the project
+ *   - the stored visibility is the reference rule's (a move keeps the chat's visibility: it stays visible to the project
  *     only when it was visible to a live project of the org it is in now);
  *   - every user's read through the real default read guard is the reference's (an over-admit is counted);
  *   - the list filter every chat list uses agrees;
@@ -51,7 +51,7 @@ interface WalkChat {
   archived: boolean
 }
 
-;(URI ? describe : describe.skip)('a random walk of chat moves on a real MongoDB keeps who can read each chat', function () {
+;(URI ? describe : describe.skip)('a random walk of chat moves on a real MongoDB keeps the visibility of each chat', function () {
   this.timeout(600000)
 
   before(async () => {
