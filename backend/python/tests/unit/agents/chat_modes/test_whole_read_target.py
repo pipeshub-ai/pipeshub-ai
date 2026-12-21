@@ -509,6 +509,7 @@ def test_every_way_of_writing_a_quarter_picks_the_same_record(request_text: str,
 @pytest.mark.parametrize("request_text", [
     "Summarize Third Quarter Results and Q3 Results.", "Summarize the third quarter and the Q3 report.",
     "Summarize the third quarter and the results.", "Summarize the Q3 and the results.",  # one word of the pair each side
+    "Summarize the quarter and the Q3 results.", "Summarize the Q3 and the quarter.",  # a bare word of one title's spelling
 ])
 @pytest.mark.parametrize("order", ["9A1B", "9B1A"])
 def test_two_titles_a_quarter_makes_alike_asked_for_as_two_get_no_read(request_text: str, order: str) -> None:

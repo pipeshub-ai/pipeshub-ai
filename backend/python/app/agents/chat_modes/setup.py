@@ -953,13 +953,12 @@ def _split_across_joiner(request: str, words: frozenset[str], spellings: list[st
         return [i for i, piece in enumerate(seq) if piece in _JOINERS or _JOINER_MARK_RE.fullmatch(piece)]
 
     for i, j in zip(joiner_positions(canonical), joiner_positions(raw)):
-        left, right = words & set(canonical[:i]), words & set(canonical[i + 1:])
-        if not left or not right or left < right or right < left:
-            continue
-        if left != right:
-            return True
         raw_left, raw_right = set(raw[:j]), set(raw[j + 1:])
+        # Each side in its own title's spelling, a bare word of it included ("the quarter and the Q3 results").
         if any(own[m] & raw_left and own[n] & raw_right for m in range(len(own)) for n in range(len(own)) if m != n):
+            return True
+        left, right = words & set(canonical[:i]), words & set(canonical[i + 1:])
+        if left and right and left != right and not (left < right or right < left):
             return True
     return False
 
