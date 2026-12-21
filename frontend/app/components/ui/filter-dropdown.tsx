@@ -259,10 +259,21 @@ export function FilterDropdown({
   useEffect(() => {
     if (prevOpenRef.current && !isOpen) {
       setSearchQuery('');
+      // A search still waiting for its pause must not land after the reset: it would show the old text's results.
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
       if (isServerSearch) onSearch!('');
     }
     prevOpenRef.current = isOpen;
   }, [isOpen, isServerSearch, onSearch]);
+
+  // Nothing waits past the component: a pending search would call into a list that is gone.
+  useEffect(
+    () => () => {
+      if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
+    },
+    []
+  );
 
   const selectOption = (value: string) => {
     if (isSingleSelect) {
@@ -572,6 +583,8 @@ export function FilterDropdown({
       )}
 
       <Popover.Content
+        // The popover is a dialog: it takes the filter's name, as its trigger does.
+        aria-label={label}
         side="bottom"
         align="start"
         sideOffset={4}

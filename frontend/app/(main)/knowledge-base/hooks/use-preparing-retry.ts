@@ -11,6 +11,14 @@ export function preparingKey(allRecords: boolean, nodeType?: string | null, node
   return nodeType && nodeId ? `collections:${nodeType}:${nodeId}` : null;
 }
 
+/** Statuses a record leaves by itself, so a listing showing one is asked again until it settles. */
+const INDEXING_IN_FLIGHT = new Set(['QUEUED', 'IN_PROGRESS']);
+
+/** True when a row of the page is queued or being indexed: nothing else tells the page when that ends. */
+export function hasIndexingInFlight(items: ReadonlyArray<{ indexingStatus?: string | null }> | null | undefined): boolean {
+  return !!items?.some((item) => !!item.indexingStatus && INDEXING_IN_FLIGHT.has(item.indexingStatus));
+}
+
 /**
  * Asks for a listing again while its source is still being prepared (`preparing` on the answer): after 2 s, then
  * twice as long each time, at most 30 s apart, until an answer is no longer preparing.

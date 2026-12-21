@@ -78,6 +78,18 @@ async def row_ancestors(
     return {}
 
 
+async def record_indexed(
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    record_id: str,
+    virtual_record_id: str | None,
+) -> None:
+    """Called once a record is searchable: its indexing wrote COMPLETED, or it became a copy of an indexed twin. A
+    build that derives data from a record can bring it up to date here. Must not raise: the record is already
+    indexed. Best effort: a failure, a timeout (a few seconds) or a shutdown can skip a call, so a build that must
+    see every record also needs its own repair. Nothing here."""
+
+
 async def knowledge_hub_listing(
     params: "Mapping[str, str]",
     user_id: str,
@@ -97,6 +109,12 @@ async def knowledge_hub_listing(
 
 def sa_forces_org_sharing() -> bool:
     """Service-account agents are always shared with the whole org."""
+    return True
+
+
+def skill_internet_import_default() -> bool:
+    """Whether skills may be fetched from npm, GitHub, the skill catalog or a URL when SKILL_IMPORT_FROM_INTERNET is
+    unset. OSS: yes."""
     return True
 
 # The edition's services, each imported when first read: a process that asks this module only for its harness hooks
@@ -256,6 +274,7 @@ if TYPE_CHECKING:
     from app.services.model_identity.groups import GroupMembershipResolver
     from app.services.principal_lifecycle.org_purge import OrgPurgeExtension
     from app.services.skills.binary_resources import SkillBinaryResourcePolicy
+    from app.utils.sql_table_guard import SqlTableGuard
     from app.web.ports import WebAccessGate
     from harness_core.edition import HarnessEdition
     from harness_core.tools.registry import ToolRegistry
@@ -407,6 +426,21 @@ def get_web_access_gate() -> "WebAccessGate":
     from app.web.gate import DefaultWebAccessGate
 
     return DefaultWebAccessGate()
+
+
+def sql_statement_run(query: str, source_type: str) -> str:
+    """The text a live SQL query runs, which is what the table check reads. OSS: the PostgreSQL path runs only the
+    final statement of the text."""
+    from app.utils.execute_query import _last_sql_statement
+
+    return _last_sql_statement(query) if source_type == "postgres" else query
+
+
+def sql_table_guard() -> "SqlTableGuard":
+    """The check a live SQL query passes before it runs, and which tables a person is shown. OSS: every table."""
+    from app.utils.sql_table_guard import default_sql_table_guard
+
+    return default_sql_table_guard()
 
 
 

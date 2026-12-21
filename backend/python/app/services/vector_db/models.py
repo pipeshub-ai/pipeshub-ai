@@ -40,9 +40,9 @@ class ScoreSemantics(Enum):
 
     RANK_FUSED: the output of a rank fusion (RRF and friends), i.e. a function
         of a point's *position within its own result list* rather than of how
-        well it matched. Every provider here fuses internally — Qdrant with a
-        FusionQuery, OpenSearch with a score-ranker pipeline, Redis inside
-        FT.HYBRID — even when only a dense leg is present. Comparing these
+        well it matched. Every provider here fuses its legs by rank — Qdrant,
+        OpenSearch and Redis in the service (``fusion.rrf``), pgvector in its
+        own fusion module. Comparing these
         across collections compares ranks: the best hit in a tiny, irrelevant
         collection scores the same as the best hit in a huge, relevant one.
         Merging must re-fuse the rank lists instead of sorting the numbers.
@@ -525,7 +525,7 @@ class VectorDBCapabilities:
         vectors (e.g. FastEmbed BM25 indices/values).  If False, the lexical
         leg is handled server-side via text search (Redis BM25 / OpenSearch BM25).
     supports_server_side_text_search: provider performs lexical search
-        internally when text_query is supplied (Redis FT.HYBRID / OpenSearch match).
+        internally when text_query is supplied (Redis FT.SEARCH / OpenSearch match).
     supported_fusion_methods: fusion algorithms the provider supports.
     supports_multi_collection: provider can hold many independent collections
         without a shared-infrastructure penalty (all current providers do;
@@ -537,7 +537,7 @@ class VectorDBCapabilities:
         practical limit for typical deployments".
     score_semantics: what ``SearchResult.score`` measures, which decides how a
         search spanning several collections may merge them. Defaults to
-        RANK_FUSED because every provider here fuses internally; a provider
+        RANK_FUSED because every provider here fuses its legs; a provider
         returning raw similarity should say so and get a cheaper merge.
     """
     supports_sparse_vectors: bool = False

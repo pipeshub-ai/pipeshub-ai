@@ -45,7 +45,7 @@ from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from app.core.db import Tx
 
@@ -82,7 +82,8 @@ WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
 # ``link``: the source accounts (a User or a SourceAccount, not withdrawn) the user authenticated as that are nodes of the graph, with their connector;
 # ``gated``: the apps of this org the grantees hold a connector permission or a user-app link on (a collection's permission only with a role it recognises, $4: a
-#   retired role reads as READER, a team's grant without a role takes the member's role in the team), and the source accounts' own connectors;
+#   retired role reads as READER, a team's grant without a role takes the member's role in the team; a user-app row whose key is in $6,
+#   ``_gate_closed_edge_keys``, opens nothing), and the source accounts' own connectors;
 # ``linked_group``: per source account of a gated connector, the groups, roles and teams it holds a USER permission on (``n`` the account's link row).
 _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SELECT e.coll, e.to_coll, e.to_id, e.doc->>'type' AS t FROM graph.edges e WHERE e.org_id = $1
         AND e.coll IN ('permission', 'belongsTo') AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll IN ('groups', 'roles', 'teams', 'organizations')
@@ -97,10 +98,10 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         AND u.id = e.to_id AND coalesce(u.doc->>'state', '') <> 'withdrawn')
         AND __USER_OF_ORG__),
     ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
-        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.doc FROM graph.edges e
+        CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.ekey, e.doc FROM graph.edges e
           WHERE e.org_id = $1 AND e.coll = k.coll AND e.from_id = g.id AND e.from_coll = fc.c AND e.to_coll = 'apps' AND e.from_id >= '' ORDER BY e.ekey, e.to_id OFFSET 0) e
         CROSS JOIN LATERAL (SELECT a.doc FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = e.to_id OFFSET 0) a
-        WHERE (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
+        WHERE (e.coll <> 'userAppRelation' OR e.ekey <> ALL($6::text[])) AND (e.coll <> 'permission' OR coalesce(a.doc->>'type', '') <> 'KB' OR coalesce(nullif(e.doc->>'role', ''), CASE WHEN e.from_coll = 'teams' THEN (
             SELECT ut.doc->>'role' FROM graph.edges ut WHERE ut.org_id = $1 AND ut.coll = 'permission' AND ut.from_coll = 'users' AND ut.from_id = $2
               AND ut.to_coll = 'teams' AND ut.to_id = e.from_id AND ut.doc->>'type' = 'USER' LIMIT 1) END) = ANY($4::text[]))
         UNION SELECT nullif(cid, '') FROM lk WHERE nullif(cid, '') IS NOT NULL),
@@ -158,6 +159,21 @@ _DATE_FILTER = """AND ($5::bigint IS NULL OR (CASE WHEN jsonb_typeof(r.doc->'sou
 
 # The search reads a record that has an indexed copy and a virtual record id.
 _SEARCHABLE_GATE = "r.doc->>'virtualRecordId' IS NOT NULL AND (r.doc->>'indexingStatus' = 'COMPLETED' OR r.doc->>'hasIndexedCopy' = 'true')"
+# The records of the given virtual record ids in the search's apps: every record of an app-level connector ($2), the uploads of a
+# collection ($3) and any record of a record-level connector ($11), under the scope filters of the app-wide read ($4-$10). $12 is the
+# records' ids the vetted read found (``access.record_ids_by_virtual_id``); the key read (`->>` under row security, which cannot use its
+# index) only where that read cannot answer.
+_PINNED_CANDIDATES_TEMPLATE = f"""/* pipeshub:graph.accessible_candidates_pinned */ SELECT r.id, {_CANDIDATE_COLUMNS} FROM graph.nodes r
+    WHERE r.org_id = $1 AND r.coll = 'records' AND {{match}} AND r.doc->>'orgId' = $1
+      AND (r.doc->>'connectorId' = ANY($2::text[]) OR r.doc->>'connectorId' = ANY($11::text[])
+           OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))
+      AND {_SEARCHABLE_GATE} AND r.doc->>'isDeleted' IS DISTINCT FROM 'true'
+      AND NOT EXISTS (SELECT 1 FROM jsonb_to_recordset($4::jsonb) f(edge text, coll text, field text, vals jsonb) WHERE NOT EXISTS (
+          SELECT 1 FROM graph.edges e JOIN graph.nodes m ON m.org_id = e.org_id AND m.coll = f.coll AND m.id = e.to_id
+          WHERE e.org_id = $1 AND e.coll = f.edge AND e.from_coll = 'records' AND e.from_id = r.id AND m.doc->f.field IN (SELECT jsonb_array_elements(f.vals))))
+      {{dates}}""".replace("{dates}", _DATE_FILTER)
+_PINNED_CANDIDATES = _PINNED_CANDIDATES_TEMPLATE.replace("{match}", "r.id = ANY($12::text[])")
+_PINNED_CANDIDATES_BY_KEY = _PINNED_CANDIDATES_TEMPLATE.replace("{match}", "r.doc->>'virtualRecordId' = ANY($12::text[])")
 
 
 def _date_params(time_range: dict[str, Any] | None) -> tuple[Any, Any, Any, Any, bool, bool]:
@@ -235,6 +251,12 @@ class PermissionsMixin(PgBase):
         roles = [r["role"] for r in rows if r["role"] in _ROLE_RANK]
         return max(roles, key=_ROLE_RANK.__getitem__) if roles else None
 
+    @staticmethod
+    def _gate_closed_edge_keys() -> Sequence[str]:
+        """The keys (``base._ekey``) of the ``userAppRelation`` rows that do not open the connector gate (``_GATE_SQL``'s $6), read on every gate
+        read. None here: every user-app row opens it."""
+        return ()
+
     async def _gate(self, tx: Tx, org: str, user_key: str) -> tuple[list[str], list[str], list[Any]] | None:
         """Who the user is (``grantees``), the apps they pass the connector gate for, and the source accounts they authenticated as; None when the
         user is no node of the graph. The part of ``get_knowledge_hub_access_v3`` that does not read the grants."""
@@ -246,7 +268,8 @@ class PermissionsMixin(PgBase):
         accounts (in edge order) and, per gated connector, the (collection, id) of those accounts and of their groups, roles and teams (``linked``, as
         :meth:`_check_gate` hands the check): a node sharing another's id holds nothing."""
         async with seeks(tx):
-            rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS))
+            rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS),
+                                  list(self._gate_closed_edge_keys()))
         by: dict[str, dict[str, list[str]]] = {}
         links: list[dict[str, Any]] = []
         badges: dict[int, list[tuple[str, str]]] = {}
@@ -930,15 +953,21 @@ class PermissionsMixin(PgBase):
                 "permissions": [{"id": record["id"], "name": record.get("recordName"), "type": rt, "relationship": role, "accessType": source}]}
 
     async def get_accessible_virtual_record_ids(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None, time_range: dict[str, int] | None = None, *,
-                                                raise_on_error: bool = False, exclude_app_ids: frozenset[str] = frozenset()) -> dict[str, str]:
+                                                raise_on_error: bool = False, exclude_app_ids: frozenset[str] = frozenset(),
+                                                virtual_record_ids: Iterable[str] | None = None) -> dict[str, str]:
         """``{virtualRecordId: recordId}`` of the indexed, live records the user may open, inside the apps they pass the gate for (or the ones the filters
         name), narrowed by the metadata filters and the source time range. The batch access check decides each record, so this agrees with it.
         The candidates are what the user can reach: every record of a collection or an app-level connector (the user may open them all), and for a
         record-level connector what a walk down from the app, from the records and groups granted to the user and from the groups that declare a scope
-        reaches (``access.reachable_records``). Records the user cannot reach are never read. The grants are read once."""
+        reaches (``access.reachable_records``). Records the user cannot reach are never read. The grants are read once.
+        With ``virtual_record_ids``, the candidates are the records of those ids in the same apps, under the same filters, each decided by the
+        access check: what the walk reaches is a superset of what the check admits, so the answer is the whole map cut to those ids."""
+        pinned = None if virtual_record_ids is None else sorted({v for v in virtual_record_ids if v})
+        if pinned is not None and not pinned:
+            return {}
         try:
             return await self._accessible_records(user_id, org_id, filters, time_range, raise_on_error=raise_on_error,
-                                                  exclude_app_ids=exclude_app_ids)
+                                                  exclude_app_ids=exclude_app_ids, pinned=pinned)
         except Exception as e:
             if raise_on_error:
                 raise
@@ -955,7 +984,8 @@ class PermissionsMixin(PgBase):
 
     async def _accessible_records(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None, time_range: dict[str, int] | None, *,
                                   raise_on_error: bool, exclude_app_ids: frozenset[str],
-                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None) -> dict[str, Any]:
+                                  copies: bool = False, cap: int | None = None, result_cap: int | None = None,
+                                  pinned: list[str] | None = None) -> dict[str, Any]:
         """``{virtualRecordId: recordId}`` of what the user may open; with ``copies``, ``{virtualRecordId: (recordId, ...)}`` of every such record.
         With ``cap`` (``record_filter_readable``'s read budget), every read before the access check that could grow past it is cut a row past it
         and raises ``access.ReachOverflow`` when it reaches that row; a result of more than ``result_cap`` (default ``cap``) virtual record ids
@@ -998,6 +1028,12 @@ class PermissionsMixin(PgBase):
         async def candidates(tx: Tx) -> list[Any]:
             """The scope filters are applied where the records are read: every record of a collection or app-level connector in one statement, and the
             records the walk reached, by key, in another."""
+            if pinned is not None:
+                ids = await access_sql.record_ids_by_virtual_id(tx, pinned)
+                found = await tx.fetch(_PINNED_CANDIDATES if ids is not None else _PINNED_CANDIDATES_BY_KEY,
+                                       org, wide, kbs, *scope, sorted(level), ids if ids is not None else pinned)
+                # Sorted here, as the unpinned candidates are: the first of each vrid is the same record whatever the collation.
+                return sorted(found, key=lambda r: r["id"]), {}, set()
             rows = list(await tx.fetch("""/* pipeshub:graph.accessible_candidates_app_wide */ SELECT r.id, {cols} FROM graph.nodes r
                 WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $1
                   AND ((r.doc->>'connectorId' = ANY($2::text[])) OR (r.doc->>'connectorId' = ANY($3::text[]) AND r.doc->>'origin' = 'UPLOAD'))

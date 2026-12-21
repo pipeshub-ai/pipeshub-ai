@@ -93,12 +93,14 @@ function orgScopedModels(retained: ReadonlySet<string>): OrgScopedModel[] {
   return scopedModels;
 }
 
-/** Where a track keeps its progress on the organisation record (dotted paths). */
+/** Where a track keeps its progress on the organisation record (dotted paths); the back-off defaults to beside `attempts`. */
 export interface OrgEraseProgressPaths {
   requestedAt: string;
   attempts: string;
   zeroCheck: string;
   erasedAt: string;
+  residualChecks?: string;
+  retryAt?: string;
 }
 
 const underErase = (prefix: string): OrgEraseProgressPaths => ({
@@ -106,6 +108,14 @@ const underErase = (prefix: string): OrgEraseProgressPaths => ({
   attempts: `${prefix}.attempts`,
   zeroCheck: `${prefix}.zeroCheck`,
   erasedAt: `${prefix}.erasedAt`,
+});
+
+const withBackOff = (
+  p: OrgEraseProgressPaths,
+): Required<OrgEraseProgressPaths> => ({
+  residualChecks: p.attempts.replace(/[^.]+$/, 'residualChecks'),
+  retryAt: p.attempts.replace(/[^.]+$/, 'retryAt'),
+  ...p,
 });
 
 export interface MongoOrgEraseOptions {
@@ -156,13 +166,18 @@ async function deleteBatched(
 }
 
 export class MongoOrgEraseRepository implements OrgEraseRepository {
-  private readonly paths: Record<OrgEraseTrack, OrgEraseProgressPaths>;
+  private readonly paths: Record<
+    OrgEraseTrack,
+    Required<OrgEraseProgressPaths>
+  >;
   private readonly dueFilter: Record<string, unknown>;
 
   constructor(opts: MongoOrgEraseOptions = {}) {
     this.paths = {
-      deleted: opts.paths?.deleted ?? underErase('erase'),
-      selected: opts.paths?.selected ?? underErase('erase.selected'),
+      deleted: withBackOff(opts.paths?.deleted ?? underErase('erase')),
+      selected: withBackOff(
+        opts.paths?.selected ?? underErase('erase.selected'),
+      ),
     };
     this.dueFilter = opts.dueFilter ?? {};
   }
@@ -205,13 +220,19 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     );
   }
 
-  async listEraseDue(cutoff: Date, limit: number): Promise<DeletedOrg[]> {
+  async listEraseDue(
+    cutoff: Date,
+    limit: number,
+    now: Date = new Date(),
+  ): Promise<DeletedOrg[]> {
     const rows = await Org.find(
       {
         ...this.dueFilter,
         isDeleted: true,
         deletedAt: { $lte: cutoff },
         [this.paths.deleted.erasedAt]: { $exists: false },
+        // No retry time, or one that has passed (`$not` also matches a missing field).
+        [this.paths.deleted.retryAt]: { $not: { $gt: now } },
       },
       { _id: 1, deletedAt: 1 },
     )
@@ -233,11 +254,15 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     const attempts = pathOf(doc, p.attempts);
     const zeroCheck = pathOf(doc, p.zeroCheck);
     const erasedAt = pathOf(doc, p.erasedAt);
+    const residualChecks = pathOf(doc, p.residualChecks);
+    const retryAt = pathOf(doc, p.retryAt);
     return {
       ...(requestedAt ? { requestedAt: new Date(requestedAt as Date) } : {}),
       ...(typeof attempts === 'number' ? { attempts } : {}),
       ...(zeroCheck ? { zeroCheck: zeroCheck as OrgZeroCheck } : {}),
       ...(erasedAt ? { erasedAt: new Date(erasedAt as Date) } : {}),
+      ...(typeof residualChecks === 'number' ? { residualChecks } : {}),
+      ...(retryAt ? { retryAt: new Date(retryAt as Date) } : {}),
     };
   }
 
@@ -264,6 +289,7 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     track: OrgEraseTrack,
     check: OrgZeroCheck,
     scrub: readonly TombstoneField[],
+    retryAt?: Date,
   ): Promise<void> {
     const p = this.paths[track];
     const unset = check.ok ? scrub : [p.requestedAt];
@@ -273,7 +299,9 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
         $set: {
           [p.zeroCheck]: check,
           ...(check.ok ? { [p.erasedAt]: check.at } : {}),
+          ...(!check.ok && retryAt ? { [p.retryAt]: retryAt } : {}),
         },
+        ...(!check.ok && retryAt ? { $inc: { [p.residualChecks]: 1 } } : {}),
         ...(unset.length
           ? { $unset: Object.fromEntries(unset.map((k) => [k, ''])) }
           : {}),
@@ -305,14 +333,14 @@ export class MongoOrgEraseRepository implements OrgEraseRepository {
     note(
       'outbox',
       await deleteBatched(
-        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
         OutboxEvent as unknown as AnyModel,
         outboxFilter(orgId),
       ),
     );
     note(
       'oauthAgentRegistrationClaimed',
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without telemetry needs it
+      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion -- the compile without the optional plug-ins needs it
       await deleteBatched(OAuthAgentRegistration as unknown as AnyModel, {
         claimedOrgId: orgId,
       }),
