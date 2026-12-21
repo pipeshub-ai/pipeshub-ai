@@ -866,7 +866,7 @@ which every Postgres graph provider runs through) write one record per call that
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
+| `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
 | `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
@@ -1269,7 +1269,7 @@ run. Each says why it failed on the request's lines:
   A saved change whose reload event the broker refused is the ERROR `broker.event.publish_failed`, marks the access line
   `unavailable`, and ends the stream with `AI_MODE_PUBLISH_FAILED`.
 - **The OAuth provider** (`/oauth2/token`, `/device_authorization`, `/revoke`, `/introspect`, `/register`, the `/authorize`
-  redirect, and the OIDC bearer check) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
+  redirect, the OIDC bearer check, and `/userinfo`) answers in RFC 6749 shape (`modules/oauth_provider/utils/oauth-failure.ts`). A refusal (an OAuth
   error, or a deliberate `BadRequestError`, `NotFoundError`, `UnauthorizedError` or `ForbiddenError`) keeps its 4xx and its
   RFC code: a dead, rotated or unknown refresh token is `invalid_grant`. It writes one DEBUG `oauth.request.refused` with
   `code` (a request its schema refuses adds `errors`, each issue's `field` and `code`, never a value), and a wrong
@@ -1277,7 +1277,7 @@ run. Each says why it failed on the request's lines:
   temporarily_unavailable` with Retry-After and the limiter's `Rate limit exceeded` line. Anything else is ours, whatever its status (a
   stored secret that no longer decrypts, a lock timeout's 409, a driver error): one `oauth.request.failed` at
   `levelFor(classifyRequestError(error, 500))` with the error, the access line marked with that class, and the answer
-  `500 server_error` (`/revoke`, `/introspect` and the bearer check: `503 temporarily_unavailable`, so the client keeps
+  `500 server_error` (`/revoke`, `/introspect`, the bearer check and `/userinfo`'s account read: `503 temporarily_unavailable`, so the client keeps
   the token and retries; a `ServiceUnavailableError`, such as an identity being restored, also `503`, with its own sentence; `/authorize`: a
   `server_error` redirect) with a fixed description.
   `server_error` is never a refusal's code. A change that succeeds (an OAuth app, a personal access token, a code or token

@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4620,
- "claimedTests": 50678,
+ "claimedTestFiles": 4623,
+ "claimedTests": 50698,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3840
+  "unit": 3843
  },
  "components": [
   {
@@ -13862,7 +13862,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2599,
+   "tests": 2602,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13879,7 +13879,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2276
+    "unit": 2279
    },
    "markers": {
     "docker": 63,
@@ -14155,7 +14155,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_instructions.py",
@@ -18082,15 +18082,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 983,
-   "tests": 21019,
+   "files": 985,
+   "tests": 21031,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 964
+    "unit": 966
    },
    "testsByLevel": {
     "contract": 93,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20838
+    "unit": 20850
    },
    "markers": {
     "ai_agents": 6,
@@ -21162,6 +21162,12 @@
      "tests": 10
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_provider_failures.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_qafix4_artifact_types.py",
      "level": "unit",
      "markers": [],
@@ -23722,6 +23728,12 @@
      "tests": 3
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_auth_notice.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_toolset_credential_fields.py",
      "level": "unit",
      "markers": [],
@@ -24696,14 +24708,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 695,
-   "tests": 6776,
+   "tests": 6777,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 614
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6421
+    "unit": 6422
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26945,7 +26957,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp89-outcome-words.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp99-time-plan-notice.test.tsx",
@@ -28885,15 +28897,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 403,
-   "tests": 3020,
+   "files": 404,
+   "tests": 3024,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 387
+    "unit": 388
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2964
+    "unit": 2968
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29117,6 +29129,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-actions.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-mcp.test.tsx",
@@ -32332,7 +32350,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 291,
+   "tests": 294,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32345,7 +32363,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 245
+    "unit": 248
    },
    "markers": {
     "docker": 1
@@ -32471,7 +32489,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
