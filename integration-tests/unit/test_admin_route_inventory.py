@@ -55,6 +55,7 @@ from helper.admin_routes import (
     discover_admin_routes,
     discover_python_admin_handlers,
     discover_python_routes,
+    PROVABLE_UNSERVED_METHODS,
     router_mounts,
     routes_serving,
 )
@@ -171,12 +172,17 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
 def _unserved_problems(
     entries: tuple[NotServed, ...], rows: tuple[AdminRoute, ...], node_src: Path = NODE_SRC,
 ) -> list[str]:
-    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, or a route the tree still serves."""
+    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, a method whose absence the source
+    reader cannot prove, or a route the tree still serves."""
     listed = {row.key for row in rows}
     problems = []
     for entry in entries:
         if not entry.why:
             problems.append(f"{entry.id}: says no reason")
+        if entry.method not in PROVABLE_UNSERVED_METHODS:
+            problems.append(
+                f"{entry.id}: only {sorted(PROVABLE_UNSERVED_METHODS)} rows can be proven unserved until the generated"
+                " route inventory (#8323)")
         if entry.key not in listed:
             problems.append(f"{entry.id}: names no row of the table")
         if served := routes_serving(entry.method, entry.path, node_src):
@@ -213,16 +219,18 @@ def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Pat
         }
     """)
     rows = tuple(AdminRoute(method, f"/api/v1/settings/{name}") for method, name in (
-        ("PUT", "value"), ("PATCH", "open"), ("DELETE", "elsewhere"), ("POST", "gone"), ("GET", "gone")))
+        ("PUT", "value"), ("PATCH", "open"), ("DELETE", "elsewhere"), ("POST", "gone"), ("PATCH", "gone")))
     entries = (
         NotServed("PUT", "/api/v1/settings/value", "replaced"),  # still served, with its admin check
         NotServed("PATCH", "/api/v1/settings/open", "replaced"),  # still served, its admin check dropped
         NotServed("DELETE", "/api/v1/settings/elsewhere", "replaced"),  # served by a router whose mount is unread
         NotServed("POST", "/api/v1/settings/gone", ""),
         NotServed("POST", "/api/v1/settings/never-listed", "replaced"),
-        NotServed("GET", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
+        NotServed("PATCH", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
     )
-    problems = [p.replace(f"{tmp_path}/", "") for p in _unserved_problems(entries, rows, tmp_path)]
+    # The method refusal is pinned on its own below; here the other checks.
+    problems = [
+        p.replace(f"{tmp_path}/", "") for p in _unserved_problems(entries, rows, tmp_path) if "can be proven" not in p]
     assert problems == [
         "PUT /api/v1/settings/value: is served by ['settings.routes.ts']",
         "PATCH /api/v1/settings/open: is served by ['settings.routes.ts']",
@@ -230,6 +238,28 @@ def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Pat
         "POST /api/v1/settings/gone: says no reason",
         "POST /api/v1/settings/never-listed: names no row of the table",
     ]
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+def test_an_entry_for_a_method_the_reader_cannot_prove_is_refused_even_when_nothing_serves_it(
+    tmp_path: Path, method: str,
+) -> None:
+    """Only PATCH absences are provable from the source until #8323: an entry for any other method is refused on its
+    method, not left to whatever the reader happens to find, so it cannot take out a row whose route is still served."""
+    _write(tmp_path, "app.ts", "this.app.use('/api/v1/settings', createSettingsRouter(container));\n")
+    _write(tmp_path, "settings.routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          return router;
+        }
+    """)
+    row = AdminRoute(method, "/api/v1/settings/gone")
+    assert not routes_serving(method, row.path, tmp_path)
+    assert _unserved_problems((NotServed(method, row.path, "replaced"),), (row,), tmp_path) == [
+        f"{method} /api/v1/settings/gone: only ['PATCH'] rows can be proven unserved until the generated route inventory (#8323)",
+    ]
+    patch_row = AdminRoute("PATCH", row.path)
+    assert _unserved_problems((NotServed("PATCH", row.path, "replaced"),), (patch_row,), tmp_path) == []
 
 
 # Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read

@@ -77,7 +77,9 @@ class NotServed:
 
     The row is taken out of ``NODE_ADMIN_ROUTES``, so no test calls it.
     ``unit/test_admin_route_inventory.py`` fails while any router still serves the
-    route, admin-gated or not, so an entry cannot hide a dropped admin check.
+    route, admin-gated or not, so an entry cannot hide a dropped admin check. Until the
+    generated route inventory (issue #8323) replaces the source reader, only a PATCH row
+    can be listed (``admin_routes.PROVABLE_UNSERVED_METHODS``).
     """
 
     method: str

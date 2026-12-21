@@ -302,6 +302,10 @@ def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
     return routes
 
 
+# The methods whose NOT_SERVED entries routes_serving can prove on this tree (see its docstring). Issue #8323 widens it to
+# every method by comparing against a generated route inventory.
+PROVABLE_UNSERVED_METHODS = frozenset({"PATCH"})
+
 # Any route a router registers, every method included (``all``).
 _ANY_ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|all)\s*\(")
 _MOUNT_CALL = re.compile(r"\b(?:app\.use|ctx\.useRouter)\(")
@@ -475,9 +479,10 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
 
     shortcut: a few routers have a root, template or unreadable path behind a mount this reader does not follow, and
     each such route reads as serving every path of its method it could match. On this tree that is every GET and POST
-    path and some PUT and DELETE ones (a parameter in the last segment overlaps a template route), so a NOT_SERVED entry
-    for such a row fails even when its route is gone; PATCH rows can be proven unserved. Replace this source reading
-    with a generated route inventory (issue #8323).
+    path and some PUT and DELETE ones (a parameter in the last segment overlaps a template route). So until the
+    generated route inventory of issue #8323 replaces this source reading, only a PATCH row can be proven unserved
+    (``PROVABLE_UNSERVED_METHODS``); the inventory check refuses a NOT_SERVED entry for any other method, whatever
+    this function answers for it.
     """
     listed = _tokens(path)
     found: set[str] = set()
