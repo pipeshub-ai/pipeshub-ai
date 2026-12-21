@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
+from app.services.graph_db.neo4j.neo4j_provider import _CYPHER_APP_MEMBER
 from tests.unit.services.cache.test_accessible_records_cache import FakeRedis
 
 from .layers import GraphCheckLayer, world_org
@@ -103,7 +104,8 @@ def _clear(redis: FakeRedis) -> None:
 
 async def cached_findings(layer: GraphCheckLayer, worlds: list[World], names: list[str]) -> list[str]:
     """Each viewer's pinned reads with the accessible-records cache on, cold then warm, against the unpinned read (which fills it). A cold
-    pinned read writes nothing; a warm one is answered from the cache, with no statement that reads records by virtual record id."""
+    pinned read writes nothing; a warm one is answered from the cache, with no statement that reads records by virtual record id, but for
+    an app-level connector, which is never cached and is read live."""
     provider = layer._provider
     redis = FakeRedis()
     cached = hasattr(provider, "accessible_records_cache")     # Neo4j holds the cache; ArangoDB reads live either way
@@ -115,7 +117,9 @@ async def cached_findings(layer: GraphCheckLayer, worlds: list[World], names: li
     run = client.execute_query if cached else None
     if cached:
         async def spy(query: str, *a: object, **kw: object) -> object:
-            if "$vrids" in query:
+            # An app-level connector is read live, never cached (its member arm is in the statement): only the other reads by virtual
+            # record id would mean a warm cache was not used.
+            if "$vrids" in query and _CYPHER_APP_MEMBER not in query:
                 pinned_statements.append(query)
             return await run(query, *a, **kw)
         client.execute_query = spy
