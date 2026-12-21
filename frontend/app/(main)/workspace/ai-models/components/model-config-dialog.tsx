@@ -15,7 +15,7 @@ import { toast } from '@/lib/store/toast-store';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { useBrand } from '@/lib/branding';
-import { aiModelFormOptions } from '@/config';
+import { aiModelFormOptions, AddModelFormExtras } from '@/config';
 import { aiModelsCapabilityLabel } from '../capability-i18n';
 import { isLocalityRefusal, resolveModelConfigSaveError } from '../resolve-model-config-save-error';
 import type { AIModelProvider, AIModelProviderField, ConfiguredModel, PickedModel } from '../types';
@@ -333,6 +333,10 @@ export function ModelConfigDialog({
     [perModelFieldNames],
   );
   const [defaultModelId, setDefaultModelId] = useState<string | null>(null);
+  /** Request fields the edition's add-form extras set; sent with every add request of this opening. */
+  const [addFields, setAddFields] = useState<Record<string, unknown>>({});
+  /** Remounts the extras on each opening, so nothing picked earlier reaches a later add. */
+  const [extrasKey, setExtrasKey] = useState(0);
   const discovery = useModelDiscovery();
   const batch = useBatchAddModels();
   const progressToastRef = useRef<string | null>(null);
@@ -354,6 +358,8 @@ export function ModelConfigDialog({
 
   useEffect(() => {
     setRevealState('hidden');
+    setAddFields({});
+    setExtrasKey((key) => key + 1);
     setLocal(mode === 'edit' && editModel?.locality === 'local');
     setLocalityError(null);
     if (!open || !provider || !capability) {
@@ -662,6 +668,7 @@ export function ModelConfigDialog({
 
         beginCheck([resolveModelDisplayName(values, provider)]);
         await AIModelsApi.addProvider({
+          ...addFields,
           modelType,
           provider: provider.providerId,
           modelName: provider.providerId === 'default' ? provider.modelName : undefined,
@@ -791,6 +798,7 @@ export function ModelConfigDialog({
   }, [provider?.iconPath]);
 
   const perModelMode = mode === 'add' && picked.length > 1;
+  const showAddExtras = mode === 'add';
   /** A half-typed limit is not sent as "no limit": every batch submission, a retry included, waits for a valid draft. */
   const rateLimitDraftOk = !(RATE_LIMIT_FIELD in values) || rateLimitDraftIsValid(values[RATE_LIMIT_FIELD] as RateLimitDraft);
   const formValid = useMemo(
@@ -1028,6 +1036,7 @@ export function ModelConfigDialog({
     beginCheck(prepared.map((item) => item.id));
     const result = await batch.run(
       {
+        extraFields: addFields,
         modelType,
         provider: provider.providerId,
         configuration: sharedBatchConfiguration(),
@@ -1231,6 +1240,19 @@ export function ModelConfigDialog({
             }}
           />
         }
+        extrasSlot={
+          showAddExtras && capability ? (
+            <AddModelFormExtras
+              key={extrasKey}
+              modelType={CAPABILITY_TO_MODEL_TYPE[capability] ?? capability}
+              becomesDefault={existingModelsCount === 0}
+              modelCount={Math.max(1, picked.length)}
+              // Once models of this batch are saved, a retry sends what they were saved with: shown, not changed.
+              disabled={saving || batch.running || batch.savedConnection}
+              onChange={setAddFields}
+            />
+          ) : undefined
+        }
       />
       {downloadTarget && (
         <EmbeddingDownloadProgress
@@ -1284,6 +1306,7 @@ function ModelConfigFormBody({
   rateLimitSlot,
   revealed,
   localitySlot,
+  extrasSlot,
 }: {
   provider: AIModelProvider | null;
   capability: string | null;
@@ -1306,6 +1329,8 @@ function ModelConfigFormBody({
   revealed: boolean;
   /** The "runs on this network" declaration, under the connection settings it is about. */
   localitySlot?: React.ReactNode;
+  /** Fields an edition adds to the add form, after the connection settings. */
+  extrasSlot?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const leaveBlankPlaceholder = t('workspace.aiModels.savedLeaveBlank');
@@ -1388,7 +1413,7 @@ function ModelConfigFormBody({
               </Text>
             </Callout.Text>
           </Callout.Root>
-        
+        {extrasSlot}
         <ConfigSaveError error={error} />
       </Flex>
     );
@@ -1469,6 +1494,7 @@ function ModelConfigFormBody({
           {rateLimitSlot}
           {discoverySlot}
           {localitySlot}
+          {extrasSlot}
         </Flex>
       </Box>
 

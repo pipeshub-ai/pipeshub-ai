@@ -367,7 +367,7 @@ function UsersPageContent() {
             <FilterDropdown
               label={filter.label}
               icon={filter.icon}
-              options={STATUS_OPTIONS}
+              options={STATUS_OPTIONS.map((o) => ({ ...o, label: t(`workspace.users.statuses.${o.value.toLowerCase()}`) }))}
               selectedValues={filters.statuses || []}
               onSelectionChange={(values) =>
                 setFilters({ statuses: values as ('Active' | 'Pending' | 'Blocked')[] })
@@ -432,7 +432,7 @@ function UsersPageContent() {
           return null;
       }
     },
-    [filters, setFilters]
+    [filters, setFilters, t]
   );
 
   // All filters are applied by the server, which returns the requested page

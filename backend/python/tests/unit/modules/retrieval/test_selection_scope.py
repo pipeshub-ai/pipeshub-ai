@@ -616,6 +616,15 @@ class TestConnectionLimit:
         assert turn["strictScope"] is True
         assert (turn["connectionApps"], turn["connectionRecordGroups"]) == (["a"], ["g"])
 
+    def test_a_strict_request_that_picks_nothing_keeps_its_empty_pick(self) -> None:
+        """A project's search clamped to nothing is strict: the limit bounds it, it does not become its pick."""
+        turn = mod.within_connection(
+            {"apps": [], "kb": [], "strictScope": True}, {"apps": ["a"], "recordGroups": ["g"], "records": []},
+        )
+        assert (turn["apps"], turn["kb"]) == ([], [])
+        assert "recordGroups" not in turn and turn["strictScope"] is True
+        assert (turn["connectionApps"], turn["connectionRecordGroups"]) == (["a"], ["g"])
+
     def test_a_request_that_picks_something_keeps_its_pick_inside_the_bound(self) -> None:
         """The pick may be anything; the bound drops every hit outside the limit."""
         turn = mod.within_connection({"apps": ["other"]}, {"apps": ["a"]})

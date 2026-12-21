@@ -14,6 +14,7 @@ import pytest
 from app.config.constants.arangodb import AppStatus
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import SyncStartNotRecorded, run_sync_task
+from tests.support.platform_event_capture import event_calls
 
 
 def _graph_provider() -> AsyncMock:
@@ -77,7 +78,7 @@ class TestStartStatusWrite:
         coordinator.end = AsyncMock()
         connector = _connector(run_sync)
         with patch("app.connectors.core.sync.sync_runner.asyncio.sleep", new=AsyncMock()), \
-                patch("app.connectors.core.sync.sync_runner.record_service_activity") as counted, \
+                event_calls("connector.sync.start_not_recorded") as counted, \
                 pytest.raises(SyncStartNotRecorded, match="could not be written") as raised:
             await run_sync_task(connector, "c1", gp, logging.getLogger("t"), lease=lease, coordinator=coordinator)
         run_sync.assert_not_awaited()
@@ -85,7 +86,7 @@ class TestStartStatusWrite:
         coordinator.end.assert_awaited_once_with(lease)      # the finalizer still releases the lease
         # Visible even when the store keeps refusing the app document: the store's error, a counter, and the summary the finalizer writes.
         assert str(raised.value.__cause__) == "rejected"
-        assert counted.call_args.args[:2] == ("connector_service", "sync_start_not_recorded")
+        counted.assert_called_once()
         assert connector.last_sync_summary == {"stopReason": "start_not_recorded"}      # the connector page shows it
 
     @pytest.mark.asyncio
@@ -590,7 +591,7 @@ class TestHeartbeat:
         start = gp.batch_upsert_nodes.await_args_list[0].args[0][0]
         beat = gp.update_node_fields_if_match.await_args_list[0]
         assert beat.args[0] == "c1"
-        assert set(beat.args[2]) == {"updatedAtTimestamp"}
+        assert set(beat.args[2]) == {"updatedAtTimestamp", "syncHeartbeatClock", "syncHeartbeatSeen", "syncHeartbeatSeenAt"}  # the beat and the clock it is on
         assert beat.args[3] == {"lastSyncStartedAtTimestamp": start["lastSyncStartedAtTimestamp"], "status": AppStatus.SYNCING.value}
         beats = gp.update_node_fields_if_match.await_count
         assert gp.update_node_fields_if_match.await_count == beats  # the heartbeat ended with the run

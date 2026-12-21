@@ -12,6 +12,7 @@ import {
   type PersonalInstanceEraser,
 } from '../../agent-harness/ports/personal-instances';
 import { currentOrgContext } from '../../../libs/context/orgContext';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import { Response, NextFunction } from 'express';
 import {
   SCHEDULE_ERASER,
@@ -72,9 +73,7 @@ import {
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
-import {
-  markClientSafe,
-} from '../../../libs/errors/reader-friendly';
+import { markClientSafe } from '../../../libs/errors/reader-friendly';
 import { inject, injectable, optional } from 'inversify';
 import {
   PRINCIPAL_DEACTIVATION,
@@ -708,6 +707,7 @@ export class UserController {
           );
         }
         await setAccountDisabled(orgId, userId, true);
+        emitPlatformEvent('user.deactivated', { orgId, userId });
       }
       // On every attempt, so a retry after a failed publish still reaches the graph.
       try {
@@ -2173,6 +2173,7 @@ export class UserController {
         );
       }
       auditUserChange('user.delete', userId);
+      emitPlatformEvent('user.removed', { orgId, userId });
       await getSeatGuard().afterChange();
 
       await this.eventService.start();
@@ -2386,6 +2387,7 @@ export class UserController {
       }
 
       auditUserChange('user.invite', id, 'resend');
+      emitPlatformEvent('user.invited', { orgId: String(orgId), userId: id });
       res.status(200).json({ message: 'Invite sent successfully' });
       return;
     } catch (error) {
@@ -3047,8 +3049,9 @@ export class UserController {
       if (statusCode !== 200) {
         mailFailed.push(email);
         mailErrorCode = statusCode;
-      } else if (pendingUser) {
-        auditUserChange('user.invite', userId, 'reinvite');
+      } else {
+        emitPlatformEvent('user.invited', { orgId, userId });
+        if (pendingUser) auditUserChange('user.invite', userId, 'reinvite');
       }
     }
 
@@ -3089,6 +3092,8 @@ export class UserController {
       if (statusCode !== 200) {
         mailFailed.push(email);
         mailErrorCode = statusCode;
+      } else {
+        emitPlatformEvent('user.invited', { orgId, userId });
       }
     }
 

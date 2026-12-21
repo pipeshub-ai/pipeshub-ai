@@ -1,6 +1,7 @@
-"""The hardened profile (PIPESHUB_HARDENED) decides the internal-route mode and the bundled stores' start.
+"""Internal-route access and the bundled stores' start, per security profile (PIPESHUB_HARDENED).
 
-* docker-compose.yml and env.template leave INTERNAL_ROUTES_PUBLIC_ACCESS blank, so the app's profile decides.
+* docker-compose.yml and env.template leave INTERNAL_ROUTES_PUBLIC_ACCESS blank, which the app reads as deny on either
+  profile. That is safe because each deployment's own callers reach Node over loopback (the tests below check how).
 * The Redis and MongoDB containers exit non-zero, naming the variable, when the profile is hardened and their
   password is empty, unless STORE_AUTH_CHECK=warn. The compatibility profile is unchanged (they start and warn).
 
@@ -43,7 +44,7 @@ def _template() -> dict[str, str]:
     return values
 
 
-def test_compose_leaves_internal_routes_mode_blank_so_the_profile_decides() -> None:
+def test_compose_leaves_internal_routes_mode_blank() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     assert "INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-}" in text
     assert "INTERNAL_ROUTES_PUBLIC_ACCESS:-log" not in text
@@ -53,7 +54,65 @@ def test_template_keeps_internal_routes_mode_blank_and_the_profile_hardened() ->
     template = _template()
     assert template["INTERNAL_ROUTES_PUBLIC_ACCESS"] == ""
     assert template["PIPESHUB_HARDENED"] == "true"
-    assert "Blank follows" in TEMPLATE.read_text(encoding="utf-8")
+    assert 'Blank is "deny" on either profile' in TEMPLATE.read_text(encoding="utf-8")
+
+
+DEPLOYMENT = REPO / "deployment"
+LOOPBACK_BACKENDS = ("QUERY_BACKEND", "CONNECTOR_BACKEND", "INDEXING_BACKEND")
+
+
+def test_compose_app_calls_its_services_over_loopback() -> None:
+    """Node and the services that call its /internal/ routes share the app container, so blank (deny) refuses none."""
+    env = _env_list(_services()["pipeshub-ai"])
+    for key in LOOPBACK_BACKENDS:
+        assert env[key].startswith("http://localhost:"), (key, env[key])
+
+
+def test_helm_app_calls_its_services_over_loopback() -> None:
+    text = (DEPLOYMENT / "helm" / "pipeshub-ai" / "templates" / "_helpers.tpl").read_text(encoding="utf-8")
+    for key in LOOPBACK_BACKENDS:
+        match = re.search(rf"- name: {key}\n\s+value: \"([^\"]+)\"", text)
+        assert match and match.group(1).startswith("http://localhost:"), key
+    values = yaml.safe_load((DEPLOYMENT / "helm" / "pipeshub-ai" / "values.yaml").read_text(encoding="utf-8"))
+    assert values["config"]["internalRoutesPublicAccess"] == ""
+
+
+def _points_at_the_app(text: str) -> bool:
+    """A URL of the app's API by its Compose service name: another container that calls it crosses the network."""
+    return bool(re.search(r"https?://pipeshub-ai:3000\b", text))
+
+
+def test_the_check_below_sees_a_container_sent_to_the_app_api() -> None:
+    assert _points_at_the_app("      - SERVICE_URL=${SERVICE_URL:-http://pipeshub-ai:3000}")
+    assert not _points_at_the_app("      - QUERY_BACKEND=http://localhost:8000")
+
+
+DEPLOYMENT_FILES = sorted(
+    p
+    for p in [*(DEPLOYMENT / "docker-compose").rglob("*.yml"), *(DEPLOYMENT / "helm").rglob("*.yaml")]
+    # The integration/ test stacks run log (the last test here), so their containers need no list.
+    if "tests" not in p.parts and "integration" not in p.parts
+)
+
+
+@pytest.mark.parametrize("path", DEPLOYMENT_FILES, ids=lambda p: str(p.relative_to(DEPLOYMENT)))
+def test_a_container_sent_to_the_app_api_is_on_a_trusted_network(path: Path) -> None:
+    """A file that points another container or pod at Node's API crosses the network, which blank (deny) refuses unless
+    the app lists that network: it must name INTERNAL_ROUTES_TRUSTED_CIDRS (internalRoutesTrustedCidrs on Helm)."""
+    text = path.read_text(encoding="utf-8")
+    if _points_at_the_app(text):
+        assert "INTERNAL_ROUTES_TRUSTED_CIDRS" in text or "internalRoutesTrustedCidrs" in text, path
+
+
+def test_the_scan_reads_the_compose_files_and_the_chart() -> None:
+    names = {p.name for p in DEPLOYMENT_FILES}
+    assert {"docker-compose.yml", "docker-compose.parsing.yml", "values.yaml"} <= names
+
+
+@pytest.mark.parametrize("name", ["docker-compose.integration.neo4j.yml", "docker-compose.integration.arango.yml"])
+def test_integration_stacks_keep_log_for_tests_that_call_internal_routes_from_the_host(name: str) -> None:
+    text = (DEPLOYMENT / "docker-compose" / "integration" / name).read_text(encoding="utf-8")
+    assert "INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}" in text
 
 
 @pytest.mark.parametrize("store", ["redis", "mongodb"])

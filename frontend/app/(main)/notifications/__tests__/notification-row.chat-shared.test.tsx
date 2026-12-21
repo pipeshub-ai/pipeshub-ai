@@ -150,7 +150,7 @@ describe('NotificationRow — a chat shared with you, in every language', () => 
   it('has the same keys in every locale', () => {
     for (const [locale, messages] of Object.entries(LOCALES)) {
       const keys = Object.keys((messages as typeof enUS).notifications.chatShared).sort();
-      expect(keys, locale).toEqual(['body', 'bodyNoTitle', 'someone', 'title', 'titleAgent']);
+      expect(keys, locale).toEqual(['body', 'bodyNoTitle', 'open', 'someone', 'title', 'titleAgent']);
     }
   });
 });

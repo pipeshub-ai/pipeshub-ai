@@ -18,7 +18,12 @@ import {
 import { RUN_GATES_FEATURE } from './run-gates';
 import { ENVIRONMENT_PIN_FEATURE } from './agent-environment';
 import { OUTPUT_LOCALE_FEATURE } from './output-locale';
-import { carriesTurnFilters, TURN_FILTERS_FEATURE } from './turn-filters';
+import {
+  carriesTurnDates,
+  carriesTurnFilters,
+  TURN_DATES_FEATURE,
+  TURN_FILTERS_FEATURE,
+} from './turn-filters';
 import {
   guardedInputFeatures,
   KEYWORD_SEARCH_BUDGET_FEATURE,
@@ -167,12 +172,34 @@ export const REGION_AWARE_FEATURE: WorkerFeature = 'region_aware';
 export const TRACE_CONTENT_FEATURE: WorkerFeature = 'trace_content';
 
 /**
+ * MEM-V2 V1.5: the worker folds `context.noted` (a resolved note, fold version 9). A worker fact, not a run shape: no
+ * run requires it. Node names the event on claims only while every live worker advertises it
+ * (`resolvedNotesSafe`), because one worker that cannot fold it would strand every run of a session holding one.
+ */
+export const RESOLVED_NOTES_FEATURE: WorkerFeature = 'resolved_notes';
+
+/**
+ * A sighting Node records, never a feature a worker advertises: a live worker did not advertise `resolved_notes`.
+ * Kept beside the features' sightings so every Node replica reads the same fleet.
+ */
+export const WITHOUT_RESOLVED_NOTES_SIGHTING =
+  'without_resolved_notes' as WorkerFeature;
+
+/** What a worker's claim or renewal shows the sightings: its features, and whether it lacks `resolved_notes`. */
+export const sightedFeatures = (
+  features: readonly WorkerFeature[],
+): WorkerFeature[] =>
+  features.includes(RESOLVED_NOTES_FEATURE)
+    ? [...features]
+    : [...features, WITHOUT_RESOLVED_NOTES_SIGHTING];
+
+/**
  * What a run admitted before requirements were recorded needs: every run
  * shape this Node knows. Not `region_aware` or `trace_content` (worker facts). Not `vendor_signin`: no such run was pinned on a
  * person's own plan (SIGNIN came long after), and requiring it would strand
  * the run on every server without the sign-in add-on. Not `mcp_first_use`: no such run granted a server whole. Not `mcp_carried_pins`: no such child carried a pin.
- * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given.
- * Not `memory_unavailable`: no such run pinned memory as unavailable.
+ * Not `answers_only_history` or `pinned_history`: no such run pinned how its earlier turns are given. Not
+ * `resolved_notes` (a worker fact). Not `memory_unavailable`: no such run pinned memory as unavailable.
  */
 export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
   KNOWN_WORKER_FEATURES.filter(
@@ -185,7 +212,8 @@ export const LEGACY_RUN_FEATURES: readonly WorkerFeature[] =
       feature !== PINNED_HISTORY_FEATURE &&
       feature !== MEMORY_UNAVAILABLE_FEATURE &&
       feature !== REGION_AWARE_FEATURE &&
-      feature !== TRACE_CONTENT_FEATURE,
+      feature !== TRACE_CONTENT_FEATURE &&
+      feature !== RESOLVED_NOTES_FEATURE,
   );
 
 /**
@@ -350,6 +378,8 @@ export function admissionRequirements(
   features.push(...guardedInputFeatures(run.input));
   // Never guarded: an older worker would search without the turn's people, so the run waits.
   if (carriesTurnFilters(run.input)) features.push(TURN_FILTERS_FEATURE);
+  // Never guarded: a worker without it would list records outside the dates through `find_records`; the feature covers search and `find_records` only.
+  if (carriesTurnDates(run.input)) features.push(TURN_DATES_FEATURE);
   // Also a session feature: every later run of the session folds its sessionRole.
   if (run.sessionRole !== undefined) features.push('session_roles');
   // Only this run's spec lists them: not a session feature.
@@ -510,9 +540,23 @@ export const workerIncompatible = (): HarnessConflictError =>
     'This worker cannot run the run; it waits for one that can',
   );
 
+/** The releases of a worker whose fold cannot read the run's journal or spec. */
+export const FOLD_RELEASES: readonly string[] = [
+  'fold_incompatible',
+  'spec_fold_version',
+];
+
 /**
  * A claim released before its runtime was built (the worker began draining)
- * did not attempt the run: it does not count towards the crash-loop cap.
+ * did not attempt the run: it does not count towards the crash-loop cap. Nor did
+ * a worker without `resolved_notes` bouncing off a session holding a note (MEM-V2
+ * V1.5): a mixed fleet would otherwise quarantine the run as a crash loop before
+ * a worker that can fold it claims it. An upgraded worker's fold failure counts.
  */
-export const unattemptedRelease = (reason: string): boolean =>
-  reason === 'drain';
+export const unattemptedRelease = (
+  reason: string,
+  attemptFeatures: readonly string[] = [],
+): boolean =>
+  reason === 'drain' ||
+  (FOLD_RELEASES.includes(reason) &&
+    !attemptFeatures.includes(RESOLVED_NOTES_FEATURE));

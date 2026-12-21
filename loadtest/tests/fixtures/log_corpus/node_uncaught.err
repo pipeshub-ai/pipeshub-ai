@@ -1,0 +1,15 @@
+[stdin]:1
+throw new Error('boom')
+^
+
+Error: boom
+    at [stdin]:1:7
+    at runScriptInThisContext (node:internal/vm:219:10)
+    at node:internal/process/execution:451:12
+    at [stdin]-wrapper:6:24
+    at runScriptInContext (node:internal/process/execution:449:60)
+    at evalFunction (node:internal/process/execution:283:30)
+    at evalTypeScript (node:internal/process/execution:295:3)
+    at node:internal/main/stdin_main:71:3
+
+Node.js v24.15.0

@@ -87,10 +87,11 @@ SHARDS: dict[str, tuple[str, ...]] = {
     "connectors-b": (
         "tests/unit/connectors/sources",
         "tests/unit/modules/named_entities",
-        "tests/unit/modules/code_graph",
         "tests/unit/modules/graph_view",
         "tests/unit/modules/retrieval",
     ),
+    # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
+    "code-graph": ("tests/unit/modules/code_graph",),
     # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",
@@ -116,10 +117,14 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/services/paid_cache",
     ),
     # modules/pipeline and modules/transformers. Out of agents, which they took past the bound (the pipeline's
-    # followers-model suite alone is about 13 min).
+    # followers-model suite alone is about 13 min). And the index admission's world simulations (about 15 min), which
+    # took governor past the bound (#7973).
     "pipeline": (
         "tests/unit/modules/pipeline",
         "tests/unit/modules/transformers",
+        "tests/unit/services/resource_governor/test_committed_memory_worlds.py",
+        "tests/unit/services/resource_governor/test_committed_memory_rsim_worlds.py",
+        "tests/unit/services/resource_governor/test_start_limits.py",
     ),
     # Keeps tests/unit/services/vector_db: unit-test.yml runs the pgvector suites again in this shard.
     "services": (

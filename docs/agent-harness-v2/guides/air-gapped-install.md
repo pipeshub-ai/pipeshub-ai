@@ -15,7 +15,7 @@ supply each piece offline. The settings named here are checked against the shipp
 | Store images (MongoDB, Redis, Qdrant, Neo4j, …) | Docker Hub, Quay | Load them under the same names (Compose), or set each repository (Helm) |
 | Coding-engine images (`pxh-*-tools`) | Built on the deployment by `deployment/sandbox-images/engine-build.sh` | Build on a connected host, then `docker load` on the Docker host the sandbox broker uses |
 | Engine binaries | The engines' release downloads, at image build time only | Inside the images; nothing is downloaded at run time |
-| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; import a skill from an uploaded archive, not from npm or GitHub |
+| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; set `SKILL_IMPORT_FROM_INTERNET=false` (Helm: `config.skillImportFromInternet`) so imports from npm, GitHub, the skill catalog or a URL are refused before any request, and import a skill from an uploaded archive |
 | Embedding and layout models | Hugging Face, at image build time (the `latest` image) or at first use (`slim`) | Use the `latest` image, or carry a filled model cache; set `HF_HUB_OFFLINE=1` |
 | Chat and engine models | A hosted provider | An in-network endpoint: Ollama, LM Studio or any OpenAI-compatible server ([ai-models.md](../../ai-models.md)) |
 
@@ -129,11 +129,14 @@ global:
   imageRegistry: registry.internal:5000
   security:
     allowInsecureImages: true
+config:
+  skillImportFromInternet: "false"
 ```
 
 Add `imagePullSecrets` if the registry needs credentials. The chart's MongoDB and Redis charts are vendored, so
 `helm dependency build` needs no network. With this file every image the chart renders comes from the mirror
-(the test renders the chart with it and checks every `image:`).
+(the test renders the chart with it and checks every `image:`). Its `config` block turns off skill import from the
+internet.
 
 ### Coding-engine images
 
@@ -255,7 +258,7 @@ proxy to the gateways only) and the chat-loop harness project run on it. It runs
 from the repository's `Dockerfile`: it lists every image the install names with `docker compose config --images`
 and stops if one is missing (nothing is pulled), checks Docling's models are in the image (and fills a volume with
 `python -m app.modules.parsers.pdf.docling_models` as an image built without them needs), then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
-`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
+`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `UPDATE_CHECK=off`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
 an overlay (`PIPESHUB_COMPOSE_OVERRIDES`) that makes the `pipeshub` network internal and publishes the app only
 through the inbound-only ingress. On that install, `airgap_check.py` holds (every network internal but the
 ingress's, the app can neither connect out nor resolve a name), a scripted chat turn answers, an engine agent's
@@ -267,6 +270,19 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 
 - **Product telemetry** is on unless you set `TELEMETRY_COLLECTION_FLAG=false` (Helm: `telemetry.collection.enabled`).
   Turn it off on an air-gapped install.
+- **The update check** asks GitHub once a day, when an admin opens the app, whether a newer release is out, and
+  sends no data about the install. It is on unless you set `UPDATE_CHECK=off` (Helm: `updateCheck.enabled: "off"`).
+  Turn it off on an air-gapped install; without a route out it only fails quietly and retries hourly. `install.sh`
+  does not save it, so put `UPDATE_CHECK=off` in your `PIPESHUB_ENV_EXTRA` file on a first install, or add the line to `.env`.
+- **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
+  (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
+  installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself
+  with `sudo`, so keep it in the `.env` file the installer writes next to the Compose files:
+  - At install time, put `SKILL_IMPORT_FROM_INTERNET=false` in a file and pass it as `PIPESHUB_ENV_EXTRA=<file>`;
+    the installer appends that file to the `.env` it writes, and later runs keep the line.
+  - On a running install, add the line to `.env` and recreate the app:
+    `docker compose -p <project> --env-file .env up -d --force-recreate --no-deps pipeshub-ai` (with the same `-f`
+    files as your install).
 - **Engines** run with their telemetry, update checks and sharing off, fixed in their launch settings, and their
   sandboxes reach only PipesHub's gateways through the egress proxy.
 - **Connectors and web search** need the services they connect to; an air-gapped install indexes only sources

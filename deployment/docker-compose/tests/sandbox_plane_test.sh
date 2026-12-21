@@ -14,6 +14,12 @@
 #         re-registered with it (its other arguments kept) only on an explicit yes
 #   IN-4c a registered runsc older than GVISOR_MIN_RELEASE: the installer's own
 #         is upgraded in place (registration unchanged); another is warned about
+#   IN-4d the gVisor release floor (generated from policy/release.json): the
+#         escape chain's releases, older ones and an unknown one refuse coding
+#         engines (not a warning); the override and engines off go on; the
+#         daemon's release is recorded in .env for the broker, whenever runsc
+#         is registered (also under --skip-gvisor) and cleared once it is gone;
+#         a refusal comes before the Qdrant walk stops anything
 #   IN-5  migrate_sandbox_to_broker: switch once the broker is healthy, else
 #         keep the socket through the legacy overlay; after the switch no
 #         legacy proxy container keeps the socket (SOCKPROXY-1)
@@ -50,9 +56,12 @@ contains() { # contains "desc" haystack needle
 extract_fn() { awk -v fn="$1" '$0 ~ "^"fn"\\(\\) \\{"{g=1} g{print} g&&/^\}/{exit}' "$2"; }
 D1_FUNCTIONS=(sandbox_plan sync_docker_proxy_app_token service_health wait_service_healthy
   remove_legacy_socket_proxies migrate_sandbox_to_broker gvisor_arch runsc_runtime_args runsc_runtime_path runsc_filters_syscalls
-  gvisor_plan gvisor_sha512 runsc_release fetch_gvisor install_gvisor refresh_gvisor harden_gvisor ensure_gvisor
-  sandbox_isolation_label prepare_sandbox_plane)
-for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles persist_env_var env_assignments get_existing_val gen_secret; do
+  gvisor_plan gvisor_sha512 runsc_release gvisor_release_normal gvisor_release_key gvisor_release_verdict
+  gvisor_release_problem download_gvisor fetch_gvisor install_gvisor refresh_gvisor record_gvisor_release persist_gvisor_release gvisor_engines_gate
+  refuse_gvisor_engines engines_env_get harden_gvisor
+  gvisor_choice gvisor_privilege gvisor_upgrades_in_place preflight_gvisor_engines
+  ensure_gvisor engines_wanted sandbox_isolation_label prepare_sandbox_plane)
+for fn in "${D1_FUNCTIONS[@]}" opt_in_profiles derive_compose_profiles env_copy_left persist_env_var env_assignments get_existing_val _unquote env_unquoted gen_secret; do
   body="$(extract_fn "$fn" "$INSTALLER")"
   if [[ -z "$body" ]]; then fail "install.sh defines $fn"; continue; fi
   eval "$body"
@@ -60,8 +69,10 @@ done
 
 # The runtime arguments the installer registers runsc with, as install.sh sets them.
 eval "$(grep '^GVISOR_RUNTIME_ARGS=' "$INSTALLER")"
-eval "$(grep '^GVISOR_MIN_RELEASE=' "$INSTALLER")"
+# The release floor: the block generate.sh writes from policy/release.json.
+eval "$(sed -n '/^# >>> generated from contracts\/harness\/core\/policy\/release.json/,/^# [<][<][<] generated/p' "$INSTALLER")"
 eval "$(grep '^GVISOR_BIN_DIR=' "$INSTALLER")"
+eval "$(grep '^APP_IMAGE_CAPABILITIES_LABEL=' "$INSTALLER")"
 GVISOR_SHA512=""
 eq "install.sh registers runsc with its syscall filter" "${GVISOR_RUNTIME_ARGS[*]:-}" "--oci-seccomp"
 
@@ -71,6 +82,8 @@ info()    { echo "info: $*" >>"$LOG"; }
 success() { echo "success: $*" >>"$LOG"; }
 warn()    { echo "warn: $*" >>"$LOG"; }
 BOLD="" RESET=""
+# No sandbox broker runs unless a case starts one (BROKER_ENV: its environment).
+engines_service_env() { ENGINES_ENV="${BROKER_ENV:-}"; ENGINES_CID=""; [[ -z "$ENGINES_ENV" ]] || ENGINES_CID=c-sandbox-broker; }
 
 echo "== IN-1 sandbox_plan =="
 while IFS='|' read -r deploy mode expected; do
@@ -183,11 +196,11 @@ chmod +x "$STUB"/*
 export CALLS TMP_ROOT
 (
   PATH="$STUB:$PATH"
-  GVISOR_BASE_URL="https://gvisor.example/releases/release" GVISOR_RELEASE="20261005" GVISOR_BIN_DIR="$BIN_DIR"
-  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/releases/release/20261005/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
+  GVISOR_BASE_URL="https://gvisor.example/releases/release" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$BIN_DIR"
+  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/releases/release/20261130/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
   if install_gvisor x86_64 ""; then pass "install_gvisor succeeds"; else fail "install_gvisor succeeds"; fi
   calls="$(cat "$CALLS")"
-  contains "downloads the pinned x86_64 tarball" "$calls" "curl https://gvisor.example/releases/release/20261005/x86_64/gvisor.tar.bz2"
+  contains "downloads the pinned x86_64 tarball" "$calls" "curl https://gvisor.example/releases/release/20261130/x86_64/gvisor.tar.bz2"
   [[ "$calls" != *".sha512"* ]] && pass "reads no checksum from the bucket (R41SUPPLY-FU-10)" || fail "reads no checksum from the bucket (R41SUPPLY-FU-10)"
   [[ -x "$BIN_DIR/runsc" && -x "$BIN_DIR/containerd-shim-runsc-v1" ]] && pass "runsc and the shim are installed executable" || fail "runsc and the shim are installed executable"
   contains "registers the runtime with its syscall filter" "$calls" "runsc install -- --oci-seccomp"
@@ -195,17 +208,31 @@ export CALLS TMP_ROOT
   [[ "$calls" != *"systemctl restart"* ]] && pass "never restarts Docker" || fail "never restarts Docker"
 )
 (
+  # The preflight downloads before anything stops; the upgrade after the walk installs that download.
+  PATH="$STUB:$PATH"; : >"$CALLS"
+  BIN_PRE="$TMP_ROOT/bin-prefetch"; mkdir -p "$BIN_PRE"
+  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$BIN_PRE"
+  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261130/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
+  download_gvisor x86_64 && pass "download_gvisor fetches and checks the release" || fail "download_gvisor fetches and checks the release"
+  [[ -z "$(ls -A "$BIN_PRE")" ]] && pass "and installs nothing" || fail "and installs nothing"
+  fetched="$GVISOR_FETCHED"
+  fetch_gvisor x86_64 "" && pass "fetch_gvisor then installs it" || fail "fetch_gvisor then installs it"
+  eq "with no second download" "$(grep -c '^curl ' "$CALLS")" "1"
+  [[ -x "$BIN_PRE/runsc" && ! -e "$fetched" && -z "$GVISOR_FETCHED" ]] \
+    && pass "the download is installed and its directory removed" || fail "the download is installed and its directory removed"
+)
+(
   PATH="$STUB:$PATH"; : >"$CALLS"; rm -f "$TMP_ROOT/registered"
   BIN_DIR2="$TMP_ROOT/bin-aarch64"; mkdir -p "$BIN_DIR2"
-  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261005" GVISOR_BIN_DIR="$BIN_DIR2"
-  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261005/aarch64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
+  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$BIN_DIR2"
+  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261130/aarch64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
   install_gvisor arm64 "" >/dev/null
-  contains "arm64 hosts fetch the aarch64 build" "$(cat "$CALLS")" "/20261005/aarch64/gvisor.tar.bz2"
+  contains "arm64 hosts fetch the aarch64 build" "$(cat "$CALLS")" "/20261130/aarch64/gvisor.tar.bz2"
 )
 (
   PATH="$STUB:$PATH"; : >"$CALLS"; rm -f "$TMP_ROOT/registered"
   BIN_DIR3="$TMP_ROOT/bin-bad"; mkdir -p "$BIN_DIR3"
-  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261005" GVISOR_BIN_DIR="$BIN_DIR3" GVISOR_SHA512=""
+  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$BIN_DIR3" GVISOR_SHA512=""
   export BAD_SUM=1
   if install_gvisor x86_64 ""; then fail "a bad checksum fails"; else pass "a bad checksum fails"; fi
   [[ -z "$(ls -A "$BIN_DIR3")" ]] && pass "a bad checksum installs nothing" || fail "a bad checksum installs nothing"
@@ -215,17 +242,25 @@ export CALLS TMP_ROOT
   GVISOR_RELEASE="20990101"
   if install_gvisor x86_64 "" 2>/dev/null; then fail "a release with no pinned checksum is refused"; else pass "a release with no pinned checksum is refused"; fi
   [[ ! -s "$CALLS" ]] && pass "and nothing is downloaded for it" || fail "and nothing is downloaded for it"
-  # runsc before 20261005 hands block I/O limits to systemd in a form it rejects: a write-bounded sandbox never starts.
-  GVISOR_RELEASE="20260928" GVISOR_SHA512="$(printf '%0128d' 0)"
-  if install_gvisor x86_64 "" 2>/dev/null; then fail "a release older than the minimum is refused"; else pass "a release older than the minimum is refused"; fi
-  [[ ! -s "$CALLS" ]] && pass "and nothing is downloaded for it" || fail "and nothing is downloaded for it"
+  # runsc before the floor: older than the minimum, or one with a published escape (even with a checksum given).
+  for old in 20260928 20261109; do
+    : >"$CALLS"; : >"$LOG"; GVISOR_RELEASE="$old" GVISOR_SHA512="$(printf '%0128d' 0)"
+    if install_gvisor x86_64 "" 2>/dev/null; then fail "release $old below the floor is refused"; else pass "release $old below the floor is refused"; fi
+    [[ ! -s "$CALLS" ]] && pass "and nothing is downloaded for it" || fail "and nothing is downloaded for it"
+  done
+  contains "the escape chain's release is named as such" "$(cat "$LOG")" "gVisor 20261109 is in 20261019.0 to 20261123.2, releases with a published sandbox escape"
 )
-eq "the minimum gVisor release applies block I/O limits itself under systemd" "$GVISOR_MIN_RELEASE" "20261005"
+eq "the minimum gVisor release has the Dec 2026 systrap fixes" "$GVISOR_MIN_RELEASE" "20261130.0"
+eq "the escape chain's releases are known bad" "${GVISOR_KNOWN_BAD[*]}" "20261019.0-20261123.2"
+eq "the broker reads the release from SANDBOX_RUNSC_RELEASE" "$GVISOR_RELEASE_ENV" "SANDBOX_RUNSC_RELEASE"
 default_release="$(sed -n 's/^GVISOR_RELEASE="${PIPESHUB_GVISOR_RELEASE:-\([0-9]*\)}"$/\1/p' "$INSTALLER")"
-(( default_release >= GVISOR_MIN_RELEASE )) && pass "the default release is at least the minimum" || fail "the default release is at least the minimum"
-eq "the pinned x86_64 checksum is a SHA-512" "$(gvisor_sha512 20261005 x86_64 | grep -cE '^[0-9a-f]{128}$')" "1"
-eq "the pinned aarch64 checksum is a SHA-512" "$(gvisor_sha512 20261005 aarch64 | grep -cE '^[0-9a-f]{128}$')" "1"
-eq "the default release has its checksums pinned" "$(grep -c "^GVISOR_RELEASE=\"\${PIPESHUB_GVISOR_RELEASE:-20261005}\"" "$INSTALLER")" "1"
+eq "the default release passes the floor" "$(gvisor_release_verdict "$default_release")" "ok"
+eq "the pinned x86_64 checksum is gVisor's for 20261130" "$(gvisor_sha512 20261130 x86_64)" \
+  "8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55"
+eq "the pinned aarch64 checksum is gVisor's for 20261130" "$(gvisor_sha512 20261130 aarch64)" \
+  "a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617"
+eq "no checksum is pinned for the old default" "$(gvisor_sha512 20261005 x86_64)" ""
+eq "the default release has its checksums pinned" "$(grep -c "^GVISOR_RELEASE=\"\${PIPESHUB_GVISOR_RELEASE:-20261130}\"" "$INSTALLER")" "1"
 (
   PATH="$STUB:$PATH"; : >"$CALLS"; touch "$TMP_ROOT/registered"
   IS_LINUX=true IS_MACOS=false IS_WINDOWS=false IS_WSL=false ARCH=x86_64 FLAG_YES=true FLAG_SKIP_GVISOR=false FLAG_INSTALL_GVISOR=false
@@ -244,7 +279,7 @@ eq "the default release has its checksums pinned" "$(grep -c "^GVISOR_RELEASE=\"
   chmod +x "$STUB/sudo"
   PATH="$STUB:$PATH"; : >"$CALLS"; rm -f "$TMP_ROOT/registered"
   IS_LINUX=true IS_MACOS=false IS_WINDOWS=false IS_WSL=false ARCH=x86_64 FLAG_YES=true FLAG_SKIP_GVISOR=false
-  FLAG_INSTALL_GVISOR=false GVISOR_RELEASE="20261005"
+  FLAG_INSTALL_GVISOR=false GVISOR_RELEASE="20261130"
   install_gvisor() { echo "install_gvisor $*" >>"$CALLS"; return 0; }
   unset PIPESHUB_GVISOR
   ensure_gvisor true
@@ -310,9 +345,9 @@ old_runsc() { # args: path release
   FLAG_INSTALL_GVISOR=false
   unset PIPESHUB_GVISOR
   OWN="$TMP_ROOT/own-bin" FOREIGN="$TMP_ROOT/opt-gvisor"
-  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261005" GVISOR_BIN_DIR="$OWN"
-  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261005/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
-  eq "runsc_release reads the release runsc reports" "$(old_runsc "$TMP_ROOT/probe/runsc" 20260928; runsc_release "$TMP_ROOT/probe/runsc")" "20260928"
+  GVISOR_BASE_URL="https://gvisor.example/r" GVISOR_RELEASE="20261130" GVISOR_BIN_DIR="$OWN"
+  GVISOR_SHA512="$(printf 'tarball for %s\n' "https://gvisor.example/r/20261130/x86_64/gvisor.tar.bz2" | sha512sum | cut -d' ' -f1)"
+  eq "runsc_release reads the release runsc reports" "$(old_runsc "$TMP_ROOT/probe/runsc" 20260928; runsc_release "$TMP_ROOT/probe/runsc")" "20260928.0"
 
   # The installer's own runsc, registered by an older install.
   old_runsc "$OWN/runsc" 20260928
@@ -320,14 +355,14 @@ old_runsc() { # args: path release
   : >"$CALLS"; ensure_gvisor true
   calls="$(cat "$CALLS")"
   eq "an old runsc in the installer's bin directory stays present" "$GVISOR_STATE" "present"
-  contains "and is upgraded with the pinned, verified download" "$calls" "curl https://gvisor.example/r/20261005/x86_64/gvisor.tar.bz2"
-  [[ "$(runsc_release "$OWN/runsc")" != 20260928 && -x "$OWN/containerd-shim-runsc-v1" ]] \
+  contains "and is upgraded with the pinned, verified download" "$calls" "curl https://gvisor.example/r/20261130/x86_64/gvisor.tar.bz2"
+  [[ "$(runsc_release "$OWN/runsc")" != 20260928.0 && -x "$OWN/containerd-shim-runsc-v1" ]] \
     && pass "runsc and its shim are replaced in place" || fail "runsc and its shim are replaced in place"
   [[ "$calls" != *"runsc install"* ]] && pass "its registration is left unchanged" || fail "its registration is left unchanged"
   [[ "$calls" != *systemctl* ]] && pass "and Docker is not reloaded" || fail "and Docker is not reloaded"
-  contains "and the upgrade is reported" "$(cat "$LOG")" "Upgrading gVisor 20260928 in $OWN to 20261005"
+  contains "and the upgrade is reported" "$(cat "$LOG")" "Upgrading gVisor 20260928.0 in $OWN to 20261130"
 
-  old_runsc "$OWN/runsc" 20261005
+  old_runsc "$OWN/runsc" 20261130
   : >"$CALLS"; ensure_gvisor true
   [[ "$(cat "$CALLS")" != *curl* ]] && pass "a runsc at the minimum release is not downloaded again" || fail "a runsc at the minimum release is not downloaded again"
 
@@ -347,10 +382,186 @@ old_runsc() { # args: path release
   eq "and its binary is untouched" "$(cat "$FOREIGN/runsc")" "$before"
   [[ ! -e "$OWN/runsc" ]] && pass "and nothing is installed beside it" || fail "and nothing is installed beside it"
   log="$(cat "$LOG")"
-  contains "the warning names the runsc Docker runs" "$log" "Docker's runsc ($FOREIGN/runsc) is release 20260928"
-  contains "and the minimum release with why" "$log" "gVisor 20261005 or later is needed: older runsc cannot start a sandbox with a disk write bound"
+  contains "the warning names the runsc Docker runs" "$log" "Docker's runsc ($FOREIGN/runsc): gVisor 20260928.0 is older than 20261130.0"
+  contains "and says to upgrade it" "$log" "upgrade it (GVISOR.md), then re-run ./install.sh"
   rm -f "$STUB/sudo" "$TMP_ROOT/filtered" "$TMP_ROOT/registered"
 ) || fail "the old-runsc cases run to the end"
+
+echo "== IN-4d the gVisor release floor for coding engines =="
+while IFS='|' read -r release expected; do
+  eq "verdict(${release:-<none>})" "$(gvisor_release_verdict "$release")" "$expected"
+done <<'TABLE'
+20261019.0|known_bad:20261019.0-20261123.2
+20261109.0|known_bad:20261019.0-20261123.2
+20261109|known_bad:20261019.0-20261123.2
+20261123.2|known_bad:20261019.0-20261123.2
+20261005.0|below_minimum
+20260928|below_minimum
+20261130.0|ok
+20261130|ok
+20261207.4|ok
+|unknown
+latest|unknown
+20261130.0.1|unknown
+TABLE
+eq "a bare date is its .0" "$(gvisor_release_normal 20261130)" "20261130.0"
+eq "a malformed release normalizes to nothing" "$(gvisor_release_normal 'release-x')" ""
+(
+  : >"$LOG"; unset PIPESHUB_ENGINES_WITHOUT_GVISOR
+  GVISOR_RUNSC_REGISTERED=true GVISOR_RUNSC_RELEASE=20261109.0
+  if gvisor_engines_gate true; then fail "engines on an affected runsc are refused"; else pass "engines on an affected runsc are refused"; fi
+  contains "with the release and what is wrong with it" "$GVISOR_GATE_REASON" \
+    "Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2, releases with a published sandbox escape to the host"
+  contains "and what to do" "$GVISOR_GATE_REASON" "Upgrade runsc to 20261130.0 or later (deployment/docker-compose/GVISOR.md)"
+  contains "or how to go on without engines" "$GVISOR_GATE_REASON" "./install.sh --disable-engines"
+  GVISOR_RUNSC_RELEASE=20261005.0
+  if gvisor_engines_gate true; then fail "engines on a runsc below the minimum are refused"; else pass "engines on a runsc below the minimum are refused"; fi
+  GVISOR_RUNSC_RELEASE=""
+  if gvisor_engines_gate true; then fail "engines on a runsc of an unknown release are refused"; else pass "engines on a runsc of an unknown release are refused"; fi
+  contains "naming it unknown" "$GVISOR_GATE_REASON" "of an unknown release reports no release this installer can read"
+  GVISOR_RUNSC_RELEASE=20261130.0
+  gvisor_engines_gate true && pass "the fixed release goes on" || fail "the fixed release goes on"
+  GVISOR_RUNSC_RELEASE=20261109.0
+  gvisor_engines_gate false && pass "an install without engines goes on" || fail "an install without engines goes on"
+  GVISOR_RUNSC_REGISTERED=false
+  gvisor_engines_gate true && pass "no runsc stays the existing warning, not this refusal" || fail "no runsc stays the existing warning, not this refusal"
+  GVISOR_RUNSC_REGISTERED=true
+  PIPESHUB_ENGINES_WITHOUT_GVISOR=true gvisor_engines_gate true && pass "the dev/test override goes on" || fail "the dev/test override goes on"
+  contains "and says engines run on hardened runc" "$(cat "$LOG")" "PIPESHUB_ENGINES_WITHOUT_GVISOR=true (dev and test only): coding engines run on hardened runc instead"
+) || fail "the release-gate cases run to the end"
+(
+  ENV_FILE="$TMP_ROOT/env-runsc-release"
+  printf 'DEPLOY_TYPE=slim\nSANDBOX_RUNSC_RELEASE=20261109.0\n' >"$ENV_FILE"
+  RUNSC_AT="$TMP_ROOT/rec-bin/runsc"; old_runsc "$RUNSC_AT" 20261130
+  docker() { printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT"; }
+  runsc_runtime_path() { sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p' <<<"$1"; }
+  GVISOR_STATE=present
+  record_gvisor_release
+  eq "the daemon's runsc release is read" "$GVISOR_RUNSC_RELEASE" "20261130.0"
+  eq "and not written before the run goes on" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$ENV_FILE")" "1"
+  persist_gvisor_release
+  eq "and recorded in .env for the broker, replacing the old one" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261130.0$' "$ENV_FILE")" "1"
+  eq "and exported for this run's compose calls" "${SANDBOX_RUNSC_RELEASE:-}" "20261130.0"
+  # --skip-gvisor skips the installer's own gVisor steps, not the broker's use of a registered runsc.
+  old_runsc "$RUNSC_AT" 20261109
+  GVISOR_STATE=skip:disabled; record_gvisor_release
+  eq "under --skip-gvisor a registered runsc's release is still read" "$GVISOR_RUNSC_RELEASE" "20261109.0"
+  if gvisor_engines_gate true; then fail "and engines on it are refused"; else pass "and engines on it are refused"; fi
+  persist_gvisor_release
+  eq "and the accepted release recorded earlier is replaced" "$(grep -c '^SANDBOX_RUNSC_RELEASE=20261109.0$' "$ENV_FILE")" "1"
+  docker() { printf '{"runc":{}}'; }
+  record_gvisor_release; persist_gvisor_release
+  eq "once runsc is gone, the recorded release is cleared" "$(grep -c '^SANDBOX_RUNSC_RELEASE=$' "$ENV_FILE")" "1"
+  ENV_FILE="$TMP_ROOT/env-no-runsc"; printf 'DEPLOY_TYPE=slim\n' >"$ENV_FILE"
+  record_gvisor_release; persist_gvisor_release
+  eq "an install that never had runsc gets no line" "$(grep -c '^SANDBOX_RUNSC_RELEASE=' "$ENV_FILE")" "0"
+) || fail "the release-record cases run to the end"
+(
+  ENV_FILE="$TMP_ROOT/env-preflight"; printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"
+  env_unquoted() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+  die() { echo "die: $*" >>"$LOG"; exit 3; }
+  FOREIGN_AT="$TMP_ROOT/pre-foreign/runsc"; old_runsc "$FOREIGN_AT" 20261109
+  RUNSC_AT="$FOREIGN_AT"
+  docker() { printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT"; }
+  runsc_runtime_path() { sed -n 's/.*"runsc":{[^{}]*"path":"\([^"]*\)".*/\1/p' <<<"$1"; }
+  gvisor_privilege() { echo root; }
+  unset PIPESHUB_ENGINES_WITHOUT_GVISOR PIPESHUB_GVISOR
+  FLAG_SKIP_GVISOR=false FLAG_INSTALL_GVISOR=false ENGINES_REQUESTED=false SANDBOX_PLAN=broker
+  : >"$LOG"; ( preflight_gvisor_engines ); rc=$?
+  eq "a runsc the installer will not upgrade, at a refused release, stops the run before the walk" "$rc" "3"
+  contains "saying nothing was stopped" "$(cat "$LOG")" "Nothing was stopped or changed."
+  OWN_AT="${GVISOR_BIN_DIR%/}/runsc"; RUNSC_AT="$OWN_AT"
+  download_gvisor() { echo "download $1" >>"$LOG"; }
+  : >"$LOG"; ARCH=x86_64; ( preflight_gvisor_engines ); rc=$?
+  eq "the installer's own runsc, which it upgrades in place, goes on to prepare_sandbox_plane" "$rc" "0"
+  contains "with the upgrade's download fetched and checked first" "$(cat "$LOG")" "download x86_64"
+  download_gvisor() { return 1; }
+  : >"$LOG"; GVISOR_RELEASE=20261130; ( preflight_gvisor_engines ); rc=$?
+  eq "a download that fails stops the run before the walk" "$rc" "3"
+  contains "saying so" "$(cat "$LOG")" "its download failed (see above). Nothing was stopped or changed."
+  : >"$LOG"; ( PIPESHUB_ENGINES_WITHOUT_GVISOR=true preflight_gvisor_engines ); rc=$?
+  eq "the dev/test override goes on when the upgrade's download fails" "$rc" "0"
+  contains "with its warning" "$(cat "$LOG")" "coding engines run on hardened runc instead"
+  download_gvisor() { echo "download $1" >>"$LOG"; }
+  RUNSC_AT="$FOREIGN_AT"; : >"$LOG"
+  (
+    BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261130.0"
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo "${BROKER_CAPS-sandbox-broker,gvisor-release-floor}" ;;
+        inspect*) echo sha256:running ;;
+      esac
+    }
+    engines_compose() { echo "compose $* image=${PIPESHUB_APP_PINNED:-} release=${SANDBOX_RUNSC_RELEASE:-}" >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
+  eq "a broker started with another release: the run still stops" "$rc" "3"
+  contains "after the broker is recreated on its own image with the refused release" "$(cat "$LOG")" \
+    "compose up -d --no-deps sandbox-broker image=sha256:running release=20261109.0"
+  contains "which .env keeps" "$(cat "$ENV_FILE")" "SANDBOX_RUNSC_RELEASE=20261109.0"
+  contains "saying only the broker was restarted" "$(cat "$LOG")" "Only the sandbox broker was restarted"
+  printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"; : >"$LOG"
+  (
+    BROKER_ENV="HARNESS_ENGINE_IMAGE_REGISTRY="
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo sandbox-broker ;;
+      esac
+    }
+    engines_compose() { echo "compose $*" >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
+  eq "a broker whose image predates the release floor: the run stops" "$rc" "3"
+  contains "with the broker stopped, not restarted" "$(grep '^compose' "$LOG")" "compose stop sandbox-broker"
+  eq "and nothing started" "$(grep -c '^compose up' "$LOG")" "0"
+  : >"$LOG"
+  (
+    BROKER_ENV="SANDBOX_RUNSC_RELEASE=20261109.0"
+    docker() {
+      case "$*" in
+        info*) printf '{"runc":{},"runsc":{"path":"%s","runtimeArgs":["--oci-seccomp"]}}' "$RUNSC_AT" ;;
+        inspect*capabilities*) echo sandbox-broker,gvisor-release-floor ;;
+      esac
+    }
+    engines_compose() { echo compose >>"$LOG"; }
+    preflight_gvisor_engines
+  ); rc=$?
+  eq "a broker that already reports the refused release: the run stops" "$rc" "3"
+  eq "and the broker is left alone" "$(grep -c "^compose" "$LOG")" "0"
+  RUNSC_AT="$OWN_AT"
+  FLAG_SKIP_GVISOR=true; ( preflight_gvisor_engines ); rc=$?
+  eq "under --skip-gvisor it is not upgraded, so it stops here" "$rc" "3"
+  FLAG_SKIP_GVISOR=false; gvisor_privilege() { echo none; }; ( preflight_gvisor_engines ); rc=$?
+  eq "without root or sudo it is not upgraded, so it stops here" "$rc" "3"
+  RUNSC_AT="$FOREIGN_AT"; printf 'HARNESS_ENGINE_RUNS=false\n' >"$ENV_FILE"
+  ( preflight_gvisor_engines ); rc=$?
+  eq "an install without engines is not stopped" "$rc" "0"
+  printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"; SANDBOX_PLAN=docker
+  ( preflight_gvisor_engines ); rc=$?
+  eq "nor one without the sandbox broker" "$rc" "0"
+) || fail "the preflight cases run to the end"
+for launch in 'export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""' 'pin_release_images "$_DO_PULL"'; do
+  order="$(awk -v at="$launch" 'index($0, at) {go=1} go && /^  (preflight_gvisor_engines|upgrade_qdrant_storage)$/ {print $1}' "$INSTALLER" | head -n 2 | tr '\n' ' ')"
+  eq "the release preflight comes before the Qdrant walk ($launch path)" "$order" "preflight_gvisor_engines upgrade_qdrant_storage "
+done
+(
+  ENV_FILE="$TMP_ROOT/env-plane-gate"; printf 'HARNESS_ENGINE_RUNS=true\n' >"$ENV_FILE"
+  env_unquoted() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+  die() { echo "die: $*" >>"$LOG"; exit 3; }
+  ensure_gvisor() { GVISOR_STATE=present; }
+  record_gvisor_release() { GVISOR_RUNSC_REGISTERED=true GVISOR_RUNSC_RELEASE=20261109.0; }
+  : >"$LOG"; ENGINES_REQUESTED=false SANDBOX_PLAN=broker
+  ( prepare_sandbox_plane ); rc=$?
+  eq "an upgrade with engines on stops on an affected runsc" "$rc" "3"
+  contains "naming the release" "$(cat "$LOG")" "die: Coding engines: Docker's gVisor (runsc) 20261109.0 is in 20261019.0 to 20261123.2"
+  printf 'HARNESS_ENGINE_RUNS=false\n' >"$ENV_FILE"; : >"$LOG"
+  ( prepare_sandbox_plane ); rc=$?
+  eq "an install without engines is not stopped" "$rc" "0"
+  ENGINES_REQUESTED=true; ( prepare_sandbox_plane ); rc=$?
+  eq "--enable-engines on a launch is stopped" "$rc" "3"
+) || fail "the prepare_sandbox_plane gate cases run to the end"
 
 echo "== IN-5 migrate_sandbox_to_broker =="
 (
