@@ -78,7 +78,7 @@ async def test_a_slow_search_is_described_by_its_fields_and_sizes_never_a_value(
     assert record.getMessage() == "db.query.slow" and record.levelno == logging.INFO
     assert (fields["backend"], fields["db_system"], fields["op"], fields["collection"]) == ("qdrant", "qdrant", "scroll", "records")
     assert fields["statement"] == "scroll scroll_filter=must(metadata.orgId) should(acl.?,connectorIds[])"
-    assert fields["fingerprint"] == slow_log.statement_fingerprint(fields["statement"])
+    assert fields["fingerprint"] == slow_log.statement_fingerprint(fields["statement"]) and len(fields["fingerprint"]) == 16
     assert (fields["arg_limit"], fields["arg_with_payload"]) == (50, False)
     assert (fields["duration_ms"], fields["loop_held_ms"], fields["threshold_ms"], fields["outcome"]) == (1200, 250, 1000, "success")
     assert fields["caller"] == "test_slow_log.caller_of_the_store"
@@ -122,5 +122,8 @@ async def test_fast_calls_index_builds_and_a_threshold_of_zero_write_nothing(rec
     assert records == []
     monkeypatch.setenv("DB_SLOW_QUERY_LEVEL", "WARNING")
     monkeypatch.setenv(slow_log.SEARCH_ENV, "500")
+    monkeypatch.setenv("DB_SLOW_QUERY_STATEMENT", "off")
     await caller_of_the_store(store)
-    assert records[0].levelno == logging.WARNING and log_record_fields(records[0])["threshold_ms"] == 500
+    fields = log_record_fields(records[0])
+    assert records[0].levelno == logging.WARNING and fields["threshold_ms"] == 500
+    assert "statement" not in fields and len(fields["fingerprint"]) == 16

@@ -27,6 +27,7 @@ from app.utils.db_query_log import (
     _first_outside,
     slow_query_level,
     statement_fingerprint,
+    statement_shown,
 )
 from app.utils.logging_fields import event_fields
 from app.utils.loop_lag_monitor import loop_held_seconds
@@ -113,8 +114,9 @@ def describe_call(fn: Callable[..., Any], op: str, args: tuple[Any, ...], kwargs
             if limits:
                 fields[f"arg_{name}_limit"] = max(limits)
     statement = " ".join([op, *shapes])
-    fields["statement"] = statement
     fields["fingerprint"] = statement_fingerprint(statement)
+    if statement_shown():  # DB_SLOW_QUERY_STATEMENT=off keeps the fingerprint alone, here as in the graph clients' records
+        fields["statement"] = statement
     return fields
 
 

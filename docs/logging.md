@@ -889,11 +889,11 @@ which every Postgres graph provider runs through) write one record per call that
   parameters as written, every quoted string and number replaced by `?`, a bracketed list of them by `[?..]`, white space
   single (`db_query_log.statement_template`). One statement has one fingerprint whatever it was run with, in every service, so
   slow calls are counted by statement. With them: `rows` (returned), `query_type` (`r`, `w`, `rw`, `s`), `database`,
-  `available_ms` (the server's time to the first row: planning and the work before it) and `statements` (how many times the
-  call ran it, more than one after a retry; the fields are those of the run the server spent longest on). `server_ms`
+  `available_ms` (the server's time to the first row: planning and the work before it); after a retry inside the call they
+  are those of the run the server spent longest on. `server_ms`
   against `duration_ms` tells a heavy statement from a wait for a pooled connection or the event loop. `db.query.failed`
-  carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). The template is a text rule, not a parser: a value the code writes into a
-  label or property name, or into a comment, is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
+  carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). Comments are left out of the template. It is a text rule, not a parser: a value
+  the code writes into a label or property name is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
   alone; `DB_SLOW_QUERY_PARAMETERS=true` adds the bound values as `parameters` and is off by default. Neo4j Community
   writes no query log and has no metrics endpoint, so this record is the statement-level view of it: lock wait, CPU,
   page hits and the plan are not in it, and are read with `PROFILE` when a statement is analysed.

@@ -266,7 +266,7 @@ class TestSlow:
         fields = log_record_fields(records[0])
         assert fields["statement"] == "MATCH (n:Record {orgId: $org}) WHERE n.owner = ? AND n.size > ? AND n.kind IN [?..] RETURN n"
         assert fields["fingerprint"] == dql.statement_fingerprint(fields["statement"]) and len(fields["fingerprint"]) == 16
-        assert (fields["rows"], fields["database"], fields["query_type"], fields["available_ms"], fields["statements"]) == (42, "neo4j", "r", 650, 2)
+        assert (fields["rows"], fields["database"], fields["query_type"], fields["available_ms"]) == (42, "neo4j", "r", 650)
         assert fields["server_ms"] == 701 and "absent" not in fields and "parameters" not in fields
         assert SECRET not in TextFormatter().format(records[0]) and SECRET not in str(fields)
 
@@ -275,6 +275,21 @@ class TestSlow:
         other = dql.statement_template("MATCH (n)   WHERE n.id IN [\"z\"]\nAND n.x = -3 RETURN n.p1, $p2 LIMIT 100")
         assert one == other == "MATCH (n) WHERE n.id IN [?..] AND n.x = ? RETURN n.p1, $p2 LIMIT ?"
         assert dql.statement_template("MATCH (n:`it's 1`) RETURN 'it\\'s'") == "MATCH (n:`it's 1`) RETURN ?"
+
+    def test_comments_are_left_out_and_every_number_form_is_a_literal(self) -> None:
+        """An apostrophe in a comment is not a quote: the literal after it must not survive, nor change the fingerprint."""
+        commented = dql.statement_template(f"// the user's query\nMATCH (n) /* it's here */ WHERE n.url = 'http://x//y' RETURN '{SECRET}'")
+        assert commented == "MATCH (n) WHERE n.url = ? RETURN ?"
+        assert dql.statement_template("RETURN 0x1F + 0o17 + 1e3 + n.p1") == "RETURN ? + ? + ? + n.p1"
+
+    def test_a_record_its_level_suppresses_reads_no_statement(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
+        logger, records = capture
+        logger.setLevel(logging.ERROR)
+        monkeypatch.setenv("DB_SLOW_QUERY_MS", "500")
+        monkeypatch.setattr(dql, "statement_template", lambda text: pytest.fail("the template of a record that is not written"))
+        _clock(monkeypatch, 0.0, 0.9, 0.9)
+        asyncio.run(statement_caller(_StatementClient(logger, _behaviour()), "RETURN 1", None))
+        assert records == []
 
     def test_the_template_can_be_left_out_and_the_values_asked_for(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
@@ -295,7 +310,7 @@ class TestSlow:
             ))
         fields = log_record_fields(records[0])
         assert records[0].getMessage() == "db.query.failed" and fields["statement"] == "MATCH (n) WHERE n.email = ? DELETE n"
-        assert "rows" not in fields and "statements" not in fields and SECRET not in str(fields)
+        assert "rows" not in fields and SECRET not in str(fields)
 
     def test_a_method_without_a_statement_names_none(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
