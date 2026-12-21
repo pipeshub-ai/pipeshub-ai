@@ -558,6 +558,28 @@ class TestRecordDownloadLinksAreRemembered:
         assert "Board%20Only" not in payload
         assert json.loads(payload)["source_url"] == "/record/rec-1"
 
+    @pytest.mark.parametrize("connector", [None, "NEW_CONNECTOR"])
+    async def test_a_parsed_record_with_no_known_source_gives_its_own_page(self, connector: str | None) -> None:
+        """The graph's parser reads a missing or unknown connectorName as the knowledge base, which keeps its link;
+        the stored name decides the link, so a folder-spelling link still becomes the record's own page."""
+        from app.models.entities import FileRecord
+
+        link = "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only%20-%20Layoffs/plan.docx"
+        base = {
+            "_key": "rec-1", "orgId": "org-1", "recordName": "plan.docx", "recordType": "FILE",
+            "externalRecordId": "doc-1", "version": 1, "origin": "CONNECTOR", "connectorId": "c1",
+            "mimeType": "application/pdf", "webUrl": link, "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
+        }
+        if connector is not None:
+            base["connectorName"] = connector
+        record = FileRecord.from_arango_record({"_key": "rec-1", "orgId": "org-1", "name": "plan.docx"}, base)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "Board%20Only" not in payload
+        assert json.loads(payload)["source_url"] == "/record/rec-1"
+
     async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
         """A link the record hides (an object-store console link) never reaches the model."""
         record = _upload_record(origin=OriginTypes.CONNECTOR, hide_weburl=True)

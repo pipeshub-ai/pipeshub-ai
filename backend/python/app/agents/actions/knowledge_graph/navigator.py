@@ -17,7 +17,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import answered_link, shown_web_url
+from app.models.entities import answered_link, link_source_of, shown_web_url
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
@@ -289,7 +289,7 @@ class GraphNavigator:
             record = typed_records[row.id]
             if not row.web_url and getattr(record, "weburl", None):
                 row.web_url = shown_web_url(record.weburl, getattr(record, "hide_weburl", False),
-                                            getattr(record, "connector_name", None), row.id, self._frontend_url)
+                                            link_source_of(record), row.id, self._frontend_url)
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
             try:

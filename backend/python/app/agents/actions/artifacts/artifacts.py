@@ -33,7 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.models.entities import RecordType, answered_link
+from app.models.entities import RecordType, answered_link, link_source_of
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -675,7 +675,7 @@ class ArtifactManager:
             ),
             # A source whose links may spell folders above the file gives the record's own page.
             "source_url": answered_link(
-                record.weburl, record.hide_weburl, getattr(record, "connector_name", None), record.id,
+                record.weburl, record.hide_weburl, link_source_of(record), record.id,
             ),
             "file_name": record.record_name,
             "hint": (

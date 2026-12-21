@@ -194,7 +194,7 @@ def _record_to_match(
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=answered_link(record.weburl, record.hide_weburl, record.connector_name, record.id),
+            web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id),
             indexing_status=_lookup_status(
                 record.indexing_status, getattr(record, "is_file", None), record.mime_type,
             ),

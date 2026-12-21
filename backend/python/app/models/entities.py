@@ -468,6 +468,9 @@ class Record(StampedOnce):
     version: int = Field(description="Version of the record")
     origin: OriginTypes = Field(description="Origin of the record")
     connector_name: Connectors = Field(description="Name of the connector used to create the record")
+    # The connectorName a stored document held, set only by the parsers: they read a missing or unknown name as a
+    # default source so the record still loads, and that default (the knowledge base) keeps its link. Never written.
+    stored_connector_name: object = Field(default=None, exclude=True, repr=False)
     connector_id: str = Field(description="Unique identifier for the connector configuration instance")
     virtual_record_id: str | None = Field(description="Virtual record identifier", default=None)
     summary_document_id: str | None = Field(description="Summary document identifier", default=None)
@@ -632,6 +635,14 @@ class Record(StampedOnce):
         """
         return None
 
+    @property
+    def link_source(self) -> object:
+        """The source name the link rule reads: the name a parsed document held (a missing or unknown one keeps no
+        link), else the record's own ``connector_name``."""
+        if "stored_connector_name" in self.model_fields_set:
+            return self.stored_connector_name
+        return self.connector_name
+
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         lines = [
             f"Record ID: {self.id}",
@@ -649,7 +660,7 @@ class Record(StampedOnce):
         if self.mime_type:
             lines.append(f"MIME Type: {self.mime_type}")
 
-        weburl = shown_web_url(self.weburl, self.hide_weburl, self.connector_name, self.id, frontend_url)
+        weburl = shown_web_url(self.weburl, self.hide_weburl, self.link_source, self.id, frontend_url)
         if weburl:
             lines.append(f"Web URL: {weburl}")
 
@@ -816,6 +827,7 @@ class Record(StampedOnce):
             version=arango_base_record["version"],
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -858,6 +870,12 @@ class Record(StampedOnce):
 
     def to_kafka_record(self) -> dict:
         raise NotImplementedError("Implement this method in the subclass")
+
+
+def link_source_of(record: object) -> object:
+    """The source name the link rule reads for a record: ``Record.link_source``, else a record-like object's own."""
+    return record.link_source if isinstance(record, Record) else getattr(record, "connector_name", None)
+
 
 class FileRecord(Record):
     is_file: bool
@@ -923,6 +941,7 @@ class FileRecord(Record):
             version=arango_base_record["version"],
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId"),
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -1095,6 +1114,7 @@ class MessageRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1231,6 +1251,7 @@ class MailRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=mail_doc.get("webUrl"),
@@ -1303,6 +1324,7 @@ class WebpageRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1414,6 +1436,7 @@ class LinkRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1510,6 +1533,7 @@ class CommentRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -1841,6 +1865,7 @@ class TicketRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2012,6 +2037,7 @@ class ProjectRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2097,6 +2123,7 @@ class ProductRecord(Record):
             version=record_doc["version"], #required
             origin=OriginTypes(record_doc["origin"]), #required
             connector_name=connector_name, #required
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"), #required
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value), #required use MimeTypes.MARKDOWN for markdown files
             weburl=record_doc.get("webUrl"), #optional
@@ -2419,6 +2446,7 @@ class DealRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.MARKDOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2623,6 +2651,7 @@ class SQLViewRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2729,6 +2758,7 @@ class SQLTableRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -2860,6 +2890,7 @@ class SQLColumnRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -3099,6 +3130,7 @@ class PullRequestRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
@@ -3340,6 +3372,7 @@ class ArtifactRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType"),
             weburl=record_doc.get("webUrl"),
@@ -3582,6 +3615,7 @@ class CodeFileRecord(Record):
             version=arango_base_record.get("version", 0),
             origin=OriginTypes(arango_base_record["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=arango_base_record.get("connectorId") or "",
             mime_type=arango_base_record.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=arango_base_record.get("webUrl"),
@@ -4158,6 +4192,7 @@ class MeetingRecord(Record):
             version=record_doc["version"],
             origin=OriginTypes(record_doc["origin"]),
             connector_name=connector_name,
+            stored_connector_name=conn_name_value,
             connector_id=record_doc.get("connectorId"),
             mime_type=record_doc.get("mimeType", MimeTypes.UNKNOWN.value),
             weburl=record_doc.get("webUrl"),
