@@ -274,7 +274,12 @@ async def backfill_symbol_unit_kind(
                 if not decided:
                     # Undecidable. A record with no points cannot leak a symbol point (a never indexed or failed one): it holds nothing
                     # back. One with points is held, and the operator is told which.
-                    if await _has_points(vector_db, collections, org_id, getattr(record, "virtual_record_id", None)):
+                    started = _clock()
+                    try:
+                        has_points = await _has_points(vector_db, collections, org_id, getattr(record, "virtual_record_id", None))
+                    finally:
+                        store_seconds += _clock() - started      # a store call like the update below: the rest counts it too
+                    if has_points:
                         page_skipped.append(record_id)
                     continue
                 records[record_id] = record
@@ -326,6 +331,9 @@ async def backfill_symbol_unit_kind(
                 if lease is not None and not await lease.refresh():
                     raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
                 await _stand_aside(store_seconds)
+                # Renewed again after the rest, so the next page has the whole lease and not what the rest left of it.
+                if lease is not None and not await lease.refresh():
+                    raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
     skipped = [record_id for _, record_id in held]
     if held or saved.get("held"):
         await save_position(*reached)      # the held records outlive this pass (or were just cleared); the walk itself is done

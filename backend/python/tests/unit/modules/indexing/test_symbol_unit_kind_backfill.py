@@ -766,9 +766,12 @@ async def test_the_wait_between_failed_passes_doubles_up_to_an_hour(monkeypatch:
     assert max(waits) == 3600.0 and waits[-1] == 3600.0, waits
 
 
-def _paced(monkeypatch: pytest.MonkeyPatch, *, update_takes: float, waiting: list[int] | None = None) -> tuple[MagicMock, list[float]]:
-    """A store whose payload update takes ``update_takes`` seconds on the job's clock, the rests the job takes, and the number of
-    indexing calls waiting for a permit at each look (the last value repeats)."""
+def _paced(
+    monkeypatch: pytest.MonkeyPatch, *, update_takes: float, waiting: list[int] | None = None, count_takes: float = 0.0,
+    at_rest: object = None,
+) -> tuple[MagicMock, list[float]]:
+    """A store whose payload update takes ``update_takes`` seconds on the job's clock (and a count ``count_takes``), the rests the job
+    takes, and the number of indexing calls waiting for a permit at each look (the last value repeats). ``at_rest`` is called at each rest."""
     import app.modules.indexing.symbol_unit_kind_backfill as mod
 
     now = [0.0]
@@ -778,11 +781,18 @@ def _paced(monkeypatch: pytest.MonkeyPatch, *, update_takes: float, waiting: lis
     async def update(*_: object, **__: object) -> None:
         now[0] += update_takes
 
+    async def count(*_: object, **__: object) -> int:
+        now[0] += count_takes
+        return 1 if count_takes else 0
+
     async def rest(seconds: float) -> None:
         rests.append(seconds)
+        if at_rest is not None:
+            at_rest()
 
     db = _vector_db()
     db.set_payload = AsyncMock(side_effect=update)
+    db.count_points = AsyncMock(side_effect=count)
     monkeypatch.setattr(mod, "_clock", lambda: now[0])
     monkeypatch.setattr(mod.asyncio, "sleep", rest)
     monkeypatch.setattr(mod, "lane_waiting", lambda _lane: looks.pop(0) if len(looks) > 1 else looks[0])
@@ -793,15 +803,16 @@ async def test_the_job_rests_after_each_page_for_a_multiple_of_the_time_its_stor
     import app.modules.indexing.symbol_unit_kind_backfill as mod
 
     monkeypatch.setattr(mod, "_PAGE", 2)
-    db, rests = _paced(monkeypatch, update_takes=1.5)
-    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(4)]})
     config, store = _config()
+    saved_at_rest: list[str] = []
+    db, rests = _paced(monkeypatch, update_takes=1.5, at_rest=lambda: saved_at_rest.append(store[POSITION_KEY]["after"]))
+    graph = _graph({"o": [_rec(f"r{i}", f"v{i}") for i in range(4)]})
 
     assert await _run(graph, db, config, ["c1", "c2"]) == 4
 
     # two pages, each two collections x 1.5 s of store time: the rest is that page's time, not the run's
     assert rests == [3.0 * mod._REST_FACTOR, 3.0 * mod._REST_FACTOR]
-    assert store[POSITION_KEY]["after"] == "r3"                         # the position was saved before the rest, so a restart loses nothing
+    assert saved_at_rest == ["r1", "r3"]                                # each page's position was saved before its rest, so a restart loses nothing
 
 
 async def test_the_rest_after_a_slow_page_is_bounded_so_the_lease_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -861,3 +872,30 @@ async def test_a_lost_lease_ends_the_pass_before_any_rest(monkeypatch: pytest.Mo
         await _run(_graph({"o": [_rec("a", "vr-a")]}), db, config, ["c"], lease=lease)
 
     assert rests == []
+
+
+async def test_the_counts_made_for_a_record_that_cannot_be_decided_are_store_time_the_rest_counts_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.modules.indexing.symbol_unit_kind_backfill as mod
+
+    db, rests = _paced(monkeypatch, update_takes=0.0, count_takes=4.0)
+    config, _ = _config()
+    graph = _graph({"o": [_rec("u", "vr-u")]}, untyped={"u": _base_doc("u", "vr-u", recordName="blob", mimeType="application/octet-stream")})
+
+    with pytest.raises(mod.UnreadableRecordsError):      # it has points and cannot be decided: held, as before
+        await _run(graph, db, config, ["c"])
+
+    db.set_payload.assert_not_called()
+    assert rests == [4.0 * mod._REST_FACTOR]
+
+
+async def test_the_lease_is_renewed_again_after_the_rest_and_a_lease_lost_meanwhile_ends_the_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    db, rests = _paced(monkeypatch, update_takes=5.0)
+    config, store = _config()
+    lease = MagicMock()
+    lease.refresh = AsyncMock(side_effect=[True, False])
+
+    with pytest.raises(RuntimeError, match="lease"):
+        await _run(_graph({"o": [_rec("a", "vr-a"), _rec("b", "vr-b")]}), db, config, ["c"], lease=lease)
+
+    assert len(rests) == 1 and lease.refresh.await_count == 2          # before the rest and after it
+    assert store[POSITION_KEY]["after"] == "b"                          # the page is done and saved: the next pass goes on after it
