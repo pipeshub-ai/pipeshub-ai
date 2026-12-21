@@ -30,6 +30,7 @@ from app.modules.named_entities.domain.kinds import EntityKind
 from app.modules.named_entities.normalizers.contacts import normalize_contact
 
 if TYPE_CHECKING:
+    from markdown_it.rules_inline import StateInline
     from markdown_it.token import Token
 
 # Lookups per record are bounded: a message pasting a long list of addresses
@@ -240,12 +241,84 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
 # their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them the scan is
 # linear, so one long body cannot stall the event loop this runs on. Autolinks stay on: "<" bounds their scan, and an
 # autolink outranks a code span that starts inside it ("<https://x/a`b`c>" is one address).
-_MARKDOWN = MarkdownIt("commonmark").disable(["link", "image", "reference", "emphasis", "entity"])
+class _SourceLinkText(MarkdownIt):
+    """An autolink's text is its address as written: the stock text is percent-decoded ("spec%20v2" reads as
+    "spec v2"), which would cut the address mentions_in reads at the space."""
+
+    def normalizeLinkText(self, link: str) -> str:
+        return link
+
+
+_MARKDOWN = _SourceLinkText("commonmark").disable(["link", "image", "reference", "emphasis", "entity"])
 # GitHub's limit on an issue or pull request body. Longer text is cut to it before parsing: markdown-it-py's scan
 # grows faster than linearly on a long run of "<" or "[", and this bounds it to a fraction of a second.
 MAX_MARKDOWN_CHARS = 65536
 # A whole tag, so a "<!--" inside a quoted attribute value is not read as a comment.
 _HTML_TAG = re.compile(f"{html_re.open_tag}|{html_re.close_tag}")
+
+# What follows a link label's "]": "(", the destination (in "<>", or raw with at most one level of parentheses), an
+# optional title and ")". Bounded, so a "](" that never closes costs a fixed amount however long the text after it.
+_LINK_TAIL = re.compile(
+    r"\]\([ \t]*\n?[ \t]*"
+    r"(?:<[^<>\n\\]{0,2048}>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.){0,2048}\)){0,2048})"
+    r"(?:[ \t]*\n?[ \t]*(?:\"[^\"]{0,1024}\"|'[^']{0,1024}'|\([^()]{0,1024}\)))?"
+    r"[ \t]*\n?[ \t]*\)"
+)
+
+
+def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
+    """A link's "](destination)" as text, before code spans are found: a backtick in a destination is part of the
+    address ("[spec](https://x/a`b`c)"), as GitHub reads it. The label stays prose; only a "]" after some "[" counts."""
+    src, pos = state.src, state.pos
+    if src[pos] != "]":
+        return False
+    if state.env.get("_first_bracket_of") is not src:
+        state.env["_first_bracket_of"] = src
+        state.env["_first_bracket"] = src.find("[")
+    if not 0 <= state.env["_first_bracket"] < pos:
+        return False
+    tail = _LINK_TAIL.match(src, pos, state.posMax)
+    if tail is None:
+        return False
+    if not silent:
+        state.pending += tail.group()
+    state.pos = tail.end()
+    return True
+
+
+# Raw HTML where markdown-it-py's own rule would search a copy of the rest of the text from every "<", and run to its
+# end for every comment, processing instruction or CDATA section that is never closed: quadratic on a run of them.
+_HTML_INLINE = re.compile(html_re.HTML_TAG_RE.pattern.removeprefix("^"))
+# An opener, the text that would close it, and where after the "<" that text may start at the earliest.
+_HTML_CLOSERS = (("<!--", "-->", 2), ("<?", "?>", 2), ("<![CDATA[", "]]>", 9), ("<!", ">", 3))
+
+
+def _html_inline(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
+    src, pos = state.src, state.pos
+    if src[pos] != "<" or pos + 2 >= state.posMax:
+        return False
+    second = src[pos + 1]
+    if second not in "!?/" and not ("a" <= second.lower() <= "z"):
+        return False
+    if state.env.get("_closers_of") is not src:
+        state.env["_closers_of"] = src
+        state.env["_closers"] = {closer: src.rfind(closer) for _, closer, _ in _HTML_CLOSERS}
+    for opener, closer, earliest in _HTML_CLOSERS:
+        if src.startswith(opener, pos):
+            if state.env["_closers"][closer] < pos + earliest:
+                return False
+            break
+    tag = _HTML_INLINE.match(src, pos)
+    if tag is None:
+        return False
+    if not silent:
+        state.push("html_inline", "", 0).content = tag.group()
+    state.pos = tag.end()
+    return True
+
+
+_MARKDOWN.inline.ruler.before("backticks", "link_destination", _link_destination)
+_MARKDOWN.inline.ruler.at("html_inline", _html_inline)
 
 
 def _without_comments(html: str) -> str:
@@ -293,6 +366,8 @@ def markdown_prose(text: str) -> str:
     example links in comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something
     the author meant to point at."""
     parts: list[str] = []
+    # Line endings as the parser reads them before the cut, so a "\r\n" body keeps as much text as a "\n" one.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     for token in _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS]):
         if token.type == "inline":
             parts.append(_inline_prose(token.children or []))

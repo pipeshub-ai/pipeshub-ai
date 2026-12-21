@@ -311,6 +311,51 @@ class TestMarkdownProse:
         prose = markdown_prose(f"<div>\n{comment}\nSee OPS-9\n\nafter")
         assert "OPS-9" in prose and "after" in prose
 
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "[spec](https://docs.example.com/a`b`c) and OPS-9",
+            '[spec](https://docs.example.com/a`b`c "the `spec`") and OPS-9',
+            "[spec](<https://docs.example.com/a`b`c>) and OPS-9",
+        ],
+    )
+    def test_a_backtick_in_a_link_destination_is_part_of_the_address(self, body: str) -> None:
+        related = mentions_in(markdown_prose(body))
+        assert [r.weburl for r in related if r.weburl] == ["https://docs.example.com/a`b`c"]
+        assert "OPS-9" in {r.external_record_id for r in related}
+
+    def test_a_code_span_around_a_link_tail_is_still_code(self) -> None:
+        prose = markdown_prose("[a] then `](https://x.example/PROJ-1)` and OPS-9")
+        assert "PROJ-1" not in prose and "x.example" not in prose and "OPS-9" in prose
+
+    def test_a_link_tail_with_no_label_before_it_leaves_code_spans_alone(self) -> None:
+        assert "PROJ-1" not in markdown_prose("see ](https://x.example/a`PROJ-1`b)")
+
+    def test_an_autolink_keeps_its_address_as_written(self) -> None:
+        related = mentions_in(markdown_prose("See <https://docs.example.com/spec%20v2> and `<https://x.example/y>`"))
+        assert [r.weburl for r in related] == ["https://docs.example.com/spec%20v2"]
+
+    def test_a_crlf_body_keeps_its_code_closed_at_the_limit(self) -> None:
+        # Cut after the line endings are read as the parser reads them: the closing backtick stays inside the limit.
+        body = "\r\n" * 32760 + "`OPS-7 " + "a" * 10 + "`"
+        assert "OPS-7" not in markdown_prose(body)
+
+    @pytest.mark.parametrize("unit", ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "](", '](x "', "a](b(", "[a](x"])
+    def test_unclosed_raw_html_and_link_tails_below_the_limit_cost_linear_time(self, unit: str) -> None:
+        # The control is the same marker at a quarter of the limit: linear time grows four-fold, a scan that runs to
+        # the end of the text from each marker sixteen-fold.
+        def cost(chars: int) -> float:
+            body = (unit * (chars // len(unit) + 1))[:chars]
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        quarter = cost(MAX_MARKDOWN_CHARS // 4)
+        assert cost(MAX_MARKDOWN_CHARS) < 10 * quarter + 0.05
+
     def test_prose_is_kept(self) -> None:
         body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
         assert markdown_prose(body) == body
