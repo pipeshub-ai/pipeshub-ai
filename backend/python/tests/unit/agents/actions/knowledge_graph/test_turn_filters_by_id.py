@@ -212,6 +212,29 @@ class TestFetchUnderDates:
         assert read.await_args.kwargs["record_ids"] == [ATTACHED]
         assert f"content of {ATTACHED}" in output.data
 
+    @pytest.mark.parametrize("error", [PermissionVerificationUnavailableError(), RuntimeError("graph down")])
+    async def test_a_refusal_that_cannot_be_explained_reads_as_try_again_not_as_missing(self, error: Exception) -> None:
+        # The read that tells "outside the filters" from "not found" failed: the record is still not read, the rest
+        # are, and it is said to be unreadable right now (retry), never "not available" as if it did not exist.
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.fetch.ids_refused_by_turn_filters", AsyncMock(side_effect=error),
+        ):
+            output, read = await _fetch(_state(dates=TURN), [IN, OUT])
+        assert read.await_args.kwargs["record_ids"] == [IN]
+        assert output.success and f"content of {IN}" in output.data and f"content of {OUT}" not in output.data
+        assert OUT in output.data and "could not be read right now" in output.data
+        assert "outside the filters" not in output.data and "not available to you" not in output.data
+
+    async def test_only_refusals_that_cannot_be_explained_fail_without_reading_as_not_found(self) -> None:
+        with patch(
+            "app.agents.actions.knowledge_graph.ops.fetch.ids_refused_by_turn_filters",
+            AsyncMock(side_effect=PermissionVerificationUnavailableError()),
+        ):
+            output, read = await _fetch(_state(dates=TURN), [OUT])
+        read.assert_not_awaited()
+        assert not output.success and output.error_code != "not_found"
+        assert "could not be read right now" in output.error and "outside the filters" not in output.error
+
     async def test_a_turn_without_dates_is_unchanged(self) -> None:
         state = _state()
         output, read = await _fetch(state, [IN, OUT])

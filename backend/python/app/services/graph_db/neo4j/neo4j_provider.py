@@ -29165,8 +29165,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
         return results
 
-    # A record a title may name: live, neither a placeholder nor internal.
-    _PLAIN_TITLE_RECORD = """coalesce(rec.isDeleted, false) = false
+    # A record a title may name: live (as every store reads it: a non-boolean flag is live), neither a placeholder nor
+    # internal.
+    _PLAIN_TITLE_RECORD = f"""{cypher_live_record("rec")}
               AND NOT coalesce(rec.isPlaceholder = true, false) AND NOT coalesce(rec.isInternal = true, false)"""
 
     @staticmethod
