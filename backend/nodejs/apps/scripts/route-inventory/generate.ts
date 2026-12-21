@@ -103,8 +103,9 @@ async function build(): Promise<string> {
   recordMountPaths();
   stubContainers();
   /* eslint-disable @typescript-eslint/no-require-imports */
-  const plugins = require('../../src/libs/plugins') as typeof import('../../src/libs/plugins');
+  // The application first, as the server loads it: its modules register models a plug-in's imports may also touch.
   const { Application } = require('../../src/app') as typeof import('../../src/app');
+  const plugins = require('../../src/libs/plugins') as typeof import('../../src/libs/plugins');
   /* eslint-enable @typescript-eslint/no-require-imports */
   await plugins.loadPlugins();
   const instance = new Application() as unknown as Record<string, unknown>;
