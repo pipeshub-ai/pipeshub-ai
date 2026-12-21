@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.utils.error_class import classify_error, mark_error
+
 
 class SharePointSyncIncomplete(Exception):
     """Raised at the end of a run that skipped part of the source, so the run is recorded as failed."""
@@ -17,9 +19,16 @@ class SharePointSyncIncomplete(Exception):
 @dataclass
 class SyncHealth:
     problems: list[str] = field(default_factory=list)
+    # The class of the first part the source refused or failed, or "internal" once one failed in our own code. A
+    # reason given as text ("unreadable") was logged where it happened and counts as the source's.
+    error_class: str | None = None
 
     def skipped(self, what: str, error: object) -> None:
         self.problems.append(f"{what}: {error}")
+        if isinstance(error, BaseException) and self.error_class != "internal":
+            cls = classify_error(error)
+            if self.error_class is None or cls == "internal":
+                self.error_class = cls
 
     @property
     def complete(self) -> bool:
@@ -32,6 +41,9 @@ class SyncHealth:
 
     def raise_if_incomplete(self) -> None:
         if self.problems:
-            raise SharePointSyncIncomplete(
+            exc = SharePointSyncIncomplete(
                 f"SharePoint sync skipped {len(self.problems)} part(s) of the source: {self.summary()}"
             )
+            # sync_run.end is then an ERROR only when a skipped part failed in our own code.
+            mark_error(exc, self.error_class or "unavailable")
+            raise exc

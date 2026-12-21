@@ -3,6 +3,7 @@ removal of what a complete listing lacks, the memory of known containers, and Sh
 retry rather than pass a failure off as an empty answer."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -35,6 +36,11 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SyncHealth,
 )
 from app.models.entities import AppUser
+from app.utils.error_class import classify_error, level_for
+
+
+class _Refused(Exception):
+    log_error_class = "forbidden"
 
 
 class TestSyncHealth:
@@ -59,6 +65,24 @@ class TestSyncHealth:
             health.skipped(f"part {n}", "x")
 
         assert health.summary(limit=2) == "part 0: x; part 1: x; and 5 more"
+
+    @pytest.mark.parametrize(("skipped", "error_class"), [
+        (["unreadable"], "unavailable"),                          # a reason as text: logged where it happened
+        ([_Refused("403")], "forbidden"),                         # what the source refused
+        ([_Refused("403"), RuntimeError("bug")], "internal"),     # our own failure outranks the source's
+        ([RuntimeError("bug"), _Refused("403")], "internal"),
+    ])
+    def test_the_run_fails_with_the_class_of_what_it_skipped(self, skipped: list, error_class: str) -> None:
+        health = SyncHealth()
+        for n, error in enumerate(skipped):
+            health.skipped(f"part {n}", error)
+
+        with pytest.raises(SharePointSyncIncomplete) as raised:
+            health.raise_if_incomplete()
+
+        assert classify_error(raised.value) == error_class
+        # sync_run.end: an alert only for our own failure.
+        assert (level_for(error_class) == logging.ERROR) == (error_class == "internal")
 
 
 class TestEveryoneGroups:
@@ -355,6 +379,9 @@ class TestMissingGraphPermission:
 
         connector.notify.assert_awaited_once()
         assert "Sites.FullControl.All" in connector.notify.await_args.kwargs["title"]
+        # The tenant's setup, told to its admin: a WARNING, never an alert.
+        connector.logger.warning.assert_called_once()
+        connector.logger.error.assert_not_called()
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
         connector = _permission_connector(_GraphError(429))

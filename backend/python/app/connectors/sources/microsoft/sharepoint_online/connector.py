@@ -4603,7 +4603,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
         )
         if missing:
-            self.logger.error(f"❌ The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
+            # The tenant's setup, and its admin gets the notice below: a WARNING, not an alert.
+            self.logger.warning(f"The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
                 severity=NotificationSeverity.WARNING,
