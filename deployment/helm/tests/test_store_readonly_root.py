@@ -20,8 +20,9 @@ A read-only root filesystem for the data stores the chart runs (storeSecurity.re
 - RO-7: a store securityContext set to null renders as null on the compatibility profile, as before this feature, so
   the pod template does not change; on hardened=true, Qdrant's container keeps the restricted defaults under any key
   the operator sets (readOnlyRootFilesystem=false opts out of the read-only root only), and an explicit value wins.
-- RO-8: a hardened Qdrant that runs as root (runAsUser 0 in its pod or container securityContext) is not given the
-  chart's runAsNonRoot, which Kubernetes would refuse to start; the other restricted settings stay.
+- RO-8: a hardened Qdrant that runs as root (runAsUser 0 in its pod or container securityContext) gets runAsNonRoot
+  false on its containers: the hardened pod default (true) would otherwise still apply, and Kubernetes would refuse to
+  start it; the other restricted settings stay.
 - RO-9: Qdrant's start marker (QDRANT_INIT_FILE_PATH) is one env entry: the operator's qdrant.env value when set, else
   the chart's on a read-only root; on a read-only root the operator's must be under a writable mount, or the render
   fails.
@@ -310,18 +311,22 @@ class StoreReadOnlyRootTest(unittest.TestCase):
         compat = workloads(render(*CHART_STORES, "--set", "qdrant.securityContext.runAsUser=1000"))
         self.assertEqual(containers(compat["ci-pipeshub-ai-qdrant"])["qdrant"]["securityContext"], {"runAsUser": 1000})
 
-    def test_ro8_a_hardened_qdrant_run_as_root_gets_no_run_as_non_root(self) -> None:
+    def test_ro8_a_hardened_qdrant_run_as_root_can_start(self) -> None:
+        """What kubelet checks is the effective value: a container key, else the pod's. uid 0 with runAsNonRoot true from
+        either level never starts, and a container uid does not lift the pod's runAsNonRoot."""
         cases = {
             "pod": ["--set", "qdrant.podSecurityContext.runAsUser=0", "--set", "qdrant.podSecurityContext.runAsGroup=0",
                     "--set", "qdrant.securityContext.readOnlyRootFilesystem=false"],
             "container": ["--set", "qdrant.securityContext.runAsUser=0"],
         }
         for case, args in cases.items():
-            found = workloads(render(*CHART_STORES, *HARDENED, *args))
-            for cname, container in containers(found["ci-pipeshub-ai-qdrant"]).items():
+            doc = workloads(render(*CHART_STORES, *HARDENED, *args))["ci-pipeshub-ai-qdrant"]
+            pod_ctx = pod(doc).get("securityContext") or {}
+            for cname, container in containers(doc).items():
                 ctx = container["securityContext"]
                 with self.subTest(case=case, container=cname):
-                    self.assertNotIn("runAsNonRoot", ctx)
+                    self.assertEqual(ctx.get("runAsUser", pod_ctx.get("runAsUser")), 0)
+                    self.assertIsNot(ctx.get("runAsNonRoot", pod_ctx.get("runAsNonRoot")), True)
                     self.assertIs(ctx["allowPrivilegeEscalation"], False)
                     self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
         explicit = workloads(render(*CHART_STORES, *HARDENED, "--set", "qdrant.securityContext.runAsUser=0",

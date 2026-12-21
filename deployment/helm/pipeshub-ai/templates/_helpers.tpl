@@ -2074,7 +2074,7 @@ Qdrant's pod and container securityContext. Unset, hardened runs the -unprivileg
 compatibility runs it as root, as upstream's root-running image did, so a volume that image wrote stays writable.
 A non-empty pod value is the operator's and wins whole: it names the uid and gid. On hardened, each key the operator
 sets in the container value replaces only that key of the restricted defaults, so turning off one setting (such as
-readOnlyRootFilesystem) keeps the others; runAsNonRoot is left out of those defaults when the container or pod value
+readOnlyRootFilesystem) keeps the others; runAsNonRoot is false in those defaults when the container or pod value
 names uid 0. On compatibility the container value is used as given.
 */}}
 {{- define "pipeshub-ai.qdrantPodSecurityContext" -}}
@@ -2106,10 +2106,9 @@ fsGroupChangePolicy: OnRootMismatch
 {{- $uid = get (include "pipeshub-ai.qdrantPodSecurityContext" . | fromYaml) "runAsUser" -}}
 {{- end -}}
 {{- $root := and (not (kindIs "invalid" $uid)) (ne (toString $uid) "") (eq (int64 $uid) 0) -}}
-{{- /* An operator who runs Qdrant as root keeps doing so: runAsNonRoot with uid 0 would never start. */ -}}
-{{- if not $root -}}
-{{- $_ := set $ctx "runAsNonRoot" true -}}
-{{- end -}}
+{{- /* An operator who runs Qdrant as root keeps doing so: runAsNonRoot with uid 0 would never start. false, not left out:
+the hardened pod defaults still say true, and a container uid does not lift the pod's runAsNonRoot. */ -}}
+{{- $_ := set $ctx "runAsNonRoot" (not $root) -}}
 {{- end -}}
 {{- range $key, $value := $own -}}
 {{- $_ := set $ctx $key $value -}}
