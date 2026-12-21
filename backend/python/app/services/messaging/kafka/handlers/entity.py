@@ -969,8 +969,9 @@ class EntityEventService(BaseEventService):
                     )
                 except Exception as e:
                     error_class.log_failure(
-                        self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="erase_skill_author",
-                        target_user_id=user_id,
+                        # Its class's level: the skill records are gone before the files, so a redelivery finds nothing
+                        # left to purge and this line is the last record of files left in storage.
+                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
                     )
                     skills_failed = e
             if payload.get("userId"):
