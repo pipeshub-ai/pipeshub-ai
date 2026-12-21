@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.listing_citations import cite_listed_records
@@ -273,12 +274,15 @@ def _members(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _person(group: list[dict[str, Any]]) -> Person:
-    """A ``_people`` group as one person: a node without a collection is a member, as ``_nodes`` reads it."""
-    return person_from_nodes(
+    """A ``_people`` group as one person: a node without a collection is a member, as ``_nodes`` reads it. The email
+    is spelled as the lookup's first member node has it (the nodes share it, case aside)."""
+    person = person_from_nodes(
         {"id": u["id"], "collection": u.get("collection") or CollectionNames.USERS.value,
          "name": u.get("fullName"), "email": u.get("email")}
         for u in group
     )
+    spelled = next((u["email"].strip() for u in _members(group) if (u.get("email") or "").strip()), "")
+    return replace(person, email=spelled) if spelled else person
 
 
 def _outsider_label(group: list[dict[str, Any]]) -> str:

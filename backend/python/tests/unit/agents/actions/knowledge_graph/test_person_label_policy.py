@@ -15,11 +15,11 @@ from app.agents.actions.knowledge_graph.ops.people import execute_find_records_b
 from app.modules.retrieval.entity_permissions import EntityRecordPage
 from app.modules.retrieval.record_query.evaluate import groups
 from app.modules.retrieval.record_query.model import RecordQuery
-from tests.unit.agents.actions.knowledge_graph.test_find_records_by_person import (  # noqa: F401 - the fixture
+from tests.unit.agents.actions.knowledge_graph.test_find_records_by_person import (
     DARSHAN,
     _row,
     _state,
-    listing,
+    listing,  # noqa: F401 - the fixture the tests below take by name
 )
 
 OUTSIDER_EMAIL = "requester@customer.example"
@@ -74,7 +74,7 @@ def test_a_member_is_named_with_their_email_while_the_install_shows_emails() -> 
 
 
 @pytest.mark.usefixtures("emails_hidden")
-async def test_find_records_by_person_prints_no_member_email_with_email_hidden(listing) -> None:
+async def test_find_records_by_person_prints_no_member_email_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
     listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor="cur-2")
     ok, text = await execute_find_records_by_person(_state([DARSHAN]), "Darshan Godase")
     assert ok is True and text.startswith("Records linked to Darshan Godase ")
@@ -84,7 +84,7 @@ async def test_find_records_by_person_prints_no_member_email_with_email_hidden(l
 
 
 @pytest.mark.usefixtures("emails_hidden")
-async def test_a_members_email_is_not_a_match_key_with_email_hidden(listing) -> None:
+async def test_a_members_email_is_not_a_match_key_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
     listing.pages["u-d"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
     state = _state([DARSHAN])
 
@@ -97,7 +97,7 @@ async def test_a_members_email_is_not_a_match_key_with_email_hidden(listing) -> 
 
 
 @pytest.mark.usefixtures("emails_hidden")
-async def test_me_still_resolves_with_email_hidden(listing) -> None:
+async def test_me_still_resolves_with_email_hidden(listing) -> None:  # noqa: F811 - the imported fixture
     listing.pages["ukey"] = EntityRecordPage(records=[_row("r1")], next_cursor=None)
     ok, text = await execute_find_records_by_person(_state(), "me")
     assert ok is True and "Ticket r1" in text and "me@x.io" not in text

@@ -114,7 +114,9 @@ class TestGroupLabels:
         rows = [_ticket("a", "jira-1", [_assigned(_outsider("p-a", "Alex"))]),
                 _ticket("b", "hidden-1", [_assigned(_outsider("p-b", "Alex"))])]
         out = groups(self.query, rows, app_names={"jira-1": "Jira"}, viewer=SHOWN)
-        assert sorted(g.label for g in out) == [f"Alex ({NOT_A_MEMBER}, in Jira)", f"Alex ({NOT_A_MEMBER}, id p-b)"]
+        # The other group's app is not one the reader may name: told apart without it.
+        assert sorted(g.label for g in out) == [f"Alex ({NOT_A_MEMBER})", f"Alex ({NOT_A_MEMBER}, in Jira)"]
+        assert not any("hidden" in g.label.casefold() for g in out)
 
     def test_the_id_a_label_shows_is_one_the_person_condition_takes_back(self) -> None:
         rows = [_ticket("a", "jira-1", [_assigned(_member("u-a", "Alex", "a@x.io"))]),

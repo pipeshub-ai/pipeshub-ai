@@ -124,15 +124,15 @@ def labels_for(
 
 def person_from_nodes(nodes: Iterable[dict[str, Any]], key: str = "") -> Person:
     """One person of ``nodes`` (``{"id", "collection"?, "name", "email"}``) a caller already grouped: ids sorted, the
-    name the first non-blank one in id order (a member's before an outsider's), the email the first non-blank one in
-    id order, so the label does not depend on which node was seen first."""
+    name and the email each the first non-blank one in id order, a member's before an outsider's, so the label does
+    not depend on which node was seen first."""
     found = sorted((n for n in nodes if n.get("id")), key=lambda m: (str(m["id"]), str(m.get("collection") or "")))
     members = [n for n in found if n.get("collection") == CollectionNames.USERS.value]
 
     def first(rows: list[dict[str, Any]], field: str) -> str:
         return next((v.strip() for m in rows if (v := m.get(field) or "") and v.strip()), "")
 
-    email = first(found, "email")
+    email = first(members, "email") or first(found, "email")
     if not key and found:
         key = person_key(email, str(found[0]["id"]), str(found[0].get("collection") or ""))
     return Person(
