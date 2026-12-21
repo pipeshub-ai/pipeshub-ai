@@ -15,6 +15,8 @@ import {
   Response,
   NextFunction,
 } from 'express';
+import { requireFileSetup } from '../../enterprise_search/utils/default-chat-model';
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { createHash } from 'node:crypto';
 import { Container } from 'inversify';
 import { z } from 'zod';
@@ -815,6 +817,9 @@ export function createConnectorRouter(
   bindConnectorLogFields(router);
   let config = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const keyValueStoreService = container.isBound('KeyValueStoreService')
+    ? container.get<KeyValueStoreService>('KeyValueStoreService')
+    : undefined;
   const eventService = container.get<EntitiesEventProducer>('EntitiesEventProducer');
   const scheduler = crawlingContainer.get<CrawlingSchedulerService>(
     CrawlingSchedulerService,
@@ -905,6 +910,7 @@ export function createConnectorRouter(
     // app, takes an interactive session.
     requireSessionAuthExcept(CONNECTOR_CREATE_ALLOWED, EMPTY_CONFIG_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(createConnectorInstanceSchema),
     createConnectorInstance(config)
   );
@@ -1243,6 +1249,7 @@ export function createConnectorRouter(
     requireVectorStoreRebuild(),
     userAdminCheck,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    requireFileSetup(keyValueStoreService),
     reindexVectorStore(config),
   );
 
@@ -1256,6 +1263,7 @@ export function createConnectorRouter(
     '/:connectorId/reindex',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexConnectorSchema),
     reindexConnector(config),
   );
@@ -1268,6 +1276,7 @@ export function createConnectorRouter(
     '/:connectorId/resync',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(resyncConnectorSchema),
     resyncConnectorRecords(recordRelationService, config),
   );
@@ -1438,6 +1447,15 @@ export function createConnectorRouter(
     '/:connectorId/toggle',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    // Turning a sync off, or the agent switch, indexes nothing.
+    (req, res, next) => {
+      const body = req.body as { type?: string; enabled?: boolean } | undefined;
+      if (body?.type === 'agent' || body?.enabled === false) {
+        next();
+        return;
+      }
+      void requireFileSetup(keyValueStoreService)(req, res, next);
+    },
     ValidationMiddleware.validate(connectorToggleSchema),
     toggleConnectorInstance(config, scheduler)
   );

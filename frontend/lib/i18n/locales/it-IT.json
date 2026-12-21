@@ -30,6 +30,12 @@
       "newPasswordPlaceholder": "Inserisci la nuova password",
       "confirmPasswordLabel": "Conferma password*",
       "confirmPasswordPlaceholder": "Conferma la password"
+    },
+    "join": {
+      "title": "Unisciti al tuo team",
+      "subtitle": "Scegli una password per completare la configurazione del tuo account.",
+      "doneTitle": "Ci sei",
+      "doneBody": "Il tuo account è pronto. Accedi e chiedi quello che vuoi: le risposte arrivano con le loro fonti, tra ciò a cui hai già accesso."
     }
   },
   "agents": {
@@ -12064,6 +12070,169 @@
       "showCollections": "Mostra raccolte",
       "hideDetails": "Nascondi dettagli",
       "showDetails": "Mostra dettagli"
+    }
+  },
+  "setupRequired": {
+    "emailOff": {
+      "title": "L'email non è configurata",
+      "body": "Questo server non può ancora inviare email, quindi nessun link o codice può partire. Chiedi all'amministratore di PipesHub di attivare l'email."
+    },
+    "llm": {
+      "title": "Collega un modello AI per continuare",
+      "body": "PipesHub ha bisogno di un modello AI per poter rispondere o eseguire un agente.",
+      "action": "Collega un modello"
+    },
+    "embedding": {
+      "title": "Conferma il modello di embedding per continuare",
+      "body": "Rende i tuoi file ricercabili. Il modello integrato non richiede chiavi ed è difficile da cambiare dopo l'indicizzazione dei file.",
+      "action": "Rivedi gli embedding",
+      "lockedTitle": "Il modello di embedding non è configurato",
+      "lockedBody": "Si imposta una sola volta per l'intera installazione. Chiedi all'amministratore dell'installazione di aggiungerne uno."
+    },
+    "storage": {
+      "title": "Scegli l'archiviazione dei file per continuare",
+      "body": "I file caricati e sincronizzati hanno bisogno di un posto dove essere conservati.",
+      "action": "Scegli l'archiviazione"
+    },
+    "smtp": {
+      "title": "Attiva l'email per continuare",
+      "body": "PipesHub invia le sue email tramite il tuo server di posta.",
+      "action": "Attiva l'email"
+    },
+    "held": "La tua domanda è salvata: “{{question}}”",
+    "ready": "Pronto per chiedere",
+    "member": {
+      "title": "La configurazione dello spazio di lavoro non è completa",
+      "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."
+    },
+    "askAgain": "Chiedi ora",
+    "dismiss": "Chiudi"
+  },
+  "storageSettings": {
+    "title": "Archiviazione",
+    "keysSaved": "Le chiavi sono salvate ma non vengono mai mostrate. Inseriscile di nuovo per salvare una modifica."
+  },
+  "setupList": {
+    "title": "Configura PipesHub",
+    "subtitle": "{{done}} di {{total}} completati. La maggior parte dei passaggi richiede un minuto.",
+    "completeTitle": "È tutto pronto",
+    "completeSubtitle": "Tutto ciò che trovi qui può essere modificato nelle Impostazioni.",
+    "progress": "Avanzamento della configurazione",
+    "collapse": "Comprimi i passaggi di configurazione",
+    "expand": "Mostra i passaggi di configurazione",
+    "hide": "Nascondi l'elenco di configurazione",
+    "doneSuffix": "(fatto)",
+    "needsEmail": "Richiede l'email",
+    "steps": {
+      "model": {
+        "label": "Collega un modello AI",
+        "hint": "Nessuno può rispondere finché non ne è collegato uno."
+      },
+      "embeddings": {
+        "label": "Scegli gli embedding",
+        "hint": "Ciò che rende ricercabili i tuoi record."
+      },
+      "storage": {
+        "label": "Scegli l'archiviazione dei file",
+        "hint": "Dove vengono conservati i file caricati."
+      },
+      "app": {
+        "label": "Collega la tua prima app",
+        "hint": "Così le risposte arrivano dal lavoro della tua azienda."
+      },
+      "mail": {
+        "label": "Attiva l'email",
+        "hint": "Gli inviti e i reset della password vengono inviati via email."
+      },
+      "invite": {
+        "label": "Invita il tuo team",
+        "hint": "PipesHub migliora quanto più il tuo team lo usa."
+      }
+    },
+    "spotlight": {
+      "title": "Prima completa la configurazione",
+      "body": "Pochi passaggi e PipesHub potrà rispondere con le conoscenze del tuo team. Questo elenco tiene traccia di dove sei arrivato.",
+      "start": "Iniziamo",
+      "later": "Prima dai un'occhiata in giro"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Chiedi dei documenti, dei ticket e delle conversazioni del tuo team. Le risposte arrivano con le loro fonti e vedi solo ciò a cui hai già accesso.",
+    "title": "Configura PipesHub",
+    "close": "Chiudi la configurazione",
+    "closeFailed": "Impossibile chiudere la chat di configurazione",
+    "notNow": "Non ora",
+    "modelSaved": "{{name}} è collegato",
+    "lines": {
+      "hello": "Benvenuto in PipesHub. Configuro il resto con te qui, un passaggio alla volta. Servono circa cinque minuti e l'elenco a sinistra tiene traccia di dove sei se esci.",
+      "model": {
+        "ask": "Prima di tutto, il modello AI che risponde. PipesHub funziona sul tuo server, quindi usa un provider e una chiave che porti tu, oppure un modello che ospiti tu stesso. Nessuno può rispondere finché non ne è collegato uno.",
+        "done": "Il tuo modello AI è collegato e d'ora in poi risponderà."
+      },
+      "embeddings": {
+        "ask": "Poi, il modello di embedding. Mi permette di cercare nei tuoi documenti per significato, non solo per parole corrispondenti. Quello fornito dal sistema funziona su questo server e non richiede chiavi.",
+        "done": "Fatto. La ricerca è configurata.",
+        "skip": "Va bene. Resta nell'elenco finché non viene aggiunto un modello di embedding."
+      },
+      "storage": {
+        "ask": "Poi l'archiviazione: dove vengono conservati i file che indicizzo. Il disco di questo server funziona subito, oppure puntami al tuo bucket S3.",
+        "done": "L'archiviazione è impostata."
+      },
+      "app": {
+        "ask": "Ora la tua prima app. È da lì che arrivano le risposte, quindi scegli il posto in cui il tuo team lavora davvero.",
+        "done": "La tua app è collegata e la sto leggendo ora. Tutto ciò che viene indicizzato compare nelle risposte man mano che arriva.",
+        "skip": "Va bene. Finché non è collegata un'app posso rispondere solo dai file che carichi. Resta nell'elenco per quando sarai pronto."
+      },
+      "mail": {
+        "ask": "Poi l'email. Gli inviti e i reset della password partono dal tuo server di posta, quindi ne serve uno prima che altri possano unirsi.",
+        "done": "L'email è attiva.",
+        "skip": "L'email può aspettare, ma senza di essa gli inviti non possono partire."
+      },
+      "invite": {
+        "ask": "Infine, il tuo team. Invitalo e riceverà un'email per unirsi.",
+        "askNoMail": "Infine, il tuo team. L'email non è ancora attiva, quindi puoi aggiungere persone ora, ma i loro inviti non possono essere inviati finché non lo è.",
+        "done": "Il tuo team è stato invitato. Comparirà come in attesa in Impostazioni, Utenti finché non si unisce.",
+        "skip": "Nessun problema. Puoi invitare persone in qualsiasi momento da Impostazioni, Utenti."
+      },
+      "end": "La configurazione è finita. Tutto ciò che hai rimandato è ancora nell'elenco a sinistra. Chiedimi qualsiasi cosa qui sotto e risponderò da ciò che hai collegato, citando ogni fonte."
+    },
+    "card": {
+      "eyebrow": "Configurazione in corso",
+      "model": {
+        "question": "Quale modello AI deve rispondere?",
+        "hint": "Subito dopo incollerai una chiave, o l'indirizzo di un modello che ospiti tu."
+      },
+      "embeddings": {
+        "question": "Quale modello di embedding deve usare la ricerca?",
+        "hint": "Quello predefinito non richiede chiavi. Quello di un provider ne chiede una.",
+        "default": "Predefinito (fornito dal sistema)"
+      },
+      "storage": {
+        "question": "Dove devono essere conservati i file?",
+        "hint": "Non si può cambiare dopo la configurazione.",
+        "local": "Questo server (locale)",
+        "s3": "Amazon S3",
+        "localNote": "Su questo server. Niente da configurare",
+        "s3Note": "Un bucket nel tuo account AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Un contenitore nel tuo account Azure"
+      },
+      "app": {
+        "question": "Quale app devo leggere per prima?",
+        "hint": "Puoi collegarne altre in qualsiasi momento da Connettori.",
+        "action": "Scegli un'app"
+      },
+      "mail": {
+        "question": "Configuriamo il tuo server di posta?",
+        "hint": "Ti serviranno il server SMTP, la sua porta e un indirizzo mittente.",
+        "action": "Configura l'email"
+      },
+      "invite": {
+        "question": "Vuoi portare il tuo team?",
+        "hint": "Riceveranno un'email con un link per unirsi.",
+        "hintNoMail": "L'email non è ancora attiva, quindi gli inviti non possono essere inviati finché non lo è.",
+        "action": "Invita persone"
+      }
     }
   },
   "updateNotice": {

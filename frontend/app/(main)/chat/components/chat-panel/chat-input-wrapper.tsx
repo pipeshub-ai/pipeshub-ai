@@ -22,6 +22,12 @@ import type { ComposerSendExtra } from '../../chat-extension';
 import { queueSend, shouldQueueSend } from '../../utils/queued-send';
 import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
+import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
+import type { HeldQuestion } from '@/lib/store/setup-required-store';
+import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
+import { useSetupCardComposer } from '@/lib/store/setup-required-store';
+import { streamMessageForSlot } from '../../streaming';
+import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
 
 let lastEffectiveAgentIdForQueryMode: string | null = null;
 
@@ -36,6 +42,7 @@ export function ChatInputWrapper() {
     if (prefill) useComposerPrefill.setState({ prefill: null });
   }, [prefill]);
   const aui = useAui();
+  useSetupCardComposer();
   const effectiveAgentId = useEffectiveAgentId();
   const isAgentChat = Boolean(effectiveAgentId);
   const composerSend = chatSlots.useComposerSend({ isAgentChat, agentId: effectiveAgentId ?? null });
@@ -166,12 +173,36 @@ export function ChatInputWrapper() {
     return sent ? undefined : false;
   };
 
+  // A held question goes out the way a typed one does: behind what already waits, after a compare choice.
+  const askHeldAgain = (held: HeldQuestion): boolean => {
+    const { slotId, question, attachments, mentionIds } = held;
+    const slot = useChatStore.getState().slots[slotId];
+    if (!slot) return false;
+    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments, ...(mentionIds ? { mentionIds } : {}) });
+    // Without the queue, a send over a running answer would cut it off: the card keeps the question.
+    if (slot.isStreaming) return false;
+    const settling = settleBeforeSend(slotId);
+    if (settling) {
+      void settling.then(() => askHeldAgain(held));
+      return true;
+    }
+    // Files with no text go out as they first did: the server refuses an empty query.
+    const query = question || (attachments?.length ? ATTACHMENT_ONLY_STREAM_QUERY : '');
+    const request = buildStreamChatRequestForSlot(slotId, query, undefined, undefined, mentionIds ? { mentionIds } : undefined);
+    if (!request) return false;
+    if (attachments?.length) request.attachments = attachments;
+    void streamMessageForSlot(slotId, question, request);
+    return true;
+  };
+
   return (
     <>
       <JobAskFloat />
       <InteractionWaitingBar />
       {composerSend.accessories}
       <QueueList slotId={openSlotId} />
+      {/* Only in the chat that asked: from another one, the question would go out unseen. */}
+      <SetupRequiredCard onAskAgain={askHeldAgain} shownSlotId={openSlotId} />
       <ChatInput
         onSend={handleSend}
         placeholder={composerSend.placeholder ?? (isTemporaryChat ? i18n.t('chat.temporaryChatPlaceholder') : undefined)}

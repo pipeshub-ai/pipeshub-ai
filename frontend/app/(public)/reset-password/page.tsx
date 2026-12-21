@@ -107,7 +107,7 @@ function ResetPasswordContent() {
 
       <FormPanel splitLayout={splitLayout}>
         {success ? (
-          <PasswordResetSuccess />
+          <PasswordResetSuccess joining={isInviteToken} />
         ) : failureVariant ? (
           <PasswordResetFailure variant={failureVariant} />
         ) : (
@@ -117,6 +117,7 @@ function ResetPasswordContent() {
             disabled={false}
             onSuccess={handleSuccess}
             onInvalidToken={() => setTokenInvalidated(true)}
+            joining={isInviteToken}
           />
         )}
       </FormPanel>
