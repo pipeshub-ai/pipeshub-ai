@@ -873,3 +873,68 @@ async def test_a_sweep_tick_removes_an_orphan_of_an_org_with_no_org_document(gra
         pop(token)
     assert out["failed"] == 0, out
     assert await _held(provider, org, [kept, gone]) == {kept}
+
+
+@pytest.mark.parametrize("size", ["small", "large"])
+async def test_every_read_returns_a_document_with_the_revision_it_was_written_with(graph, size: str) -> None:
+    """The pair contract under racing writers and readers that never pause: every (revision, document) a read returns is one
+    that a single write stored together, and every read decodes. The large document spans many store blocks (Neo4j: a
+    compressed hBin of at least 32 KiB), where a value read half-written would show."""
+    import hashlib
+
+    provider, org = graph
+    (key,) = await _records(provider, org, 1)
+    conn = _connector(org)
+    rnd = random.Random(7)
+
+    def grow(doc: dict | None, n: int) -> dict:
+        if size == "small":
+            return merge(doc, [], None, n)
+        return merge(doc, [ev(f"{rnd.getrandbits(192):048x}", rnd.randrange(1 << 40)) for _ in range(1 if doc else 1_500)])
+
+    def digest(doc: dict) -> str:
+        return hashlib.sha256(history.encode(doc).encode()).hexdigest()
+
+    first = grow(None, 1)
+    assert await provider.cas_record_histories(org, [(key, conn, first, None)]) == [key]
+    written: dict[int, str] = {1: digest(first)}
+    if type(provider).__name__ == "Neo4jProvider":
+        rows = await provider.client.execute_query(
+            f"MATCH (h:{record_history.NEO4J_LABEL} {{recordId: $id}}) RETURN h.hBin AS b", parameters={"id": key})
+        stored = bytes(rows[0]["b"])
+        assert stored[0] == (0 if size == "small" else 1)
+        assert size == "small" or len(stored) >= 32 * 1024, len(stored)
+
+    writing = True
+    seen: list[tuple[int, str]] = []
+    failures: list[BaseException] = []
+
+    async def writer() -> None:
+        # a torn read lands about once per few hundred racing writes: enough of them to see one where the pair is not kept whole
+        for _ in range(300 if size == "small" else 40):
+            held = (await provider.read_record_histories(org, [key], max_bytes=1 << 22))[0][key]
+            after = grow(held["doc"], held["hrev"] + 1)
+            if await provider.cas_record_histories(org, [(key, conn, after, held["hrev"])]) == [key]:
+                written[held["hrev"] + 1] = digest(after)
+
+    async def reader() -> None:
+        while writing:
+            try:
+                held = (await provider.read_record_histories(org, [key], max_bytes=1 << 22))[0][key]
+            except BaseException as e:
+                failures.append(e)
+                return
+            seen.append((held["hrev"], digest(held["doc"])))
+
+    async def writers() -> None:
+        nonlocal writing
+        try:
+            await asyncio.gather(*(writer() for _ in range(3)))
+        finally:
+            writing = False
+
+    await asyncio.gather(writers(), *(reader() for _ in range(4)))
+    assert failures == []
+    assert len(written) > 10 and len(seen) > 10, (len(written), len(seen))
+    torn = [(rev, d[:12]) for rev, d in seen if written.get(rev) != d]
+    assert torn == [], f"{len(torn)} of {len(seen)} reads paired a revision with another write's document"
