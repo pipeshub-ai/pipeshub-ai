@@ -4,7 +4,11 @@ import { createAdapter, createShardedAdapter } from '@socket.io/redis-adapter';
 import type { Cluster } from 'ioredis';
 import { Logger } from '../../../libs/services/logger.service';
 import { usesInProcessCache } from '../../../libs/services/redis.service';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import {
+  detachedInterval,
+  spawnDetached,
+} from '../../../libs/context/orgContext';
+import { webPacketContext } from '../../../libs/context/request-context';
 import { inject, injectable } from 'inversify';
 import {
   BadRequestError,
@@ -269,6 +273,7 @@ export class NotificationService {
 
     // Connection event handler
     this.io.on('connection', (socket: CustomSocket) => {
+      socket.use(webPacketContext);
       const userId = socket.data.userId;
       const orgId = socket.data.orgId;
 
@@ -290,7 +295,8 @@ export class NotificationService {
       // Whichever replica sends force_logout, the socket that gets it is closed here, so nothing more reaches it.
       // Listeners run before the packet is written, so the close waits a microtask.
       socket.onAnyOutgoing((event: string) => {
-        if (event === 'force_logout') queueMicrotask(() => socket.disconnect(true));
+        if (event === 'force_logout')
+          queueMicrotask(() => socket.disconnect(true));
       });
 
       if (userId) {
@@ -621,14 +627,19 @@ export class NotificationService {
       return;
     }
 
-    this.queueProcessingInterval = setInterval(() => {
-      const userIds = Array.from(this.notificationQueue.keys());
-      for (const userId of userIds) {
-        if (this.isUserConnected(userId)) {
-          this.processQueuedNotificationsForUser(userId);
+    // Detached, one root per tick: it must not keep the id of the connection that started it.
+    this.queueProcessingInterval = detachedInterval(
+      () => {
+        const userIds = Array.from(this.notificationQueue.keys());
+        for (const userId of userIds) {
+          if (this.isUserConnected(userId)) {
+            this.processQueuedNotificationsForUser(userId);
+          }
         }
-      }
-    }, this.QUEUE_PROCESSING_INTERVAL_MS);
+      },
+      this.QUEUE_PROCESSING_INTERVAL_MS,
+      { keepAlive: true, name: 'notification-queue' },
+    );
 
     this.logger.info('Notification queue processing started', {
       intervalMs: this.QUEUE_PROCESSING_INTERVAL_MS,
