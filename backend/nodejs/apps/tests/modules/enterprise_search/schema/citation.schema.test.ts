@@ -210,6 +210,37 @@ describe('enterprise_search/schema/citation.schema', () => {
         expect([...published].sort()).to.deep.equal([...stored, ...readTime].sort())
       })
 
+      it('the published schema admits every citation the stores keep, and still requires a record citation\'s name', () => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const Ajv = require('ajv')
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { spec } = require('../../ai_mode/support/spec-schemas')
+        // `nullable` as OpenAPI 3.0 means it; formats are not what this checks (the spec names a custom `objectId`).
+        const ajv = new Ajv({ nullable: true, allErrors: true, unknownFormats: 'ignore', logger: false })
+        ajv.addSchema({ components: { schemas: spec.components.schemas } }, 'spec')
+        const schemaErrors = (pointer: string, value: unknown): string | null => {
+          const validate = ajv.getSchema(`spec#/components/schemas/${pointer}`)
+          return validate(value) ? null : JSON.stringify(validate.errors)
+        }
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const { cleanCitation } = require('../../../../src/libs/repositories/conversation/citation-fields')
+        const SCHEMA = 'PersistedSemanticSearchCitationMetadata'
+        const asServed = (m: unknown) => JSON.parse(JSON.stringify(m))
+        for (const sourceKind of ['chat', ' Chat ']) {
+          const kept = cleanCitation('c', { ...base, ...fields, sourceKind }).metadata
+          expect(kept).to.not.have.property('recordName')
+          expect(schemaErrors(SCHEMA, asServed(kept)), 'a chat citation as the repositories keep it').to.equal(null)
+          const saved = new Citation(doc({ ...base, ...fields, sourceKind }))
+          expect(saved.validateSync()).to.equal(undefined)
+          expect(schemaErrors(SCHEMA, asServed(saved.toObject().metadata)), 'a chat citation as Mongo keeps it').to.equal(null)
+        }
+        expect(schemaErrors(SCHEMA, asServed(cleanCitation('c', { ...base, ...fields }).metadata))).to.equal(null)
+        const nameless: Partial<typeof base> = { ...base }
+        delete nameless.recordName
+        expect(schemaErrors(SCHEMA, { ...nameless, sourceKind: 'indexed' })).to.not.equal(null)
+        expect(schemaErrors(SCHEMA, nameless)).to.not.equal(null)
+      })
+
       it('an older reader (a schema without them) loads a newer citation without error and reads its old fields the same', () => {
         const oldMeta = Citation.schema.path('metadata').schema!.clone()
         for (const k of Object.keys(fields)) if (k !== 'sourceKind') oldMeta.remove(k)

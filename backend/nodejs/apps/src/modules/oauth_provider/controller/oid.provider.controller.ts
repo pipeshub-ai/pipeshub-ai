@@ -11,6 +11,7 @@ import {
 } from '../types/oauth.types';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getUserRepository } from '../../../libs/repositories/user';
+import type { UserDto } from '../../../libs/repositories/user';
 import {
   OAuthRequest,
   buildWwwAuthenticateHeader,
@@ -27,6 +28,13 @@ import {
   cimdEnabled,
 } from '../services/client_metadata_document';
 import { renderAuthMd } from '../utils/auth-md';
+import {
+  answerOAuthServerFailure,
+  logOAuthRefusal,
+} from '../utils/oauth-failure';
+import { Logger } from '../../../libs/services/logger.service';
+
+const logger = Logger.getInstance({ service: 'OAuth Provider' });
 
 /**
  * OpenID Connect Provider Controller
@@ -68,20 +76,41 @@ export class OIDCProviderController {
     const { userId, orgId } = oauth!.payload;
 
     // Read as the token's org (the middleware binds it); a token naming none answers no one.
-    const user = orgId ? await getUserRepository().getAnyById(userId) : null;
-    if (!user) {
+    // Only a live, enabled account answers, as on the rest of the API: removing an account revokes
+    // its tokens, but a code exchange already under way can still mint one after the sweep, and
+    // disabling an account leaves the tokens it holds in place. The account must be in the token's org.
+    // A failed read is our failure, answered as the bearer check on this route answers one (503, retry):
+    // a 401 would tell the client to drop a token that may be fine, and Express 4 would leave a rejection unanswered.
+    let user: UserDto | null;
+    try {
+      user = orgId ? await getUserRepository().getLiveById(userId) : null;
+    } catch (error) {
+      answerOAuthServerFailure(logger, res, error, 503);
+      return;
+    }
+    const refusal =
+      !user || user.orgId !== orgId
+        ? 'User not found'
+        : user.isDisabled
+          ? 'This account is disabled'
+          : undefined;
+    if (!user || refusal !== undefined) {
+      logOAuthRefusal(logger, 'invalid_token');
       res.setHeader(
         'WWW-Authenticate',
-        buildWwwAuthenticateHeader('invalid_token', 'User not found'),
+        buildWwwAuthenticateHeader('invalid_token', refusal),
       );
       res.status(401).json({
         error: 'invalid_token',
-        error_description: 'User not found',
+        error_description: refusal,
       });
       return;
     }
 
+    // OIDC Core 5.3.2 requires `sub`; clients such as ChatGPT key the connected account on it.
+    // `user_id` stays for the clients that read it since it replaced `sub` (#1509).
     const userInfo: Record<string, unknown> = {
+      sub: user._id,
       user_id: user._id,
     };
 
@@ -213,6 +242,7 @@ export class OIDCProviderController {
         this.oauthTokenService.getAlgorithm(),
       ],
       claims_supported: [
+        'sub',
         'user_id',
         'iss',
         'aud',

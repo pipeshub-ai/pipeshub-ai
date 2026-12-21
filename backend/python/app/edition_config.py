@@ -3,6 +3,8 @@ oauth_apps_router = None
 knowledge_hub_service_factory = None
 sharing_router = None 
 agent_sharing_router = None
+# Who a connector is shared with, for the notice of its removal. None: connectors are not shared by name.
+connector_share_user_ids = None
 # Routes mounted ahead of the shared query routers / beside the entity router.
 query_extension_router = None
 entity_extension_router = None
