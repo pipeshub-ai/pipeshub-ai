@@ -1,6 +1,9 @@
 """Tests for scripts/harness_test_inventory.py (run: python3 -m unittest discover -s scripts -p 'test_*.py')."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -131,6 +134,136 @@ class ExtraComponentsTest(unittest.TestCase):
 
         with self.assertRaisesRegex(SystemExit, "fields other than source and tests"):
             inv.load_components(self.root)
+
+
+class CheckTest(unittest.TestCase):
+    """The script as CI runs it, on a small repository of its own (it takes its root from where it lies)."""
+
+    AREA = "backend/python/tests/unit/harness"
+    MAP = "docs/test-plan/data/components.json"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        here = Path(__file__).resolve().parent
+        (self.root / "scripts").mkdir()
+        for name in ("harness_test_inventory.py", "affected_tests.py", "gap_totals.py"):
+            shutil.copy(here / name, self.root / "scripts")
+        self.write(self.MAP, self.map_of(f"{self.AREA}/test_a.py", f"{self.AREA}/test_b.py"))
+        self.write("docs/test-plan/data/gaps.tsv", "gap\tstatus\n")
+        self.write("docs/test-plan/05-traceability-and-gaps.md", inv.gap_totals.BEGIN + inv.gap_totals.END + "\n")
+        subprocess.run([sys.executable, "scripts/gap_totals.py"], cwd=self.root, check=True, capture_output=True)
+        self.write(f"{self.AREA}/test_a.py", "def test_one(): pass\ndef test_two(): pass\n")
+        self.write(f"{self.AREA}/test_b.py", "def test_three(): pass\n")
+        self.git("init", "-q")
+        self.commit()
+
+    @staticmethod
+    def map_of(*tests: str) -> str:
+        return json.dumps({"components": [
+            {"id": "WRK", "name": "Worker", "status": "built", "source": ["scripts/gap_totals.py"], "tests": list(tests)}]})
+
+    def write(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+                               *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+
+    def commit(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+
+    def check(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "scripts/harness_test_inventory.py", "--check", *args], cwd=self.root,
+                              env={**os.environ, "GITHUB_ACTIONS": "true"}, capture_output=True, text=True)
+
+    def test_a_sound_tree_passes_and_writes_the_inventory(self) -> None:
+        done = self.check()
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        written = json.loads((self.root / "docs/test-plan/generated/inventory.json").read_text())
+        self.assertEqual(written["claimedTests"], 3)
+        self.assertIn("test_a.py", (self.root / "docs/test-plan/generated/inventory.md").read_text())
+
+    def test_a_harness_file_no_component_claims_fails(self) -> None:
+        self.write(f"{self.AREA}/test_c.py", "def test_four(): pass\n")
+        self.commit()
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"unclaimed harness file: {self.AREA}/test_c.py", done.stderr)
+
+    def test_a_map_that_does_not_load_fails(self) -> None:
+        for broken in ("{", '{"components": [{"id": "WRK"}]}'):
+            with self.subTest(broken):
+                self.write(self.MAP, broken)
+                self.assertNotEqual(self.check().returncode, 0)
+
+    def test_an_extra_map_with_an_unknown_component_fails(self) -> None:
+        self.write("docs/test-plan/data/extra-components.json", '{"components": [{"id": "GONE"}]}')
+
+        self.assertNotEqual(self.check().returncode, 0)
+
+    def test_stale_gap_totals_fail(self) -> None:
+        self.write("docs/test-plan/data/gaps.tsv", "gap\tstatus\nWRK-G1\topen\n")
+
+        done = self.check()
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("stale gap totals", done.stderr)
+
+    def test_the_base_comparison_lists_what_was_lost_and_does_not_fail(self) -> None:
+        (self.root / self.AREA / "test_b.py").unlink()
+        self.write(f"{self.AREA}/test_a.py", "def test_one(): pass\n")
+        self.write("backend/python/tests/cohesion/test_d.py", "def test_five(): pass\n")
+        self.commit()
+
+        done = self.check("--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"gone (deleted, moved or no longer claimed): `{self.AREA}/test_b.py`, 1 tests", done.stdout)
+        self.assertIn(f"fewer tests: `{self.AREA}/test_a.py`, 2 -> 1", done.stdout)
+        self.assertIn("no component claims: `backend/python/tests/cohesion/test_d.py`", done.stdout)
+        self.assertIn(f"glob of WRK now matches nothing: `{self.AREA}/test_b.py`", done.stdout)
+        self.assertIn("::warning title=Test inventory::4 losses", done.stderr)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_added_tests_are_no_loss(self) -> None:
+        self.write(f"{self.AREA}/test_b.py", "def test_three(): pass\ndef test_four(): pass\n")
+        self.commit()
+
+        done = self.check("--base", "HEAD^1")
+
+        self.assertIn("Nothing.", done.stdout)
+        self.assertNotIn("::warning", done.stderr)
+
+    def test_a_change_that_repairs_the_base_map_passes(self) -> None:
+        sound = (self.root / self.MAP).read_text()
+        self.write(self.MAP, "{")
+        self.commit()
+        self.write(self.MAP, sound)
+        self.commit()
+
+        done = self.check("--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("nothing to compare with", done.stderr)
+
+    def test_an_unknown_base_fails(self) -> None:
+        self.assertNotEqual(self.check("--base", "no-such-ref").returncode, 0)
+
+
+class NotCommittedTest(unittest.TestCase):
+    def test_the_inventory_is_not_tracked(self) -> None:
+        """Keeping the files when resolving a merge tracks them again, and every open pull request conflicts again."""
+        tracked = subprocess.run(["git", "ls-files", "docs/test-plan/generated/inventory.*"], cwd=inv.ROOT, check=True,
+                                 capture_output=True, text=True).stdout.split()
+        self.assertEqual(tracked, [], "git rm --cached them")
 
 
 if __name__ == "__main__":

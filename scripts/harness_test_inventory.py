@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""List the agent harness's existing tests per component, so the test plan's trace can be regenerated.
+"""List the agent harness's existing tests per component, for the test plan's trace.
 
     scripts/harness_test_inventory.py                 # write docs/test-plan/generated/inventory.{json,md}
-    scripts/harness_test_inventory.py --check         # non-zero if the committed output or the gap totals
-                                                      # (gap_totals.py) are stale, or a harness file is unclaimed
-                                                      # (affected_tests.py --unclaimed)
+    scripts/harness_test_inventory.py --check         # also exit non-zero if the gap totals (gap_totals.py) are stale
+                                                      # or a harness file is unclaimed (affected_tests.py --unclaimed)
+    scripts/harness_test_inventory.py --base REF      # also report what the change since REF takes out of the
+                                                      # inventory: tests gone, new unmapped files, new stale globs
     scripts/harness_test_inventory.py --component ADM # print one component's tests
+
+The two files are not committed (git ignores them): almost every merge changes them, so tracking them put every open
+pull request in conflict. CI builds them from the checkout and uploads them as the `test-inventory` artifact.
 
 The component map is data: docs/test-plan/data/components.json gives each component's source and test
 globs. This script walks the test trees, assigns every test file to the components whose globs match it,
@@ -28,7 +32,9 @@ import ast
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import warnings
 from functools import lru_cache
 from collections import Counter
@@ -142,16 +148,16 @@ def is_test_file(rel: str) -> bool:
     return False
 
 
-def walk() -> list[str]:
+def walk(repo: Path = ROOT) -> list[str]:
     found = []
     for root in TEST_ROOTS:
-        base = ROOT / root
+        base = repo / root
         if not base.exists():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             for f in sorted(filenames):
-                rel = os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/")
+                rel = os.path.relpath(os.path.join(dirpath, f), repo).replace(os.sep, "/")
                 if is_test_file(rel):
                     found.append(rel)
     return sorted(set(found))
@@ -312,8 +318,8 @@ def classify(rel: str, markers: list[str]) -> str:
     return "unit"
 
 
-def inspect(rel: str) -> TestFile:
-    text = read_text(ROOT / rel)
+def inspect(rel: str, root: Path = ROOT) -> TestFile:
+    text = read_text(root / rel)
     if rel.endswith(".py"):
         markers, names = python_facts(text)
         return TestFile(rel, "python", classify(rel, markers), markers, len(names), names)
@@ -323,15 +329,15 @@ def inspect(rel: str) -> TestFile:
     return TestFile(rel, "shell", classify(rel, []), [], None, [])
 
 
-def build() -> dict:
-    data = load_components()
-    rels = walk()
-    suite_modules = [p for p in (ROOT / "backend/python/harness_core/testing").rglob("*.py")]
-    suite_modules += [ROOT / r for r in rels if r.endswith(".py")]
-    suite_modules += list((ROOT / "backend/python/tests").rglob("*contract*.py"))
+def build(root: Path = ROOT) -> dict:
+    data = load_components(root)
+    rels = walk(root)
+    suite_modules = [p for p in (root / "backend/python/harness_core/testing").rglob("*.py")]
+    suite_modules += [root / r for r in rels if r.endswith(".py")]
+    suite_modules += list((root / "backend/python/tests").rglob("*contract*.py"))
     CLASS_INDEX.clear()
     CLASS_INDEX.update(class_index(sorted(set(suite_modules))))
-    files = {rel: inspect(rel) for rel in rels}
+    files = {rel: inspect(rel, root) for rel in rels}
     all_paths = None
     claimed: set[str] = set()
     components = []
@@ -341,7 +347,7 @@ def build() -> dict:
         claimed.update(mine)
         dead_test_globs = [g for g, rx in test_res if not any(rx.match(rel) for rel in files)]
         if all_paths is None:
-            all_paths = source_paths()
+            all_paths = source_paths(root)
         dead_source = [g for g in comp["source"] if not _matches_any(glob_to_regex(g), all_paths)]
         levels = Counter()
         tests_by_level = Counter()
@@ -377,7 +383,7 @@ def _matches_any(rx: re.Pattern[str], paths: list[str]) -> bool:
     return any(rx.match(p) for p in paths)
 
 
-def source_paths() -> list[str]:
+def source_paths(root: Path = ROOT) -> list[str]:
     paths = []
     for top in ("backend/python/app", "backend/python/harness_core", "backend/python/harness_engines",
                 "backend/nodejs/apps/src", "frontend/app", "frontend/lib", "contracts", "deployment", "scripts",
@@ -385,13 +391,13 @@ def source_paths() -> list[str]:
                 "backend/nodejs/apps/tests/modules/agent-harness", "backend/nodejs/apps/tests/modules/control-plane",
                 "backend/python/tests/unit/harness", "backend/python/tests/unit/harness_core",
                 "backend/python/tests/unit/harness_engines"):
-        base = ROOT / top
+        base = root / top
         if not base.exists():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if d not in {"node_modules", "__pycache__", ".git", ".next"}]
             for f in filenames:
-                paths.append(os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/"))
+                paths.append(os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, "/"))
     return paths
 
 
@@ -400,8 +406,8 @@ def render_md(inv: dict) -> str:
     lines = [
         "# Test inventory per component (generated)",
         "",
-        f"Generated by `{inv['generatedBy']}` from `{inv['componentMap']}`. Do not edit by hand: change the map, then run",
-        "`python3 scripts/harness_test_inventory.py` (and `--check` in review).",
+        f"Generated by `{inv['generatedBy']}` from `{inv['componentMap']}`. Not committed: change the map or the tests, then",
+        "run `python3 scripts/harness_test_inventory.py`.",
         "",
         f"- Test files in the harness areas: **{inv['harnessTestFiles']}**; files claimed by a component (any area): **{inv['claimedTestFiles']}**; "
         f"test functions in them: **{inv['claimedTests']}**.",
@@ -440,6 +446,62 @@ def render_md(inv: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_at(ref: str) -> dict | None:
+    """The inventory of the commit HEAD and ``ref`` share, or None when that commit's own map does not load (a change
+    that repairs the map must still pass)."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+    sha = git("merge-base", ref, "HEAD")
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp).resolve() / "base"
+        git("worktree", "add", "--quiet", "--detach", str(tree), sha)
+        try:
+            return build(tree)
+        except (SystemExit, KeyError, TypeError, ValueError, OSError) as e:
+            print(f"the map at {sha} does not load, nothing to compare with: {type(e).__name__}: {e}", file=sys.stderr)
+            return None
+        finally:
+            git("worktree", "remove", "--force", str(tree))
+
+
+def losses(base: dict, now: dict) -> list[str]:
+    """What the inventory had at the base and lacks now, and the files and globs that newly match nothing."""
+    def counts(inv: dict) -> dict[str, int | None]:
+        return {tf["path"]: tf["tests"] for c in inv["components"] for tf in c["testFiles"]}
+
+    def stale(inv: dict) -> set[tuple[str, str]]:
+        return {(c["id"], g) for c in inv["components"] for g in (*c["unmatchedTestGlobs"], *c["unmatchedSourceGlobs"])}
+
+    before, after = counts(base), counts(now)
+    old_unmapped, unmapped = set(base["unmappedHarnessTestFiles"]), set(now["unmappedHarnessTestFiles"])
+    out = []
+    for path in sorted((before.keys() | old_unmapped) - after.keys() - unmapped):
+        n = before.get(path)
+        out.append(f"gone (deleted, moved or no longer claimed): `{path}`" + (f", {n} tests" if n is not None else ""))
+    for path in sorted(before.keys() & after.keys()):
+        if (after[path] or 0) < (before[path] or 0):
+            out.append(f"fewer tests: `{path}`, {before[path]} -> {after[path]}")
+    out += [f"no component claims: `{p}`" for p in sorted(unmapped - old_unmapped)]
+    out += [f"glob of {cid} now matches nothing: `{g}`" for cid, g in sorted(stale(now) - stale(base))]
+    return out
+
+
+def report_losses(ref: str, now: dict) -> None:
+    """Print them as Markdown (CI adds it to the job summary). A test may be removed on purpose, so this never fails
+    the run; on GitHub it is also a warning on the pull request."""
+    base = build_at(ref)
+    if base is None:
+        return
+    found = losses(base, now)
+    print("### Test inventory: lost since the base\n")
+    print("\n".join(f"- {line}" for line in found) or "Nothing.")
+    if found and os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=Test inventory::{len(found)} losses against the base (tests gone, files no component "
+              "claims, or stale globs). They are listed in the job summary; name each removed test in the pull request.",
+              file=sys.stderr)
+
+
 def generated_docs_fresh() -> bool:
     """Gap totals (05) and every harness file claimed."""
     import affected_tests  # imports this module, so not at the top
@@ -453,7 +515,8 @@ def generated_docs_fresh() -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--check", action="store_true", help="fail if the committed inventory differs from a fresh run")
+    ap.add_argument("--check", action="store_true", help="fail if the gap totals are stale or a harness file is unclaimed")
+    ap.add_argument("--base", metavar="REF", help="report the tests, claims and globs lost since this commit or branch")
     ap.add_argument("--component", help="print the test files of one component id")
     args = ap.parse_args(argv)
     inv = build()
@@ -465,20 +528,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         print(f"unknown component {args.component}", file=sys.stderr)
         return 2
-    js = json.dumps(inv, indent=1, sort_keys=False) + "\n"
-    md = render_md(inv)
-    jpath, mpath = OUT_DIR / "inventory.json", OUT_DIR / "inventory.md"
-    if args.check:
-        stale = [p for p, body in ((jpath, js), (mpath, md)) if not p.exists() or p.read_text() != body]
-        for p in stale:
-            print(f"stale: {p.relative_to(ROOT)} (run scripts/harness_test_inventory.py)", file=sys.stderr)
-        return 1 if stale or not generated_docs_fresh() else 0
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    jpath.write_text(js)
-    mpath.write_text(md)
+    (OUT_DIR / "inventory.json").write_text(json.dumps(inv, indent=1, sort_keys=False) + "\n")
+    (OUT_DIR / "inventory.md").write_text(render_md(inv))
     print(f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
-          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files")
-    return 0
+          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files\n")
+    if args.base:
+        report_losses(args.base, inv)
+    return 0 if not args.check or generated_docs_fresh() else 1
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 **Status:** plan, 2026-10-09. The map is data: [`data/components.json`](data/components.json). §3 below is
 rendered from it; edit the JSON first. `scripts/harness_test_inventory.py` uses the same file to list the tests
-of each component ([`generated/inventory.md`](generated/inventory.md)).
+of each component (it writes `generated/inventory.md`, which is not committed).
 
 ## 1. How the system is cut
 
