@@ -3,16 +3,25 @@ import { InvalidTokenError } from '../../../libs/errors/oauth.errors';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
 import { Logger } from '../../../libs/services/logger.service';
+import { getRootId } from '../../../libs/context/request-context';
 
-/** A JSON-RPC error with no id: what an MCP client reads when the HTTP layer refuses a request. */
+/**
+ * A JSON-RPC error with no id: what an MCP client reads when the HTTP layer refuses a request.
+ * `data.requestId` is the id the logs hold for it, for the caller to quote.
+ */
 export function sendMcpError(
   res: Response,
   status: number,
   message: string,
 ): void {
+  const requestId = getRootId();
   res.status(status).json({
     jsonrpc: '2.0',
-    error: { code: -32000, message },
+    error: {
+      code: -32000,
+      message,
+      ...(requestId ? { data: { requestId } } : {}),
+    },
     id: null,
   });
 }

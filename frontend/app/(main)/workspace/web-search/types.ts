@@ -77,7 +77,8 @@ export interface WebSearchProviderField {
 export interface WebSearchProviderMeta {
   type: WebSearchProviderType;
   label: string;
-  description: string;
+  /** i18n key of the one-line description under the label. */
+  descriptionKey: string;
   icon: string;
   iconType: 'material' | 'image';
   configurable: boolean;
@@ -103,7 +104,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'duckduckgo',
     label: 'DuckDuckGo',
-    description: 'Free, no API key',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.duckduckgo',
     icon: '/icons/web-search/duckduckgo.svg',
     iconType: 'image',
     configurable: false,
@@ -115,7 +116,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'serper',
     label: 'Serper',
-    description: 'Fast Google Search API with generous free tier',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.serper',
     icon: '/icons/web-search/serper.svg',
     iconType: 'image',
     configurable: true,
@@ -126,7 +127,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'tavily',
     label: 'Tavily',
-    description: 'AI-optimised search API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.tavily',
     icon: '/icons/web-search/tavily.svg',
     iconType: 'image',
     configurable: true,
@@ -137,7 +138,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'exa',
     label: 'Exa',
-    description: 'Neural web search API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.exa',
     icon: '/icons/web-search/exa.svg',
     iconType: 'image',
     configurable: true,
@@ -148,7 +149,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'brave',
     label: 'Brave Search',
-    description: 'Independent web index with its own API',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.brave',
     icon: 'travel_explore',
     iconType: 'material',
     configurable: true,
@@ -159,7 +160,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'searxng',
     label: 'SearXNG',
-    description: 'Self-hosted metasearch, no API key needed',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.searxng',
     icon: 'dns',
     iconType: 'material',
     configurable: true,
@@ -178,7 +179,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'firecrawl',
     label: 'Firecrawl',
-    description: 'Searches and reads pages, including JavaScript-heavy sites',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.firecrawl',
     icon: 'local_fire_department',
     iconType: 'material',
     configurable: true,
@@ -198,7 +199,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'keenable',
     label: 'Keenable',
-    description: 'Web search API; works without a key, a key raises rate limits',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.keenable',
     icon: 'travel_explore',
     iconType: 'material',
     configurable: true,
@@ -209,7 +210,7 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
   {
     type: 'crawl4ai',
     label: 'Crawl4AI',
-    description: 'Self-hosted page reader for JavaScript-heavy sites',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.crawl4ai',
     icon: 'article',
     iconType: 'material',
     configurable: true,

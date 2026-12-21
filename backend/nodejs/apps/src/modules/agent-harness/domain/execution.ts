@@ -314,6 +314,15 @@ export interface RunInputSnapshot {
   compact?: RunCompact;
   /** A `/run` (SLASH3): set only by the command route, never by a turn's body. */
   sandboxCommand?: RunSandboxCommand;
+  /**
+   * The chat turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+   * datetime with an offset): the run's search and `find_records` stay inside them. Set only when the turn carried
+   * them, so a run without them is the run it always was; a run that carries any requires `turn_filters`.
+   */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
   /** The turn asked for today's loop's measurement frames (`retrieval_context`, `run_usage`, SYNC2-F1). */
   includeRetrievalContext?: boolean;
   /**

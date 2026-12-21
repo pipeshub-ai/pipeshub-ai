@@ -606,10 +606,10 @@ def test_metric_names_do_not_collide_with_the_other_telemetry_modules() -> None:
     import pkgutil
 
     import app.core.db.uow  # noqa: F401
-    import app.telemetry.modules as modules
+    import app.plugins.telemetry.modules as modules
 
     for m in pkgutil.iter_modules(modules.__path__):
-        importlib.import_module(f"app.telemetry.modules.{m.name}")
+        importlib.import_module(f"app.plugins.telemetry.modules.{m.name}")
 
 
 def test_statements_that_change_the_units_identity_are_refused_at_runtime() -> None:
@@ -1256,3 +1256,30 @@ async def test_an_allowed_write_runs_where_writes_are_refused_and_every_other_wr
     with pytest.raises(ValueError, match="not an allowed write"):
         with allowed_write("kg.records"):
             pytest.fail("an unnamed write is never allowed")
+
+
+# ---- db.pool.sampled: the pool's size, read when a connection is handed out -----------------------------------------
+
+async def test_the_pool_size_is_announced_when_a_connection_is_handed_out() -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.core.db.config import TIMEOUT_CLASSES
+    from tests.support.platform_event_capture import captured_events, facts
+
+    pool = MagicMock(acquire=AsyncMock(side_effect=lambda **_k: MagicMock()), release=AsyncMock())
+    pool.get_size.return_value, pool.get_idle_size.return_value, pool.get_max_size.return_value = 7, 2, 20
+
+    async def open_once() -> None:
+        try:
+            async with _db()._open(pool, role="r", org_id="", request_id="q", klass=next(iter(TIMEOUT_CLASSES)), write=False):
+                pass
+        except Exception:  # a mocked connection may not open a unit; the pool was read before it
+            pass
+
+    await open_once()
+    pool.get_size.assert_not_called()  # nobody listened: the pool is not asked
+
+    with captured_events("db.pool.sampled") as events:
+        await open_once()
+
+    assert facts(events, "db.pool.sampled") == [{"service": _db().cfg.service, "pool_size": 7, "pool_idle": 2, "pool_max": 20}]
