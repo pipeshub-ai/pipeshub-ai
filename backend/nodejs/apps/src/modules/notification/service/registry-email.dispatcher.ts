@@ -66,7 +66,8 @@ export class RegistryEmailDispatcher implements INotificationEmailDispatcher {
       // An address the caller captured before the account was removed: the lookup below skips removed accounts.
       const captured = intent['toEmail'];
       // A service account's address is made up: nothing sent there arrives.
-      if (typeof captured === 'string' && isServiceAccountEmail(captured)) return;
+      if (typeof captured === 'string' && isServiceAccountEmail(captured))
+        return;
       const email =
         typeof captured === 'string' && captured !== ''
           ? captured
