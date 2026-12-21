@@ -175,6 +175,7 @@ from app.services.messaging.dependency_outage import (
     OUTAGE_SINCE_FIELD,
     DependencyUnavailableRequeue,
 )
+from app.services.messaging.download_stall import DownloadStalledRequeue
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -228,7 +229,12 @@ from app.services.vector_db.strategy_resolver import (
     reset_strategy_cache,
     resolve_persisted_strategy_name,
 )
-from app.utils.api_call import ApiCallError, ResponseTooLargeError, make_api_call
+from app.utils.api_call import (
+    ApiCallError,
+    ApiCallTimedOut,
+    ResponseTooLargeError,
+    make_api_call,
+)
 from app.utils.error_class import log_failure, quotes_content
 from app.utils.http_client_events import aiohttp_tracing
 from app.utils.indexing_timing import current_timeline, note, stage
@@ -3741,6 +3747,10 @@ class RecordEventHandler(BaseEventService):
                         raise SpoolFullRequeue(
                             f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
                         ) from full
+                    except ApiCallTimedOut as stalled:
+                        if resuming_enrichment or parse_now:
+                            raise  # a reader is waiting: the ordinary retry, not a wait of minutes
+                        raise DownloadStalledRequeue(f"{record_id}: the download from the connector stalled") from stalled
                     except ResponseTooLargeError:
                         await self._refuse_too_large(record_id, decision.limited_as)
                         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))

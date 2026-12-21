@@ -319,3 +319,40 @@ async def test_a_stream_that_fails_midway_is_an_error_to_the_indexers_download_n
             assert "payload" in type(exc.value).__name__.lower() or "payload" in str(exc.value).lower() or "transfer" in str(exc.value).lower()
     finally:
         await runner.cleanup()
+
+
+class TestTimeouts:
+    """A stall ends the call at once; only a body read into memory has an overall limit."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("spool_body", "total"), [(True, None), (False, 300.0)])
+    async def test_the_session_limits_connect_and_read_and_only_a_body_in_memory_has_a_total(self, spool_body, total) -> None:
+        response = _make_mock_response(status=200, content_type="application/json", json_data={})
+        with patch("app.utils.api_call.aiohttp.ClientSession", return_value=_make_mock_session(response)) as cls:
+            await make_api_call("http://api/route", "t", spool_body=spool_body)
+        timeout = cls.call_args.kwargs["timeout"]
+        assert timeout.total == total
+        assert timeout.sock_read == 120.0
+        assert timeout.sock_connect == 10.0
+        assert timeout.connect == 30.0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [aiohttp.SocketTimeoutError("read"), aiohttp.ConnectionTimeoutError("connect"), TimeoutError()])
+    async def test_a_stall_is_raised_after_one_attempt_as_timed_out(self, error) -> None:
+        from app.utils.api_call import ApiCallTimedOut
+
+        session = _make_mock_session(None)
+        session.get = MagicMock(side_effect=error)
+        with patch("app.utils.api_call.aiohttp.ClientSession", return_value=session), \
+             patch("asyncio.sleep", new_callable=AsyncMock) as slept:
+            with pytest.raises(ApiCallTimedOut) as raised:
+                await make_api_call("http://api/route", "t", spool_body=True)
+        assert session.get.call_count == 1, "retries seconds apart would only stall again"
+        slept.assert_not_awaited()
+        assert raised.value.status_code is None
+        assert raised.value.__cause__ is error
+
+    def test_timed_out_is_not_retried(self) -> None:
+        from app.utils.api_call import ApiCallTimedOut
+
+        assert _should_retry(ApiCallTimedOut("x")) is False

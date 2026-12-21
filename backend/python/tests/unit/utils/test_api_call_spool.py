@@ -373,3 +373,83 @@ async def test_a_buffered_answer_that_drips_is_cut_at_its_overall_limit(serve, m
     assert sent["n"] < chunks              # the call returned while the drip was still sending
     await settle(server_done.wait())       # a hang guard only: the server sees the client gone
     assert sent["n"] < chunks              # and it never got to send them all
+
+
+# The limits, against a real server: a connector that never answers is cut at the read limit after one attempt (in
+# production the 300 s overall limit took 911 s over three attempts, the stall being before the response headers), and
+# a file that keeps arriving is never cut by an overall limit, however long it takes.
+
+
+async def test_a_connector_that_never_answers_is_cut_at_the_read_limit_after_one_attempt(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", 0.3)
+    hits = 0
+    release = asyncio.Event()
+
+    async def silent(_r: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        await release.wait()  # no headers, as the connector stream in production
+        return web.Response(body=b"late")
+
+    serve.add("/silent", silent)
+    base = await serve.up()
+    started = asyncio.get_running_loop().time()
+    try:
+        with pytest.raises(ApiCallTimedOut):
+            await make_api_call(f"{base}/silent", "t", spool_body=True)
+    finally:
+        release.set()
+    assert asyncio.get_running_loop().time() - started < 3, "cut at the read limit, with no retries seconds apart"
+    assert hits == 1
+    assert spool_files(spool) == []
+
+
+async def test_a_file_that_keeps_arriving_finishes_past_the_overall_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from app.utils import api_call
+
+    monkeypatch.setattr(api_call, "_CALL_SOCK_READ_S", 0.5)
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)  # only a body read into memory has one
+    chunks, size = 8, 40 * 1024
+
+    async def trickle(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        response.content_length = chunks * size
+        await response.prepare(request)
+        for _ in range(chunks):
+            await asyncio.sleep(0.1)  # each gap under the read limit; together past the overall one
+            await response.write(b"t" * size)
+        await response.write_eof()
+        return response
+
+    serve.add("/trickle", trickle)
+    base = await serve.up()
+    got = await make_api_call(f"{base}/trickle", "t", spool_body=True)
+    data = got["data"]
+    body = data.read_bytes() if isinstance(data, sp.SpoolHandle) else data
+    assert body == b"t" * (chunks * size)
+    if isinstance(data, sp.SpoolHandle):
+        data.release()
+
+
+async def test_a_body_read_into_memory_keeps_its_overall_limit(serve, spool, monkeypatch) -> None:  # noqa: F811
+    from app.utils import api_call
+    from app.utils.api_call import ApiCallTimedOut
+
+    monkeypatch.setattr(api_call, "_CALL_TOTAL_S", 0.3)
+
+    async def trickle(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "application/octet-stream"})
+        await response.prepare(request)
+        for _ in range(8):
+            await asyncio.sleep(0.1)
+            await response.write(b"t" * 1024)
+        await response.write_eof()
+        return response
+
+    serve.add("/trickle", trickle)
+    base = await serve.up()
+    with pytest.raises(ApiCallTimedOut):
+        await make_api_call(f"{base}/trickle", "t")

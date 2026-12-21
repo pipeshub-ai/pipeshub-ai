@@ -36,6 +36,13 @@ _MAX_ATTEMPTS = 3
 # Who these calls go to, as ``http.client.request.completed`` names it: a service of this product, by a signed route.
 _UPSTREAM = "internal_api"
 _MAX_RETRY_WAIT_SECONDS = 15
+# A call is held to account for a connection that does not finish and a read that stalls. A body written to a spool file
+# (a file being indexed) has no overall limit: a large file from a slow but steady source must finish. A body read into
+# memory keeps the 300 s overall limit the session's default used to give it.
+_CALL_CONNECT_S = 30.0
+_CALL_SOCK_CONNECT_S = 10.0
+_CALL_SOCK_READ_S = 120.0
+_CALL_TOTAL_S = 300.0
 
 
 class ResponseTooLargeError(NonRetryableError):
@@ -160,6 +167,11 @@ class ApiCallError(Exception):
         self.connector_paused = connector_paused
 
 
+class ApiCallTimedOut(ApiCallError):
+    """The connection or a read stalled past its limit. Not retried here: retries seconds apart would only stall again,
+    so the caller decides (indexing hands the record back to try later)."""
+
+
 def _source_reason(headers: object, body: str) -> str | None:
     """The detail of an answer marked as the source's refusal, else None."""
     if not hasattr(headers, "get") or headers.get(SOURCE_REFUSAL_HEADER) is None:
@@ -179,7 +191,7 @@ def _should_retry(exc: BaseException) -> bool:
     # A truncated/half-written chunked response is an upstream application
     # bug, not a transient transport error — retrying it just multiplies
     # log spam and delays the real failure surfacing to the caller.
-    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError)):
+    if isinstance(exc, (aiohttp.ClientPayloadError, ContentMismatchError, ApiCallTimedOut)):
         return False
     if isinstance(exc, ApiCallError):
         status = exc.status_code
@@ -246,7 +258,11 @@ async def _call_once(
     raw_body: bool = False,
 ) -> dict:
     try:
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(
+            total=None if spool_body else _CALL_TOTAL_S,
+            connect=_CALL_CONNECT_S, sock_connect=_CALL_SOCK_CONNECT_S, sock_read=_CALL_SOCK_READ_S,
+        )
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             url = route
 
             headers = inject_request_headers({
@@ -312,6 +328,9 @@ async def _call_once(
     except (ApiCallError, ResponseTooLargeError, SpoolFull, SpoolBodyTooLarge, ContentMismatchError):
         # Re-raise unwrapped; the generic handler below would hide status_code or the size refusal.
         raise
+    except TimeoutError as e:
+        # aiohttp's connect and read limits (ServerTimeoutError, ConnectionTimeoutError) and the overall limit.
+        raise ApiCallTimedOut(f"API call to {route} timed out: {type(e).__name__}") from e
     except Exception as e:
         raise ApiCallError(f"Failed to make API call to {route}: {e}") from e
 
