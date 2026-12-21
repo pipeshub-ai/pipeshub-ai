@@ -14,7 +14,7 @@ describe('SMTP notice when the mail service cannot reload', () => {
       .returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as any);
     const notify = sinon.stub(configEvents, 'notifyConfigChanged').resolves();
     sinon.stub(orgContext, 'getCurrentOrgId').returns('o');
-    const kv = { delete: sinon.stub().resolves() } as any;
+    const kv = { get: sinon.stub().resolves(null), delete: sinon.stub().resolves() } as any;
     const next = sinon.stub();
     const res = { status: sinon.stub().returnsThis(), json: sinon.stub() };
 
