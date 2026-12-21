@@ -38,6 +38,7 @@ import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 import { DeleteConfirmationDialog } from '@/app/(main)/knowledge-base/components/dialogs/delete-confirmation-dialog';
 import { ReindexBlockedDialog } from '@/app/(main)/knowledge-base/components/dialogs/reindex-blocked-dialog';
 import { RecordMetadataPanel } from './record-metadata-panel';
+import { useSharedCitation } from '../hooks/use-shared-citation';
 import { ZoomActionBar } from './zoom-action-bar';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { canGoBackInApp } from '@/lib/electron';
@@ -94,6 +95,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const { appearance } = useThemeAppearance();
   const previewHostRef = useRef<HTMLDivElement>(null);
+  const sharedCitation = useSharedCitation(recordId);
 
   const [recordDetails, setRecordDetails] = useState<RecordDetailsResponse | null>(null);
   const [fileName, setFileName] = useState('');
@@ -762,6 +764,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   rangeTransport={rangeTransport}
                   webUrl={webUrl}
                   pagination={paginationControls}
+                  citations={sharedCitation ? [sharedCitation] : undefined}
+                  activeCitationId={sharedCitation?.id ?? null}
                 />
               </div>
             )}

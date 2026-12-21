@@ -4187,6 +4187,9 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                     }
             if live:
                 enhanced_metadata.update(live_citation_metadata(record))
+            slide_number = (citation_metadata or {}).get("slide_number") or meta.get("slideNumber")
+            if slide_number:
+                enhanced_metadata["slideNumber"] = slide_number
             if cited_as == "xlsx" or meta.get("sheetName"):
                 if isinstance(data, dict):
                     enhanced_metadata["sheetName"] = data.get("sheet_name", "")

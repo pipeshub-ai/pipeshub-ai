@@ -2188,6 +2188,7 @@
     },
     "citationPopover": {
       "page": "Pagina {{page}}",
+      "slide": "Diapositiva {{page}}",
       "paragraph": "Paragrafo {{paragraph}}"
     },
     "searchDegraded": "I risultati potrebbero essere incompleti.",
@@ -7169,6 +7170,7 @@
     "fileInformation": "Informazioni sul file",
     "citationLabel": "Citazione {{index}}",
     "page": "Pagina {{number}}",
+    "slide": "Diapositiva {{number}}",
     "paragraph": "Paragrafo {{number}}",
     "showMore": "Mostra di più",
     "showLess": "Mostra meno",

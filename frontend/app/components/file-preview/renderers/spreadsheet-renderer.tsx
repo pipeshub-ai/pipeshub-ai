@@ -50,6 +50,22 @@ interface WorkbookData {
   [sheetName: string]: SheetData;
 }
 
+/**
+ * The sheet a citation names, exactly: by name, else by its 1-based position in the workbook.
+ * Null when it names none the workbook has; the caller then looks for the row on any sheet.
+ */
+export function citedSheet(
+  citation: Pick<PreviewCitation, 'sheetName' | 'sheetNum'>,
+  sheets: string[],
+): string | null {
+  if (citation.sheetName && sheets.includes(citation.sheetName)) return citation.sheetName;
+  const n = citation.sheetNum;
+  if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= sheets.length) return sheets[n - 1];
+  return null;
+}
+
+const rowKey = (sheet: string | null, row: number) => `${sheet ?? ''}\u0000${row}`;
+
 // ─── State Management ───────────────────────────────────────────────
 type ViewerState = {
   loading: boolean;
@@ -459,19 +475,25 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   }, []);
 
   // ── Row → citation mapping ──────────────────────────────────────
+  // Keyed by sheet and row: row 5 of one sheet is not row 5 of another. A citation that names no sheet has key sheet ''.
   const rowCitationMap = useMemo(() => {
-    const map = new Map<number, string>();
+    const map = new Map<string, string>();
     if (!citations?.length) return map;
     for (const c of citations) {
       if (c.paragraphNumbers?.length) {
+        const sheet = citedSheet(c, state.availableSheets);
         for (const row of c.paragraphNumbers) {
           // For CSV files, block numbers are 0-based — shift by +1 to match __rowNum.
-          map.set(row + rowOffset, c.id);
+          map.set(rowKey(sheet, row + rowOffset), c.id);
         }
       }
     }
     return map;
-  }, [citations, rowOffset]);
+  }, [citations, rowOffset, state.availableSheets]);
+  const citationForRow = useCallback(
+    (rowNum: number) => rowCitationMap.get(rowKey(state.selectedSheet, rowNum)) ?? rowCitationMap.get(rowKey(null, rowNum)),
+    [rowCitationMap, state.selectedSheet],
+  );
 
   // ── Find which sheet contains a given (1-based) row number ───────
   // We prefer the currently-selected sheet; otherwise scan other sheets
@@ -544,7 +566,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
     const rowNum = citation.paragraphNumbers[0] + rowOffset;
 
-    const targetSheet = findSheetForRow(rowNum);
+    const targetSheet = citedSheet(citation, state.availableSheets) ?? findSheetForRow(rowNum);
     if (targetSheet && targetSheet !== state.selectedSheet) {
       // Switch sheet first — effect will re-run once selectedSheet updates
       dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
@@ -563,18 +585,19 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     findSheetForRow,
     state.workbookData,
     state.selectedSheet,
+    state.availableSheets,
   ]);
 
   // ── Handle row click for citation ───────────────────────────────
   const handleRowClick = useCallback(
     (rowNum: number) => {
       if (resizingRef.current) return;
-      const citationId = rowCitationMap.get(rowNum);
+      const citationId = citationForRow(rowNum);
       if (citationId) {
         onHighlightClick?.(citationId);
       }
     },
-    [rowCitationMap, onHighlightClick],
+    [citationForRow, onHighlightClick],
   );
 
   // ── Sheet change ────────────────────────────────────────────────
@@ -725,14 +748,15 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
               const rowNum = row.__rowNum ?? displayIndex + 1;
               const isHeaderRow = !!row.__isHeaderRow;
               const isHighlighted = rowNum === state.highlightedRow;
-              const hasCitation = rowCitationMap.has(rowNum);
+              const rowCitationId = citationForRow(rowNum);
+              const hasCitation = !!rowCitationId;
               const doPulse = isHighlighted && state.highlightPulse;
 
               return (
                 <tr
                   key={`${state.selectedSheet}-${displayIndex}`}
                   data-row={rowNum}
-                  data-citation-id={hasCitation ? rowCitationMap.get(rowNum) : undefined}
+                  data-citation-id={rowCitationId}
                   onClick={hasCitation ? () => handleRowClick(rowNum) : undefined}
                   style={{
                     cursor: hasCitation ? 'pointer' : undefined,

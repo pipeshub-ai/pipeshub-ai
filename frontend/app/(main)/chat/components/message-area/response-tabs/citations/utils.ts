@@ -147,6 +147,7 @@ export function buildCitationMapsFromApi(
       // Not data.updatedAt: that is when the answer was saved, not when the record last synced.
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[citationId] = normalized;
@@ -173,6 +174,17 @@ const personOf = (value: unknown): CitationData['author'] => {
   return { id: p.id, name: p.name, isCurrentUser: p.isCurrentUser === true };
 };
 const epochOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+/** Where in a spreadsheet or deck the citation is, when the server says: its sheet, or its slide. */
+export function positionOf(metadata: unknown): Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber'> {
+  const m = (metadata ?? {}) as Record<string, unknown>;
+  const positive = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
+  const out: Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber'> = {};
+  if (typeof m.sheetName === 'string' && m.sheetName) out.sheetName = m.sheetName;
+  if (positive(m.sheetNum)) out.sheetNum = positive(m.sheetNum);
+  if (positive(m.slideNumber)) out.slideNumber = positive(m.slideNumber);
+  return out;
+}
 
 /** Source dates, folder trail and people, when the server sends them on a citation's metadata; null otherwise. */
 export function provenanceOf(metadata: unknown): Pick<CitationData, ProvenanceKeys> {
@@ -228,6 +240,7 @@ export function buildCitationMapsFromStreaming(
       boundingBox: metadata.bounding_box,
       updatedAt: metadata.updatedAt || undefined,
       ...provenanceOf(metadata),
+      ...positionOf(metadata),
     };
 
     citations[tempId] = normalized;

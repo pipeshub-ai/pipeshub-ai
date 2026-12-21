@@ -71562,6 +71562,116 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /connectors/record/{recordId}/blocks/{blockIndex}:
+    get:
+      tags:
+        - Connector
+      summary: Get where a block of a record is in its file
+      description: |
+        Where one block of a record sits in the record's file, so a citation
+        link can open the preview at it. A citation link,
+        `{frontend}/record/{recordId}/preview#blockIndex={blockIndex}`,
+        carries only the block's index; the record page asks this endpoint
+        for the block's page (or slide), box, sheet and row.
+
+        The caller must be able to open the record. A record they cannot
+        open, one that does not exist and one in demo data they have switched
+        off all get the same `404`, so the route never reveals whether a
+        record exists. A block index the record does not hold is also `404`.
+      operationId: getRecordBlockPosition
+      security:
+        - bearerAuth: []
+        - oauth2: [connector:read]
+      parameters:
+        - name: recordId
+          in: path
+          required: true
+          description: Record ID, as in a citation link or a search hit.
+          schema:
+            type: string
+        - name: blockIndex
+          in: path
+          required: true
+          description: The block's index, as in a citation link's `#blockIndex=`.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 10000000
+      responses:
+        '200':
+          description: The block's position. A field is absent when the record's file type has no such position.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recordId, blockIndex]
+                properties:
+                  recordId:
+                    type: string
+                  blockIndex:
+                    type: integer
+                  pageNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: 1-based page. For a presentation, the slide (its preview is the deck as a PDF, one page per slide).
+                  slideNumber:
+                    type: integer
+                    description: 1-based slide of a presentation.
+                  blockNum:
+                    type: array
+                    items:
+                      type: integer
+                    description: For a spreadsheet, the row number; otherwise the block's 1-based position.
+                  sheetName:
+                    type: string
+                    description: Spreadsheet sheet the row is on.
+                  sheetNum:
+                    type: integer
+                    description: 1-based position of that sheet in the workbook.
+                  boundingBox:
+                    type: array
+                    description: Corners of the block on its page, in 0-1 page coordinates.
+                    items:
+                      type: object
+                      properties:
+                        x:
+                          type: number
+                        y:
+                          type: number
+                  text:
+                    type: string
+                    description: The block's text, to highlight it where the preview has no page.
+        '400':
+          description: '`blockIndex` is not an integer in range, or `recordId` is not a safe path segment.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Missing or invalid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No such record for this caller, or no such block in it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error while reading the block.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The access check could not be made, or the query service is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /connectors/navigate:
     get:
       tags:

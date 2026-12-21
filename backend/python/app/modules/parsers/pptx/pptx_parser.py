@@ -9,6 +9,8 @@ from app.utils.lazy_heavy import require_off_loop
 if TYPE_CHECKING:
     from docling.document_converter import DocumentConverter
 
+    from app.models.blocks import BlocksContainer
+
 
 class PPTXParser:
     """Parses PPTX with Docling. The library is imported when the converter is first
@@ -86,3 +88,13 @@ class PPTXParser:
             )
 
         return result.document
+
+
+def mark_slides(container: "BlocksContainer") -> "BlocksContainer":
+    """Stamp each block's slide. Docling numbers a deck's pages by slide, 1-based, counting
+    empty slides (``test_pptx_slide_numbers.py``), so the page is the slide."""
+    for item in (*container.blocks, *container.block_groups):
+        meta = item.citation_metadata
+        if meta is not None and meta.page_number is not None:
+            meta.slide_number = meta.page_number
+    return container

@@ -83,6 +83,7 @@ import {
   setMyConnectorReminders,
   proxyUserAccessLink,
   getRecordContent,
+  getRecordBlockPosition,
   navigateKnowledgeGraph,
   lookupRecord,
   cleanupVectorStore,
@@ -629,6 +630,17 @@ export const reindexConnectorSchema = z.object({
  */
 const getConnectorStatsSchema = z.object({
   params: z.object({ connectorId: z.string().min(1) }),
+});
+
+/** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
+const getRecordBlockPositionSchema = z.object({
+  params: z.object({
+    recordId: z.string().min(1),
+    blockIndex: z.preprocess(
+      (arg) => (arg === '' ? undefined : Number(arg)),
+      z.number().check(integerCheck()).min(0).max(10_000_000),
+    ),
+  }),
 });
 
 /**
@@ -1218,6 +1230,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_READ),
     ValidationMiddleware.validate(getRecordContentSchema),
     getRecordContent(config),
+  );
+
+  /**
+   * GET /record/:recordId/blocks/:blockIndex
+   * Where a block is in its record's file (page, slide, sheet and row, box), so a citation link opens at it
+   */
+  router.get(
+    '/record/:recordId/blocks/:blockIndex',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(getRecordBlockPositionSchema),
+    getRecordBlockPosition(config),
   );
 
   /**
