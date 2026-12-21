@@ -5,6 +5,7 @@
  * row is held back while an older one about the same entity (`ordering_key`) is undelivered.
  */
 import { system, orgContextStorage } from '../../context/orgContext';
+import { withRequestIdHeader } from '../../context/request-context';
 import { Tx as PgKernelTx, withJobsUow } from '../../db';
 import { InternalServerError } from '../../errors/http.errors';
 import { stripNul } from '../strip-nul';
@@ -86,7 +87,11 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
         throw new InternalServerError(
           'an outbox event is appended inside an organisation',
         );
-      const e = stripNul(event, 'outbox', 'event');
+      const e = stripNul(
+        { ...event, headers: withRequestIdHeader(event.headers) },
+        'outbox',
+        'event',
+      );
       await k.query(
         `/* pipeshub:platform.outbox_append */ INSERT INTO platform.outbox
            (org_id, topic, msg_key, ordering_key, value, headers, status, attempts, next_attempt_at, created_at, updated_at)

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
 import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
@@ -539,10 +540,10 @@ export async function uploadSlackAttachments(
     uploadUrl,
     form,
     {
-      headers: {
+      headers: injectRequestHeaders({
         ...form.getHeaders(),
         Authorization: `Bearer ${accessToken}`,
-      },
+      }),
       maxBodyLength: Infinity,
       maxContentLength: Infinity,
       timeout: 120_000,

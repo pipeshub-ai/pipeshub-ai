@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4622,
- "claimedTests": 50700,
+ "claimedTestFiles": 4624,
+ "claimedTests": 50717,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3842
+  "unit": 3844
  },
  "components": [
   {
@@ -13874,7 +13874,7 @@
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
    "files": 363,
-   "tests": 2599,
+   "tests": 2602,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13891,7 +13891,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2276
+    "unit": 2279
    },
    "markers": {
     "docker": 63,
@@ -14167,7 +14167,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_instructions.py",
@@ -16694,7 +16694,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 470,
+   "tests": 471,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16709,7 +16709,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 397
+    "unit": 398
    },
    "markers": {
     "docker": 1
@@ -16783,7 +16783,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firer-faults.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firer.test.ts",
@@ -18094,15 +18094,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 985,
-   "tests": 21041,
+   "files": 987,
+   "tests": 21053,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 966
+    "unit": 968
    },
    "testsByLevel": {
     "contract": 93,
@@ -18110,7 +18110,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20860
+    "unit": 20872
    },
    "markers": {
     "ai_agents": 6,
@@ -21186,6 +21186,12 @@
      "tests": 10
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_provider_failures.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_qafix4_artifact_types.py",
      "level": "unit",
      "markers": [],
@@ -23746,6 +23752,12 @@
      "tests": 3
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_auth_notice.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_toolset_credential_fields.py",
      "level": "unit",
      "markers": [],
@@ -24720,14 +24732,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 695,
-   "tests": 6776,
+   "tests": 6777,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 614
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6421
+    "unit": 6422
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -26969,7 +26981,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp89-outcome-words.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/wp99-time-plan-notice.test.tsx",
@@ -32356,7 +32368,7 @@
    "name": "Artifacts and citations",
    "status": "built",
    "files": 39,
-   "tests": 291,
+   "tests": 294,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
@@ -32369,7 +32381,7 @@
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 245
+    "unit": 248
    },
    "markers": {
     "docker": 1
@@ -32495,7 +32507,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_run01_research_scenario.py",
