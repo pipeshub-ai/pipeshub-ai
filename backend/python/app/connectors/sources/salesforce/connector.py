@@ -871,6 +871,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         self._moved_parents: set[str] = set()
         # Per sync: whether each child step had a checkpoint when the sync started (_owe_children).
         self._children_tracked: dict[str, bool] = {}
+        # The record step running, and the sync's skipped-row count when it started (_run_step).
+        self._step: tuple[str, int] = ("", 0)
         # What this sync could not do (reported when it ends), and whether it read everything
         # it was asked to (a full sync that skipped a record must not unlink it).
         self._problems = SyncProblems()
@@ -2588,11 +2590,26 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             self._problems.note(object_waits(what, waiting_on))
             self._read_everything = False
             return False
-        skipped_before = self._problems.skipped_records
+        self._step = (what, self._problems.skipped_records)
         async with self._object_step(what):
             await body()
-            return self._problems.skipped_records == skipped_before
+            return not self._step_skipped_rows()
         return False  # the step failed: _object_step reported it
+
+    def _step_skipped_rows(self) -> bool:
+        return self._problems.skipped_records != self._step[1]
+
+    async def _save_step_checkpoint(self, key: str, value: dict[str, Any]) -> None:
+        """A record step's checkpoint, kept where it is when the step skipped a row it read:
+        moving past that row would leave it unread until it changes again (and, for a task,
+        its files with it). The next sync reads the row again."""
+        if self._step_skipped_rows():
+            log_event(
+                self.logger, "salesforce.checkpoint.kept", level=logging.WARNING,
+                sobject=self._step[0], sync_point=key,
+            )
+            return
+        await self.records_sync_point.update_sync_point(key, value)
 
     async def _owe_children(self, *, tasks: set[str] | None = None, files: set[str] | None = None) -> None:
         """Record the parents whose older children the task and file steps must read (a parent
@@ -2856,7 +2873,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             SalesforceAccount,
                         )
                     newly_synced_account_ids = await self._sync_accounts(account_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         ACCOUNTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2878,7 +2895,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_contacts(
                         self._soql_query_paginated(api_version=api_version, q=soql_contacts_query),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         CONTACTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2900,7 +2917,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_leads(
                         self._soql_query_paginated(api_version=api_version, q=soql_leads_query),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         LEADS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2921,7 +2938,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                     await self._sync_products(
                         self._get_updated_product(api_version, products_last_ts_ms, base_products_soql),
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         PRODUCTS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2954,7 +2971,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             opp_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_opp_ids = await self._sync_opportunities(opp_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         DEALS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -2979,7 +2996,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         ),
                         api_version,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         SOLD_IN_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -3025,7 +3042,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                             case_pages, opp_case_updated_after_ms, opp_case_updated_before_ms,
                         )
                     newly_synced_case_ids = await self._sync_cases(case_pages)
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         CASES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -3083,7 +3100,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         TASKS_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
@@ -3115,11 +3132,11 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         updated_after_ms=opp_case_updated_after_ms,
                         updated_before_ms=opp_case_updated_before_ms,
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         FILES_SYNC_POINT_KEY,
                         {"lastSyncTimestamp": checkpoint_for(run_started_ms)},
                     )
-                    await self.records_sync_point.update_sync_point(
+                    await self._save_step_checkpoint(
                         FILES_LAYOUT_SYNC_POINT_KEY, {"version": FILES_LAYOUT_VERSION},
                     )
                 if await self._run_step("ContentVersion", FILE_LINKS_SELECT, _files):
@@ -4803,7 +4820,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
         total_record_groups = 0
 
         async for page in account_records_pages:
-            new_before_page = set(newly_synced_account_ids)
+            page_new: set[str] = set()
             orgs_with_edges: List[Tuple[Org, RecordGroup, Dict, Optional[Dict]]] = []
             record_groups_with_perms: list[tuple[RecordGroup, Optional[list[Permission]]]] = []
 
@@ -4885,7 +4902,8 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                 total_record_groups += len(record_groups_with_perms)
 
             async def write_orgs(
-                tx_store: TransactionStore, orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]]
+                tx_store: TransactionStore, orgs_with_edges: list[tuple[Org, RecordGroup, dict, dict | None]],
+                page_new: set[str] = page_new,
             ) -> None:
                 nonlocal external_org_key_by_name
                 all_orgs = await tx_store.get_all_orgs(is_external=True, raise_on_error=True)
@@ -4936,7 +4954,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
                         ))
                     if (existing_key is None or adopted) and rg.external_group_id:
                         # An adopted node is old, but the account is first synced now.
-                        newly_synced_account_ids.add(rg.external_group_id)
+                        page_new.add(rg.external_group_id)
                 if delete_tasks:
                     for _del in delete_tasks:
                         await _del
@@ -4992,7 +5010,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             await self.data_store_provider.execute_in_transaction(write_orgs, orgs_with_edges)
             # An account is new only once its org is written, so its children are owed here,
             # before the next page, which may fail.
-            page_new = newly_synced_account_ids - new_before_page
+            newly_synced_account_ids |= page_new
             await self._owe_children(tasks=page_new, files=page_new)
 
             total_orgs += len(orgs_with_edges)

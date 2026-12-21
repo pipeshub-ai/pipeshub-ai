@@ -1018,3 +1018,29 @@ async def test_a_failed_email_message_read_still_fails_the_file_backfill() -> No
         [p async for p in connector._get_updated_file("59.0", NOW_MS - 3_600_000, newly_synced_parent_ids={_DEAL_A})]
 
     assert "503" in repr(raised.value) or "503" in repr(raised.value.__cause__)
+
+
+# --- review round 5: a step that skipped a row it read keeps its checkpoint ---
+
+_STEP_POINTS = {
+    "Account": ACCOUNTS_SYNC_POINT_KEY, "Contact": CONTACTS_SYNC_POINT_KEY, "Lead": "leads",
+    "Product2": PRODUCTS_SYNC_POINT_KEY, "Opportunity": DEALS_SYNC_POINT_KEY, "Case": CASES_SYNC_POINT_KEY,
+    "Task": TASKS_SYNC_POINT_KEY,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", list(_STEP_POINTS))
+async def test_a_step_that_skipped_a_row_keeps_its_checkpoint(step: str) -> None:
+    order: list[str] = []
+    fake = _FakeSalesforce()
+    connector = _connector(fake, order, incremental=True)
+    _incomplete(connector, fake, f"skipped:{step}")
+
+    await _run(connector)
+
+    saved = _saved_points(connector)
+    assert _STEP_POINTS[step] not in saved
+    # Every other step moved on.
+    assert {key for name, key in _STEP_POINTS.items() if name != step} <= saved
+    assert order[-1] == "permissions"

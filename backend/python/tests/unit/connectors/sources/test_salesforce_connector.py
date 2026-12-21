@@ -9024,6 +9024,34 @@ class TestSyncAccountsNewAccountTracking:
         ids = await connector._sync_accounts(_async_iter_pages([account]))
         assert "001000000000001AAA" in ids
 
+    @pytest.mark.asyncio
+    async def test_a_new_account_s_children_are_owed_before_a_later_page_fails(self) -> None:
+        connector = _make_connector()
+        mock_tx = connector.data_entities_processor.data_store_provider.transaction.return_value
+        mock_tx.get_all_orgs = AsyncMock(return_value=[])
+        connector.records_sync_point.read_sync_point = AsyncMock(
+            side_effect=lambda key: {"lastSyncTimestamp": 1} if key in ("tasks", "files") else {},
+        )
+
+        def account(n: int) -> SalesforceAccount:
+            return SalesforceAccount.model_validate({
+                "Id": f"00100000000000{n}AAA", "Name": f"Co {n}", "Opportunities": {"records": []},
+            })
+
+        async def pages() -> AsyncIterator[list[SalesforceAccount]]:
+            yield [account(1)]
+            yield [account(2)]
+            raise RuntimeError("the third page could not be read")
+
+        with pytest.raises(RuntimeError):
+            await connector._sync_accounts(pages())
+
+        owed = [c.args[1] for c in connector.records_sync_point.update_sync_point.await_args_list
+                if c.args[0] == "owed_parent_backfill"]
+        # One write per page, each naming only that page's account.
+        assert owed[0] == {"Task": ["001000000000001AAA"], "ContentVersion": ["001000000000001AAA"]}
+        assert owed[-1] == {"Task": ["001000000000002AAA"], "ContentVersion": ["001000000000002AAA"]}
+
 
 class TestProcessTaskRecordSerializeError:
 
