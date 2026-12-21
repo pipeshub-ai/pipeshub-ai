@@ -16,6 +16,30 @@ const sample = (
 ): MetricSample => ({ name, type, labels, value });
 
 describe('usage telemetry v3: translation', () => {
+  it('pushes exactly the approved metrics and events: a new one is a deliberate change here', () => {
+    expect(Object.keys(METRICS).sort()).to.deep.equal([
+      'pipeshub_activity_total',
+      'pipeshub_connector_active',
+      'pipeshub_install_info',
+      'pipeshub_org_auth_methods',
+      'pipeshub_org_users',
+      'pipeshub_orgs_total',
+      'pipeshub_usage_records',
+      'pipeshub_usage_sdk_requests_total',
+    ]);
+    expect(Object.keys(EVENTS).sort()).to.deep.equal([
+      'agent_run',
+      'chat_session_started',
+      'connector_added',
+      'login',
+      'mcp_connected',
+      'org_created',
+      'sdk.client.seen',
+      'search_performed',
+      'signup',
+    ]);
+  });
+
   describe('metrics', () => {
     it('adds a metric up over the organisation and domain it leaves out', () => {
       const out = translateMetrics([

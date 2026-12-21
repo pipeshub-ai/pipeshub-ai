@@ -17,6 +17,7 @@ export interface UpdateStatus {
   latest: { version: string; name: string; url: string; publishedAt: string | null } | null;
   updateAvailable: boolean;
   checkedAt: string | null;
+  upgradeTag: string | null;
 }
 
 const DISMISSED_KEY = 'pipeshub.update.dismissedVersion';
@@ -47,7 +48,7 @@ export function UpdateBanner() {
 
   const latest = data?.updateAvailable ? data.latest : null;
   if (!isAdmin || !latest || dismissed === latest.version) return null;
-  const command = upgradeCommand(latest.version);
+  const command = upgradeCommand(data?.upgradeTag ?? latest.version);
 
   const dismiss = () => {
     try {

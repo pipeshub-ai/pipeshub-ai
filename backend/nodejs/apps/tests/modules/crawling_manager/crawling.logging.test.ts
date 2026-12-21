@@ -238,6 +238,12 @@ describe('crawling manager logging', function () {
       expect(render(end)).to.include('"name": "TypeError"').and.to.include('publish exploded');
     });
 
+    it('a run names the request that scheduled it as caused_by_request_id, under its own root', async () => {
+      await tick(async () => ({ success: true }), { requestId: 'web-scheduledit' }).catch(() => undefined);
+      const [end] = ends();
+      expect(render(end)).to.include('caused_by_request_id=web-scheduledit');
+    });
+
     it('a run whose org lookup throws, before the crawl: still exactly one crawling_job.end, at its class’s level', async () => {
       (Org.findOne as sinon.SinonStub).callsFake(() => {
         throw new ServiceUnavailableError('document store is away');

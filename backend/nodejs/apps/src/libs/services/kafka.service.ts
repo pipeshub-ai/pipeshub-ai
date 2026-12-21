@@ -17,6 +17,7 @@ import {
 import { BadRequestError } from '../errors/http.errors';
 import {
   injectEnvelope,
+  injectEnvelopeText,
   runWithRequestContext,
   contextFromEnvelope,
   newSystemRoot,
@@ -52,9 +53,9 @@ function signIfTopic(
 /** A text message signed as an object when it can be; otherwise the text itself, sent as before. */
 function signedText(value: unknown, topic: string | undefined): unknown {
   const text = topic === undefined ? null : signableText(value);
-  if (!text || topic === undefined) return value;
+  if (!text || topic === undefined) return injectEnvelopeText(value);
   const signed = signMessage(topic, injectEnvelope(text));
-  return isSigned(signed) ? signed : value;
+  return isSigned(signed) ? signed : injectEnvelopeText(value);
 }
 
 @injectable()
