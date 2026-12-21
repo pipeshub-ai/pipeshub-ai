@@ -102,7 +102,8 @@ class AddressScheme:
     ``parse``; the rest is optional."""
 
     family: str = ""
-    # Asked before every host-free scheme: its addresses are recognised by host.
+    # Asked before every host-free scheme, about addresses on hosts it owns
+    # (``owns_host``) only: its addresses are recognised by host.
     host_bound: bool = False
     # Addresses this scheme reads. Registration checks no other scheme of its group
     # reads them, and that this one does.
@@ -115,6 +116,11 @@ class AddressScheme:
     def parse(self, parts: AddressParts) -> LinkTarget | None:
         return None
 
+    def owns_host(self, host: str) -> bool:
+        """For a host-bound scheme, whether ``host`` is one of its hosts. Required:
+        registration refuses a host-bound scheme that does not give it."""
+        raise NotImplementedError
+
     def linking_forms(self, target: LinkTarget) -> tuple[str, ...]:
         """More forms a link to ``target`` may have been stored under before link
         records kept the canonical form (a pull request's tab, say)."""
@@ -124,6 +130,18 @@ class AddressScheme:
 class AddressSchemeConflict(ValueError):
     """A scheme cannot be registered: its family or a connector type is taken, or two
     schemes of one group read the same address."""
+
+
+def _has_host_test(scheme: AddressScheme) -> bool:
+    return type(scheme).owns_host is not AddressScheme.owns_host
+
+
+def _reads(scheme: AddressScheme, parts: AddressParts) -> LinkTarget | None:
+    # A host-bound scheme is never asked about another host, so being asked first
+    # cannot let it take an address a host-free scheme reads elsewhere.
+    if scheme.host_bound and not scheme.owns_host(parts.host):
+        return None
+    return scheme.parse(parts)
 
 
 class AddressRegistry:
@@ -144,16 +162,20 @@ class AddressRegistry:
             # A bare key carries no family, so two families reading keys could not tell
             # whose key a mention is.
             raise AddressSchemeConflict(f"a second family reads bare keys: {scheme.family!r}")
+        if scheme.host_bound and not _has_host_test(scheme):
+            raise AddressSchemeConflict(f"host-bound family {scheme.family!r} gives no host test")
         for sample in scheme.samples:
             parts = address_parts(sample)
-            if parts is None or scheme.parse(parts) is None:
+            if parts is not None and scheme.host_bound and not scheme.owns_host(parts.host):
+                raise AddressSchemeConflict(f"{scheme.family!r} has a sample on a host it does not own")
+            if parts is None or _reads(scheme, parts) is None:
                 raise AddressSchemeConflict(f"{scheme.family!r} does not read its own sample")
         peers = [s for s in self.families.values() if s.host_bound == scheme.host_bound]
         for peer in peers:
             for owner, reader in ((scheme, peer), (peer, scheme)):
                 for sample in owner.samples:
                     parts = address_parts(sample)
-                    if parts is not None and reader.parse(parts) is not None:
+                    if parts is not None and _reads(reader, parts) is not None:
                         raise AddressSchemeConflict(
                             f"{owner.family!r} and {reader.family!r} both read {sample!r}"
                         )
@@ -168,7 +190,7 @@ class AddressRegistry:
         for host_bound in (True, False):
             found = [
                 family for family, scheme in self.families.items()
-                if scheme.host_bound == host_bound and scheme.parse(parts) is not None
+                if scheme.host_bound == host_bound and _reads(scheme, parts) is not None
             ]
             if found:
                 return found
@@ -179,7 +201,7 @@ class AddressRegistry:
             for scheme in self.families.values():
                 if scheme.host_bound != host_bound:
                     continue
-                target = scheme.parse(parts)
+                target = _reads(scheme, parts)
                 if target is not None:
                     return scheme, target
         return None

@@ -39,8 +39,11 @@ class GitHubScheme(AddressScheme):
         "https://github.corp.example/acme/api/pull/7/files",
     )
 
+    def owns_host(self, host: str) -> bool:
+        return _is_github_host(host)
+
     def parse(self, parts: AddressParts) -> LinkTarget | None:
-        github = _GITHUB_PATH.match(parts.path) if _is_github_host(parts.host) else None
+        github = _GITHUB_PATH.match(parts.path)
         if not github:
             return None
         owner, repo, kind, number = github.groups()

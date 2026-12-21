@@ -54,6 +54,18 @@ class _NoSamples(AddressScheme):
         return JiraScheme().parse(parts)
 
 
+class _JiraOnOneHost(JiraScheme):
+    """Reads Jira's shapes, but only on the one host it owns."""
+
+    family = "one-host"
+    host_bound = True
+    bare_key = None
+    samples = ("https://only.example/browse/PA-1",)
+
+    def owns_host(self, host: str) -> bool:
+        return host == "only.example"
+
+
 class TestRegistration:
     def test_a_second_scheme_reading_a_registered_sample_is_refused(self) -> None:
         registry = AddressRegistry()
@@ -69,18 +81,41 @@ class TestRegistration:
         with pytest.raises(AddressSchemeConflict, match="both read"):
             registry.register(JiraScheme(), ["JIRA"])
 
-    def test_schemes_of_different_groups_may_read_one_address(self) -> None:
-        # A host-bound scheme decides its hosts first, so a host-free scheme reading the
-        # same address is no overlap.
-        class _GitHubJira(JiraScheme):
-            family = "on-github"
+    def test_a_host_bound_scheme_may_read_what_a_host_free_one_reads_on_its_own_hosts(self) -> None:
+        # Asked first on its own hosts only, so it overlaps a host-free scheme there
+        # and nowhere else.
+        registry = AddressRegistry()
+        registry.register(JiraScheme(), ["JIRA"])
+        registry.register(_JiraOnOneHost(), ["X"])
+        assert registry.readers(address_parts("https://only.example/browse/PA-1")) == ["one-host"]
+        assert registry.readers(address_parts("https://acme.atlassian.net/browse/PA-1")) == ["atlassian-jira"]
+
+    def test_a_host_bound_scheme_without_a_host_test_is_refused(self) -> None:
+        class _Flagged(JiraScheme):
+            family = "flagged"
             host_bound = True
             bare_key = None
-            samples = ("https://github.com/a/b/pull/1/browse/PA-1",)
 
         registry = AddressRegistry()
         registry.register(JiraScheme(), ["JIRA"])
-        registry.register(_GitHubJira(), ["X"])
+        with pytest.raises(AddressSchemeConflict, match="no host test"):
+            registry.register(_Flagged(), ["X"])
+        assert "flagged" not in registry.families
+
+    def test_a_host_bound_scheme_with_a_sample_off_its_hosts_is_refused(self) -> None:
+        class _Stray(_JiraOnOneHost):
+            family = "stray"
+            samples = ("https://only.example/browse/PA-1", "https://elsewhere.example/browse/PA-2")
+
+        with pytest.raises(AddressSchemeConflict, match="does not own"):
+            AddressRegistry().register(_Stray(), ["X"])
+
+    def test_a_host_bound_scheme_is_not_asked_off_its_hosts(self) -> None:
+        registry = AddressRegistry()
+        registry.register(_JiraOnOneHost(), ["X"])
+        parts = address_parts("https://acme.atlassian.net/browse/PA-1")
+        assert registry.readers(parts) == []
+        assert registry.target(parts) is None
 
     def test_a_family_or_a_connector_type_is_registered_once(self) -> None:
         registry = AddressRegistry()
