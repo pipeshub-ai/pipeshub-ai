@@ -108,27 +108,6 @@ from app.connectors.sources.atlassian.core.html_utils import (
     inline_images_as_base64,
     inline_images_as_markdown,
 )
-from app.ee.permission_sync.jira_cloud import (
-    ATLASSIAN_ADDONS_PROJECT_ROLE,
-    JiraCloudPermissionsMixin,
-)
-from app.ee.permission_sync.jira_issue_security import (
-    HOLDER_USER_FIELD,
-    LEVEL_MEMBERS_UNREAD,
-    ROLE_LIST_MAX_AGE_MS,
-    IssueSecurityContext,
-    SchemeKnowledge,
-    apply_issue_access,
-    apply_issue_access_settled,
-    close_kept_issues,
-    closed_level_groups,
-    custom_field_ids_from_members,
-    level_reads_alike,
-    levels_after_walk,
-    pre_walk_marker,
-    read_security_level,
-    unreadable_reason,
-)
 from app.connectors.sources.atlassian.core.oauth import (
     OAUTH_JIRA_CONFIG_PATH,
     AtlassianScope,
@@ -164,14 +143,35 @@ from app.connectors.sources.atlassian.jira.work_periods import (
     version_periods,
     versions_sync_point_key,
 )
+from app.connectors.utils.record_ids import new_record_id
+from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.jira_cloud import (
+    ATLASSIAN_ADDONS_PROJECT_ROLE,
+    JiraCloudPermissionsMixin,
+)
 from app.ee.permission_sync.jira_comment_access import (
     COMMENT_RECORD_PREFIX,
     attachments_only_in_restricted_comments,
     is_restricted_comment,
     public_comments,
 )
-from app.connectors.utils.record_ids import new_record_id
-from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.jira_issue_security import (
+    HOLDER_USER_FIELD,
+    LEVEL_MEMBERS_UNREAD,
+    ROLE_LIST_MAX_AGE_MS,
+    IssueSecurityContext,
+    SchemeKnowledge,
+    apply_issue_access,
+    apply_issue_access_settled,
+    close_kept_issues,
+    closed_level_groups,
+    custom_field_ids_from_members,
+    level_reads_alike,
+    levels_after_walk,
+    pre_walk_marker,
+    read_security_level,
+    unreadable_reason,
+)
 from app.models import entities
 from app.models.blocks import (
     BlockGroup,
@@ -198,7 +198,9 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission
-from app.modules.record_index.stores import ConfigCatalogStore
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.coverage import CoverageStore
+from app.modules.attributes.values_pass import ChunkRead
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import (
     NotificationOutcome,
@@ -211,6 +213,7 @@ from app.sources.external.common.atlassian import (
     atlassian_cloud_site_root,
 )
 from app.sources.external.jira.jira import JiraDataSource
+from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.logging_fields import log_event
@@ -1283,6 +1286,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             last_sync_time = await self._get_issues_sync_checkpoint()
             sync_stats = await self._sync_all_project_issues(projects, jira_users, last_sync_time)
             failed_issue_projects = set(sync_stats.get("failed_project_keys") or [])
+            await self._record_attribute_coverage(projects, sync_stats)
             # Before the checkpoint write: a write that fails must not keep open a gate an unread project closes.
             await self._settle_org_gate(failed_issue_projects | set(sync_stats.get("incomplete_project_keys") or []))
             await self._update_issues_sync_checkpoint(sync_stats, len(projects))
@@ -4771,7 +4775,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 payload, connector_id=self.connector_id,
                 connector_name=self.connector_name.value if hasattr(self.connector_name, "value") else str(self.connector_name),
             )
-            await ConfigCatalogStore(self.config_service).save_scope(
+            await GenerationalCatalogStore(self.config_service).save_scope(
                 self.data_entities_processor.org_id, self.connector_id, definitions,
             )
         except Exception as exc:
@@ -4788,6 +4792,42 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         self._attribute_fields_read = True
         self.logger.info("Jira custom fields: %d registered, %d asked for with every issue",
                          len(definitions), len(fetched))
+
+    def _writes_claims(self) -> bool:
+        return entities.writes_claims(self.connector_name) and self._attribute_fields_read
+
+    async def _write_values_chunk_one(self, records: list[Record]) -> None:
+        """Values chunk 1 of the issues just upserted: the fields the issue search asked for, merged into each issue's claims
+        after its upsert committed. A failure leaves those values behind the issue's ``sourceVersion``, so they read as
+        unknown until the next read of the issue: never wrong, and never a reason to fail the sync."""
+        if not self._writes_claims():
+            return
+        reads = [ChunkRead(r.id, r.source_attributes, int(r.source_updated_at or 0)) for r in records
+                 if isinstance(r, TicketRecord) and r.source_attributes is not None]
+        if not reads:
+            return
+        keys = [d.key for d in self._attribute_fields.values()]
+        try:
+            await self.data_entities_processor.data_store_provider.write_claim_chunk(self.connector_id, 1, keys, reads)
+        except Exception as e:
+            error_class.log_failure(self.logger, "jira.claims.chunk_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id, chunk=1, records=len(reads))
+
+    async def _record_attribute_coverage(self, projects: list, sync_stats: dict[str, Any]) -> None:
+        """Chunk 1's keys are indexed once one sync read every project's issues in full with the values asked for; until
+        then they are building. A coverage write that fails is logged: the next sync writes it again."""
+        if not self._writes_claims():
+            return
+        project_ids = {str(group.external_group_id) for group, _ in projects}
+        full = {str(p) for p in sync_stats.get("full_sync_project_ids") or ()}
+        done = {1} if project_ids and project_ids <= full and not sync_stats.get("failed_project_keys") else set()
+        try:
+            await CoverageStore(self.config_service).record_pass(
+                self.data_entities_processor.org_id, self.connector_id, self._attribute_fields.values(), done,
+            )
+        except Exception as e:
+            error_class.log_failure(self.logger, "jira.claims.coverage_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id)
 
     def _issue_search_fields(self, project_id: str) -> list[str]:
         """The fields an issue search asks for: the fixed ones, the sprint and story point fields, the ones issue
@@ -4911,6 +4951,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                         record, record_permissions, content_changed=content_changed)
                 else:
                     await self.data_entities_processor.on_record_content_update(record, content_changed=content_changed)
+
+            await self._write_values_chunk_one([r for r, _, _ in batch])
 
             stats["new_count"] += new_count
             stats["updated_count"] += len(changed_records)

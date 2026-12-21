@@ -16,6 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
+    read_deletion_log
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
@@ -55,7 +56,7 @@ READS = frozenset("""
     get_knowledge_hub_warm_samples get_legacy_kb_record_groups get_linked_records get_message_id_header_by_key
     get_named_entities_by_ids get_named_entities_for_record get_named_entity_date_spans get_named_entity_mentions_from_records
     get_named_entity_mentions_in_records get_named_entity_values_in_records get_neighbors_by_relationship_types
-    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in
+    get_neighbors_for_nodes_by_relationship_types get_node_depths_batch get_node_relations_batch get_nodes_by_field_in get_nodes_to_compare_and_set
     get_nodes_by_field_prefix get_nodes_by_filters get_nodes_updated_since get_org_apps get_organization_record_reach get_organization_users get_page_token_db
     get_parent_record_ids_by_relation_type get_people_by_emails get_permitted_entity_records get_person_by_email get_person_by_source_key get_purgeable_trashed_records
     get_record_by_conversation_index get_record_by_external_id get_record_by_external_revision_id get_record_by_id
@@ -91,6 +92,7 @@ READS = frozenset("""
 
 HARMLESS = frozenset("""
     ensure_record_group_walk_index drop_record_group_walk_index
+    log_scope_deletion trim_deletion_log purge_deletion_log
     stamp_external_org_parents
     stamp_external_org_parents delete_unlinked_taxonomy_nodes relink_classified_departments
     delete_agent delete_agent_template update_agent update_agent_template
@@ -143,6 +145,7 @@ STRUCTURAL = frozenset("""
 
 PATCH = frozenset("""
     batch_update_nodes batch_upsert_nodes compare_and_set_record_fields update_node update_node_fields_if update_nodes_if
+    compare_and_set_nodes
     update_node_fields_if_match update_node_if_match update_nodes_fields_if_match
     remove_nodes_by_field
 """.split())

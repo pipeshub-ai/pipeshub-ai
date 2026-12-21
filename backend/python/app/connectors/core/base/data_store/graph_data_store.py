@@ -6,7 +6,7 @@ import inspect
 import logging
 import random
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, suppress
 from logging import Logger
 from typing import Any, AsyncContextManager, Optional, TypeVar
@@ -45,6 +45,8 @@ from app.models.entities import (
     User,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from app.modules.attributes.claims import ClaimWriteOutcome
+from app.modules.attributes.values_pass import ChunkRead, write_chunk
 from app.services.graph_db import edge_effects
 from app.services.graph_db.common.app_visibility import is_app_deleting
 from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -1946,6 +1948,13 @@ class GraphDataStore(DataStoreProvider):
 
     async def get_existing_record_keys(self, record_ids: list[str]) -> set[str]:
         return await self.graph_provider.get_existing_record_keys(record_ids)
+
+    async def write_claim_chunk(
+        self, connector_id: str, chunk: int, chunk_keys: Sequence[str], reads: Sequence[ChunkRead],
+    ) -> ClaimWriteOutcome:
+        # Claim maps never decide access or place: no connector moves, so nothing is fenced or bumped.
+        return await write_chunk(self.graph_provider, CollectionNames.RECORDS.value, chunk, chunk_keys, reads,
+                                 connector_id=connector_id)
 
     @asynccontextmanager
     async def transaction(self, explicit: bool | None = None) -> AsyncContextManager["TransactionStore"]:

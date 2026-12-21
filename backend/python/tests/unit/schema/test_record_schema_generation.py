@@ -59,10 +59,13 @@ PINNED = {
     # fc10b3075e801b428070680689a08960ef3f11802e5f6ba9b144c4328aabf778), which collides with main's 16 above and is recorded
     # here only; 17 is above both.
     17: "7e0187fba3fd8daa876887c06c08152851fe2dedec33d8f9d7d8c4f6880d3b87",  # 16 + ocrLayerDocumentId, ocrLayerRev (the OCR text layer's layered copy)
+    18: "188ada2f2ae1b3bcd1488eeee8c3feb60ca062922c2827c333d530ef2db84985",  # 17 + extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt (claims)
+    19: "096306184668862c46e1da8cf7ec9a32d45adcc27df0a8bead6ce2373c583448",  # 18 + the resolved values Neo4j keeps on the record node (rv_*, rvFence, rvHash)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
     1: "dc77da539f5b1945ade1c17b978919b1eea54a4ad46b0a210670978ef85114d6",  # + repoKey
+    2: "e0bd72938b06fa451303fb9f75f2b9e6d7e83f4da7a1396bae438d54a7e433b9",  # + sourceAttributes, attrRev, changedAt (group subjects)
 }
 # Change app_schema's rule -> bump APP_SCHEMA_GENERATION, then pin the new hash here.
 APPS_PINNED = {

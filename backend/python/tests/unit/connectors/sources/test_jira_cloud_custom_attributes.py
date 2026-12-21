@@ -35,7 +35,13 @@ def _connector(response: MagicMock) -> object:
     connector._get_fresh_datasource = AsyncMock(return_value=connector.data_source)
     saved: dict[str, object] = {}
 
-    async def set_config(key: str, value: object) -> bool:
+    async def set_config(key: str, value: object, *_: object, **__: object) -> bool:
+        saved[key] = value
+        return True
+
+    async def compare_and_set_config(key: str, expected: object, value: object) -> bool:
+        if saved.get(key) != expected:
+            return False
         saved[key] = value
         return True
 
@@ -55,6 +61,7 @@ def _connector(response: MagicMock) -> object:
 
     connector.config_service.set_config = set_config
     connector.config_service.update_config = update_config
+    connector.config_service.compare_and_set_config = compare_and_set_config
     connector.config_service.delete_config = delete_config
     connector.config_service.list_keys_in_directory = list_keys_in_directory
     connector.config_service.get_config = get_config
