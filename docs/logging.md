@@ -467,7 +467,7 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
+| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it), whatever the class: a retried failure is a WARNING until the last attempt fails; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
 - Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
   delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
@@ -523,7 +523,7 @@ Levels and outcome:
 - Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
   `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
   is one INFO line when it starts, and one with the count once the worker next sees it has ended).
-- A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
+- A failure that will be retried: `failure`, `retry`, at WARNING whatever its class. The dead-letter line is the ERROR.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
   a human reindexes the record. Kafka with no retry tracker commits the failure: `dead_letter`, `reason=no_retry_tracker`.
@@ -635,7 +635,9 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
 - `llm_calls` and the token totals sum the request's usage ledger: every model call through the request's transports plus tool-made
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
-- A provider 401/403 on a model call is `misconfigured` (the deployment's key was refused), not `auth_expired`.
+- A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
+  customer's own, so `llm_call.failed` and `structured_llm.failed` log it at ERROR the first time for the org within an hour
+  and at WARNING after (`error_class.model_key_level`): one alert per org and hour, which still catches a key of ours.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)

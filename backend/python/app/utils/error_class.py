@@ -34,7 +34,7 @@ from app.utils.log_redaction import (
     redact_error_for_log,
     redact_secrets_in_text,
 )
-from app.utils.logging_fields import event_fields, log_event
+from app.utils.logging_fields import event_fields, log_event, log_once
 from app.utils.oauth_errors import (
     CLIENT_REJECTED_ERROR_CODES,
     is_permanent_grant_rejection,
@@ -81,6 +81,20 @@ _PROVIDER_CODE = re.compile(r"[A-Za-z][A-Za-z_]{1,63}")
 def level_for(error_class: str) -> int:
     """The level a failure of this class is logged at; an unknown class is ERROR."""
     return LEVEL_BY_CLASS.get(error_class, logging.ERROR)
+
+
+MODEL_KEY_REPEAT_S = 3600.0
+
+
+def model_key_level(error_class: str | None) -> int | None:
+    """The level of a model call the provider refused as ``misconfigured`` (a 401/403 on the key): ERROR the first
+    time for the org within the hour, WARNING after. In SaaS the key is mostly the customer's own, which we cannot
+    fix; the first line still alerts in case the key is ours. None for any other class: its own level stands."""
+    if error_class != "misconfigured":
+        return None
+    from app.core.org_context import bound_org_id
+
+    return logging.ERROR if log_once(f"model_key:{bound_org_id() or '-'}", MODEL_KEY_REPEAT_S) else logging.WARNING
 
 
 def _status_class(status: int) -> str:

@@ -80,7 +80,7 @@ from app.utils.confidence_trailer import (
 from app.utils.confidence_trailer import (
     strip_partial_confidence_trailer as strip_partial_confidence_trailer,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import classify_error, log_failure, model_key_level
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
 from app.utils.llm import LLMUnavailableError
@@ -1297,6 +1297,11 @@ def _raise_oversized_number(message: BaseMessage) -> None:
         pass
 
 
+def _model_call_level(exc: BaseException) -> int | None:
+    """A refused key alerts once an hour per org (``model_key_level``); a reply that did not fit the schema keeps its class's level."""
+    return None if answer_error_class(exc) else model_key_level(classify_error(exc))
+
+
 def answer_error_class(exc: BaseException) -> str | None:
     """``bad_request`` for a model answer that did not fit the schema; None lets ``classify_error`` decide."""
     return "bad_request" if isinstance(exc, _ANSWER_PARSE_ERRORS) or _is_oversized_number(exc) else None
@@ -1477,7 +1482,7 @@ async def invoke_with_structured_output_and_reflection(
             raise
         log_failure(
             logger, "structured_llm.failed", e, include_error_text=False,
-            error_class=answer_error_class(e), schema=schema.__name__, attempt=0,
+            error_class=answer_error_class(e), level=_model_call_level(e), schema=schema.__name__, attempt=0,
         )
         return None
 
@@ -1619,7 +1624,7 @@ Respond only with valid JSON that matches the schema."""
                     raise
                 log_failure(
                     logger, "structured_llm.failed", reflection_error, include_error_text=False,
-                    error_class=answer_error_class(reflection_error), schema=schema.__name__, attempt=attempt + 1,
+                    error_class=answer_error_class(reflection_error), level=_model_call_level(reflection_error), schema=schema.__name__, attempt=attempt + 1,
                 )
                 # A call that failed outright left no reply to correct, and
                 # the pending request already asks for valid JSON.

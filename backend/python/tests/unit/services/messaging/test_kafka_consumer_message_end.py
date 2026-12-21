@@ -268,7 +268,7 @@ class TestDeliveries:
             await _deliver(c, _record(_signed()))
         end = _one_end(caplog)
         assert (end["disposition"], end["reason"], end["error_class"], end["level"]) == (
-            "retry", "exception", "internal", logging.ERROR,
+            "retry", "exception", "internal", logging.WARNING,  # read again: the dead-letter line is the ERROR
         )
 
     async def test_cancellation_during_the_commit_is_a_retry_not_an_ack(self, caplog) -> None:
