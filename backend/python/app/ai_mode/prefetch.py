@@ -310,10 +310,16 @@ def _docling_served_from_disk() -> bool | None:
     from app.modules.parsers.pdf import docling_models, docling_processor
 
     mode = docling_processor._table_mode_name()
-    directory, source, _ = docling_processor._baked_choice(mode)
+    directory, source, _ = docling_processor._baked_choice(mode, remember=False)
     if source == "operator":
         return docling_models.complete(docling_models.operator_artifacts_path(), mode)
     return True if directory is not None else None
+
+
+def _operator_docling_path() -> str:
+    from app.modules.parsers.pdf.docling_models import operator_artifacts_path
+
+    return operator_artifacts_path()
 
 
 def ocr_gaps() -> list[str]:
@@ -386,6 +392,14 @@ def main(argv: list[str]) -> int:
     gaps = missing(used)
     for repo in gaps:
         print(f"still missing after the fetch: {repo}", file=sys.stderr)  # noqa: T201 - CLI
+    if docling_artifacts_path := _operator_docling_path():
+        # The check above is this environment's, where Docling reads that directory; the cache this fill wrote is not.
+        print(  # noqa: T201 - CLI
+            f"NOTE Docling's models were not put in the model cache: DOCLING_ARTIFACTS_PATH is set ({docling_artifacts_path}), "
+            "so Docling read that directory. A copy of this cache serves Docling only where that path is set too; "
+            "to fill the cache, unset it and run this again",
+            file=sys.stderr,
+        )
     ocr = ocr_gaps()
     for name in ocr:
         print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI

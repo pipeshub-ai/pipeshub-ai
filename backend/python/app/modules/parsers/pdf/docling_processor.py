@@ -219,9 +219,12 @@ def _table_mode_name() -> str:
     return env_choice("PDF_DOCLING_TABLE_MODE", "accurate", ("accurate", "fast"))
 
 
-def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
+def _baked_choice(mode: str, *, remember: bool = True) -> tuple[str | None, str, str | None]:
     """``(directory, source, reason)``: where Docling reads its PDF models for table *mode*. ``directory`` is the
-    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``)."""
+    ``artifacts_path`` to pass (``None`` leaves Docling to the Hub, or to ``DOCLING_ARTIFACTS_PATH``).
+
+    ``remember=False`` (a check, not the converter): a directory the operator named is hashed now and the verdict is
+    not kept, so the converter still hashes what it loads, and a directory repaired after a failed check is taken."""
     if docling_models.operator_artifacts_path():
         return None, "operator", None
     if _baked_disabled:
@@ -235,12 +238,15 @@ def _baked_choice(mode: str) -> tuple[str | None, str, str | None]:
     if setting and setting != docling_models.DEFAULT_DIR:
         # A directory the operator named is hashed once per process: a same-size file with other bytes passes the size check.
         with _baked_lock:
-            if directory not in _baked_verified:
+            verified = _baked_verified.get(directory)
+            if verified is None:
                 problems = docling_models.verify(directory)
-                _baked_verified[directory] = not problems
+                verified = not problems
+                if remember:
+                    _baked_verified[directory] = verified
                 if problems:
                     _log.error("docling.models.verify_failed problem_count=%d first=%s", len(problems), problems[0])
-        if not _baked_verified[directory]:
+        if not verified:
             return None, "hub", "verify_failed"
     return directory, "image", None
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -830,3 +830,48 @@ def test_the_check_still_names_the_fill_command_when_no_artifacts_path_is_set(hu
         shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
     assert prefetch.main(["--check"]) == 1
     assert prefetch.PREFETCH_COMMAND in capsys.readouterr().err
+
+
+def test_a_fill_that_left_doclings_models_out_of_the_cache_says_so(hub, baked, monkeypatch, capsys) -> None:
+    """With DOCLING_ARTIFACTS_PATH set, Docling builds its pipeline from that directory and downloads nothing. The fill
+    passes for this environment, but a copy of the cache it wrote would lack Docling: the fill names that."""
+    import shutil
+
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    _fill(hub)
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+    _bake_docling(baked)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    with patch.object(prefetch, "fetch"):
+        assert prefetch.main([]) == 0
+    err = capsys.readouterr().err
+    assert "not put in the model cache" in err and str(baked) in err and "unset it" in err
+    _clear_artifacts_path(monkeypatch)
+    _fill(hub)
+    with patch.object(prefetch, "fetch"):
+        assert prefetch.main([]) == 0
+    assert "not put in the model cache" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_the_check_of_a_named_models_directory_leaves_the_converter_to_hash_it_again(hub, tmp_path, monkeypatch, passes) -> None:
+    """The check hashes a directory the operator named, and keeps no verdict: the converter hashes what it loads, and
+    a directory repaired after a failed check is taken."""
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    named = tmp_path / "named"
+    _bake_docling(named)
+    _fill(hub)
+    monkeypatch.setenv(docling_models.MODELS_DIR_ENV, str(named))
+    monkeypatch.setattr(docling_processor, "_baked_disabled", False)
+    monkeypatch.setattr(docling_processor, "_baked_verified", {})
+    verify = MagicMock(return_value=[] if passes else ["a file does not match its hash"])
+    monkeypatch.setattr(docling_models, "verify", verify)
+    assert prefetch.missing() == []  # served from the directory, or from the full cache when it fails
+    verify.assert_called_once()
+    assert docling_processor._baked_verified == {}
+    verify.return_value = []
+    assert docling_processor._baked_choice(docling_processor._table_mode_name())[1] == "image"
+    assert docling_processor._baked_verified == {str(named): True}
