@@ -496,27 +496,36 @@ export class NotificationService {
     if (check) {
       // Taken out first, so a drain that starts while this one is checked finds nothing to send twice.
       this.notificationQueue.delete(userId);
-      void check(userId, queue).then(
-        (keep) => {
-          const kept = queue.filter((_, i) => keep[i] === true);
-          if (connectedElsewhere || this.isUserConnected(userId)) {
-            this.deliverQueued(userId, kept);
-          } else {
-            // Gone while it was checked: held again, ahead of anything queued since.
-            this.notificationQueue.set(userId, [
-              ...kept,
-              ...(this.notificationQueue.get(userId) ?? []),
-            ]);
-          }
-        },
-        (error: unknown) => {
-          this.logger.warn('Held notifications dropped: the check failed', {
-            target_user_id: userId,
-            count: queue.length,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        },
-      );
+      // Through a promise, so a check that throws before it returns one is handled as a failed check.
+      void Promise.resolve()
+        .then(() => check(userId, queue))
+        .then(
+          async (keep) => {
+            const kept = queue.filter((_, i) => keep[i] === true);
+            // Presence is asked again after the check: the user may have gone, here or on the other replica.
+            const reachable =
+              this.isUserConnected(userId) ||
+              (connectedElsewhere &&
+                kept.length > 0 &&
+                (await this.connectedOnAnyReplica(userId)));
+            if (reachable) {
+              this.deliverQueued(userId, kept);
+            } else {
+              // Gone while it was checked: held again, ahead of anything queued since.
+              this.holdAgain(userId, [
+                ...kept,
+                ...(this.notificationQueue.get(userId) ?? []),
+              ]);
+            }
+          },
+          (error: unknown) => {
+            this.logger.warn('Held notifications dropped: the check failed', {
+              target_user_id: userId,
+              count: queue.length,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          },
+        );
       return;
     }
     this.deliverQueued(userId, queue);
@@ -574,11 +583,27 @@ export class NotificationService {
     // Anything queued while a check ran stays, after these.
     const held = this.notificationQueue.get(userId);
     const since = held === undefined || held === queue ? [] : held;
-    if (remaining.length + since.length > 0) {
-      this.notificationQueue.set(userId, [...remaining, ...since]);
-    } else {
+    this.holdAgain(userId, [...remaining, ...since]);
+  }
+
+  /** Holds `items` for the user, the oldest dropped past the per-user limit as `queueNotification` drops them. */
+  private holdAgain(userId: string, items: QueuedNotification[]): void {
+    if (items.length === 0) {
       this.notificationQueue.delete(userId);
+      return;
     }
+    const over = items.length - this.MAX_QUEUE_SIZE_PER_USER;
+    if (over > 0) {
+      this.logger.warn(
+        'Notification queue full, dropping oldest notifications',
+        {
+          target_user_id: userId,
+          dropped: over,
+          maxSize: this.MAX_QUEUE_SIZE_PER_USER,
+        },
+      );
+    }
+    this.notificationQueue.set(userId, over > 0 ? items.slice(over) : items);
   }
 
   /**
