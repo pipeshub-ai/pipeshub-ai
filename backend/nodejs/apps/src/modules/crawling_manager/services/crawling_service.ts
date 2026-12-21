@@ -80,6 +80,12 @@ const connectorTypeKey = (connector: string): string =>
 const sameConnectorType = (a: string, b: string): boolean =>
   connectorTypeKey(a) === connectorTypeKey(b);
 
+/** Job data as the status endpoints return it: the scheduling request's id is for logs only. */
+function publicJobData(data: CrawlingJobData): CrawlingJobData {
+  const { requestId: _requestId, ...rest } = data;
+  return rest;
+}
+
 @injectable()
 export class CrawlingSchedulerService {
   private queue: Queue;
@@ -861,7 +867,7 @@ export class CrawlingSchedulerService {
     const jobStatus: JobStatus = {
       id: mostRecentJob.id,
       name: mostRecentJob.name,
-      data: mostRecentJob.data,
+      data: publicJobData(mostRecentJob.data),
       progress: mostRecentJob.progress,
       delay: mostRecentJob.delay,
       timestamp: mostRecentJob.timestamp,
@@ -927,7 +933,7 @@ export class CrawlingSchedulerService {
         jobStatuses.push({
           id: job.id,
           name: job.name,
-          data: job.data,
+          data: publicJobData(job.data),
           progress: job.progress,
           delay: job.delay,
           timestamp: job.timestamp,
