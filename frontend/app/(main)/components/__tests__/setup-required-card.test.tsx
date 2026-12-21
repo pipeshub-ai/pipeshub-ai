@@ -69,6 +69,11 @@ describe('SetupRequiredCard', () => {
     expect(screen.getByText("Embedding model isn't set up")).toBeTruthy();
     expect(screen.getByText(i18n.t('setupRequired.embedding.lockedBody'), { exact: false })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Review embeddings' })).toBeNull();
+
+    // A chat model someone else manages: the admin is told to ask, with no button to set it.
+    act(() => useSetupRequiredStore.getState().show(['llm'], undefined, ['llm']));
+    expect(screen.getByText(i18n.t('setupRequired.managed.body'))).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Connect a model' })).toBeNull();
   });
 
   it('keeps a held question off a new chat, which has no slot yet', () => {

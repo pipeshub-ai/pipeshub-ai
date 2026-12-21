@@ -12101,6 +12101,10 @@
     },
     "held": "La tua domanda è salvata: “{{question}}”",
     "ready": "Pronto per chiedere",
+    "managed": {
+      "title": "Non è ancora configurato",
+      "body": "È gestito da un altro amministratore. Chiedigli di configurarlo."
+    },
     "member": {
       "title": "La configurazione dello spazio di lavoro non è completa",
       "body": "Chiedi all'amministratore dello spazio di lavoro di completare la configurazione."

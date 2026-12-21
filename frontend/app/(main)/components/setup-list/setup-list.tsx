@@ -71,7 +71,8 @@ export function SetupList() {
     if (step.id === 'storage' && step.done) return;
     // Nothing to open: the card says who can do it.
     if (step.locked) {
-      if (!step.done) useSetupRequiredStore.getState().show(['embedding'], undefined, ['embedding']);
+      const kind = step.id === 'model' ? 'llm' : step.id === 'mail' ? 'smtp' : 'embedding';
+      if (!step.done) useSetupRequiredStore.getState().show([kind], undefined, [kind]);
       return;
     }
     if (step.panel === 'invite') useUsersStore.getState().openInvitePanel();

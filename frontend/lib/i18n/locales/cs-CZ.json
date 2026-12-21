@@ -12311,6 +12311,10 @@
     },
     "held": "Vaše otázka je uložena: „{{question}}“",
     "ready": "Můžete se zeptat",
+    "managed": {
+      "title": "Toto ještě není nastaveno",
+      "body": "Spravuje to jiný správce. Požádejte ho o nastavení."
+    },
     "member": {
       "title": "Nastavení pracovního prostoru není dokončené",
       "body": "Požádejte správce pracovního prostoru, aby dokončil jeho nastavení."

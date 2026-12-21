@@ -11891,6 +11891,10 @@
     },
     "held": "Ihre Frage ist gespeichert: „{{question}}“",
     "ready": "Bereit zum Fragen",
+    "managed": {
+      "title": "Dies ist noch nicht eingerichtet",
+      "body": "Ein anderer Administrator verwaltet dies. Bitten Sie ihn, es einzurichten."
+    },
     "member": {
       "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
       "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."

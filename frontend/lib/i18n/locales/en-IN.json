@@ -11891,6 +11891,10 @@
     },
     "held": "Your question is saved: “{{question}}”",
     "ready": "Ready to ask",
+    "managed": {
+      "title": "This isn't set up yet",
+      "body": "It is managed by another administrator. Ask them to set it up."
+    },
     "member": {
       "title": "Workspace setup isn't finished",
       "body": "Ask your workspace admin to finish setting up the workspace."

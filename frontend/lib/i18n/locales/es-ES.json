@@ -12101,6 +12101,10 @@
     },
     "held": "Tu pregunta está guardada: «{{question}}»",
     "ready": "Listo para preguntar",
+    "managed": {
+      "title": "Esto aún no está configurado",
+      "body": "Lo gestiona otro administrador. Pídale que lo configure."
+    },
     "member": {
       "title": "La configuración del espacio de trabajo no está terminada",
       "body": "Pide al administrador del espacio de trabajo que termine de configurarlo."

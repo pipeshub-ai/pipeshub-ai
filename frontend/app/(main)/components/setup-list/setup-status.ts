@@ -56,11 +56,11 @@ export async function readSetupDone(): Promise<SetupDone> {
       .get<{
         models?: { llm?: unknown; embedding?: unknown };
         /** Model types set by someone else: the caller's own list says nothing about them. */
-        lockedModels?: { embedding?: { configured: boolean } };
+        lockedModels?: { embedding?: { configured: boolean }; llm?: unknown };
       }>(`${CM}/ai-models`, QUIET)
       .then((r) => r.data),
     readStorageType(),
-    apiClient.get<{ configured?: boolean }>(`${CM}/smtpConfig/status`, QUIET).then((r) => r.data),
+    apiClient.get<{ configured?: boolean; locked?: boolean }>(`${CM}/smtpConfig/status`, QUIET).then((r) => r.data),
     apiClient
       .get<{ connectors?: unknown[] }>('/api/v1/connectors', { ...QUIET, params: { scope: 'team', page: 1, limit: 1 } })
       .then((r) => r.data),
@@ -69,8 +69,12 @@ export async function readSetupDone(): Promise<SetupDone> {
       .then((r) => r.data),
   ]);
   const lockedEmbedding = models?.lockedModels?.embedding;
+  const locked: SetupStepId[] = [];
+  if (models?.lockedModels?.llm) locked.push('model');
+  if (lockedEmbedding) locked.push('embeddings');
+  if (smtp?.locked) locked.push('mail');
   return {
-    ...(lockedEmbedding && { locked: ['embeddings' as const] }),
+    ...(locked.length && { locked }),
     model: nonEmpty(models?.models?.llm),
     embeddings: lockedEmbedding ? lockedEmbedding.configured : nonEmpty(models?.models?.embedding),
     storage: Boolean(storageType),

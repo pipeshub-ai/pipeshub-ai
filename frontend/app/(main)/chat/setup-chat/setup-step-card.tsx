@@ -157,9 +157,12 @@ export function SetupStepCard({
 
   const loading =
     !locked && ((step === 'model' && llm.loadingProviders) || (step === 'embeddings' && embedding.loadingProviders));
-  const question = locked ? t('setupRequired.embedding.lockedTitle') : t(`setupChat.card.${step}.question`);
+  const lockedScope = step === 'embeddings' ? 'embedding.locked' : null;
+  const question = locked
+    ? t(lockedScope ? `setupRequired.${lockedScope}Title` : 'setupRequired.managed.title')
+    : t(`setupChat.card.${step}.question`);
   const hint = locked
-    ? t('setupRequired.embedding.lockedBody')
+    ? t(lockedScope ? `setupRequired.${lockedScope}Body` : 'setupRequired.managed.body')
     : step === 'invite' && !mailDone
       ? t('setupChat.card.invite.hintNoMail')
       : t(`setupChat.card.${step}.hint`);

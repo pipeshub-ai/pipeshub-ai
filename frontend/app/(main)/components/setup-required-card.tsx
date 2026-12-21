@@ -50,8 +50,10 @@ export function SetupRequiredCard({
   const kind = waiting.find((k) => !locked.includes(k)) ?? waiting[0];
   // Nothing left to set up: only the question is left to ask.
   if (!kind && !asking) return null;
-  // Only the embedding model can be out of an admin's hands.
-  const isLocked = isAdmin && kind === 'embedding' && locked.includes(kind);
+  // Some settings are out of this admin's hands.
+  const isLocked = isAdmin && kind !== undefined && locked.includes(kind);
+  const lockedTitle = kind === 'embedding' ? 'setupRequired.embedding.lockedTitle' : 'setupRequired.managed.title';
+  const lockedBody = kind === 'embedding' ? 'setupRequired.embedding.lockedBody' : 'setupRequired.managed.body';
   const opens = isAdmin && !isLocked ? kind : undefined;
   // A member cannot set anything up, and is not told which settings are missing.
   const forMember = !isAdmin && kind !== undefined;
@@ -64,14 +66,14 @@ export function SetupRequiredCard({
   const title = forMember
     ? t('setupRequired.member.title')
     : isLocked
-      ? t('setupRequired.embedding.lockedTitle')
+      ? t(lockedTitle)
       : kind
         ? t(`setupRequired.${kind}.title`)
         : t('setupRequired.ready');
   const body = forMember
     ? [heldLine, memberLine].filter(Boolean).join(' ')
     : isLocked
-      ? [heldLine, t('setupRequired.embedding.lockedBody')].filter(Boolean).join(' ')
+      ? [heldLine, t(lockedBody)].filter(Boolean).join(' ')
       : heldLine || t(`setupRequired.${kind}.body`);
 
   const node = (
@@ -120,7 +122,7 @@ export function SetupRequiredCard({
           >
             {t('setupRequired.dismiss')}
           </Button>
-          {asking && (!kind || !isAdmin) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
+          {asking && (!kind || !isAdmin || (isLocked && kind !== 'embedding')) && onAskAgain && (!shownSlotId || shownSlotId === asking.slotId) ? (
             <Button
               size="3"
               variant="outline"
