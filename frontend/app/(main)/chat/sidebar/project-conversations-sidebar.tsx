@@ -567,10 +567,10 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       </Link>
 
       <SidebarItem
-        icon={<ChatStarIcon size={ICON_SIZE_DEFAULT} color="var(--accent-8)" />}
+        icon={<ChatStarIcon size={ICON_SIZE_DEFAULT} color="var(--accent-11)" />}
         label={t('chat.projects.newChatInProject')}
         onClick={handleNewProjectChat}
-        textColor="var(--accent-8)"
+        textColor="var(--accent-11)"
         fontWeight={500}
       />
 
