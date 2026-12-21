@@ -470,7 +470,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 | --- | --- | --- |
 | `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
-- A consume loop that fails outside a delivery (a read, a drain, the broker or store down) sleeps briefly and reads again. Each
+- A consume loop (Kafka, Redis Streams and its broadcast reader, PostgreSQL) that fails outside a delivery (a read, a drain,
+  a claim, the broker or store down) sleeps briefly and reads again. Each
   failure is `consumer.loop_failed` at WARNING with `consecutive` and `retry_in_s`, and every 30th in a row (half a minute
   of a broker that stays down) is ERROR; a pause of 10 s without a failure starts the count again
   (`message_log.LoopFailures`). A loop that ends on an error writes `consumer.loop_stopped` at ERROR. An entry the Redis

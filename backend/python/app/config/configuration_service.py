@@ -363,11 +363,14 @@ class ConfigurationService:
             return value
         except Exception as e:
             # Imported here: at top level it cycles (error_class -> base_client -> jwt -> this module).
-            from app.utils.error_class import log_failure
+            from app.utils.error_class import log_failure, retry_later
 
             # A store that cannot answer is a WARNING; anything else is ERROR. A caller that logs the raised
             # error again with log_failure gets DEBUG: the failure has its one line here.
-            log_failure(self.logger, "config.read_failed", e, include_error_text=False, config_path=key)
+            log_failure(
+                self.logger, "config.read_failed", e, include_error_text=False, config_path=key,
+                level=logging.WARNING if retry_later(e) else logging.ERROR,
+            )
             if raise_on_error:
                 raise
             # Try environment variable fallback on error

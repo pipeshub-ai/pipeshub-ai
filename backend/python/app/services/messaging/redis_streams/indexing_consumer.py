@@ -3649,10 +3649,11 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     stream_name, message_id, fields, parsed[position]
                 )
             except Exception as e:
-                self.logger.error(
-                    "Error enqueuing message %s for fair scheduling: %s",
-                    message_id,
-                    e,
+                # The type only: a ValidationError's text quotes the payload's values. The entry stays pending and
+                # is read again: a WARNING.
+                self.logger.warning(
+                    "Error enqueuing message %s for fair scheduling", message_id,
+                    extra={"error_type": type(e).__name__},
                 )
 
     def _heavy_free_key(self, consumer_name: str) -> str:

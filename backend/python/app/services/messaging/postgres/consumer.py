@@ -52,7 +52,7 @@ from app.modules.indexing.record_progress import (
     new_progress,
 )
 from app.modules.pipeline.leases import holding_record_lease
-from app.services.messaging import broker_events, record_budget
+from app.services.messaging import broker_events, message_log, record_budget
 from app.services.messaging.config import (
     IndexingEvent,
     MessageHandler,
@@ -405,6 +405,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             else min(self.config.block_ms / 1000.0, 1.0)
         )
         assert self._wake is not None
+        failures = message_log.LoopFailures(self.logger)
         while self.running:
             try:
                 if self.capacity_gate is not None and not self.capacity_gate():
@@ -453,9 +454,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             except asyncio.CancelledError:
                 break
             except Exception as e:
-                self.logger.error(
-                    "Error in queue consume loop: %s: %s", type(e).__name__, e
-                )
+                failures.failed(e, retry_in_s=1)
                 await asyncio.sleep(1)
 
     async def _claim(self, group: str, topics: list[str], consumer: str, limit: int, visibility_s: float, *, ordered: bool) -> list[Delivery]:

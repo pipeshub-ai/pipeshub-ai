@@ -307,9 +307,12 @@ class TextFormatter(RedactingFormatter):
         # The line's own fields (outcome, reason, error_class, ...) before the bound context (org, topic, ids):
         # a reader, and an alert preview cut at a few hundred characters, sees what happened first.
         bound = getattr(record, "_log_ctx", None) or {}
-        ordered = [k for k in fields if k not in bound] + [k for k in fields if k in bound]
-        pairs = [f"{k}={_text_value(fields[k])}" for k in ordered if fields[k] is not None]
-        return f"{line} | {' '.join(pairs)}" if pairs else line
+        pairs = [(k, _text_value(v), k in record.__dict__ or k not in bound) for k, v in fields.items() if v is not None]
+        # Last of all, a value the redactor masks to the end of the line (a rejected pydantic value), so it cannot
+        # swallow the ids after it. The sort is stable: each group keeps the order the fields were passed in.
+        pairs.sort(key=lambda p: ("input_value=" in p[1], not p[2]))
+        text = " ".join(f"{k}={v}" for k, v, _ in pairs)
+        return f"{line} | {text}" if text else line
 
     def format(self, record: logging.LogRecord) -> str:
         formatted = super().format(record)

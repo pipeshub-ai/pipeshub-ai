@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Iterator
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from etcd3.etcdrpc import kv_pb2, rpc_pb2
@@ -864,3 +864,17 @@ class TestAFailureIsLoggedOnce:
             await self._service(down.store).create_config_if_absent("/k", {"v": 1})
 
         assert self._logged(caplog) == []
+
+
+async def test_a_stored_value_that_is_not_json_is_an_error_not_an_outage(caplog) -> None:
+    from tests.unit.config.test_configuration_service import _build_service
+
+    store = AsyncMock()
+    store.get_key = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "{", 0))
+    svc = _build_service(store=store)
+    svc.logger = logging.getLogger("test-config")
+    caplog.set_level(logging.DEBUG, logger="test-config")
+    with pytest.raises(json.JSONDecodeError):
+        await svc.get_config("/k", use_cache=False, raise_on_error=True)
+    (line,) = [r for r in caplog.records if r.getMessage() == "config.read_failed"]
+    assert line.levelno == logging.ERROR  # the store answered: the value is broken, not the store

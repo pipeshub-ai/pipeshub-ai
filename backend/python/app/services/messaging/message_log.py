@@ -236,6 +236,11 @@ class LoopFailures:
         self.consecutive = self.consecutive + 1 if now - self._last < self.STREAK_GAP_S else 1
         self._last = now
         level = logging.ERROR if self.consecutive % self.ERROR_EVERY == 0 else logging.WARNING
-        log_failure(self.logger, "consumer.loop_failed", exc, level=level,
-                    consecutive=self.consecutive, retry_in_s=retry_in_s, stacklevel=2)
+        fields = {"consecutive": self.consecutive, "retry_in_s": retry_in_s}
+        if logged_level(exc) is not None:
+            # A delivery already wrote this failure's text and stack: the loop's line keeps its level, without them.
+            log_event(self.logger, "consumer.loop_failed", level=level, error_class=classify_error(exc),
+                      error_type=type(exc).__name__, **fields)
+            return
+        log_failure(self.logger, "consumer.loop_failed", exc, level=level, stacklevel=2, **fields)
 

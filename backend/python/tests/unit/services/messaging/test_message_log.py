@@ -296,3 +296,12 @@ class TestLoopFailures:
         now[0] += ML.LoopFailures.STREAK_GAP_S + 1
         failures.failed(ConnectionError(), retry_in_s=1)
         assert failures.consecutive == 1
+
+    def test_a_failure_a_delivery_already_logged_keeps_the_loops_level(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = ConnectionError("redis went away")
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.ERROR)
+        ML.LoopFailures(logging.getLogger(LOGGER)).failed(exc, retry_in_s=1)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        fields = log_record_fields(line)
+        assert line.levelno == logging.WARNING and fields["consecutive"] == 1 and fields["error_type"] == "ConnectionError"
+        assert "error_message" not in fields and line.exc_info is None  # the delivery's line has the text and stack
