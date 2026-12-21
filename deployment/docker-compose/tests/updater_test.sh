@@ -39,7 +39,8 @@ if [[ -n "${FAKE_INSTALL_SLEEP:-}" ]]; then
   rm -f "$(dirname "$0")/updates/outbox/status.json"; sleep "$FAKE_INSTALL_SLEEP"
   cp "$(dirname "$0")/updates/outbox/status.json" "$(dirname "$0")/install.saw" 2>/dev/null
 fi
-[[ -n "${FAKE_STAYS:-}" ]] || printf '%s\n' "${3%-slim}" >"$(dirname "$0")/running.version"
+if [[ -n "${FAKE_UNLABELED:-}" ]]; then : >"$(dirname "$0")/running.version"
+elif [[ -z "${FAKE_STAYS:-}" ]]; then printf '%s\n' "${3%-slim}" >"$(dirname "$0")/running.version"; fi
 exit "${FAKE_INSTALL_EXIT:-0}"
 EOF
   chmod +x "$WORK/install.sh"
@@ -62,7 +63,7 @@ printf '%s' "$FAKE_RELEASE"
 EOF
   chmod +x "$WORK/bin/docker" "$WORK/bin/curl"
   export FAKE_LOG="$WORK/fake.log" FAKE_WORK="$WORK" FAKE_RUNNING=1.3.0 FAKE_INSTALL_EXIT=0 PIPESHUB_UPDATER_SETTLE_SECS=0
-  unset FAKE_STAYS FAKE_INSTALL_SLEEP
+  unset FAKE_STAYS FAKE_INSTALL_SLEEP FAKE_UNLABELED
   export FAKE_RELEASE='{"tag_name": "v1.4.0", "draft": false, "prerelease": false}'
   : >"$FAKE_LOG"
 }
@@ -204,6 +205,11 @@ export FAKE_STAYS=1
 printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "an installer that exits 0 with the old release still running is a failure" "$(status)" '"state":"failed","version":"1.4.0","reason":"not-running"'
+setup slim
+export FAKE_UNLABELED=1
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "so is a new container with no version label: what runs cannot be confirmed" "$(status)" '"state":"failed","version":"1.4.0","reason":"not-running"'
 
 echo "== a long upgrade keeps reporting"
 setup slim
