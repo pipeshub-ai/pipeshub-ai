@@ -130,6 +130,15 @@ const omitAccessNotices = (
 
 const MAX_RELAYED_REASON_CHARS = 300;
 
+/**
+ * The request sent neither a bearer nor a sign-in session token. Its 401 is the answer an anonymous caller is meant to
+ * get (the probe every MCP client sends before it starts OAuth), not a credential that was checked and refused.
+ */
+const sentNoCredential = (req: Request): boolean => {
+  const headers = req.headers as Request['headers'] | undefined;
+  return !headers?.authorization && !headers?.['x-session-token'];
+};
+
 export class ErrorMiddleware {
   private static logger = Logger.getInstance({ service: 'ErrorMiddleware' });
 
@@ -253,13 +262,18 @@ export class ErrorMiddleware {
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
     // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
-    // lost every attempt is answered 409 but more likely a stuck store, so it alerts.
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts. A 401 for a request that sent
+    // no credential is routine too; a wrong submitted credential (`bad_request`) and a refused token stay at warn.
     const level =
       error instanceof ExpectedRefusalError
         ? 'info'
         : error instanceof CompareAndSetExhaustedError
           ? 'error'
-          : levelFor(errorClass);
+          : status === 401 &&
+              errorClass === 'auth_expired' &&
+              sentNoCredential(req)
+            ? 'info'
+            : levelFor(errorClass);
     this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),

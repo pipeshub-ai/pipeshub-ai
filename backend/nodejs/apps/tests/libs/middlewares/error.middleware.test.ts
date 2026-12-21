@@ -186,7 +186,7 @@ describe('ErrorMiddleware', () => {
       it(`logs a ${String(error.statusCode)} at warn, without a stack, and still answers it`, () => {
         const res = createMockResponse()
 
-        handler(error, createMockRequest(), res, createMockNext())
+        handler(error, createMockRequest({ headers: { authorization: 'Bearer refused-token' } }), res, createMockNext())
 
         expect(loggerWarnStub.calledOnce).to.be.true
         expect(loggerErrorStub.called).to.be.false
@@ -220,9 +220,47 @@ describe('ErrorMiddleware', () => {
         [new NotFoundError('x'), 'not_found'],
         [new ServiceUnavailableError('x'), 'unavailable'],
       ]
-      for (const [error] of cases) handler(error, createMockRequest(), createMockResponse(), createMockNext())
+      const withToken = () => createMockRequest({ headers: { authorization: 'Bearer refused-token' } })
+      for (const [error] of cases) handler(error, withToken(), createMockResponse(), createMockNext())
       expect(loggerWarnStub.getCalls().map((call) => call.args[1].error_class)).to.deep.equal(cases.map(([, cls]) => cls))
     })
+
+    // The probe every MCP client sends before it starts OAuth: answered 401 as intended, nothing was refused.
+    it('logs a 401 for a request that sent no credential at info, with the same class, and still answers it', () => {
+      const error = new UnauthorizedError('No token provided')
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const info = (ErrorMiddleware as any).logger.info as sinon.SinonStub
+      expect(loggerWarnStub.called).to.be.false
+      expect(loggerErrorStub.called).to.be.false
+      expect(info.calledOnce).to.be.true
+      expect(info.firstCall.args[0]).to.equal('http.request.error')
+      expect(info.firstCall.args[1]).to.include({
+        status: 401,
+        error_class: 'auth_expired',
+        error_type: 'UnauthorizedError',
+        outcome: 'failure',
+        error,
+      })
+      expect(res.status.calledWith(401)).to.be.true
+      expect(res.json.firstCall.args[0].error.message).to.equal('No token provided')
+    })
+
+    for (const [label, error, headers] of [
+      ['a refused bearer token', new UnauthorizedError('Invalid token'), { authorization: 'Bearer refused-token' }],
+      ['a refused sign-in session token', new UnauthorizedError('Invalid session'), { 'x-session-token': 'ended' }],
+      ['a wrong submitted credential without any header', new WrongCredentialError('Wrong sign-in code'), {}],
+      ['a 403 without any header', new ForbiddenError('Access denied'), {}],
+    ] as [string, Error, Record<string, string>][]) {
+      it(`keeps ${label} at warn`, () => {
+        handler(error, createMockRequest({ headers }), createMockResponse(), createMockNext())
+
+        expect(loggerWarnStub.calledOnce).to.be.true
+        expect(((ErrorMiddleware as any).logger.info as sinon.SinonStub).called).to.be.false
+      })
+    }
 
     it('logs an error that is not ours at error', () => {
       handler(new Error('boom'), createMockRequest(), createMockResponse(), createMockNext())

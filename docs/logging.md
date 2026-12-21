@@ -351,6 +351,9 @@ the auth middleware bound.
 - Node: a 401 for a credential the request submitted (a sign-in code, a password, a CAPTCHA, an identity-provider token) that
   is wrong, expired or already used is a `WrongCredentialError`, logged `error_class=bad_request`; the request's own session or
   token refused stays `auth_expired`. `status=401 error_class=bad_request` on `http.request.end` selects credential guessing.
+- Node: a 401 `auth_expired` for a request that sent neither `Authorization` nor `x-session-token` (an anonymous caller, such
+  as the probe an MCP client sends before it starts OAuth) writes its `http.request.error` at INFO, with the same class.
+  A token or session that was sent and refused stays WARNING.
 - `connector.route.failed` (`log_failure`, no text), `op=rollback`: a connector create (`connectors/api/router.py`) that fails
   after its instance write takes back its config and then the instance (an OAuth app it created or updated is left as it is).
   `step` is the one it could not undo, `config` or `instance` (also when the instance's own org edge was not written), with
