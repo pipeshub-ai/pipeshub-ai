@@ -22,10 +22,12 @@ connector is created with "hide"); exactly "keep" is keep; anything else, includ
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 RECORDS_WHEN_OFF = "recordsWhenOff"
 ADMIN_OFF_AT = "adminOffAt"

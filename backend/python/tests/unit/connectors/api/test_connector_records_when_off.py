@@ -103,7 +103,8 @@ async def _set(body: object, *, admin: bool = True, **instance: object) -> tuple
     req = _setting_request(body, **instance)
     with patch(_NOTIFY, new_callable=AsyncMock) as notify, \
          patch("app.connectors.api.router.check_beta_connector_access", new_callable=AsyncMock), \
-         patch("app.connectors.api.router.is_request_admin", return_value=admin):
+         patch("app.connectors.api.router.is_request_admin", return_value=admin), \
+         patch("app.connectors.api.router.current_org_id", return_value="o1"):
         result = await update_connector_records_when_off("c1", req)
     return result, req, notify
 

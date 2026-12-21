@@ -1013,13 +1013,13 @@ export const updateConnectorRecordsWhenOff =
         connectorResponse,
         res,
         'Updating what connector records do while it is off',
-        'Connector instance not found'
+        'Connector instance not found',
       );
       auditSettingsChange('connector', 'update', {
         target: connectorId,
         reason: 'records_when_off',
       });
-    } catch (error: any) {
+    } catch (error) {
       next(handleBackendError(error, 'update connector records when off'));
     }
   };
@@ -1358,7 +1358,8 @@ export const toggleConnectorInstance =
   ): Promise<void> => {
     try {
       const { connectorId } = req.params;
-      const { type, enabled, fullSync, forConfigSave, deviceId, deviceName } = req.body;
+      const { type, enabled, fullSync, forConfigSave, deviceId, deviceName } =
+        req.body;
 
       if (!connectorId) {
         throw new BadRequestError('Connector ID is required');

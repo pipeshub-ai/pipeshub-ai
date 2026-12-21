@@ -1366,16 +1366,18 @@ export function createConnectorRouter(
    */
   router.put(
     '/:connectorId/records-when-off',
-    authMiddleware.authenticate,
+    authMiddleware.authenticate.bind(authMiddleware),
     // The toggle's scope: whoever may turn the connector off decides what that off hides.
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
     ValidationMiddleware.validate(
       z.object({
         body: z.object({ recordsWhenOff: z.enum(['keep', 'hide']) }).strict(),
-        params: z.object({ connectorId: z.string().min(1, 'Connector ID is required') })
-      })
+        params: z.object({
+          connectorId: z.string().min(1, 'Connector ID is required'),
+        }),
+      }),
     ),
-    updateConnectorRecordsWhenOff(config)
+    updateConnectorRecordsWhenOff(config),
   );
 
   // ============================================================================

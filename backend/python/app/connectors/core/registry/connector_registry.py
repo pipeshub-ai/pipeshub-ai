@@ -46,15 +46,15 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.conditions import Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
-from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
-
 )
 from app.utils.error_class import chain_link, log_failure
+from app.services.vector_db.rebuild_state import RebuildJobLock, redis_from_config_service
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import await_or_503, get_document_or_503
+
 
 # KB app documents store type == Connectors.KNOWLEDGE_BASE.value ("KB"), but the
 # connector class is registered under its display name (see
@@ -1998,7 +1998,7 @@ class ConnectorRegistry:
 
             if conditions:
                 if not await graph_provider.update_node_fields_if(
-                    connector_id, self._collection_name, node_updates, conditions, transaction=transaction,
+                    connector_id, CollectionNames.APPS.value, node_updates, conditions, transaction=transaction,
                 ):
                     return None
             else:

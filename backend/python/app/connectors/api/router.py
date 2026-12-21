@@ -9834,6 +9834,7 @@ async def update_connector_records_when_off(
     logger = container.logger()
     connector_registry = request.app.state.connector_registry
     user_context = _get_user_context(request)
+    org_id = current_org_id()
     try:
         body = await read_json_object(request)
         value = body.get(RECORDS_WHEN_OFF)
@@ -9849,14 +9850,14 @@ async def update_connector_records_when_off(
             connector_id=connector_id,
             updates={RECORDS_WHEN_OFF: value, "updatedBy": user_context["user_id"]},
             user_id=user_context["user_id"],
-            org_id=user_context["org_id"],
+            org_id=org_id,
             is_admin=user_context["is_admin"],
             raise_on_error=True,
         )
         if not updated:
             logger.info("connector.update.not_found connector_id=%s op=records_when_off", connector_id)
             raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
-        await notify_connector_permissions_changed(connector_id, user_context["org_id"])
+        await notify_connector_permissions_changed(connector_id, org_id)
         return {"success": True, "connector": {"_key": connector_id, RECORDS_WHEN_OFF: records_when_off(updated)}}
     except HTTPException:
         raise

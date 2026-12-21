@@ -51,9 +51,9 @@ from app.utils.cluster_refresh_lock import (
 )
 from app.utils.credential_refresh_log import (
     EVENT_APP_DISABLED_EVENT_FAILED,
-    EVENT_REVOKED_MARK_FAILED,
     EVENT_DEAUTHENTICATE_FAILED,
     EVENT_NOT_SCHEDULED,
+    EVENT_REVOKED_MARK_FAILED,
     Attempt,
     Kind,
     Trigger,

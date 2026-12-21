@@ -132,7 +132,7 @@ class PgLikeGraph(FakeGraph):
         return next((d for o, d in self.apps if o == org and d["_key"] == key), None)
 
     async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict,
-                                          transaction: str | None = None, **_: Any) -> bool:
+                                          transaction: str | None = None, **_: object) -> bool:
         doc = self._bound_doc(key)
         if doc is None or any(doc.get(f) != v for f, v in expected.items()):
             return False
@@ -140,7 +140,7 @@ class PgLikeGraph(FakeGraph):
         return True
 
     async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list,
-                                    transaction: str | None = None, **_: Any) -> bool:
+                                    transaction: str | None = None, **_: object) -> bool:
         """Recorded in ``updates`` as ``update_node`` is: the conditional writes a job makes, under the org bound."""
         from app.services.graph_db.conditions import holds
 
