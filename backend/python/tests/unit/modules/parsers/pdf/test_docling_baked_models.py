@@ -440,6 +440,33 @@ def test_cli_off_fills_cache(fake_dir: Path, monkeypatch: pytest.MonkeyPatch, ca
     assert capsys.readouterr().out.strip() == "docling-project/docling-models"
 
 
+def test_cli_off_fills_cache_when_hf_hub_offline_is_whitespace_padded(
+    fake_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # huggingface_hub does not strip HF_HUB_OFFLINE, so a padded value means online.
+    monkeypatch.setenv(dm.MODELS_DIR_ENV, "off")
+    monkeypatch.setenv("HF_HUB_OFFLINE", " 1 ")
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
+    monkeypatch.setattr(dm, "fetch", lambda: ["docling-project/docling-models"])
+    assert dm.main([]) == 0
+    assert capsys.readouterr().out.strip() == "docling-project/docling-models"
+
+
+@pytest.mark.parametrize("hf_hub_offline", [None, ""])
+def test_cli_off_refuses_when_transformers_offline_is_on_without_hf_hub_offline(
+    fake_dir: Path, hf_hub_offline: str | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv(dm.MODELS_DIR_ENV, "off")
+    if hf_hub_offline is None:
+        monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    else:
+        monkeypatch.setenv("HF_HUB_OFFLINE", hf_hub_offline)
+    monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
+    monkeypatch.setattr(dm, "fetch", lambda: (_ for _ in ()).throw(AssertionError("fetched")))
+    assert dm.main([]) == 1
+    assert "HF_HUB_OFFLINE is on" in capsys.readouterr().err
+
+
 def test_cli_verify_exit_codes(fake_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert dm.main(["verify", str(fake_dir)]) == 0
     _heron_file(fake_dir, "config.json").unlink()
