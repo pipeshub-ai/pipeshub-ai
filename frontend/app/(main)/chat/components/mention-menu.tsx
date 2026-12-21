@@ -497,7 +497,8 @@ const isRefusal = (err: unknown): boolean => {
  * What `query` matches under `scopes`, and never outside them; `scopes` null: no search. A few requests run at once,
  * and a new query cancels what the last one still had running. Results keep the order of `scopes`. `own` (a scope id)
  * is the project's own collection: asked first, and on its own. `unsearched` counts the scopes left out of the search.
- * `leftOut` names scopes not to ask, read when a search starts: a change to it never restarts one.
+ * `leftOut` names scopes not to ask, read when a search starts: a change to it never restarts one. `excluded` says
+ * whether the running search left a scope out.
  */
 function useScopedSearch(query: string, scopes: readonly SearchScope[] | null, own: string | null, leftOut: (id: string) => boolean) {
   const [state, setState] = useState<SearchState & { unsearched: number }>({ ...IDLE_SEARCH, unsearched: 0 });
@@ -512,17 +513,21 @@ function useScopedSearch(query: string, scopes: readonly SearchScope[] | null, o
   const units = useRef<SearchUnit[]>([]);
   const generation = useRef(0);
   const moreRequest = useRef<AbortController | null>(null);
+  const excludedIds = useRef<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     generation.current += 1;
     cursors.current = {};
     units.current = [];
+    excludedIds.current = new Set();
     if (key === null || query.length < MENTION_SEARCH_MIN_CHARS) {
       setState({ ...IDLE_SEARCH, unsearched: 0 });
       return;
     }
+    const scopes = scopesOfKey(key);
+    excludedIds.current = new Set(scopes.filter((scope) => leftOutNow.current(scope.id)).map((scope) => scope.id));
     const plan = planScopedSearch(
-      scopesOfKey(key).filter((scope) => !leftOutNow.current(scope.id)),
+      scopes.filter((scope) => !excludedIds.current.has(scope.id)),
       own
     );
     if (plan.units.length === 0) {
@@ -611,7 +616,8 @@ function useScopedSearch(query: string, scopes: readonly SearchScope[] | null, o
   }, [nextCursor, loadingMore, status, query, key]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  return { ...state, loadMore, retry };
+  const excluded = useCallback((id: string) => excludedIds.current.has(id), []);
+  return { ...state, loadMore, retry, excluded };
 }
 
 // ── Rows ──
@@ -1121,8 +1127,9 @@ export const MentionMenu = forwardRef<MentionMenuHandle, MentionMenuProps>(funct
       ? {
           text: t('chat.atMenu.projectSourcesFailed', { defaultValue: "Some project sources couldn't be loaded." }),
           onRetry: () => {
-            // A source whose lookup gave up is left out of a search: asked again, it is searched again too.
-            const searchAgain = failedRoots.length > 0;
+            // A source the running search left out (its lookup had given up) is searched again once asked again; one the
+            // search already covers is not.
+            const searchAgain = failedRoots.some(scopedSearch.excluded);
             rootPlaces.retry();
             if (searchAgain) scopedSearch.retry();
           },

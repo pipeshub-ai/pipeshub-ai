@@ -1146,6 +1146,32 @@ describe('@ menu in a project: a source that failed to load, with the menu close
     expect(searchedScopes().has(id.specs)).toBe(true);
   });
 
+  it('Retry does not search again when the running search already covered the source whose lookup gave up', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const id = ids();
+    const failing = new Set([id.specs]);
+    hub({ readable: { [id.jira]: 'Team Jira', [id.specs]: 'Specs' }, failing });
+    api.searchNodes.mockImplementation((params: SearchParams) =>
+      Promise.resolve(page(scopesOf(params).includes(id.specs) ? [record('hit-specs', 'Launch spec')] : []))
+    );
+    const sources = { ...project(id), projectFiles: null };
+    // Searched while its lookup is still being asked again: the search includes it.
+    render(<Menu query="launch" sources={sources} />);
+    await screen.findByText('Launch spec', undefined, WAIT);
+    expect(searchedScopes().has(id.specs)).toBe(true);
+    for (const ms of [3000, 6000, 1000]) await act(() => vi.advanceTimersByTimeAsync(ms));
+    await waitFor(() => expect(placeLookups(id.specs)).toBe(3), WAIT);
+    const searches = searchCalls().length;
+
+    failing.clear();
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }, WAIT));
+    await waitFor(() => expect(placeLookups(id.specs)).toBe(4), WAIT);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.queryByText(FAILED_LINE)).toBeNull();
+    expect(searchCalls().length).toBe(searches);
+    expect(screen.getByText('Launch spec')).toBeTruthy();
+  });
+
   it('a menu opened while the failed lookup waits picks up its next attempt from the timer, in step 3 s apart', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const id = ids();
