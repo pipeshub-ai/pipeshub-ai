@@ -4112,7 +4112,10 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 response.status_code == HTTPStatus.UNAUTHORIZED and attempt == 1
             )
             if not retryable or attempt >= SHAREPOINT_REST_MAX_ATTEMPTS:
-                raise RuntimeError(f"SharePoint REST answered {response.status_code} for {url}")
+                refused = RuntimeError(f"SharePoint REST answered {response.status_code} for {url}")
+                # SharePoint's answer, not our failure: a 403 is forbidden, a 429 rate_limited, a 5xx upstream_5xx.
+                error_class.mark_error(refused, error_class.classify_error(response.status_code))
+                raise refused
             retry_after = response.headers.get('Retry-After', '')
             delay = int(retry_after) if retry_after.isdigit() else 2 ** attempt
             if response.status_code != HTTPStatus.UNAUTHORIZED:

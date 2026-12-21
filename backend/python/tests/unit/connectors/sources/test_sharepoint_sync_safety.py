@@ -110,6 +110,30 @@ class TestSyncHealth:
 
         assert connector._health.error_class == error_class
 
+    @pytest.mark.parametrize(("status", "error_class"), [(403, "forbidden"), (429, "rate_limited"), (500, "upstream_5xx")])
+    async def test_a_sharepoint_rest_refusal_behind_an_unreadable_read_stays_the_sources(self, status, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector._get_sharepoint_access_token = AsyncMock(return_value="token")
+        answer = httpx.Response(status, request=httpx.Request("GET", "https://contoso.sharepoint.com/_api/web"))
+        http_client = SimpleNamespace(get=AsyncMock(return_value=answer))
+
+        with pytest.raises(RuntimeError) as raised:
+            await connector._sharepoint_rest_get(http_client, "https://contoso.sharepoint.com/_api/web", "contoso.sharepoint.com")
+        connector._note_unreadable(raised.value)
+
+        assert connector._health.error_class == error_class
+
+    async def test_an_unreadable_item_permission_read_takes_the_class_of_what_failed(self) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector.msgraph_client = SimpleNamespace(get_file_permission=AsyncMock(return_value=[]))
+        connector._convert_to_permissions = AsyncMock(side_effect=RuntimeError("stored users unreadable"))
+
+        assert await connector._get_item_permissions("site", "drive", "item") is None
+
+        assert connector._health.error_class == "internal"
+
     def _assert_run_class(self, skipped: list, error_class: str) -> None:
         health = SyncHealth()
         for n, (error, source) in enumerate(skipped):

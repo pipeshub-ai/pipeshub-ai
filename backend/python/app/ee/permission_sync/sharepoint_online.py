@@ -239,6 +239,7 @@ class SharePointPermissionsMixin:
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
             self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_list_permissions(self, site_id: str, list_id: str) -> list[Permission]:
