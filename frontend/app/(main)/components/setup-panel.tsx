@@ -118,7 +118,10 @@ function MailPanel({ onClose }: { onClose: () => void }) {
         toast.success(t('workspace.mail.toasts.saved'));
         onClose();
         // A save never turns email back on: show the switch to whoever had turned it off.
-        if (config?.enabled === false) router.push('/workspace/mail');
+        if (config?.enabled !== false) return;
+        // The save took the card down, but nothing sends yet: it stays until email is turned on.
+        useSetupRequiredStore.getState().show(['smtp']);
+        router.push('/workspace/mail');
       }}
     />
   );

@@ -137,6 +137,14 @@ function UsersPageContent() {
   useEffect(() => {
     void checkSmtp();
   }, [checkSmtp]);
+  // The email check can answer after the admin has gone to another page: nothing opens then.
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
   const askForEmailSetup = () => {
     const { held, show } = useSetupRequiredStore.getState();
     if (held) keepHeldQuestion(held);
@@ -347,6 +355,7 @@ function UsersPageContent() {
   // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
   const onInviteClick = async () => {
     const configured = isSmtpConfigured || (await checkSmtp());
+    if (!onPage.current) return;
     if (configured) navigateToInvitePanel();
     else if (configured === false) askForEmailSetup();
     else addToast({ variant: 'error', title: t('common.errorOccurred') });

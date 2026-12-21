@@ -36,6 +36,8 @@ describe('SetupPanel', () => {
     );
     fireEvent.click(await screen.findByText('save mail'));
     expect(push).toHaveBeenCalledWith('/workspace/mail');
+    expect(useSetupRequiredStore.getState().missing).toEqual(['smtp']);
+    useSetupRequiredStore.getState().dismiss();
   });
 
   it('shows the asked form in a dialog and closes on Escape', () => {

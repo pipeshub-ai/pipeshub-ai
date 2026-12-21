@@ -1,7 +1,7 @@
 import useSWR from 'swr';
 import { apiClient } from '@/lib/api';
 import { isProcessedError } from '@/lib/api/api-error';
-import { SWR_POLICY } from '@/lib/api/swr-cache';
+import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 
 export type SetupStepId = 'model' | 'embeddings' | 'storage' | 'app' | 'mail' | 'invite';
 
@@ -81,7 +81,8 @@ export async function readSetupDone(): Promise<SetupDone> {
   };
 }
 
-export const SETUP_STATUS_KEY = 'setup-list/status';
+// In the team connector namespace, so adding or removing one ticks its step at once.
+export const SETUP_STATUS_KEY = [SWR_NS.teamConnectorLists, 'setup-status'] as const;
 
 /** The setup steps with whether each is done, for the list and the setup chat; null steps for anyone but an admin. */
 export function useSetupProgress(isAdmin: boolean) {

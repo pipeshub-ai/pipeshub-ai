@@ -71,6 +71,8 @@ export function noteSettingsSaved(url: string | undefined, body?: unknown): void
     const sent = typeof body === 'string' ? body : JSON.stringify(body ?? {});
     kinds = kinds.filter((k) => url?.includes(`/providers/${k}/`) || sent.includes(`"modelType":"${k}"`));
   }
+  // Turning email off sets nothing up.
+  if (kinds.includes('smtp') && /"enabled":\s*false/.test(typeof body === 'string' ? body : JSON.stringify(body ?? {}))) return;
   useSetupRequiredStore.getState().resolve(kinds);
 }
 

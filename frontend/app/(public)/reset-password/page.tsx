@@ -15,6 +15,7 @@ import { discardAllChatDrafts } from '@/lib/storage/chat-drafts';
 import { discardAllChatUnread } from '@/lib/storage/chat-unread';
 import {
   PASSWORD_RESET_FAILURE_VARIANT,
+  INVITE_LIFETIME_SECONDS,
   INVITE_VS_RESET_LIFETIME_CUTOFF_SECONDS,
 } from './constants';
 import type { PasswordResetFailureVariant } from './types';
@@ -81,6 +82,8 @@ function ResetPasswordContent() {
   // submit a password just to discover the link is dead.
   const tokenLifetimeSeconds = user.iat && user.exp ? user.exp - user.iat : 0;
   const isInviteToken = tokenLifetimeSeconds > INVITE_VS_RESET_LIFETIME_CUTOFF_SECONDS;
+  // A reset link can be configured past an hour; only an invite lasts the two days that make this a first visit.
+  const joining = tokenLifetimeSeconds >= INVITE_LIFETIME_SECONDS;
 
   let failureVariant: PasswordResetFailureVariant | null = null;
   if (!token) {
@@ -107,7 +110,7 @@ function ResetPasswordContent() {
 
       <FormPanel splitLayout={splitLayout}>
         {success ? (
-          <PasswordResetSuccess joining={isInviteToken} />
+          <PasswordResetSuccess joining={joining} />
         ) : failureVariant ? (
           <PasswordResetFailure variant={failureVariant} />
         ) : (
@@ -117,7 +120,7 @@ function ResetPasswordContent() {
             disabled={false}
             onSuccess={handleSuccess}
             onInvalidToken={() => setTokenInvalidated(true)}
-            joining={isInviteToken}
+            joining={joining}
           />
         )}
       </FormPanel>

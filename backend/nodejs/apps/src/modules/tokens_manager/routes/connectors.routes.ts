@@ -1450,7 +1450,8 @@ export function createConnectorRouter(
     // Turning a sync off, or the agent switch, indexes nothing.
     (req, res, next) => {
       const body = req.body as { type?: string; enabled?: boolean } | undefined;
-      if (body?.type === 'agent' || body?.enabled === false) {
+      // Without `enabled` the service flips the state, so it may be turning a sync off.
+      if (body?.type === 'agent' || body?.enabled !== true) {
         next();
         return;
       }

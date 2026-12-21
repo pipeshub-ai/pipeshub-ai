@@ -10,7 +10,7 @@ vi.mock('@/config', () => ({
 vi.mock('@/lib/api/error-toast', () => ({ showErrorToast: mocks.showErrorToast }));
 
 import { apiClient } from '../axios-instance';
-import { missingSetupOf } from '../setup-required';
+import { noteSettingsSaved, missingSetupOf } from '../setup-required';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 /** Every request answers with this status and body, as the server would. */
@@ -42,6 +42,10 @@ describe('setup required', () => {
 
     expect(useSetupRequiredStore.getState().missing).toEqual(['smtp']);
     expect(mocks.showErrorToast).not.toHaveBeenCalled();
+
+    // Saving email settings with sending turned off sets nothing up.
+    noteSettingsSaved('/api/v1/configurationManager/smtpConfig/enabled', '{"enabled":false}');
+    expect(useSetupRequiredStore.getState().missing).toEqual(['smtp']);
   });
 
   it('SR-02 leaves any other refusal to the usual toast', async () => {
