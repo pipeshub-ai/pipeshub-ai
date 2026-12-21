@@ -175,7 +175,7 @@ def test_the_admin_checks_are_the_shared_ones_and_what_extensions_add(monkeypatc
     extensions = suite_extensions.modules("admin_routes")
     added = {name for module in extensions for name in getattr(module, "ADMIN_MIDDLEWARES", ())}
     assert routes.ADMIN_MIDDLEWARES == {"userAdminCheck", "platformAdminCheck"} | added
-    assert set(routes.SOURCE_READER_DIFFERS) == {
+    assert set(routes.SOURCE_READER_DIFFERS) == set(routes.SHARED_SOURCE_READER_DIFFERS) | {
         key for module in extensions for key in getattr(module, "SOURCE_READER_DIFFERS", {})}
 
 
