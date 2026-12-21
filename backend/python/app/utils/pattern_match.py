@@ -686,7 +686,11 @@ async def generate_grep_command_via_llm(
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
     from app.modules.agents.privacy.ledger import CallKind, model_call_scope
-    from app.utils.streaming import _apply_structured_output, _model_call_level, answer_error_class
+    from app.utils.streaming import (
+        _apply_structured_output,
+        _model_call_level,
+        answer_error_class,
+    )
 
     messages = [
         SystemMessage(content=_GREP_GENERATION_SYSTEM_PROMPT),

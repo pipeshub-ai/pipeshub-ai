@@ -274,7 +274,8 @@ class EntityEventService(BaseEventService):
             return True
 
         except Exception as e:
-            error_class.log_failure(self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="send_sync_event")
+            # Its one caller (appEnabled) acknowledges the event anyway: this line is the only record, at its class's level.
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="send_sync_event")
             return False
 
     # ORG EVENTS

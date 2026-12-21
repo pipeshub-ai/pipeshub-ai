@@ -209,11 +209,18 @@ async def test_a_step_whose_failure_redelivers_the_event_is_a_warning(caplog: py
     svc = _service(AsyncMock())
     with pytest.raises(RuntimeError):
         await svc._remove_personal_oauth_apps("org-1", "u-1")
-    svc.app_container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("bug"))
-    assert await svc._handle_sync_event("connectorStart", {"connectorId": "c-1"}) is False
 
     failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
     assert [(r.step, r.error_class, r.levelno) for r in failed] == [
         ("remove_personal_oauth_apps", "internal", logging.WARNING),
-        ("send_sync_event", "internal", logging.WARNING),
     ]
+
+
+async def test_a_sync_start_the_app_enabled_event_gets_past_keeps_its_class_level(caplog: pytest.LogCaptureFixture) -> None:
+    # appEnabled acknowledges the event whether the start went out or not: nothing later records the failure.
+    svc = _service(AsyncMock())
+    svc.app_container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("bug"))
+    assert await svc._handle_sync_event("drive.start", {"connectorId": "c-1"}) is False
+
+    (failed,) = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert (failed.step, failed.error_class, failed.levelno) == ("send_sync_event", "internal", logging.ERROR)

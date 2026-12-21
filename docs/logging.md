@@ -482,10 +482,10 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   `attempts_exhausted` (dead-lettered before running again), `no_handler`, `cancelled`. A rejected envelope is ERROR with no stack:
   most codes are our own configuration (a key rotation, a backlog older than the age limit), and each drops every message on the topic.
 - A handler logs its own failure once (`entity_event.failed`, `message.handler_failed`, `ai_config.refresh_failed`, and
-  `entity_event.step_failed` with `step` for a step whose failure asks for the message again) at WARNING, as the message will
-  be read again, and raises or returns false; `message.end` does not repeat its text, except on the dead-letter line, which is
-  the ERROR and carries it. A step the handler logs and gets past (the message is acknowledged) keeps its class's level: no
-  later line records it. PostgreSQL's `message.handler_failed` keeps its
+  `entity_event.step_failed` with `step` for a step whose failure the handler raises) at WARNING, as the message will be
+  read again; `message.end` does not repeat its text, except on the dead-letter line, which is the ERROR and carries it. A
+  step the handler logs and gets past (the message is acknowledged, as `send_sync_event` is under `appEnabled`) keeps its
+  class's level: no later line records it. PostgreSQL's `message.handler_failed` keeps its
   class's level on the last attempt and for a failure that is never retried. A handler returns true when done or when the
   message is not for it (skipped at DEBUG), false only to ask for it again, and raises on failure, so the consumer's classifier
   decides: a terminal error (4xx, validation, `NonRetryableError` for a malformed message) is dead-lettered on its first delivery,
