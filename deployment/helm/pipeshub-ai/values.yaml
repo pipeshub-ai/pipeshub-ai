@@ -1554,8 +1554,12 @@ qdrant:
   # runs the -unprivileged image as uid 1000 (SEC-D-10), non-root from the start,
   # so use it on a new volume; compatibility runs it as root, as the chart's
   # earlier root-running image did, so files that image wrote stay writable.
-  # A non-empty map is yours and is used as given. For io_uring set qdrant.ioUring.localhostProfile
-  # rather than a seccompProfile here: it keeps the settings above.
+  # A non-empty podSecurityContext is yours and is used as given. On hardened, each
+  # key you set in securityContext replaces only that key of the restricted
+  # defaults (no privilege escalation, non-root, all capabilities dropped), so
+  # readOnlyRootFilesystem=false keeps the rest; on compatibility it is used as
+  # given. For io_uring set qdrant.ioUring.localhostProfile rather than a
+  # seccompProfile here: it keeps the settings above.
   podSecurityContext: {}
   securityContext: {}
   nodeSelector: {}

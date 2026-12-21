@@ -2052,7 +2052,12 @@ Usage: include "pipeshub-ai.storeSecurityContext" (dict "root" $ "securityContex
 {{- if include "pipeshub-ai.storeReadOnlyRoot" (dict "root" .root "securityContext" $ctx) -}}
 {{- $_ := set $ctx "readOnlyRootFilesystem" true -}}
 {{- end -}}
+{{- /* A null securityContext rendered as null before this helper; {} would change the pod template and roll the store. */ -}}
+{{- if and (kindIs "invalid" .securityContext) (not $ctx) -}}
+null
+{{- else -}}
 {{- toYaml $ctx -}}
+{{- end -}}
 {{- end -}}
 
 {{/* As pipeshub-ai.storeSecurityContext, as a `securityContext:` key, or nothing when the map is empty. */}}
@@ -2065,9 +2070,11 @@ securityContext:
 {{- end -}}
 
 {{/*
-Qdrant's pod and container securityContext. A non-empty value is the operator's and wins. Unset, hardened runs the
--unprivileged image as uid 1000 (SEC-D-10); compatibility runs it as root, as upstream's root-running image did, so a
-volume that image wrote stays writable.
+Qdrant's pod and container securityContext. Unset, hardened runs the -unprivileged image as uid 1000 (SEC-D-10);
+compatibility runs it as root, as upstream's root-running image did, so a volume that image wrote stays writable.
+A non-empty pod value is the operator's and wins whole: it names the uid and gid. On hardened, each key the operator
+sets in the container value replaces only that key of the restricted defaults, so turning off one setting (such as
+readOnlyRootFilesystem) keeps the others; on compatibility the container value is used as given.
 */}}
 {{- define "pipeshub-ai.qdrantPodSecurityContext" -}}
 {{- if .Values.qdrant.podSecurityContext -}}
@@ -2089,17 +2096,14 @@ fsGroupChangePolicy: OnRootMismatch
 {{- end -}}
 
 {{- define "pipeshub-ai.qdrantSecurityContext" -}}
-{{- if .Values.qdrant.securityContext -}}
-{{- toYaml .Values.qdrant.securityContext -}}
-{{- else if eq (include "pipeshub-ai.hardened" .) "true" -}}
-allowPrivilegeEscalation: false
-runAsNonRoot: true
-capabilities:
-  drop:
-    - ALL
-{{- else -}}
-{}
+{{- $ctx := dict -}}
+{{- if eq (include "pipeshub-ai.hardened" .) "true" -}}
+{{- $ctx = dict "allowPrivilegeEscalation" false "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) -}}
 {{- end -}}
+{{- range $key, $value := (.Values.qdrant.securityContext | default dict) -}}
+{{- $_ := set $ctx $key $value -}}
+{{- end -}}
+{{- toYaml $ctx -}}
 {{- end -}}
 
 {{/*

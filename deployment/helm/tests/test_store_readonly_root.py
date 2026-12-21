@@ -17,6 +17,9 @@ A read-only root filesystem for the data stores the chart runs (storeSecurity.re
   root, and no pod repeats a volume name or a container mount path, or a key of its manifest (one `volumes` list).
 - RO-6: Neo4j on a read-only root refuses to render when it would start as root (its entrypoint changes ownership in the
   image); the compatibility profile and the store's own opt-out still allow root.
+- RO-7: a store securityContext set to null renders as null on the compatibility profile, as before this feature, so
+  the pod template does not change; on hardened=true, Qdrant's container keeps the restricted defaults under any key
+  the operator sets (readOnlyRootFilesystem=false opts out of the read-only root only), and an explicit value wins.
 
 The checks render the chart (skipped when helm is not on PATH).
 """
@@ -272,6 +275,35 @@ class StoreReadOnlyRootTest(unittest.TestCase):
         self.assert_read_only(workloads(render(*CHART_STORES, *root)), "ci-pipeshub-ai-neo4j", False)
         own = ["--set", "neo4j.securityContext.readOnlyRootFilesystem=false"]
         self.assert_read_only(workloads(render(*CHART_STORES, *HARDENED, *root, *own)), "ci-pipeshub-ai-neo4j", False)
+
+
+    def test_ro7_a_null_store_security_context_stays_null(self) -> None:
+        nulls = [arg for store in ("neo4j", "etcd", "arango") for arg in ("--set", f"{store}.securityContext=null")]
+        found = workloads(render(*CHART_STORES, *nulls))
+        for name, cname in [("ci-pipeshub-ai-neo4j", "neo4j"), ("ci-pipeshub-ai-etcd", "etcd"),
+                            ("ci-pipeshub-ai-arango", "arango")]:
+            container = containers(found[name])[cname]
+            with self.subTest(workload=name):
+                self.assertIn("securityContext", container)
+                self.assertIsNone(container["securityContext"])
+
+    def test_ro7_qdrant_root_opt_out_keeps_the_restricted_container(self) -> None:
+        found = workloads(render(*CHART_STORES, *HARDENED, "--set", "qdrant.securityContext.readOnlyRootFilesystem=false"))
+        doc = found["ci-pipeshub-ai-qdrant"]
+        self.assert_read_only(found, "ci-pipeshub-ai-qdrant", False)
+        self.assert_no_scratch(doc)
+        for cname, container in containers(doc).items():
+            ctx = container["securityContext"]
+            with self.subTest(container=cname):
+                self.assertIs(ctx["allowPrivilegeEscalation"], False)
+                self.assertIs(ctx["runAsNonRoot"], True)
+                self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
+        mine = workloads(render(*CHART_STORES, *HARDENED, "--set", "qdrant.securityContext.allowPrivilegeEscalation=true"))
+        ctx = containers(mine["ci-pipeshub-ai-qdrant"])["qdrant"]["securityContext"]
+        self.assertIs(ctx["allowPrivilegeEscalation"], True)
+        self.assertEqual(ctx["capabilities"]["drop"], ["ALL"])
+        compat = workloads(render(*CHART_STORES, "--set", "qdrant.securityContext.runAsUser=1000"))
+        self.assertEqual(containers(compat["ci-pipeshub-ai-qdrant"])["qdrant"]["securityContext"], {"runAsUser": 1000})
 
 
 if __name__ == "__main__":

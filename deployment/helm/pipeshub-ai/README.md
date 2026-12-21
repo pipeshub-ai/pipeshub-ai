@@ -1055,7 +1055,7 @@ tell), so:
 | `config.sandboxMode` | `docker` (app-pod DinD behind the policy proxy) | `broker` (a separate sandbox-broker pod) |
 | `kafka.auth.enabled` | PLAINTEXT listeners, no login in the app | SCRAM-SHA-512 on both listeners (SEC-D-06) |
 | `mongodb.builtin.nonRoot` | the entrypoint starts as root and drops to `mongodb` | `mongodb` (999) from the start, restricted container |
-| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container |
+| `qdrant.podSecurityContext` / `securityContext` (empty) | the `-unprivileged` image run as root, so files an earlier root-running image wrote stay writable | uid 1000, non-root, restricted container; a key you set in `qdrant.securityContext` replaces only that key of the restricted container |
 | `PIPESHUB_HARDENED` in the app | `false`: the services' compatibility profile | `true`: the hardened profile |
 
 An explicit value for any row wins over `hardened`. Before you turn on `hardened` for an existing release: Qdrant's
