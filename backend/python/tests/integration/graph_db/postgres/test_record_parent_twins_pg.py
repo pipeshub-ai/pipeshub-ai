@@ -84,6 +84,12 @@ async def test_a_reader_of_every_folder_keeps_every_parent(stores, org, shape: s
         await twins.case_full_reader(*stores, org, shape)
 
 
+@pytest.mark.parametrize("shape", SHAPES)
+async def test_a_link_the_file_hides_is_listed_for_nobody(stores, org, shape: str) -> None:
+    with _in(org):
+        await twins.case_hidden_link_is_not_listed(*stores, org, shape)
+
+
 async def test_an_access_check_that_cannot_answer_names_no_parent(stores, org) -> None:
     with _in(org):
         await twins.case_fail_closed(*stores, org, "box")

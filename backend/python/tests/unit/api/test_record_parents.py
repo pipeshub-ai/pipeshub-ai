@@ -228,6 +228,18 @@ async def test_a_source_whose_link_names_only_the_item_keeps_it(connector: str) 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("connector", [Connectors.S3.value, Connectors.BOX.value, Connectors.LOCAL_FS.value])
+async def test_a_link_the_record_hides_is_its_page_even_for_a_source_that_keeps_links(connector: str) -> None:
+    details = _details(connector)
+    details["record"]["webUrl"] = "https://console.example/buckets/fin/Board%20Only/plan.pdf"
+    details["record"]["hideWeburl"] = True
+    await _run(_graph({"file"}), details)
+    record = details["record"]
+    assert "Board%20Only" not in str(details)
+    assert (record["webUrl"], record["hideWeburl"]) == ("/record/file", True)
+
+
+@pytest.mark.asyncio
 async def test_a_container_level_source_keeps_its_stored_path() -> None:
     details = _details(Connectors.LOCAL_FS.value)
     told = await _run(_graph({"file"}), details)

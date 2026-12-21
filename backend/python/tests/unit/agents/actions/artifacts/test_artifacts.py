@@ -15,7 +15,7 @@ from neo4j.exceptions import ServiceUnavailable
 
 from app.modules.agents.context.told_files import TOLD_FILES_KEY, ToldFiles
 from app.agents.actions.artifacts.artifacts import ArtifactManager
-from app.config.constants.arangodb import OriginTypes
+from app.config.constants.arangodb import Connectors, OriginTypes
 from app.models.entities import ArtifactType, LifecycleStatus
 from app.services.artifact_registry import ArtifactMetadata, ArtifactVersion, VersionConflictError
 from app.services.artifact_registry.access import AccessDeniedError, ArtifactNotFoundError
@@ -533,12 +533,30 @@ class TestRecordDownloadLinksAreRemembered:
         assert not manager.chat_state.get(ISSUED_DOWNLOAD_LINKS_KEY)
 
     async def test_connector_record_gives_its_source_link(self) -> None:
-        graph = _record_graph(record=_upload_record(origin=OriginTypes.CONNECTOR), acl_access=True)
-        manager, _ = _make_manager(graph_provider=graph)
+        record = _upload_record(origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
 
         _, payload = await manager.get_record_download_url(record_id="rec-1")
 
         assert json.loads(payload)["source_url"] == "https://drive.example/x"
+
+    @pytest.mark.parametrize(("connector", "link"), [
+        ("ONEDRIVE", "https://contoso-my.sharepoint.com/personal/a/Documents/Board%20Only%20-%20Layoffs/plan.docx"),
+        ("SHAREPOINT ONLINE", "https://contoso.sharepoint.com/sites/hr/Shared%20Documents/Board%20Only%20-%20Layoffs/p.docx"),
+        ("DROPBOX", "https://www.dropbox.com/home/Board%20Only%20-%20Layoffs/plan.docx"),
+        (None, "https://drive.example/Board%20Only%20-%20Layoffs/x"),
+    ])
+    async def test_a_source_link_that_may_spell_folders_is_the_records_own_page(
+        self, connector: str | None, link: str,
+    ) -> None:
+        """A reader granted the file only must not learn the folders above it from the link put in an artifact."""
+        record = _upload_record(origin=OriginTypes.CONNECTOR, weburl=link, connector_name=connector)
+        manager, _ = _make_manager(graph_provider=_record_graph(record=record, acl_access=True))
+
+        _, payload = await manager.get_record_download_url(record_id="rec-1")
+
+        assert "Board%20Only" not in payload
+        assert json.loads(payload)["source_url"] == "/record/rec-1"
 
     async def test_connector_record_with_a_hidden_link_gives_no_source_link(self) -> None:
         """A link the record hides (an object-store console link) never reaches the model."""

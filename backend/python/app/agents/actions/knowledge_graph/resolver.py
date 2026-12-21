@@ -48,7 +48,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record, answered_link, hides_web_url, record_page
+from app.models.entities import Record, answered_link
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.not_indexed import is_not_indexed
@@ -194,9 +194,7 @@ def _record_to_match(
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=None if record.hide_weburl else (
-                record_page(record.id) if hides_web_url(False, record.connector_name) and record.id else record.weburl
-            ),
+            web_url=answered_link(record.weburl, record.hide_weburl, record.connector_name, record.id),
             indexing_status=_lookup_status(
                 record.indexing_status, getattr(record, "is_file", None), record.mime_type,
             ),

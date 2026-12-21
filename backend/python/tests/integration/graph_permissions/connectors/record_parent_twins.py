@@ -135,9 +135,11 @@ async def _user(provider: Any, org_id: str, email: str) -> tuple[str, str]:  # n
     return key, uid
 
 
-async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, variant: str) -> World:  # noqa: ANN401
+async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, variant: str,  # noqa: ANN401
+                      *, hide_link: bool = False) -> World:
     """One world. ``kind`` is ``name`` (``variant`` is the hidden folder's name) or ``exists`` (``variant`` is
-    ``with`` or ``without`` the hidden folder)."""
+    ``with`` or ``without`` the hidden folder). ``hide_link``: the file hides its link, as an object-store
+    connector writes it."""
     shape = SHAPES[shape_name]
     provider = backend.provider
     processor, _ = build_processor(provider, org_id)
@@ -156,7 +158,7 @@ async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, var
         org_id=org_id, name="Ops Drive", external_group_id=w.drive, connector_name=shape.connector, connector_id=connector_id,
         group_type=RecordGroupType.DRIVE, inherit_permissions=False), drive_grants)])
 
-    def record(name: str, parent: FileRecord | None, chain: list[str], *, folder: bool) -> FileRecord:
+    def record(name: str, parent: FileRecord | None, chain: list[str], *, folder: bool, hide: bool = False) -> FileRecord:
         rid = str(uuid.uuid4())
         return FileRecord(
             id=rid, org_id=org_id, record_name=name, record_type=RecordType.FILE,
@@ -167,7 +169,7 @@ async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, var
             parent_external_record_id=parent.external_record_id if parent else None,
             parent_record_type=RecordType.FILE if parent else None,
             inherit_permissions=False, rewrite_permissions=True,
-            path=shape.path(chain, name, is_file=not folder), weburl=shape.link(chain, name, rid),
+            path=shape.path(chain, name, is_file=not folder), weburl=shape.link(chain, name, rid), hide_weburl=hide,
         )
 
     batch: list[tuple[FileRecord, list[Permission]]] = []
@@ -185,7 +187,7 @@ async def build_world(backend: Any, org_id: str, shape_name: str, kind: str, var
         parent = w.records["visible"] = record("Visible", parent, chain, folder=True)
         batch.append((parent, [ana, cal]))
         chain = [*chain, "Visible"]
-    w.records["file"] = record(FILE, parent, chain, folder=False)
+    w.records["file"] = record(FILE, parent, chain, folder=False, hide=hide_link)
     batch.append((w.records["file"], [ana, cal]))
     await processor.on_new_records(batch)
     return w
@@ -513,6 +515,31 @@ async def case_full_reader(writer: Any, reader: Any, org_id: str, shape: str) ->
         assert link == w.file.weburl, link
     else:
         assert link == f"/record/{w.file.id}" and record.get("hideWeburl") is True, record
+
+
+def _file_row(listed: dict[str, Any]) -> dict[str, Any]:
+    [row] = [item for item in listed["items"] if item.get("name") == FILE]
+    return row
+
+
+async def case_hidden_link_is_not_listed(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401
+    """The store's Knowledge Hub rows and node lookup carry the file's ``hideWeburl``, so a link the file hides is
+    listed for nobody, and the record API gives its page; a twin that keeps its link lists it (a source whose links
+    name the item alone) or its page."""
+    from app.config.constants.arangodb import FOLDER_MIME_TYPES
+
+    hidden = await build_world(writer, org_id, shape, "exists", "without", hide_link=True)
+    kept = await build_world(writer, org_id, shape, "exists", "without")
+    for person in ("ana", "cal"):
+        assert _file_row(await knowledge_hub(reader, hidden, person)).get("webUrl") is None, (shape, person)
+        node = await reader.get_knowledge_hub_node_access(
+            hidden.file.id, hidden.users[person][0], org_id, list(FOLDER_MIME_TYPES))
+        assert node and node.get("hideWeburl") is True and node.get("webUrl") == hidden.file.weburl, node
+        record = _record(await record_api(reader, hidden, person))     # the record API: one meaning for the flag
+        assert (record.get("webUrl"), record.get("hideWeburl")) == (f"/record/{hidden.file.id}", True), record
+        assert hidden.file.weburl not in json.dumps(record), record
+        shown = _file_row(await knowledge_hub(reader, kept, person)).get("webUrl")
+        assert shown == (kept.file.weburl if shape in ITEM_LINK_SHAPES else f"/record/{kept.file.id}"), (shape, shown)
 
 
 async def case_fail_closed(writer: Any, reader: Any, org_id: str, shape: str) -> None:  # noqa: ANN401

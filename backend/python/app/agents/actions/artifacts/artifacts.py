@@ -33,7 +33,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
-from app.models.entities import RecordType
+from app.models.entities import RecordType, answered_link
 from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import infer_artifact_type
@@ -673,7 +673,10 @@ class ArtifactManager:
                 "is available. To use this content in an artifact, use the text already "
                 "provided in search results rather than trying to link to the source file."
             ),
-            "source_url": None if record.hide_weburl else (record.weburl or None),
+            # A source whose links may spell folders above the file gives the record's own page.
+            "source_url": answered_link(
+                record.weburl, record.hide_weburl, getattr(record, "connector_name", None), record.id,
+            ),
             "file_name": record.record_name,
             "hint": (
                 "source_url is a link to the file in its source system (e.g. Google Drive). "

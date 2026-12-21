@@ -2211,9 +2211,9 @@ class RetrievalService:
                         result["metadata"]["connectorId"] = record.get("connectorId", None)
                         result["metadata"]["connectorInstanceName"] = record.get("connectorInstanceName")
                         result["metadata"]["kbId"] = record.get("kbId", None)
-                        # A source link that names folders is the record's page, for every reader.
+                        # A link the record hides, or one that may name folders, is the record's page, for every reader.
                         link = stored_link_fields(record, record_id)
-                        if hides_web_url(False, record.get("connectorName")):
+                        if link["hideWeburl"]:
                             record.update(link)
                         weburl = link["webUrl"]
                         result["metadata"]["webUrl"] = weburl
@@ -2413,7 +2413,7 @@ class RetrievalService:
                     weburl = mail.get("webUrl")
                     fallback_mimetype = "text/html"
 
-                if weburl and not hides_web_url(False, record.get("connectorName")):
+                if weburl and not hides_web_url(record.get("hideWeburl"), record.get("connectorName")):
                     resolved_weburl = substitute_user_email(
                         weburl, user_email, record.get("connectorName")
                     )

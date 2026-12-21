@@ -27,6 +27,7 @@ from app.agents.agent_loop.protocol.retrieval_context import (
     RetrievedRecordPayload,
     TableTruncationPayload,
 )
+from app.models.entities import answered_link
 from app.modules.retrieval.context.units import unit_block_indices
 from app.modules.retrieval.provenance import (
     RETRIEVED_BY_KEY,
@@ -166,11 +167,16 @@ class RetrievalContextLedger:
             return existing
         record = records_map.get(virtual_record_id) or {}
         meta = metadata or {}
+        record_id = _str_or_none(record.get("id") or meta.get("recordId"))
+        # The frame reaches the reader: their link, never the stored one (a graph read's map holds it raw).
+        web_url = answered_link(
+            record.get("weburl"), record.get("hide_weburl"), record.get("connector_name"), record_id,
+        ) if record else answered_link(meta.get("webUrl"), meta.get("hideWeburl"), meta.get("connector"), record_id)
         delta = _RecordDelta(
             virtual_record_id=virtual_record_id,
-            record_id=_str_or_none(record.get("id") or meta.get("recordId")),
+            record_id=record_id,
             record_name=_str_or_none(record.get("record_name") or meta.get("recordName")),
-            web_url=_str_or_none(record.get("weburl") or meta.get("webUrl")),
+            web_url=web_url,
         )
         deltas[virtual_record_id] = delta
         self._seen_records.add(virtual_record_id)

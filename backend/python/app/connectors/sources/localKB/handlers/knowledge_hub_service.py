@@ -60,8 +60,7 @@ from app.exceptions.graph_db_exceptions import (
 )
 from app.models.entities import (
     RecordType,
-    hides_web_url,
-    record_page,
+    answered_link,
     substitute_user_email,
 )
 from app.modules.demo_data.access import excluded_demo_connector_ids
@@ -1573,6 +1572,7 @@ class KnowledgeHubService:
                 "mimeType": doc.get("mimeType"),
                 "extension": doc.get("extension"),
                 "webUrl": doc.get("webUrl"),
+                "hideWeburl": doc.get("hideWeburl"),
                 # A container opens whether or not it holds anything; a file is
                 # listed without the extra read that would tell.
                 "hasChildren": node.node_type in ("recordGroup", "folder"),
@@ -1636,10 +1636,12 @@ class KnowledgeHubService:
 
     @staticmethod
     def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
-        """A node's link, or for a source whose links spell folders, a record's own page (none for a group)."""
-        if doc.get('webUrl') and hides_web_url(False, doc.get('connector')):
-            return record_page(doc_id) if node_type in (NodeType.RECORD, NodeType.FOLDER) and doc_id else None
-        return doc.get('webUrl')
+        """A node's link: none when it hides it; for a source whose links spell folders, a record's own page (none for
+        a group)."""
+        return answered_link(
+            doc.get('webUrl'), doc.get('hideWeburl'), doc.get('connector'), doc_id or None,
+            is_record=node_type in (NodeType.RECORD, NodeType.FOLDER),
+        )
 
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""

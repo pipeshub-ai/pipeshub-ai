@@ -11,8 +11,8 @@ it does not depend on a folder they cannot read, not even on whether one exists:
   keeps of a null;
 - the source path is rebuilt from the reader's trail (its readable folders, the library ``root`` left out), for every
   reader, unless the source's access is never finer than its containers (``SOURCE_PATH_AS_STORED``);
-- the source link is kept only for a source that keeps its link (``keeps_source_link``); every other source gives
-  every reader the record's own page.
+- the source link is kept only for a source that keeps its link (``keeps_source_link``) and a record that does not
+  hide it (``hideWeburl``); every other record gives every reader its own page.
 
 When the check cannot run, every parent goes and the path is withheld: names are lost, never shown unchecked.
 """
@@ -30,7 +30,7 @@ from app.api.connection_limit import (
     _RECORD_PARENT_FIELDS,
     SOURCE_PATH_FIELDS,
 )
-from app.models.entities import SOURCE_PATH_AS_STORED, keeps_source_link, record_page
+from app.models.entities import SOURCE_PATH_AS_STORED, hides_web_url, record_page
 from app.modules.retrieval.selection_scope import resolve_user_key
 from app.utils.error_class import log_failure
 
@@ -78,7 +78,7 @@ def _set_paths(value: object, path: str | None) -> None:
 
 
 def _own_page(doc: dict[str, Any], rid: str) -> None:
-    """The record's own page in place of a source link that names folders, on the record and its file."""
+    """The record's own page in place of a source link it hides or that may name folders, on the record and its file."""
     for holder in (doc, doc.get("fileRecord"), doc.get("mailRecord"), doc.get("ticketRecord")):
         if isinstance(holder, dict) and holder.get("webUrl"):
             holder["webUrl"] = record_page(rid)
@@ -115,7 +115,7 @@ async def hide_record_parents_from_reader(
     holder = payload if isinstance(payload, dict) else {}
     records = list(_record_holders(payload))
     for doc in records:
-        if not keeps_source_link(_connector(doc)):
+        if hides_web_url(doc.get("hideWeburl"), _connector(doc)):
             _own_page(doc, _record_id(doc) or "")
     boxed = {key: holder[key].get("id") for key in containers if isinstance(holder.get(key), dict)}
     if not records and not boxed:

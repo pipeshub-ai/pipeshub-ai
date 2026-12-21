@@ -51,6 +51,7 @@ from app.models.entities import (
     TicketRecord,
     clean_edition_fields,
     edition_fields_of,
+    shown_web_url,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
 from app.modules.agents.privacy.ledger import note_shown
@@ -1452,7 +1453,10 @@ def _base_record_context_metadata_from_graph(
     external_id = base_graph_doc.get("externalRecordId") or "N/A"
     connector_id = base_graph_doc.get("connectorId") or "N/A"
     mime_type = base_graph_doc.get("mimeType")
-    web_url = base_graph_doc.get("webUrl")
+    web_url = shown_web_url(
+        base_graph_doc.get("webUrl"), base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName"),
+        base_graph_doc.get("id") or base_graph_doc.get("_key"), frontend_url,
+    )
 
     lines = [
         f"Record ID: {record_id}",
@@ -1464,9 +1468,7 @@ def _base_record_context_metadata_from_graph(
     ]
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
-    if web_url and not hides_web_url(base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName")):
-        if not str(web_url).startswith("http") and frontend_url:
-            web_url = f"{frontend_url.rstrip('/')}/{str(web_url).lstrip('/')}"
+    if web_url:
         lines.append(f"Web URL: {web_url}")
     return "\n".join(lines)
 
@@ -4122,10 +4124,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             if preview_renderable is None:
                 preview_renderable = record.get("preview_renderable", True)
 
-            hide_weburl = meta.get("hideWeburl")
-            if hide_weburl is None:
-                hide_weburl = record.get("hide_weburl", False)
-            hide_weburl = hides_web_url(hide_weburl, meta.get("connector") or record.get("connector_name"))
+            # Either flag hides the link: a hit cannot reopen a link its record hides.
+            hide_weburl = hides_web_url(
+                meta.get("hideWeburl") or record.get("hide_weburl"), meta.get("connector") or record.get("connector_name"),
+            )
 
             web_url = meta.get("webUrl") or record.get("weburl", "")
             origin = meta.get("origin") or record.get("origin", "")
@@ -4135,8 +4137,9 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             live = is_live_record_id(recordId)
             if live:
                 preview_renderable = False
-            if hide_weburl and recordId and not live:
-                web_url = f"/record/{recordId}"
+            if hide_weburl:
+                # Never the stored link: the record's own page, or none for a live record or one with no id.
+                web_url = f"/record/{recordId}" if recordId and not live else ""
             elif (
                 web_url
                 and origin != "UPLOAD"

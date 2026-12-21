@@ -75,9 +75,9 @@ def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
     Relative paths are prefixed with *frontend_url*; already-absolute URLs
     pass through unchanged.  Returns ``None`` when *weburl* is falsy, or when
     a relative path cannot be resolved — a guessed host would produce a link
-    that does not work in the deployment.
+    that does not work in the deployment. A value that is not a string (a corrupt document) gives none.
     """
-    if not weburl:
+    if not weburl or not isinstance(weburl, str):
         return None
     if weburl.startswith("http"):
         return weburl
@@ -137,7 +137,8 @@ ITEM_ONLY_LINKS = _sources(
 def keeps_source_link(connector_name: object) -> bool:
     """Whether a record of this source keeps its stored link (every other source answers the record's own page)."""
     name = getattr(connector_name, "value", connector_name)
-    return name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS
+    # A name that is not a string (a corrupt document) keeps nothing.
+    return isinstance(name, str) and (name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS)
 
 
 def hides_web_url(hide_weburl: object, connector_name: object) -> bool:
@@ -154,20 +155,20 @@ def answered_link(
     web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, is_record: bool = True,
 ) -> str | None:
     """A stored link as answered to a reader: none when hidden or absent; for a source whose links may spell folders,
-    a record's own page (a group or app has none); the stored link otherwise."""
+    a record's own page (a group or app has none); the stored link otherwise. A link that is not a string gives none."""
     if hide_weburl or not web_url:
         return None
     if not keeps_source_link(connector_name):
         return record_page(node_id) if is_record and node_id else None
-    return web_url
+    return web_url if isinstance(web_url, str) else None
 
 
 def stored_link_fields(doc: dict[str, Any], record_id: str) -> dict[str, Any]:
-    """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, unless its
-    source keeps its link; its own otherwise."""
-    if hides_web_url(False, doc.get("connectorName")):
+    """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, when the
+    record hides its link or its source may not keep it; its own otherwise."""
+    if hides_web_url(doc.get("hideWeburl"), doc.get("connectorName")):
         return {"webUrl": record_page(record_id), "hideWeburl": True}
-    return {"webUrl": doc.get("webUrl"), "hideWeburl": bool(doc.get("hideWeburl", False))}
+    return {"webUrl": doc.get("webUrl"), "hideWeburl": False}
 
 
 def shown_web_url(

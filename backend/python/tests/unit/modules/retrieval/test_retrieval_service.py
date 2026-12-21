@@ -1717,6 +1717,34 @@ class TestSearchWithFilters:
         assert sr["metadata"]["webUrl"] == "https://example.com/file"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("mime", ["application/pdf", None])
+    async def test_a_link_the_record_hides_is_its_page_on_every_part_of_the_answer(
+        self, retrieval_service, mock_graph_provider, mime
+    ) -> None:
+        """One meaning for hideWeburl: the hit, the record and the file lookup give the record's page, never the
+        stored console link, even for a source that keeps its links."""
+        console = "https://console.aws.example/s3/buckets/fin/Board%20Only/plan.pdf"
+        mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
+        mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
+        mock_graph_provider.get_records_by_record_ids.return_value = [{
+            "_key": "rec1", "virtualRecordId": "vr1", "connectorName": "S3", "origin": "CONNECTOR",
+            "recordName": "plan.pdf", "webUrl": console, "hideWeburl": True, "recordType": "FILE",
+            **({"mimeType": mime} if mime else {}),
+        }]
+        mock_graph_provider.get_nodes_by_field_in.return_value = [
+            {"id": "rec1", "webUrl": console, "mimeType": "application/pdf"},
+        ]
+        retrieval_service._execute_parallel_searches = AsyncMock(return_value=[{
+            "score": 0.9, "content": "c", "citationType": "vectordb|document",
+            "metadata": {"virtualRecordId": "vr1", "orgId": "o1"},
+        }])
+        result = await retrieval_service.search_with_filters(queries=["test"], user_id="u1", org_id="o1")
+        assert "Board%20Only" not in str(result)
+        hit = result["searchResults"][0]["metadata"]
+        assert (hit["webUrl"], hit["hideWeburl"]) == ("/record/rec1", True)
+        assert [r.get("webUrl") for r in result.get("records") or []] in ([], ["/record/rec1"])
+
+    @pytest.mark.asyncio
     async def test_a_hit_whose_file_is_looked_up_keeps_its_rank_among_equal_scores(
         self, retrieval_service, mock_graph_provider
     ) -> None:
