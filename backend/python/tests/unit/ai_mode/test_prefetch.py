@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import TYPE_CHECKING, Any
+import subprocess
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -887,3 +888,84 @@ def test_the_check_of_a_named_models_directory_leaves_the_converter_to_hash_it_a
     assert docling_processor._baked_choice(docling_processor._table_mode_name())[1] == "image"
     assert verify.call_count == 2  # the converter hashed it itself
     assert docling_processor._baked_verified == {str(named): True}
+
+
+def _drop_docling_from_cache(hub: Path) -> None:
+    import shutil
+
+    for repo in prefetch.DOCLING_REPOS:
+        shutil.rmtree(hub / f"models--{repo.replace('/', '--')}")
+
+
+def _load_in_process(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+    """``subprocess.run`` for the load child, run here: the real ``docling_models load`` on the directory it names."""
+    from app.modules.parsers.pdf import docling_models
+
+    assert cmd[1:4] == ["-m", "app.modules.parsers.pdf.docling_models", "load"]
+    assert kwargs["timeout"] == prefetch.DOCLING_LOAD_TIMEOUT_SECONDS
+    env = cast("dict[str, str]", kwargs["env"])
+    assert env["HF_HUB_OFFLINE"] == "1" and env["TRANSFORMERS_OFFLINE"] == "1"
+    return subprocess.CompletedProcess(cmd, docling_models.main(cmd[3:]), b"", b"")
+
+
+@pytest.mark.timeout(300)  # a real load of the PDF models
+def test_a_damaged_image_directory_fails_the_check_and_names_it(hub, baked, monkeypatch, capsys) -> None:
+    """Every file at its pinned size, so the size check passes, but none of them loads (a damaged image). Offline,
+    with no copy in the cache, the check loads the models once, fails, and names the directory and the fix."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    _fill(hub)
+    _drop_docling_from_cache(hub)
+    _bake_docling(baked)  # zero-filled weights: the right sizes, not loadable
+    assert prefetch.missing() == []  # the size check alone passes it
+    monkeypatch.setattr(subprocess, "run", _load_in_process)
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert f"Docling's PDF models in the image's directory {baked} did not load" in err
+    assert "pull the app image again" in err and "PIPESHUB_DOCLING_MODELS_DIR=off" in err
+
+
+def test_a_damaged_image_directory_with_the_models_in_the_cache_passes_with_a_note(hub, baked, monkeypatch, capsys) -> None:
+    """The parser falls back to the cache when the image's directory does not load, so the install still works."""
+    _fill(hub)
+    _bake_docling(baked)
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
+    assert prefetch.main(["--check"]) == 0
+    assert "the copy in the model cache (HF_HOME) is used instead" in capsys.readouterr().err
+
+
+def test_a_damaged_operators_directory_fails_the_check_whatever_the_cache_holds(hub, baked, monkeypatch, capsys) -> None:
+    _fill(hub)
+    _bake_docling(baked)
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: False, raising=False)
+    assert prefetch.main(["--check"]) == 1
+    err = capsys.readouterr().err
+    assert f"Docling's PDF models in {baked} (DOCLING_ARTIFACTS_PATH) did not load" in err
+    assert f"fill the directory DOCLING_ARTIFACTS_PATH names ({baked}) or unset it" in err
+
+
+def test_a_load_that_does_not_finish_fails_the_check_at_the_constant_timeout(hub, baked, monkeypatch, capsys) -> None:
+    _fill(hub)
+    _drop_docling_from_cache(hub)
+    _bake_docling(baked)
+    seen: dict = {}
+
+    def hung(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd, cast("float", kwargs["timeout"]))
+
+    monkeypatch.setattr(subprocess, "run", hung)
+    assert prefetch.main(["--check"]) == 1
+    assert seen["timeout"] == prefetch.DOCLING_LOAD_TIMEOUT_SECONDS
+    assert f"did not load within {prefetch.DOCLING_LOAD_TIMEOUT_SECONDS} seconds" in capsys.readouterr().err
+
+
+def test_models_that_load_pass_and_the_cache_alone_is_not_loaded(hub, baked, monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(prefetch, "_load_docling", lambda directory: calls.append(directory) or True, raising=False)
+    _fill(hub)
+    assert prefetch.main(["--check"]) == 0  # a bare image directory: Docling reads the cache, nothing to load
+    assert calls == []
+    _bake_docling(baked)
+    assert prefetch.main(["--check"]) == 0
+    assert calls == [str(baked)]

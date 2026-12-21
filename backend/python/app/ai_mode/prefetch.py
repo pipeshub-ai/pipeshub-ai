@@ -2,7 +2,7 @@
 (Docling's two models are the exception: when the image carries them, ``missing`` finds them there.)
 
     python -m app.ai_mode.prefetch [MODEL ...]   # download (needs a route to huggingface.co); MODEL adds an embedder
-    python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing
+    python -m app.ai_mode.prefetch --check       # exit 1 and name what is missing (or Docling's models that do not load)
 
 Both also check OnnxTR's OCR models (``app/modules/ocr/models.py``), which the image bakes into ``OCR_MODEL_DIR``
 rather than the Hugging Face cache; the fetch downloads any missing there. Only models the fetch can download are
@@ -34,6 +34,7 @@ import contextlib
 import json
 import os
 import posixpath
+import subprocess
 import sys
 import threading
 import uuid
@@ -93,6 +94,9 @@ SETTINGS_READ_TIMEOUT_S: Final = 3.0
 NEW_INSTALL_ENV: Final = "PIPESHUB_PREFETCH_NEW_INSTALL"
 # The exit status when every other model is there but the saved embedder could not be looked up.
 UNRESOLVED_EXIT: Final = 2
+# The check loads Docling's PDF models once from the directory it reads them from: a damaged file passes the size check,
+# and an offline install cannot repair it later. Loading takes seconds to a minute on a CPU; this bounds a hung load.
+DOCLING_LOAD_TIMEOUT_SECONDS: Final = 600
 
 
 class UnresolvedSettings(RuntimeError):
@@ -316,6 +320,66 @@ def _docling_served_from_disk() -> bool | None:
     return True if directory is not None else None
 
 
+def _docling_disk_directory() -> tuple[str, str] | None:
+    """``(directory, source)`` when Docling reads its PDF models from a directory that holds them (``source`` is
+    ``"image"`` or ``"operator"``); ``None`` when it reads the cache or the directory lacks them (``missing`` says so)."""
+    from app.modules.parsers.pdf import docling_models, docling_processor
+
+    mode = docling_processor._table_mode_name()
+    directory, source, _ = docling_processor._baked_choice(mode, remember=False)
+    if source == "operator":
+        operator = docling_models.operator_artifacts_path()
+        return (operator, "operator") if docling_models.complete(operator, mode) else None
+    return (directory, "image") if directory is not None else None
+
+
+def _load_docling(directory: str) -> bool | None:
+    """Loads Docling's PDF pipeline from *directory* in a child process, with downloads off: whether it loaded, or
+    ``None`` when it did not finish within ``DOCLING_LOAD_TIMEOUT_SECONDS``. The child's output is not shown: the
+    model loader's text can quote file content."""
+    env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-m", "app.modules.parsers.pdf.docling_models", "load", directory],
+            cwd=Path(__file__).resolve().parents[2], env=env, capture_output=True, timeout=DOCLING_LOAD_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    return done.returncode == 0
+
+
+def docling_load_problem() -> str | None:
+    """The message for Docling's PDF models that are in the directory Docling reads but do not load; ``None`` when they
+    load, or when Docling reads the cache. A damaged image directory with the models also in the cache is only noted:
+    the parser falls back to the cache, as it does at run time."""
+    found = _docling_disk_directory()
+    if found is None:
+        return None
+    directory, source = found
+    loaded = _load_docling(directory)
+    if loaded:
+        return None
+    what = "did not load" if loaded is False else f"did not load within {DOCLING_LOAD_TIMEOUT_SECONDS} seconds"
+    if source == "operator":
+        return (
+            f"Docling's PDF models in {directory} (DOCLING_ARTIFACTS_PATH) {what}: a file there is damaged or "
+            f"unreadable, and Docling reads that directory only. To fix: {docling_fix()}"
+        )
+    if all(_cached(repo, revision, f) for repo, (revision, files) in DOCLING_FILES.items() for f in files):
+        print(  # noqa: T201 - CLI
+            f"NOTE Docling's PDF models in the image's directory {directory} {what}; the copy in the model cache "
+            "(HF_HOME) is used instead. Pull the app image again to repair it",
+            file=sys.stderr,
+        )
+        return None
+    return (
+        f"Docling's PDF models in the image's directory {directory} {what}: a file there is damaged, and the model "
+        f"cache (HF_HOME) has no copy to use instead. To fix: pull the app image again, or set "
+        f"PIPESHUB_DOCLING_MODELS_DIR=off and run: {PREFETCH_COMMAND}"
+    )
+
+
 def _operator_docling_path() -> str:
     from app.modules.parsers.pdf.docling_models import operator_artifacts_path
 
@@ -370,6 +434,9 @@ def main(argv: list[str]) -> int:
         gaps = missing(used)
         for repo in gaps:
             print(missing_model_message(repo), file=sys.stderr)  # noqa: T201 - CLI
+        if not any(repo in DOCLING_REPOS for repo in gaps) and (problem := docling_load_problem()):
+            print(problem, file=sys.stderr)  # noqa: T201 - CLI
+            gaps.append("docling")
         ocr = ocr_gaps()
         for name in ocr:
             print(ocr_missing_message(name), file=sys.stderr)  # noqa: T201 - CLI

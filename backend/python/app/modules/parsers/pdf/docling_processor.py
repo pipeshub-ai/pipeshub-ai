@@ -158,7 +158,9 @@ def _reset_converter() -> None:
 _get_converter.cache_clear = _reset_converter  # type: ignore[attr-defined]  # the name callers and tests know it by
 
 
-def _build_converter() -> "DocumentConverter":
+def _build_converter(choice: tuple[str | None, str, str | None] | None = None) -> "DocumentConverter":
+    """The shared converter's build. ``choice`` (a ``_baked_choice`` result) replaces the parser's own: the load check
+    (``docling_models.load``) builds one for a given directory."""
     global _converter_choice  # noqa: PLW0603
     from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
     from docling.datamodel.base_models import InputFormat
@@ -178,8 +180,9 @@ def _build_converter() -> "DocumentConverter":
     # to cap how many pages the threaded pipeline keeps in flight, trading throughput
     # for a lower CPU and RAM ceiling on low-resource deployments.
     table_mode = _get_table_mode(TableFormerMode)
-    choice = _baked_choice(table_mode.value)
-    _converter_choice = choice
+    if choice is None:
+        choice = _baked_choice(table_mode.value)
+        _converter_choice = choice
     pipeline_options = ThreadedPdfPipelineOptions(
         do_ocr=False,
         table_structure_options=TableStructureOptions(

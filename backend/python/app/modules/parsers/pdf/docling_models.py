@@ -7,6 +7,7 @@ reads that directory through Docling's ``artifacts_path``; see ``docling_process
     python -m app.modules.parsers.pdf.docling_models            # report the baked models, or fill the HF cache
     python -m app.modules.parsers.pdf.docling_models verify [DIR]  # check a directory against the pins below
     python -m app.modules.parsers.pdf.docling_models bake DIR [--licences DIR]   # image build step
+    python -m app.modules.parsers.pdf.docling_models load DIR   # build the PDF pipeline from DIR once; exit 1 if it fails
                                                        # (--licences: deployment/docling-models/LICENSES, when run outside the image build)
 
 Fill the cache only for an image built with ``BUNDLE_DOCLING_MODELS=0``, or with ``PIPESHUB_DOCLING_MODELS_DIR=off``:
@@ -369,6 +370,27 @@ def _fill() -> int:
     return 0
 
 
+def load(directory: str) -> int:
+    """Builds Docling's PDF pipeline from *directory* once, with no Hub fallback: 0 when it loads, 1 when it does not.
+    ``complete`` checks names and sizes only, so a damaged file passes it and fails here. The Private-mode check
+    (``ai_mode/prefetch.py``) runs this in a child process with downloads off."""
+    import importlib
+    import logging
+
+    from docling.datamodel.base_models import InputFormat
+
+    from app.utils.error_class import log_failure
+
+    docling_processor = importlib.import_module("app.modules.parsers.pdf.docling_processor")
+    try:
+        docling_processor._build_converter((directory, "check", None)).initialize_pipeline(InputFormat.PDF)
+    except Exception as error:
+        # The model loader's text can quote file content: the line carries the class only.
+        log_failure(logging.getLogger(__name__), "docling.models.load_failed", error, include_error_text=False)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(argv or [])
     if not args:
@@ -382,6 +404,8 @@ def main(argv: list[str] | None = None) -> int:
         if not problems:
             print(f"{directory}: ok")  # noqa: T201 - CLI output
         return 1 if problems else 0
+    if command == "load" and len(rest) == 1:
+        return load(rest[0])
     if command == "bake" and rest and (len(rest) == 1 or (len(rest) == 3 and rest[1] == "--licences")):
         try:
             bake(rest[0], rest[2] if len(rest) == 3 else None)
