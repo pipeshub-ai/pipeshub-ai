@@ -20,6 +20,13 @@ describe('normalizeUrlInputOnBlur', () => {
   it('does not prepend https to other URI schemes', () => {
     assert.equal(normalizeUrlInputOnBlur('ftp://files.example/'), 'ftp://files.example/');
   });
+
+  it('prepends https for a bare host with a port', () => {
+    assert.equal(normalizeUrlInputOnBlur('jira.example.com:8443'), 'https://jira.example.com:8443');
+    assert.equal(normalizeUrlInputOnBlur('localhost:8080'), 'https://localhost:8080');
+    assert.equal(normalizeUrlInputOnBlur('confluence:8090/wiki'), 'https://confluence:8090/wiki');
+    assert.equal(normalizeUrlInputOnBlur('git.example.com:8443?a=1'), 'https://git.example.com:8443?a=1');
+  });
 });
 
 describe('getUrlValidationError', () => {
@@ -32,6 +39,11 @@ describe('getUrlValidationError', () => {
     assert.equal(getUrlValidationError('example.com'), null);
     assert.equal(getUrlValidationError('https://example.com'), null);
     assert.equal(getUrlValidationError('http://example.com'), null);
+  });
+
+  it('accepts a bare host with a port', () => {
+    assert.equal(getUrlValidationError('jira.example.com:8443'), null);
+    assert.equal(getUrlValidationError('localhost:8080/path'), null);
   });
 
   it('returns a code for unparseable garbage', () => {

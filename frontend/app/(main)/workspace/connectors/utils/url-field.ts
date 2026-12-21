@@ -5,16 +5,22 @@
 
 const HAS_HTTP_SCHEME = /^https?:\/\//i;
 
+/**
+ * A bare host with a port (`jira.example.com:8443`, `localhost:8080/path`). The URL parser reads the
+ * text before the colon as a scheme, so this is checked before the scheme test below.
+ */
+const HOST_WITH_PORT = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i;
+
 /** `ftp:`, `javascript:`, etc. — must not prepend `https://` on blur. */
 function hasNonHttpAbsoluteScheme(s: string): boolean {
-  return /^[a-z][a-z0-9.+-]*:/i.test(s);
+  return /^[a-z][a-z0-9.+-]*:/i.test(s) && !HOST_WITH_PORT.test(s);
 }
 
 /**
  * Trim; empty → ''.
  * If the string already starts with `http://` or `https://` (any case), return trimmed as-is.
  * If it starts with another URI scheme (`ftp:`, `javascript:`, …), return as-is (blur does not rewrite).
- * Otherwise prepend `https://` (bare host/path input).
+ * Otherwise prepend `https://` (bare host/path input, with or without a port).
  */
 export function normalizeUrlInputOnBlur(raw: string): string {
   const trimmed = raw.trim();
