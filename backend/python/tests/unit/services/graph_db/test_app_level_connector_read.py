@@ -360,3 +360,34 @@ async def test_an_arango_pinned_read_finds_its_records_by_the_virtual_record_id_
     assert hint in sent[0] and "record.virtualRecordId == v AND record.orgId == @orgId" in sent[0]
     assert len(sent) == (2 if refused else 1) and (not refused or hint not in sent[1])
     assert provider._forget_records_index.call_count == (1 if refused else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store", ["neo4j", "arango"])
+async def test_a_pinned_read_of_members_asks_check_access_nothing_and_survives_a_failed_grant_load(store: str) -> None:
+    """A pinned read applies the member arm as the whole read does: a pin made only of members is admitted with no check_access call, so
+    a failure loading the user's grants for the check (another connector's, say) does not fail it. A non-member is still asked."""
+    if store == "neo4j":
+        provider, _ = _neo4j(WIDE_SEED, WIDE_SEED)      # one seed read per call
+        sent: list[dict] = [{"virtualId": "v1", "recordId": "r1", "member": True}, {"virtualId": "v2", "recordId": "r2", "member": True}]
+        provider._execute_hinted = AsyncMock(side_effect=lambda *a, **k: sent)
+    else:
+        sent = [{"virtualRecordId": "v1", "recordId": "r1", "member": True}, {"virtualRecordId": "v2", "recordId": "r2", "member": True}]
+
+        async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+            assert "member: appWide AND" in query
+            return [{**r, "appWide": True, "userKey": "key-1"} for r in sent]
+        provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+        provider.execute_query = execute_query
+        provider._records_index_hint = AsyncMock(return_value="")
+        _deciding(provider)
+    provider.get_knowledge_hub_access_v3 = AsyncMock(side_effect=RuntimeError("grants of another connector could not be read"))
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, virtual_record_ids=["v1", "v2"])
+
+    assert found == {"v1": "r1", "v2": "r2"}
+    provider.check_access.assert_not_called()
+
+    sent[1] = {**sent[1], "member": False}      # a non-member in the pin is asked, so the failed load now fails the read (fail closed)
+    with pytest.raises(RuntimeError):
+        await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, virtual_record_ids=["v1", "v2"])

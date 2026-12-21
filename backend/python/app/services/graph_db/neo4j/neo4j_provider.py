@@ -10691,13 +10691,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     WHERE {matches}
                     {inherits}
                     WITH DISTINCT r
-                    RETURN r.virtualRecordId AS virtualId, r.id AS recordId
+                    RETURN r.virtualRecordId AS virtualId, r.id AS recordId{member}
                     """
+                # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
+                member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
                 pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds}
                 rows = await self._execute_hinted(reached(_VRID_COPIES_HINT), reached(""), pinned, None,
                                                   index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING)
-                pairs = [(r["virtualId"], r["recordId"]) for r in rows or []]
-                return smallest_per_virtual_id(await decide(pairs) if decide else pairs)
+                if decide is None:
+                    return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                kept = [(r["virtualId"], r["recordId"]) for r in rows or [] if r.get("member") and trusted]
+                asked = [(r["virtualId"], r["recordId"]) for r in rows or [] if not (r.get("member") and trusted)]
+                return smallest_per_virtual_id([*kept, *await decide(asked)])
             if decide is not None:
                 # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
                 # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others

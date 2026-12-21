@@ -619,8 +619,9 @@ class TestInvalidation:
         """A worker of an earlier version may still read its own app-level key while this one runs: invalidation deletes every shape."""
         redis = FakeRedis()
         cache = _cache(redis)
-        keys = [cache._app_connector_key(ORG, CONNECTOR), *cache._legacy_app_connector_keys(ORG, CONNECTOR)]
-        assert len(set(keys)) == 3
+        # as the earlier releases wrote them, spelled out so a wrong helper is caught
+        prefix = "pipeshub:accessible_records:v1"
+        keys = [f"{prefix}:capp:{ORG}:{CONNECTOR}", f"{prefix}:capp:m:{ORG}:{CONNECTOR}", f"{prefix}:capp:c:{ORG}:{CONNECTOR}"]
         for key in keys:
             await redis.set(key, "{}")
 
