@@ -11,6 +11,7 @@ import { Logger } from '../../../../src/libs/services/logger.service'
 import { logLevelFor } from '../../../../src/libs/utils/error.middleware.utils'
 import { ErrorMiddleware } from '../../../../src/libs/middlewares/error.middleware'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import { assertNotLogged } from '../../../helpers/mock-logger'
 import { SERVICE_UNAVAILABLE_MESSAGE } from '../../../../src/libs/errors/backend-error'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { NOT_ALLOWED, NOT_ALLOWED_TEXT, notAllowed, withTestAdminRefusals } from '../helpers/admin-refusals'
@@ -1001,7 +1002,9 @@ describe('a non-streaming turn refused with a message written for the reader', (
       expect(next.firstCall?.args[0], 'the reader is answered with the refusal itself').to.equal(refusal)
       const line = recordsOf(records, requestId).filter((r) => r.message === 'Non-streaming chat turn failed')
       expect(line.map((r) => r.metadata?.error)).to.deep.equal(['Refused people who are not in the project'])
-      expect(JSON.stringify(recordsOf(records, requestId))).to.not.match(/carol|reader|launch plan/i)
+      const requestLines = sinon.stub()
+      for (const record of recordsOf(records, requestId)) requestLines(record)
+      assertNotLogged({ info: requestLines }, 'Carol', 'Reader', 'Launch Plan')
     })
 
     it(`${agent ? 'agent' : 'chat'}: an ordinary error with no log sentence keeps its own message in that line`, async () => {

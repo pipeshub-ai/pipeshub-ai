@@ -11,6 +11,7 @@ import { AuthenticatedUserRequest } from '../../../../src/libs/middlewares/types
 import { withOwnerGrant } from '../helpers/conversation-grant'
 import { inRequestOrg } from '../../../helpers/request-org-context'
 import { captureLogRecords, inRequestContext, newRequestId, recordsOf } from '../../../helpers/log-capture'
+import { assertNotLogged } from '../../../helpers/mock-logger'
 
 const USER_ID = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const ORG_ID = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -88,7 +89,9 @@ describe('sharing a chat with POST /:conversationId/share: a refusal is logged o
 
     expect((res.json as unknown as sinon.SinonStub).firstCall.args[0].error.message).to.equal('Carol Reader is not in Launch Plan.')
     expect(lines.map((r) => `${r.level} ${r.message}`)).to.deep.equal(['warning http.request.error'])
-    expect(JSON.stringify(lines)).to.not.match(/carol|reader|launch plan/i)
+    const requestLines = sinon.stub()
+    for (const line of lines) requestLines(line)
+    assertNotLogged({ info: requestLines }, 'Carol', 'Reader', 'Launch Plan')
   })
 
   it('the handler\'s own 400 for a missing userIds is written once, at WARNING', async () => {
