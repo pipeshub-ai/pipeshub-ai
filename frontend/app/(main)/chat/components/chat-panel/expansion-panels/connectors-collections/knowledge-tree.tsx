@@ -507,6 +507,7 @@ export function KnowledgeTreeRow({
   );
 }
 
+/** Lookups running at once, whichever hooks asked. */
 const MAX_PLACE_LOOKUPS = 20;
 const MAX_PLACE_ATTEMPTS = 3;
 const PLACE_RETRY_MS = 3000;
@@ -579,11 +580,9 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const [retryTick, setRetryTick] = useState(0);
-  // Lookups this hook has running; a settled one makes room for the next batch.
-  const inFlight = useRef(0);
   // The nodes this hook has met: the first time, one waiting for its next attempt is asked now.
   const met = useRef(new Set<string>());
-  // What `inFlight` and `met` count belongs to this epoch; after a session end or a change of person they start over.
+  // What `met` holds belongs to this epoch; after a session end or a change of person it starts over.
   const epoch = useRef(placeEpoch);
   useEffect(() => {
     watchPlacesUser();
@@ -604,7 +603,6 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
   useEffect(() => {
     if (epoch.current !== placeEpoch) {
       epoch.current = placeEpoch;
-      inFlight.current = 0;
       met.current.clear();
     }
     const askedIn = placeEpoch;
@@ -626,12 +624,11 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
         const id = entry.split(':')[0];
         return id && !placeAsked.has(askedAs(id));
       })
-      .slice(0, Math.max(0, MAX_PLACE_LOOKUPS - inFlight.current));
+      .slice(0, Math.max(0, MAX_PLACE_LOOKUPS - placeInFlight.size));
     for (const entry of batch) {
       const [id, typeHint] = entry.split(':');
       placeAsked.add(askedAs(id));
       placeInFlight.add(askedAs(id));
-      inFlight.current += 1;
       const cachedType = useChatStore.getState().collectionMetaCache[id]?.nodeType;
       void KnowledgeHubApi.getNodeChildren((typeHint || cachedType || 'record') as NodeType, id, {
         onlyContainers: false,
@@ -716,9 +713,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
         .finally(() => {
           if (askedIn !== placeEpoch) return;
           placeInFlight.delete(askedAs(id));
-          inFlight.current -= 1;
-          // A lookup that placed nothing (refused for another viewer, or no path) changes no key: ask the next ones.
-          setRetryTick((n) => n + 1);
+          // Room for the next ones, which another hook may be waiting to ask.
+          placesChanged();
         });
     }
   }, [unplaced, retryTick, viewer, askedAs, setCollectionMetaCache]);

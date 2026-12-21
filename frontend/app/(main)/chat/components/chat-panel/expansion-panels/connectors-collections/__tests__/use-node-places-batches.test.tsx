@@ -69,7 +69,7 @@ describe('useNodePlaces with many nodes', () => {
     }
   }
 
-  it('keeps at most 20 lookups running at once', async () => {
+  it('keeps at most 20 lookups running at once, however many lists ask', async () => {
     run += 1;
     useChatStore.setState({ collectionMetaCache: {} });
     let open = 0;
@@ -88,7 +88,12 @@ describe('useNodePlaces with many nodes', () => {
         })
     );
     const nodes = Array.from({ length: 120 }, (_, i) => ({ id: `pool${run}-${i}`, nodeType: 'recordGroup' }));
-    render(<Host nodes={nodes} bailOut={false} />);
+    render(
+      <>
+        <Host nodes={nodes.slice(0, 60)} bailOut={false} />
+        <Host nodes={nodes.slice(60)} bailOut={false} />
+      </>
+    );
     await waitFor(() => expect(nodes.every((node) => useChatStore.getState().collectionMetaCache[node.id]?.ancestorIds)).toBe(true), { timeout: 20_000 });
     expect(asked).toBe(120);
     expect(peak).toBeLessThanOrEqual(20);
