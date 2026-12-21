@@ -1,5 +1,5 @@
 import { detachedInterval, forOrg } from '../../../../libs/context/orgContext';
-import { metricsBackend } from '../../../../libs/services/telemetry/telemetry-impl';
+import { opsMetrics } from '../../../../libs/metrics';
 import { BrokerTopic } from '../../../../libs/types/messaging.types';
 import type {
   IMessageConsumer,
@@ -11,18 +11,18 @@ import type { ChatNodeReconciler } from './chat-node-reconciler';
 import type { PartIngestion, PartSyncOutcome } from './part-ingestion';
 import { deliveryHeartbeat } from '../../../../libs/services/delivery-heartbeat';
 
-const parkedTotal = metricsBackend.createCounter({
+const parkedTotal = opsMetrics.createCounter({
   name: 'pipeshub_agent_harness_memory_parts_parked_total',
   help: 'Conversation changes whose content the parts registry cannot process, parked for the reconciliation',
   labelNames: ['reason'],
 });
-const retryExhaustedTotal = metricsBackend.createCounter({
+const retryExhaustedTotal = opsMetrics.createCounter({
   name: 'pipeshub_agent_harness_memory_parts_retry_exhausted_total',
   help: 'Conversation changes that still failed after every retry, parked for the reconciliation, by error class',
   labelNames: ['reason'],
 });
 
-const outageWaitTotal = metricsBackend.createCounter({
+const outageWaitTotal = opsMetrics.createCounter({
   name: 'pipeshub_agent_harness_memory_parts_outage_wait_total',
   help: 'Waits of a conversation change while the store did not answer its health probe (not counted as tries)',
   labelNames: ['reason'],

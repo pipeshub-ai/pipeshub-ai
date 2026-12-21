@@ -17,7 +17,7 @@ import {
   usesSharedCredential,
   type McpStatusGroup,
 } from '../connection-state';
-import { MCP_AUTH_MODE_LABELS, isPersonalMcpInstance, type McpMyServerEntry, type McpServerTemplate } from '../types';
+import { MCP_AUTH_MODE_LABEL_KEYS, isPersonalMcpInstance, type McpMyServerEntry, type McpServerTemplate } from '../types';
 import { McpDisabledBadge, isMcpInstanceDisabled } from './mcp-stdio-policy';
 import { McpServerIcon } from './mcp-server-icon';
 
@@ -143,7 +143,7 @@ function McpServerRow({
   const toolCount = asArray(instance.tools).length;
   const details = [
     template?.displayName ?? (instance.isCustom ? t('workspace.mcpServers.custom') : null),
-    MCP_AUTH_MODE_LABELS[instance.authMode],
+    t(MCP_AUTH_MODE_LABEL_KEYS[instance.authMode]),
     usesSharedCredential(instance) ? t('workspace.mcpServers.sharedAuth') : null,
     toolCount > 0 ? t('workspace.mcpServers.toolsCount', { count: toolCount }) : null,
   ].filter(Boolean);
