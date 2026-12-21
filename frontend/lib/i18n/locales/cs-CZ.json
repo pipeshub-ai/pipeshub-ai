@@ -12400,7 +12400,7 @@
       },
       "invite": {
         "ask": "Nakonec váš tým. Pozvěte ho a všichni dostanou e-mail s pozvánkou.",
-        "askNoMail": "Nakonec váš tým. E-mail ještě není zapnutý: lidi můžete přidat hned, ale pozvánky se odešlou až po jeho zapnutí.",
+        "askNoMail": "Nakonec váš tým. E-mail ještě není zapnutý, takže ho nejprve zapněte; pak můžete pozvat lidi.",
         "done": "Váš tým je pozván. Dokud se nepřipojí, uvidíte je v Nastavení, Uživatelé jako čekající.",
         "skip": "Nevadí. Lidi můžete kdykoli pozvat v Nastavení, Uživatelé."
       },

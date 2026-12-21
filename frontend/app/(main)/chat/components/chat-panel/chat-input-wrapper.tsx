@@ -23,6 +23,7 @@ import { queueSend, shouldQueueSend } from '../../utils/queued-send';
 import { requestExtrasOf } from '../../utils/request-extras-of';
 import { QueueList } from './queue-list';
 import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useSetupCardComposer } from '@/lib/store/setup-required-store';
@@ -175,15 +176,18 @@ export function ChatInputWrapper() {
 
   // A held question goes out the way a typed one does: behind what already waits, after a compare choice.
   const askHeldAgain = (held: HeldQuestion): boolean => {
-    const { slotId, question, attachments, mentionIds } = held;
+    const { slotId, question, attachments, mentionIds, turn } = held;
     const slot = useChatStore.getState().slots[slotId];
     if (!slot) return false;
-    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments, ...(mentionIds ? { mentionIds } : {}) });
-    // Without the queue, a send over a running answer would cut it off: the card keeps the question.
-    if (slot.isStreaming) return false;
+    if (queueSends && shouldQueueSend(slot)) return queueSend(slotId, { query: question, attachments, ...(mentionIds ? { mentionIds } : {}), ...(turn ? { turn } : {}) });
+    // Without the queue, a send over a running answer would cut it off, and one over another tab's run goes nowhere.
+    if (slot.isStreaming || slot.remoteRunInProgress) return false;
     const settling = settleBeforeSend(slotId);
     if (settling) {
-      void settling.then(() => askHeldAgain(held));
+      // The card has let go of it by now: a retry that can't go out hands it back.
+      void settling.then(() => {
+        if (!askHeldAgain(held) && !useSetupRequiredStore.getState().held) useSetupRequiredStore.setState({ held, fromChat: true });
+      });
       return true;
     }
     // Files with no text go out as they first did: the server refuses an empty query.
@@ -191,6 +195,7 @@ export function ChatInputWrapper() {
     const request = buildStreamChatRequestForSlot(slotId, query, undefined, undefined, mentionIds ? { mentionIds } : undefined);
     if (!request) return false;
     if (attachments?.length) request.attachments = attachments;
+    Object.assign(request, turn);
     void streamMessageForSlot(slotId, question, request);
     return true;
   };

@@ -103,6 +103,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
     ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
     ...chatExtension.queue.itemFields(message),
     ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
+    ...(message.turn ? { turn: message.turn } : {}),
     clientMessageId: newQueuedId(),
     queuedAt: Date.now(),
   };
@@ -160,12 +161,13 @@ export function retryQueued(slotId: string, id: string): void {
  * A question the setup card lets go of waits above the box, with its files, instead of being lost: first in line,
  * since it was asked before what waits, and even when the queue is full.
  */
-export function keepHeldQuestion({ slotId, question, attachments, mentionIds }: HeldQuestion): void {
+export function keepHeldQuestion({ slotId, question, attachments, mentionIds, turn }: HeldQuestion): void {
   if (!slotOf(slotId)) return;
   requeueFirst(slotId, {
     query: question,
     ...(attachments?.length ? { attachments } : {}),
     ...(mentionIds?.length ? { mentionIds } : {}),
+    ...(turn ? { turn } : {}),
     clientMessageId: newQueuedId(),
     queuedAt: Date.now(),
   });

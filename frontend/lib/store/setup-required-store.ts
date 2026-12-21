@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { onSessionEnd } from '@/lib/api/session-cache';
-import type { AttachmentRef } from '@/app/(main)/chat/types';
+import type { AttachmentRef, TurnOptions } from '@/app/(main)/chat/types';
 
 /** What an action can need that the workspace has not set up yet, as the server names it. */
 export type SetupKind = 'llm' | 'embedding' | 'storage' | 'smtp';
@@ -18,6 +18,8 @@ export interface HeldQuestion {
   attachments?: AttachmentRef[];
   /** Sources the question names with `@`: they scope it when it is asked again. */
   mentionIds?: string[];
+  /** What was chosen for that one message (a dry run among them): it must not go out again without it. */
+  turn?: TurnOptions;
 }
 
 interface SetupRequiredState {

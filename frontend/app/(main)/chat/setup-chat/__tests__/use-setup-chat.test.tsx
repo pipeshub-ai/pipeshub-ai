@@ -79,6 +79,16 @@ describe('useSetupChat', () => {
     expect(result.current.visible).toBe(false);
   });
 
+  it('stays away once it marked onboarding configured, even if a step later reads not done', async () => {
+    done.ids = ['model', 'embeddings', 'storage', 'app', 'mail', 'invite'];
+    const { result, rerender } = hook();
+    await waitFor(() => expect(api.updateOnboardingStatus).toHaveBeenCalledWith('configured'));
+    await act(async () => {});
+    done.ids = ['model'];
+    rerender();
+    expect(result.current.visible).toBe(false);
+  });
+
   it('closing it marks onboarding skipped', async () => {
     const { result } = hook();
     await waitFor(() => expect(result.current.visible).toBe(true));

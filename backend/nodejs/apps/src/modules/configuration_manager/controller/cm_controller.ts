@@ -514,12 +514,18 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          const azureBlobConfig = JSON.parse(
-            EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).decrypt(encryptedAzureBlobConfig),
-          ) as Partial<Record<string, string>>;
+          const storedAzureBlob = EncryptionService.getInstance(
+            configManagerConfig.algorithm,
+            configManagerConfig.secretKey,
+          ).decrypt(encryptedAzureBlobConfig);
+          // A config saved as a connection string is not JSON and holds the key: a person gets the type alone.
+          if (userId && !storedAzureBlob.startsWith('{')) {
+            res.status(200).json({ storageType }).end();
+            return;
+          }
+          const azureBlobConfig = JSON.parse(storedAzureBlob) as Partial<
+            Record<string, string>
+          >;
 
           const {
             endpointProtocol,

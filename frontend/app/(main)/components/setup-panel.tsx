@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useSWRConfig } from 'swr';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
@@ -71,6 +72,7 @@ function ModelChoices({ kind, onSaved }: { kind: 'llm' | 'embedding'; onSaved: (
 
 function MailPanel({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
+  const router = useRouter();
   // Undefined until read: the form takes its starting values once, so it opens after them.
   const [config, setConfig] = useState<SmtpConfig | null | undefined>(undefined);
 
@@ -115,6 +117,8 @@ function MailPanel({ onClose }: { onClose: () => void }) {
       onSaveSuccess={() => {
         toast.success(t('workspace.mail.toasts.saved'));
         onClose();
+        // A save never turns email back on: show the switch to whoever had turned it off.
+        if (config?.enabled === false) router.push('/workspace/mail');
       }}
     />
   );

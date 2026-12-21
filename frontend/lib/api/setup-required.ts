@@ -43,11 +43,14 @@ export function missingSetupOf(error: unknown): SetupKind[] | null {
   return kinds.length ? kinds : null;
 }
 
+/** The kinds a refusal says this person cannot set. */
+export const lockedSetupOf = (error: unknown): SetupKind[] => kindsOf(refusalOf(error)?.locked);
+
 /** Opens the card for a refusal. False when `error` is not one. */
 function showSetupRefusal(error: unknown): boolean {
   const missing = missingSetupOf(error);
   if (!missing) return false;
-  useSetupRequiredStore.getState().show(missing, undefined, kindsOf(refusalOf(error)?.locked));
+  useSetupRequiredStore.getState().show(missing, undefined, lockedSetupOf(error));
   return true;
 }
 

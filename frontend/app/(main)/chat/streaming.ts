@@ -46,7 +46,7 @@ import { i18n } from '@/lib/i18n';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
-import { missingSetupOf } from '@/lib/api/setup-required';
+import { lockedSetupOf, missingSetupOf } from '@/lib/api/setup-required';
 import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
@@ -2169,12 +2169,17 @@ export async function streamMessageForSlot(
           const queued = queuedItemOf(request);
           const attachments = request.attachments;
           const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
+          const { gates, codingEngine, repository } = request;
+          const turn =
+            gates || codingEngine || repository
+              ? { ...(gates ? { gates } : {}), ...(codingEngine ? { codingEngine } : {}), ...(repository ? { repository } : {}) }
+              : undefined;
           const { held } = useSetupRequiredStore.getState();
           // The same words with other files or sources are another question.
           const sameAsHeld =
             held &&
-            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? []]) ===
-              JSON.stringify([slotId, query, attachments ?? [], mentionIds]);
+            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? [], held.turn ?? {}]) ===
+              JSON.stringify([slotId, query, attachments ?? [], mentionIds, turn ?? {}]);
           if (held && !sameAsHeld) keepHeldQuestion(held);
           useSetupRequiredStore.getState().show(
             missing,
@@ -2185,7 +2190,9 @@ export async function streamMessageForSlot(
                   question: query,
                   ...(attachments?.length ? { attachments } : {}),
                   ...(mentionIds.length ? { mentionIds } : {}),
+                  ...(turn ? { turn } : {}),
                 },
+            lockedSetupOf(error),
           );
           useChatStore.getState().updateSlot(slotId, {
             isStreaming: false,

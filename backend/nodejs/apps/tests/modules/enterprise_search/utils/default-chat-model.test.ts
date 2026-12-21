@@ -18,6 +18,7 @@ import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.e
 import { extractModelInfo } from '../../../../src/modules/enterprise_search/utils/utils'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
 import { settlesAt } from '../../../helpers/settles-at'
+import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 
 const llm = (overrides: Record<string, unknown>) => ({
   provider: 'azureOpenAI',

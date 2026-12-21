@@ -12190,7 +12190,7 @@
       },
       "invite": {
         "ask": "Infine, il tuo team. Invitalo e riceverà un'email per unirsi.",
-        "askNoMail": "Infine, il tuo team. L'email non è ancora attiva, quindi puoi aggiungere persone ora, ma i loro inviti non possono essere inviati finché non lo è.",
+        "askNoMail": "Infine, il tuo team. L'email non è ancora attiva: attivala prima, poi potrai invitare le persone.",
         "done": "Il tuo team è stato invitato. Comparirà come in attesa in Impostazioni, Utenti finché non si unisce.",
         "skip": "Nessun problema. Puoi invitare persone in qualsiasi momento da Impostazioni, Utenti."
       },

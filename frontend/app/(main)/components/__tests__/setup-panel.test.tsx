@@ -12,12 +12,32 @@ vi.mock('@/app/(main)/components/setup-list/setup-status', () => ({
   readSetupDone: async () => ({ model: false, embeddings: false, storage: false, mail: false }),
 }));
 
+const push = vi.fn();
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+vi.mock('@/app/(main)/workspace/mail/api', () => ({
+  SmtpApi: { getSmtpConfig: async () => ({ enabled: false }), saveSmtpConfig: vi.fn() },
+}));
+vi.mock('@/app/(main)/workspace/mail/components/smtp-configure-panel', () => ({
+  SmtpConfigurePanel: ({ onSaveSuccess }: { onSaveSuccess: () => void }) => <button onClick={onSaveSuccess}>save mail</button>,
+}));
+
 afterEach(() => {
   cleanup();
   useSetupRequiredStore.getState().openPanel(null);
 });
 
 describe('SetupPanel', () => {
+  it('takes the admin to the mail page after saving while email is turned off', async () => {
+    useSetupRequiredStore.getState().openPanel('smtp');
+    render(
+      <Theme>
+        <SetupPanel />
+      </Theme>,
+    );
+    fireEvent.click(await screen.findByText('save mail'));
+    expect(push).toHaveBeenCalledWith('/workspace/mail');
+  });
+
   it('shows the asked form in a dialog and closes on Escape', () => {
     useSetupRequiredStore.getState().openPanel('storage');
     render(

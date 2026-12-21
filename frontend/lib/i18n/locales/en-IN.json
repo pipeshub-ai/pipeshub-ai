@@ -11980,7 +11980,7 @@
       },
       "invite": {
         "ask": "Last, your team. Invite them and they'll get an email to join.",
-        "askNoMail": "Last, your team. Email isn't on yet, so you can add people now, but their invites can't be sent until it is.",
+        "askNoMail": "Last, your team. Email isn't on yet, so turn it on first; then you can invite people.",
         "done": "Your team is invited. They'll show as pending in Settings, Users until they join.",
         "skip": "No problem. You can invite people any time from Settings, Users."
       },

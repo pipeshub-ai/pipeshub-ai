@@ -110,6 +110,22 @@ describe('a send refused for missing setup', () => {
     expect(JSON.stringify(useChatStore.getState().slots[slotId])).toContain(QUESTION);
   });
 
+  it('keeps the gates the question was asked with, and what this person cannot set', async () => {
+    const slotId = chat();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(424, { error: { code: 'SETUP_REQUIRED', message: 'Set up first.', details: { missing: ['embedding'], locked: ['embedding'] } } }),
+    );
+    await streamMessageForSlot(slotId, QUESTION, { query: QUESTION, chatMode: 'agent', gates: { dryRun: true }, codingEngine: 'engine-1' } as unknown as StreamChatRequest);
+
+    expect(useSetupRequiredStore.getState().held?.turn).toEqual({ gates: { dryRun: true }, codingEngine: 'engine-1' });
+    expect(useSetupRequiredStore.getState().locked).toEqual(['embedding']);
+
+    // Another refusal takes the card: the gated question waits in the queue with its gates.
+    fetchMock.mockResolvedValueOnce(setupRefusal());
+    await send(slotId, 'And the travel policy?');
+    expect(useChatStore.getState().slots[slotId].queue?.[0].turn).toEqual({ gates: { dryRun: true }, codingEngine: 'engine-1' });
+  });
+
   it('holds no question for an attachment-only send', async () => {
     const slotId = chat();
     fetchMock.mockResolvedValueOnce(setupRefusal());

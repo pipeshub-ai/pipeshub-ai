@@ -32560,7 +32560,7 @@ components:
       description: |
         Something the request needs is not set up yet, so nothing was done. `code` is `SETUP_REQUIRED` and
         `details.missing` names what an admin has to set up first: `llm` (no chat model), `embedding` (no
-        embedding model chosen on a new install) or `storage` (the file storage was never confirmed). Ask again once it is done.
+        embedding model chosen yet; the built-in one counts only once an admin picks it) or `storage` (the file storage was never confirmed). Ask again once it is done.
       content:
         application/json:
           schema:

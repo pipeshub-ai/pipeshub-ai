@@ -11980,7 +11980,7 @@
       },
       "invite": {
         "ask": "Zum Schluss Ihr Team. Laden Sie es ein, und alle erhalten eine E-Mail zum Beitreten.",
-        "askNoMail": "Zum Schluss Ihr Team. E-Mail ist noch nicht aktiviert: Sie können jetzt Personen hinzufügen, aber die Einladungen werden erst verschickt, wenn sie es ist.",
+        "askNoMail": "Zum Schluss Ihr Team. E-Mail ist noch nicht aktiviert. Aktivieren Sie sie zuerst, dann können Sie Personen einladen.",
         "done": "Ihr Team ist eingeladen. Bis zum Beitritt erscheinen die Personen unter Einstellungen, Benutzer als ausstehend.",
         "skip": "Kein Problem. Sie können jederzeit unter Einstellungen, Benutzer Personen einladen."
       },

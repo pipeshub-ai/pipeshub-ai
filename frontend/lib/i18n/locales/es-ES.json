@@ -12190,7 +12190,7 @@
       },
       "invite": {
         "ask": "Por último, tu equipo. Invítalos y recibirán un correo para unirse.",
-        "askNoMail": "Por último, tu equipo. El correo aún no está activado: puedes añadir personas ya, pero sus invitaciones no se enviarán hasta que lo esté.",
+        "askNoMail": "Por último, tu equipo. El correo aún no está activado: actívalo primero y después podrás invitar a personas.",
         "done": "Tu equipo está invitado. Aparecerán como pendientes en Ajustes, Usuarios hasta que se unan.",
         "skip": "Sin problema. Puedes invitar a personas cuando quieras desde Ajustes, Usuarios."
       },

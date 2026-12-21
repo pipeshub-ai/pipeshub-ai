@@ -9113,6 +9113,24 @@ describe('ConfigurationManager Controller', () => {
     })
   })
 
+  describe('getStorageConfig (Azure connection string)', () => {
+    it('gives a signed-in person the type alone, never the string', async () => {
+      const kvs = createMockKeyValueStore()
+      kvs.get = sinon.stub().resolves(JSON.stringify({
+        storageType: 'azureBlob',
+        azureBlob: mockEncService.encrypt('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k'),
+      }))
+      const req = createMockRequest({ user: { userId: 'u1', orgId: 'o1' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({ storageType: 'azureBlob' })
+    })
+  })
+
   // -----------------------------------------------------------------------
   // getStorageConfig - unsupported type path
   // -----------------------------------------------------------------------

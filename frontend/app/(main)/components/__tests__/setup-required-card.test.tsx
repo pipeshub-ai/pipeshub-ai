@@ -92,8 +92,9 @@ describe('SetupRequiredCard', () => {
     act(() => useSetupRequiredStore.getState().resolve(['llm']));
     expect(screen.getByText(/Your question is saved: “What is our leave policy\?”/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Ask it now' }));
-    expect(askAgain).toHaveBeenCalledWith({ slotId: 's1', question: 'What is our leave policy?' });
-    expect(useSetupRequiredStore.getState().missing).toEqual([]);
+    expect(askAgain).toHaveBeenCalledExactlyOnceWith({ slotId: 's1', question: 'What is our leave policy?' });
+    expect(useSetupRequiredStore.getState().held).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('keeps a held question off other pages, and offers to ask it once set up', () => {

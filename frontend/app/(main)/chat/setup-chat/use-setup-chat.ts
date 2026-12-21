@@ -43,11 +43,14 @@ export function useSetupChat(enabled: boolean) {
   useEffect(() => {
     if (!on || !ended || !notConfigured || finishing.current) return;
     finishing.current = true;
-    updateOnboardingStatus('configured').catch(() => {
-      // Tried again on the next visit, when every step reads done on arrival.
-      finishing.current = false;
-    });
-  }, [on, ended, notConfigured]);
+    updateOnboardingStatus('configured')
+      // Or a step that later reads not done brings the chat back, and closing it writes `skipped`.
+      .then(() => status.mutate({ status: 'configured' }, { revalidate: false }))
+      .catch(() => {
+        // Tried again on the next visit, when every step reads done on arrival.
+        finishing.current = false;
+      });
+  }, [on, ended, notConfigured, status.mutate]);
 
   const lines = useMemo(() => (steps ? setupTranscript(steps, skipped) : []), [steps, skipped]);
 
