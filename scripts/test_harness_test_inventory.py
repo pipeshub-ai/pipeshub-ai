@@ -171,15 +171,15 @@ class CheckTest(unittest.TestCase):
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                               *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+                               *args], cwd=self.root, env=inv.git_env(), check=True, capture_output=True, text=True).stdout
 
     def commit(self) -> None:
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "x")
 
-    def check(self, *args: str) -> subprocess.CompletedProcess:
+    def check(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "scripts/harness_test_inventory.py", "--check", *args], cwd=self.root,
-                              env={**os.environ, "GITHUB_ACTIONS": "true"}, capture_output=True, text=True)
+                              env={**inv.git_env(), "GITHUB_ACTIONS": "true", **env}, capture_output=True, text=True)
 
     def test_a_sound_tree_passes_and_writes_the_inventory(self) -> None:
         done = self.check()
@@ -254,6 +254,31 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("nothing to compare with", done.stderr)
 
+    def test_a_base_whose_extra_map_has_a_malformed_entry_is_nothing_to_compare_with(self) -> None:
+        extra = "docs/test-plan/data/extra-components.json"
+        self.write(extra, '{"components": [null]}')
+        self.commit()
+        (self.root / extra).unlink()
+        self.commit()
+
+        done = self.check("--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("nothing to compare with", done.stderr)
+
+    def test_the_base_comparison_leaves_the_callers_index_alone(self) -> None:
+        # git exports GIT_INDEX_FILE to its hooks, which may run this check; what the caller staged must survive.
+        self.write(f"{self.AREA}/test_a.py", "def test_one(): pass\n")
+        self.commit()
+        self.write(f"{self.AREA}/test_b.py", "def test_staged(): pass\n")
+        self.git("add", "-A")
+        staged = self.git("ls-files", "--stage")
+
+        done = self.check("--base", "HEAD^1", GIT_INDEX_FILE=str(self.root / ".git" / "index"))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.git("ls-files", "--stage"), staged)
+
     def test_an_unknown_base_fails(self) -> None:
         self.assertNotEqual(self.check("--base", "no-such-ref").returncode, 0)
 
@@ -261,7 +286,7 @@ class CheckTest(unittest.TestCase):
 class NotCommittedTest(unittest.TestCase):
     def test_the_inventory_is_not_tracked(self) -> None:
         """Keeping the files when resolving a merge tracks them again, and every open pull request conflicts again."""
-        tracked = subprocess.run(["git", "ls-files", "docs/test-plan/generated/inventory.*"], cwd=inv.ROOT, check=True,
+        tracked = subprocess.run(["git", "ls-files", "docs/test-plan/generated/inventory.*"], cwd=inv.ROOT, env=inv.git_env(), check=True,
                                  capture_output=True, text=True).stdout.split()
         self.assertEqual(tracked, [], "git rm --cached them")
 

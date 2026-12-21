@@ -446,11 +446,18 @@ def render_md(inv: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def git_env() -> dict[str, str]:
+    """The environment without what points git at the caller's repository, index or config; git exports these to hooks."""
+    return {k: v for k, v in os.environ.items() if k not in {
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}}
+
+
 def build_at(ref: str) -> dict | None:
     """The inventory of the commit HEAD and ``ref`` share, or None when that commit's own map does not load (a change
     that repairs the map must still pass)."""
     def git(*args: str) -> str:
-        return subprocess.run(["git", *args], cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        return subprocess.run(["git", *args], cwd=ROOT, env=git_env(), check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
     sha = git("merge-base", ref, "HEAD")
     with tempfile.TemporaryDirectory() as tmp:
@@ -458,7 +465,7 @@ def build_at(ref: str) -> dict | None:
         git("worktree", "add", "--quiet", "--detach", str(tree), sha)
         try:
             return build(tree)
-        except (SystemExit, KeyError, TypeError, ValueError, OSError) as e:
+        except (SystemExit, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
             print(f"the map at {sha} does not load, nothing to compare with: {type(e).__name__}: {e}", file=sys.stderr)
             return None
         finally:
