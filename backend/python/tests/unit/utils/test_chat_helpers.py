@@ -8059,7 +8059,7 @@ class TestLinkedContextNamesTheGraphRecord:
 
         merged = _merge_graph_into_blob_record(
             {"id": "x", "weburl": "https://x/1", "hide_weburl": True},
-            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False},
+            {"_key": "y", "webUrl": "https://y/9", "hideWeburl": False, "connectorName": "CONFLUENCE"},
         )
         assert merged["weburl"] == "https://y/9" and merged["hide_weburl"] is False
 

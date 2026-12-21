@@ -812,7 +812,7 @@ class TestMergePatternMatchResults:
         graph_rec = {
             "_key": "rec-1", "id": "rec-1", "orgId": "org-1", "virtualRecordId": "vr-1",
             "indexingStatus": "COMPLETED", "recordName": "msa.pdf", "recordType": "FILE",
-            "mimeType": "application/pdf", "connectorId": "kb-1", **graph_extra,
+            "mimeType": "application/pdf", "connectorId": "kb-1", "connectorName": "KB", **graph_extra,
         }
         graph_provider = AsyncMock()
         graph_provider.filter_accessible_virtual_record_ids = AsyncMock(return_value={"vr-1": "rec-1"})
@@ -2674,7 +2674,7 @@ class TestRenderPatternMatchHint:
         assert "Created At: 2021-09-11" in result
         assert "Last Updated At: 2021-09-11" in result
         assert "Connector ID: conn-1" in result
-        assert "External Parent ID: parent-1" in result
+        assert "External Parent ID" not in result and "parent-1" not in result   # a reader may not read the folder
         assert "MIME Type: application/pdf" in result
         assert "Web URL: https://drive.google.com/doc/123" in result
         assert "Summary: Quarterly revenue report" in result
@@ -2684,6 +2684,21 @@ class TestRenderPatternMatchHint:
         assert "Extension: pdf" in result
         assert "knowledgegraph__fetch_record" in result
         assert "metadata only" in result
+
+    @pytest.mark.parametrize("typed", [True, False], ids=["typed", "bare-document"])
+    def test_a_source_link_that_spells_folders_is_the_records_own_page(self, typed: bool) -> None:
+        """A stored OneDrive link names the folders above the file; the hint gives the record's page, whether the
+        typed record builds or the bare document is used."""
+        entries = [{"virtual_record_id": "vrid-1"}]
+        vr_map = {"vrid-1": {
+            "id": "rec-od", "recordName": "a.docx", "recordType": "FILE", "connectorName": "ONEDRIVE",
+            "webUrl": "https://contoso-my.sharepoint.com/Secret%20Folder/a.docx",
+        }}
+        bare = patch("app.utils.pattern_match.create_record_instance_from_dict", return_value=None)
+        with contextlib.nullcontext() if typed else bare:
+            result = render_pattern_match_hint(entries, vr_map)
+        assert "Secret" not in result and "sharepoint.com" not in result
+        assert typed or "Web URL: /record/rec-od" in result
 
     def test_multiple_records(self):
         entries = [

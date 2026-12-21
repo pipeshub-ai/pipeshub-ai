@@ -26,7 +26,7 @@ def _request() -> MagicMock:
 
 
 def _access() -> InMemoryRecordAccess:
-    return InMemoryRecordAccess().readable("u1", "o1", "r1", recordName="policy.pdf", connectorId="c1")
+    return InMemoryRecordAccess().readable("u1", "o1", "r1", recordName="policy.pdf", connectorId="c1", connectorName="DRIVE")
 
 
 def _graph(access: InMemoryRecordAccess) -> MagicMock:
@@ -44,7 +44,9 @@ async def test_dm2_own_access_answers_the_details_the_access_check_gave() -> Non
     expected = await access.check_record_access_with_details("u1", "o1", "r1")
     assert details == {
         **expected,
-        "record": {**dict.fromkeys(router.RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"]},
+        # The parent fields are always answered; null here, as this fake graph reads no trail.
+        "record": {**dict.fromkeys(router.RECORD_FIELDS_ANSWERED_AS_NULL), **expected["record"],
+                   **dict.fromkeys(("parentNodeId", "externalParentId", "recordGroupId", "externalGroupId", "rootRecordGroupId"))},
         "stageStates": [],
     }
     assert hidden.await_args is not None and hidden.await_args.args[-1] == "c1"

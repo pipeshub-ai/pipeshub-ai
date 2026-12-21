@@ -604,10 +604,10 @@ _DATES = ["createdAtTimestamp", "updatedAtTimestamp", "sourceCreatedAtTimestamp"
 _NAMED_FIELDS = {
     CollectionNames.APPS.value: ["name", "type", "connectorName", *_DATES],
     CollectionNames.RECORD_GROUPS.value: [
-        "groupName", "groupType", "connectorName", "connectorId", "webUrl", *_DATES,
+        "groupName", "groupType", "connectorName", "connectorId", "webUrl", "hideWeburl", *_DATES,
     ],
     CollectionNames.RECORDS.value: [
-        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl",
+        "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl", "hideWeburl",
         "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }

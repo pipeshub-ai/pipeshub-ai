@@ -37,6 +37,7 @@ from app.models.entities import (
     Connectors,
     DealRecord,
     FileRecord,
+    hides_web_url,
     LinkPublicStatus,
     LinkRecord,
     MailRecord,
@@ -1308,7 +1309,7 @@ def _merge_graph_into_blob_record(
     # A link the graph hides stays hidden, whatever the blob copy says; another
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
-    merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
+    merged["hide_weburl"] = bool(stored_hides or hides_web_url(base_doc.get("hideWeburl"), base_doc.get("connectorName")))
     # The source's fields are this record's own in the graph; a stored copy's are never used.
     merged["edition_fields"] = edition_fields_of(base_doc)
     return merged
@@ -1353,7 +1354,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["source_created_at"] = base_doc.get("sourceCreatedAtTimestamp")
     record_dict["source_updated_at"] = base_doc.get("sourceLastModifiedTimestamp")
     record_dict.update(graph_record_dates(base_doc))
-    record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
+    record_dict["hide_weburl"] = hides_web_url(base_doc.get("hideWeburl"), base_doc.get("connectorName"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
     record_dict["edition_fields"] = edition_fields_of(base_doc)
@@ -1463,7 +1464,7 @@ def _base_record_context_metadata_from_graph(
     ]
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
-    if web_url and not base_graph_doc.get("hideWeburl"):
+    if web_url and not hides_web_url(base_graph_doc.get("hideWeburl"), base_graph_doc.get("connectorName")):
         if not str(web_url).startswith("http") and frontend_url:
             web_url = f"{frontend_url.rstrip('/')}/{str(web_url).lstrip('/')}"
         lines.append(f"Web URL: {web_url}")
@@ -3077,7 +3078,7 @@ async def enrich_virtual_record_id_to_result_with_fk_children(
                         rec["preview_renderable"] = graph_rec.get("previewRenderable", True)
                         rec["mime_type"] = graph_rec.get("mimeType")
                         rec["weburl"] = graph_rec.get("webUrl")
-                        rec["hide_weburl"] = graph_rec.get("hideWeburl", False)
+                        rec["hide_weburl"] = hides_web_url(graph_rec.get("hideWeburl"), graph_rec.get("connectorName"))
                         rec["source_created_at"] = graph_rec.get("sourceCreatedAtTimestamp")
                         rec["source_updated_at"] = graph_rec.get("sourceLastModifiedTimestamp")
                         _put_graph_dates(rec, graph_rec, copy_of_another=copy_of_another)
@@ -4124,8 +4125,7 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             hide_weburl = meta.get("hideWeburl")
             if hide_weburl is None:
                 hide_weburl = record.get("hide_weburl", False)
-
-
+            hide_weburl = hides_web_url(hide_weburl, meta.get("connector") or record.get("connector_name"))
 
             web_url = meta.get("webUrl") or record.get("weburl", "")
             origin = meta.get("origin") or record.get("origin", "")

@@ -29,7 +29,11 @@ from app.agents.chat_modes.private_mode import side_call_allowed, side_call_labe
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.service import config_node_constants
-from app.models.entities import USER_EMAIL_PLACEHOLDER, substitute_user_email
+from app.models.entities import (
+    USER_EMAIL_PLACEHOLDER,
+    answered_link,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.selection_scope import (
     SelectionScope,
@@ -2708,7 +2712,8 @@ def _render_graph_record_metadata(graph_rec: dict[str, Any]) -> str:
         f"External ID: {external_id}", f"Connector ID: {connector_id}",
     ]
     mime_type = graph_rec.get("mimeType")
-    web_url = graph_rec.get("webUrl")
+    web_url = answered_link(graph_rec.get("webUrl"), graph_rec.get("hideWeburl"), graph_rec.get("connectorName"),
+                            graph_rec.get("id") or graph_rec.get("_key"))
     if mime_type:
         lines.append(f"MIME Type: {mime_type}")
     if web_url:

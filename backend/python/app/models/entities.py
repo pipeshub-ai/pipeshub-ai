@@ -86,6 +86,103 @@ def resolve_weburl(weburl: str | None, frontend_url: str | None) -> str | None:
     return f"{frontend_url.rstrip('/')}/{weburl.lstrip('/')}"
 
 
+def _sources(*names: str) -> frozenset[str]:
+    # By name: a build may ship without some connectors.
+    return frozenset(c.value for name in names if (c := getattr(Connectors, name, None)) is not None)
+
+
+#: Sources whose access is never finer than the container a record sits in (a bucket, a repository, a collection,
+#: one person's own account): whoever reads the record reads every folder above it, so its stored path (which some
+#: readers open locally) and its source link are answered as stored. Not on it: SMB/CIFS (permissions can be set on
+#: each file), GitLab (links carry the group path, and a project member's view of a private parent
+#: group is not proven), the demo fixtures (links are whatever a fixture holds).
+SOURCE_PATH_AS_STORED = _sources(
+    "KNOWLEDGE_BASE", "NEXTCLOUD", "DROPBOX_PERSONAL", "S3", "MINIO", "CLOUDFLARE_R2", "GCS", "AZURE_BLOB", "AZURE_FILES",
+    "GITHUB", "GITHUB_TEAMS", "GITLAB_PERSONAL", "SNOWFLAKE", "POSTGRESQL", "MARIADB", "REDSHIFT", "LOCAL_FS",
+    "LOCAL_REPO", "CODING_SANDBOX", "DATABASE_SANDBOX", "ATTACHMENTS", "WEB", "RSS",
+)
+
+#: Sources whose stored link names only the item itself and containers every reader of the item can read, each
+#: proved where the connector builds the link (paths under ``app/connectors/sources/``). Any other source (OneDrive
+#: and SharePoint: Graph's ``webUrl`` spells folders, site and subsite; Dropbox: its home-path fallback; BookStack: the
+#: book's slug; GitLab, demo; anything unknown or new) gives every reader the record's own page instead.
+#: - BOX ``box/connector.py:1261``: ``app.box.com/file/<id>``, the item's own id.
+#: - DRIVE, DRIVE WORKSPACE ``google/drive/{individual,team}/connector.py:608, :4241``: ``webViewLink``, the own id.
+#: - CONFLUENCE ``atlassian/confluence_cloud/connector.py:3578``: ``_links.webui``, ``/spaces/KEY/pages/ID/Title``
+#:   (comments ``?focusedCommentId=`` and attachments name only the page they hang on and share its access).
+#: - CONFLUENCE DATA CENTER (and PERSONAL) ``atlassian/confluence_datacenter/connector.py:2279``: ``/display/KEY/Title``
+#:   or ``viewpage.action?pageId=``; no ancestor titles.
+#: - JIRA, JIRA CLOUD PERSONAL ``atlassian/jira_cloud/connector.py:1671``; JIRA DATA CENTER (and PERSONAL)
+#:   ``atlassian/jira_data_center/connector.py:4006``: ``/browse/KEY-N``, the project key is the issue's own.
+#: - SLACK, SLACK WORKSPACE ``slack/team/connector.py:3115``: ``/archives/<channel>/p<ts>``, the message's own channel.
+#: - GMAIL, GMAIL WORKSPACE ``google/gmail/team/connector.py:605``: ``#all/<message id>``, no label.
+#: - OUTLOOK, OUTLOOK PERSONAL ``microsoft/outlook/connector.py:2894``: Graph ``webLink`` (``?ItemID=``), no folder;
+#:   a group post names only its own group mailbox (``:4405``).
+#: - NOTION, NOTION PERSONAL ``notion/connector.py:5801``: ``notion.so/<own title>-<id>``, no parent or workspace.
+#: - ZENDESK ``zendesk/connector.py:3595``: ``/agent/tickets/<id>``, articles ``/hc/<locale>/articles/<id>-<title>``.
+#: - SERVICENOW ``servicenow/servicenow/constants.py:142``: ``kb_article_view&sysparm_article=<number>``.
+#: - ZAMMAD ``zammad/connector.py:2106``: ``#ticket/zoom/<id>``, ``#knowledge_base/<kb>/.../answer/<id>``.
+#: - LINEAR ``linear/connector.py:1798``: ``linear.app/<org>/issue/TEAM-N/<own slug>``.
+#: - ZOOM ``zoom/connector.py:1127``: a fixed listing URL with the meeting's own topic.
+#: - SALESFORCE ``salesforce/connector.py:2122``: ``<instance>/<record id>``.
+#: - DRUPAL WIKI ``drupal_wiki/connector.py:1383``: ``/node/<id>``.
+ITEM_ONLY_LINKS = _sources(
+    "BOX", "GOOGLE_DRIVE", "GOOGLE_DRIVE_WORKSPACE", "CONFLUENCE", "CONFLUENCE_DATA_CENTER",
+    "CONFLUENCE_DATA_CENTER_PERSONAL", "JIRA", "JIRA_CLOUD_PERSONAL", "JIRA_DATA_CENTER", "JIRA_DATA_CENTER_PERSONAL",
+    "SLACK", "SLACK_WORKSPACE", "GOOGLE_MAIL", "GOOGLE_MAIL_WORKSPACE", "OUTLOOK", "OUTLOOK_INDIVIDUAL", "NOTION",
+    "NOTION_PERSONAL", "ZENDESK", "SERVICENOW", "ZAMMAD", "LINEAR", "ZOOM", "SALESFORCE", "DRUPAL_WIKI",
+)
+
+
+def keeps_source_link(connector_name: object) -> bool:
+    """Whether a record of this source keeps its stored link (every other source answers the record's own page)."""
+    name = getattr(connector_name, "value", connector_name)
+    return name in SOURCE_PATH_AS_STORED or name in ITEM_ONLY_LINKS
+
+
+def hides_web_url(hide_weburl: object, connector_name: object) -> bool:
+    """Whether a record's source link is withheld: its own ``hideWeburl``, or a source not known to keep its link."""
+    return bool(hide_weburl) or not keeps_source_link(connector_name)
+
+
+def record_page(record_id: str) -> str:
+    """The record's own page in the app, the link given in place of a withheld source link."""
+    return f"/record/{record_id}"
+
+
+def answered_link(
+    web_url: str | None, hide_weburl: object, connector_name: object, node_id: str | None, *, is_record: bool = True,
+) -> str | None:
+    """A stored link as answered to a reader: none when hidden or absent; for a source whose links may spell folders,
+    a record's own page (a group or app has none); the stored link otherwise."""
+    if hide_weburl or not web_url:
+        return None
+    if not keeps_source_link(connector_name):
+        return record_page(node_id) if is_record and node_id else None
+    return web_url
+
+
+def stored_link_fields(doc: dict[str, Any], record_id: str) -> dict[str, Any]:
+    """A record document's ``webUrl`` and ``hideWeburl`` as answered to a reader: the record's page, hidden, unless its
+    source keeps its link; its own otherwise."""
+    if hides_web_url(False, doc.get("connectorName")):
+        return {"webUrl": record_page(record_id), "hideWeburl": True}
+    return {"webUrl": doc.get("webUrl"), "hideWeburl": bool(doc.get("hideWeburl", False))}
+
+
+def shown_web_url(
+    web_url: str | None, hide_weburl: object, connector_name: object, record_id: str | None, frontend_url: str | None,
+) -> str | None:
+    """The link a reader is given for a record: none when it hides its link, its own page unless its source keeps
+    its link, else the source link (absolute)."""
+    if hide_weburl:
+        return None
+    if not keeps_source_link(connector_name):
+        # Relative when the app's address is unknown: the page is the app's own, never a guessed host.
+        return (resolve_weburl(record_page(record_id), frontend_url) or record_page(record_id)) if record_id else None
+    return resolve_weburl(web_url, frontend_url)
+
+
 # Shared Gmail mailboxes are synced once but opened by many users, so those
 # connectors store this placeholder and each read path fills in the viewer's email.
 USER_EMAIL_PLACEHOLDER = "{user.email}"
@@ -543,17 +640,17 @@ class Record(StampedOnce):
             f"External ID: {self.external_record_id}",
             *self.source_dates().header_lines(self._format_timestamp),
             f"Connector ID: {self.connector_id if self.connector_id else 'N/A'}",
-            f"External Parent ID: {self.parent_external_record_id if self.parent_external_record_id else 'N/A'}",
+            # No parent id: a reader of the record may not read its folder. The Location
+            # line names the parents this reader may see.
         ]
         if self.location:
             lines.append(f"Location: {self.location}")
         if self.mime_type:
             lines.append(f"MIME Type: {self.mime_type}")
 
-        if not self.hide_weburl:
-            weburl = resolve_weburl(self.weburl, frontend_url)
-            if weburl:
-                lines.append(f"Web URL: {weburl}")
+        weburl = shown_web_url(self.weburl, self.hide_weburl, self.connector_name, self.id, frontend_url)
+        if weburl:
+            lines.append(f"Web URL: {weburl}")
 
         if self.edition_fields:
             # Imported here: that module imports this one.

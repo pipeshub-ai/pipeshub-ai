@@ -17,7 +17,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import resolve_weburl
+from app.models.entities import answered_link, shown_web_url
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
@@ -179,7 +179,7 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
         is_record=True,
         has_children=d.get("hasChildren", False),
         detail=d.get("relationshipType"),
-        web_url=d.get("webUrl"),
+        web_url=answered_link(d.get("webUrl"), d.get("hideWeburl"), d.get("connectorName"), d.get("id")),
         indexing_status=d.get("indexingStatus"),
     )
 
@@ -287,8 +287,9 @@ class GraphNavigator:
             if not row.is_record or row.id not in typed_records:
                 continue
             record = typed_records[row.id]
-            if not row.web_url and getattr(record, "weburl", None) and not getattr(record, "hide_weburl", False):
-                row.web_url = resolve_weburl(record.weburl, self._frontend_url)
+            if not row.web_url and getattr(record, "weburl", None):
+                row.web_url = shown_web_url(record.weburl, getattr(record, "hide_weburl", False),
+                                            getattr(record, "connector_name", None), row.id, self._frontend_url)
             if not row.source_modified_at and getattr(record, "source_updated_at", None):
                 row.source_modified_at = record.source_updated_at
             try:
@@ -412,7 +413,10 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
-                web_url = node_info.get("webUrl")
+                web_url = answered_link(
+                    node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
+                    is_record=node_info["nodeType"] in ("record", "folder"),
+                )
                 indexing_status = node_info.get("indexingStatus")
                 connector = node_info.get("connector")
 

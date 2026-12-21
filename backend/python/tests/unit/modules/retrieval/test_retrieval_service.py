@@ -1681,6 +1681,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE",   # a source that keeps its link
                 "origin": "google_drive",
                 "recordName": "NoMime.bin",
                 "webUrl": "https://example.com/doc",
@@ -1799,6 +1800,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE",   # a source that keeps its link
                 "origin": "sharepoint",
                 "recordName": "Doc.pdf",
                 "mimeType": "application/pdf",
@@ -1996,6 +1998,7 @@ class TestSearchWithFilters:
             {
                 "_key": "rec1",
                 "virtualRecordId": "vr1",
+                "connectorName": "DRIVE",   # a source that keeps its link
                 "origin": "gmail",
                 "recordName": "Mail Subject",
                 "mimeType": "text/html",

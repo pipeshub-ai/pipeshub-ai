@@ -58,7 +58,12 @@ from app.exceptions.graph_db_exceptions import (
     is_out_of_memory,
     listing_busy,
 )
-from app.models.entities import RecordType, substitute_user_email
+from app.models.entities import (
+    RecordType,
+    hides_web_url,
+    record_page,
+    substitute_user_email,
+)
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.retrieval.result_provenance import people_view, read_people
 from app.modules.retrieval.selection_scope import NamedNode
@@ -1629,6 +1634,13 @@ class KnowledgeHubService:
             item.author = PersonRef(**view["author"]) if view["author"] else None
             item.lastModifiedBy = PersonRef(**view["lastModifiedBy"]) if view["lastModifiedBy"] else None
 
+    @staticmethod
+    def _shown_web_url(doc: dict[str, Any], doc_id: str, node_type: NodeType) -> str | None:
+        """A node's link, or for a source whose links spell folders, a record's own page (none for a group)."""
+        if doc.get('webUrl') and hides_web_url(False, doc.get('connector')):
+            return record_page(doc_id) if node_type in (NodeType.RECORD, NodeType.FOLDER) and doc_id else None
+        return doc.get('webUrl')
+
     def _doc_to_node_item(self, doc: dict[str, Any]) -> NodeItem:
         """Convert a database document to a NodeItem"""
         # Extract ID - prefer 'id' field, fallback to '_key' or parse from '_id'
@@ -1697,7 +1709,7 @@ class KnowledgeHubService:
             sizeInBytes=doc.get('sizeInBytes'),
             mimeType=doc.get('mimeType'),
             extension=doc.get('extension'),
-            webUrl=doc.get('webUrl'),
+            webUrl=self._shown_web_url(doc, doc_id, node_type),
             hasChildren=doc.get('hasChildren', False),
             previewRenderable=doc.get('previewRenderable'),
             permission=permission,

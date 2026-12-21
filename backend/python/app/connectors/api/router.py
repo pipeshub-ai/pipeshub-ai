@@ -83,6 +83,7 @@ from app.api.middlewares.request_log import (
     mark_request_failure,
 )
 from app.api.middlewares.token_policy import has_service_scope
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.request_body import read_json_object, text_field
 from app.config import file_types
 from app.config.configuration_service import (
@@ -247,6 +248,7 @@ from app.models.entities import (
     ArtifactRecord,
     Record,
     RecordType,
+    answered_link,
     deserialize_artifact_versions,
 )
 from app.modules.authz.chat_content_access import (
@@ -2780,7 +2782,13 @@ async def get_record_by_id(
         if x_record_content_open == "1":
             await _refuse_connector_state_for_open(graph_provider, doc)
         if not has_access:
-            return _published_record_details(record_id, doc)
+            published = _published_record_details(record_id, doc)
+            await hide_record_parents_from_reader(graph_provider, org_id, user_id, published)
+            return published
+        # The reader's own answer first: the limit then narrows it, and never sees a parent it did not judge.
+        await hide_record_parents_from_reader(
+            graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
+        )
         await hide_record_parents_outside_connection(
             request, graph_provider, org_id, user_id, has_access, containers=("knowledgeBase", "folder"),
         )
@@ -3123,7 +3131,10 @@ async def _named_root_view(
             is_record=node.node_type in ("record", "folder"),
             has_children=node.node_type != "record",
             detail=None,
-            web_url=node.doc.get("webUrl"),
+            web_url=answered_link(
+                node.doc.get("webUrl"), node.doc.get("hideWeburl"), node.doc.get("connectorName"), node.id,
+                is_record=node.node_type in ("record", "folder"),
+            ),
             indexing_status=node.doc.get("indexingStatus"),
             source_created_at=node.created_at,
             source_modified_at=node.updated_at,

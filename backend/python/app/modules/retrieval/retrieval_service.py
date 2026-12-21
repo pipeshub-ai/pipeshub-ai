@@ -45,7 +45,7 @@ from app.exceptions.fastapi_responses import Status
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.knowledge.service import KnowledgePublications, PublishedMap
 from app.models.blocks import GroupType
-from app.models.entities import substitute_user_email
+from app.models.entities import hides_web_url, stored_link_fields, substitute_user_email
 from app.modules.demo_data.access import excluded_demo_connector_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval import degraded_notice, search_trace
@@ -2211,11 +2211,15 @@ class RetrievalService:
                         result["metadata"]["connectorId"] = record.get("connectorId", None)
                         result["metadata"]["connectorInstanceName"] = record.get("connectorInstanceName")
                         result["metadata"]["kbId"] = record.get("kbId", None)
-                        weburl = record.get("webUrl")
+                        # A source link that names folders is the record's page, for every reader.
+                        link = stored_link_fields(record, record_id)
+                        if hides_web_url(False, record.get("connectorName")):
+                            record.update(link)
+                        weburl = link["webUrl"]
                         result["metadata"]["webUrl"] = weburl
                         result["metadata"]["recordName"] = record.get("recordName")
                         result["metadata"]["previewRenderable"] = record.get("previewRenderable", True)
-                        result["metadata"]["hideWeburl"] = record.get("hideWeburl", False)
+                        result["metadata"]["hideWeburl"] = link["hideWeburl"]
 
                         mime_type = record.get("mimeType")
                         if not mime_type:
@@ -2409,7 +2413,7 @@ class RetrievalService:
                     weburl = mail.get("webUrl")
                     fallback_mimetype = "text/html"
 
-                if weburl:
+                if weburl and not hides_web_url(False, record.get("connectorName")):
                     resolved_weburl = substitute_user_email(
                         weburl, user_email, record.get("connectorName")
                     )

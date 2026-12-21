@@ -140,18 +140,27 @@ class TestRecordMetadataLines:
 
     def test_a_relative_web_url_is_joined_to_the_frontend_url(self) -> None:
         lines = record_metadata_lines(
-            {"_key": "abc", "webUrl": "/records/abc"},
+            {"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "/records/abc"},
             frontend_url="https://app.example",
         )
         assert "Web URL: https://app.example/records/abc" in lines
 
     def test_an_absolute_web_url_is_kept_as_it_is(self) -> None:
         lines = record_metadata_lines(
-            {"_key": "abc", "webUrl": "https://files.example/a"},
+            {"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "https://files.example/a"},
             frontend_url="https://app.example",
         )
         assert "Web URL: https://files.example/a" in lines
 
     def test_a_relative_web_url_without_a_frontend_url_is_left_out(self) -> None:
-        lines = record_metadata_lines({"_key": "abc", "webUrl": "/records/abc"})
+        lines = record_metadata_lines({"_key": "abc", "connectorName": "CONFLUENCE", "webUrl": "/records/abc"})
         assert not any(line.startswith("Web URL") for line in lines)
+
+    @pytest.mark.parametrize("connector", ["ONEDRIVE", "SHAREPOINT ONLINE", "DROPBOX", None])
+    def test_a_source_link_that_spells_folders_is_the_records_own_page(self, connector: str | None) -> None:
+        """A stored OneDrive, SharePoint or Dropbox link names the folders above the file, which the reader may not
+        open; the header gives the record's own page instead, as the typed record's context does."""
+        doc = {"_key": "abc", "connectorName": connector, "webUrl": "https://x.example/Secret%20Folder/a.docx"}
+        assert "Web URL: https://app.example/record/abc" in record_metadata_lines(doc, "https://app.example")
+        assert "Web URL: /record/abc" in record_metadata_lines(doc)
+        assert not any("Secret" in line for line in record_metadata_lines(doc, "https://app.example"))

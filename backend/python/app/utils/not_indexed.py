@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Final
 
 from app.config.constants.arangodb import ProgressStatus
-from app.models.entities import resolve_weburl
+from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
 
 # The typed answer of a knowledge read whose records exist, may be read, and are still being indexed (KN-09).
@@ -142,7 +142,8 @@ def record_metadata_lines(doc: dict[str, Any], frontend_url: str | None = None) 
     cannot be loaded: a record whose type has no type collection, or a graph
     read that failed.
     """
-    lines = [f"Record ID: {doc.get('_key') or doc.get('id') or ''}"]
+    record_id = doc.get('_key') or doc.get('id') or ''
+    lines = [f"Record ID: {record_id}"]
     pairs = [
         ("Name", doc.get("recordName")),
         ("Connector", doc.get("connectorName")),
@@ -159,7 +160,9 @@ def record_metadata_lines(doc: dict[str, Any], frontend_url: str | None = None) 
         lines.extend(f"{label}: {value}" for label, value in date_pairs if value)
     else:
         lines.extend(dates.header_lines(lambda ms: _date(ms) or "N/A"))
-    web_url = None if doc.get("hideWeburl") else resolve_weburl(doc.get("webUrl"), frontend_url)
+    web_url = shown_web_url(
+        doc.get("webUrl"), doc.get("hideWeburl"), doc.get("connectorName"), record_id or None, frontend_url,
+    ) if doc.get("webUrl") else None
     if web_url:
         lines.append(f"Web URL: {web_url}")
     return lines

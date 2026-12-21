@@ -51,7 +51,7 @@ def _counted(n: int, *, exact: bool = True, prefix: str = "x") -> RecordCount:
 
 
 def _row(key: str, **extra: object) -> dict:
-    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", **extra}
+    return {"_key": key, "recordName": f"doc {key}", "recordType": "FILE", "connectorId": "conf-1", "connectorName": "CONFLUENCE", **extra}
 
 
 @pytest.fixture

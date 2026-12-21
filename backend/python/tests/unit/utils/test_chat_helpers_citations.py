@@ -384,7 +384,7 @@ class TestEnhancedMetadataMissingFields:
         assert get_enhanced_metadata(record, text(0, "x"), {})["webUrl"] == "/record/r1"
 
     @pytest.mark.parametrize("record,expect_fragment", [
-        ({"id": "r1", "weburl": "https://x.test/a"}, True),
+        ({"id": "r1", "weburl": "https://x.test/a", "connector_name": "CONFLUENCE", "record_name": "a"}, True),
         ({"id": "r1", "weburl": "https://x.test/a", "origin": "UPLOAD"}, False),
         ({"id": "r1", "weburl": "https://x.test/a", "record_type": "MAIL"}, False),
     ])
