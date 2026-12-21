@@ -271,6 +271,11 @@ def test_a_render_whose_peak_came_near_its_limit_is_suspect(monkeypatch: pytest.
 def test_the_peak_is_reset_to_the_memory_held_now() -> None:
     """`_peak_reset` lowers the resident peak to the memory held now, so a render's peak is its own. Memory others free
     meanwhile only lowers the peak further: the check cannot fail for it."""
+    try:
+        with open("/proc/self/clear_refs", "w") as refs:
+            refs.write("5")
+    except OSError as exc:  # a read-only /proc (some sandboxes): the reset cannot happen here, whatever the code does
+        pytest.skip(f"/proc/self/clear_refs is not writable here ({type(exc).__name__})")
     held = bytearray(128 * MIB)
     held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
     del held  # a large block goes back to the system at once
