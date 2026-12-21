@@ -356,7 +356,10 @@ def _fill() -> int:
     from app.utils.env_utils import hf_hub_offline
 
     if hf_hub_offline():
-        print("HF_HUB_OFFLINE is on: run this where the models can be downloaded", file=sys.stderr)  # noqa: T201 - CLI
+        print(  # noqa: T201 - CLI
+            "HF_HUB_OFFLINE or TRANSFORMERS_OFFLINE is on: run this where the models can be downloaded",
+            file=sys.stderr,
+        )
         return 1
     try:
         models = fetch()

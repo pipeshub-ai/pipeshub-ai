@@ -435,6 +435,7 @@ def test_cli_reports_baked_models_offline(fake_dir: Path, monkeypatch: pytest.Mo
 def test_cli_off_fills_cache(fake_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv(dm.MODELS_DIR_ENV, "off")
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     monkeypatch.setattr(dm, "fetch", lambda: ["docling-project/docling-models"])
     assert dm.main([]) == 0
     assert capsys.readouterr().out.strip() == "docling-project/docling-models"
@@ -464,7 +465,7 @@ def test_cli_off_refuses_when_transformers_offline_is_on_without_hf_hub_offline(
     monkeypatch.setenv("TRANSFORMERS_OFFLINE", "1")
     monkeypatch.setattr(dm, "fetch", lambda: (_ for _ in ()).throw(AssertionError("fetched")))
     assert dm.main([]) == 1
-    assert "HF_HUB_OFFLINE is on" in capsys.readouterr().err
+    assert "TRANSFORMERS_OFFLINE is on" in capsys.readouterr().err
 
 
 def test_cli_verify_exit_codes(fake_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -655,6 +656,7 @@ def test_cli_fills_the_cache_when_a_named_directory_fails_the_parsers_check(
     weights.write_bytes(b"#" * len(weights.read_bytes()))  # complete by size, rejected by the parser's hash check
     monkeypatch.setenv(dm.MODELS_DIR_ENV, str(other))
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     calls: list[int] = []
     monkeypatch.setattr(dm, "fetch", lambda: calls.append(1) or ["docling-project/docling-models"])
     assert dm.main([]) == 0
@@ -818,6 +820,7 @@ def test_the_cache_fill_refuses_when_docling_would_read_an_operator_directory(
     monkeypatch.setenv(dm.MODELS_DIR_ENV, "off")
     monkeypatch.setenv("docling_artifacts_path", "/models")  # Docling's settings read the name without case
     monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising=False)
     monkeypatch.setattr(dm, "fetch", lambda: (_ for _ in ()).throw(AssertionError("fetched")))
     assert dm.main([]) == 1
     assert "DOCLING_ARTIFACTS_PATH is set" in capsys.readouterr().err
