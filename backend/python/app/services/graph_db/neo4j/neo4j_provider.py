@@ -245,6 +245,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_placeholder_filter,
     cypher_record_visibility,
     cypher_record_visibility_flat,
+    cypher_queryable_record,
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
@@ -28343,6 +28344,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 AND {cypher_searchable_record("rec", "completed")}
                 AND rec.connectorId IN ref.connectorIds
                 AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
+    # The records the record query filters and counts: queryable, indexed or not. Search keeps the searchable filter above.
+    _RECORD_QUERY_RECORD_FILTER = f"""{cypher_queryable_record("rec")}
+                AND rec.connectorId IN ref.connectorIds
+                AND ($record_types IS NULL OR rec.recordType IN $record_types)"""
     # ``listed``: the records the Knowledge listing shows, indexed or not (`_KH_AUTHOR_CYPHER`).
     _ENTITY_LISTED_RECORD_FILTER = """rec.orgId = $org_id
                 AND coalesce(rec.isDeleted, false) = false
@@ -29489,6 +29494,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   recordGroupId: rec.recordGroupId, webUrl: rec.webUrl,
                   createdAt: rec.sourceCreatedAtTimestamp, updatedAt: rec.sourceLastModifiedTimestamp,
                   version: rec.version, sourceAttributes: rec.sourceAttributes,
+                  extractedAttributes: rec.extractedAttributes, valuesAsOf: rec.valuesAsOf,
+                  sourceVersion: rec.sourceVersion,
                   ticket: head(COLLECT {{
                     MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket)
                     RETURN {{status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
@@ -29516,6 +29523,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                   organizations: {organizations},
                   links: {links},
                   extractionStatus: rec.extractionStatus, indexingStatus: rec.indexingStatus,
+                  hasIndexedCopy: rec.hasIndexedCopy,
                   virtualRecordId: rec.virtualRecordId, contentRev: rec.contentRev, mimeType: rec.mimeType"""
 
     def _record_query_entity_condition(self, entity_type: str, param: str) -> str | None:
@@ -29560,7 +29568,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "org_edges": list(ORGANIZATION_EDGES),
             "undecided_extraction": list(CLASSIFICATION_UNDECIDED),
         }
-        where = [self._ENTITY_CANDIDATE_RECORD_FILTER, self._ENTITY_WITHIN_FILTER]
+        where = [self._RECORD_QUERY_RECORD_FILTER, self._ENTITY_WITHIN_FILTER]
         if "sources" in pushed:
             params["sources"] = list(pushed["sources"])
             where.append("rec.connectorName IN $sources")
@@ -29645,6 +29653,25 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             where.append(
                 f"NOT EXISTS {{ MATCH (rec)-[:IS_OF_TYPE]->(t:Ticket) WHERE t.{prop} IS NOT NULL "
                 f"AND none(v IN t.{prop} WHERE toUpper(toString(v)) IN $lists_{i}) }}"
+            )
+        # Known misses only: claims whose stored text lacks the key, or every wanted value, cannot match. A record
+        # whose values were never read stays, for the evaluator to count unknown.
+        for i, entry in enumerate(pushed.get("attributes", [])):
+            params[f"attr_{i}_needle"] = str(entry["needle"])
+            params[f"attr_{i}_values"] = [str(v) for v in entry["values"]]
+            where.append(
+                f"((coalesce(rec.sourceAttributes, '') CONTAINS $attr_{i}_needle "
+                f"OR coalesce(rec.extractedAttributes, '') CONTAINS $attr_{i}_needle) "
+                f"AND (size($attr_{i}_values) = 0 OR any(v IN $attr_{i}_values WHERE "
+                f"toLower(coalesce(rec.sourceAttributes, '') + coalesce(rec.extractedAttributes, '')) CONTAINS v)) "
+                f"OR (rec.sourceVersion IS NOT NULL AND rec.valuesAsOf IS NULL))"
+            )
+        for i, needles in enumerate(pushed.get("any_attributes", [])):
+            params[f"any_attr_{i}"] = [str(n) for n in needles]
+            where.append(
+                f"(any(n IN $any_attr_{i} WHERE coalesce(rec.sourceAttributes, '') CONTAINS n "
+                f"OR coalesce(rec.extractedAttributes, '') CONTAINS n) "
+                f"OR (rec.sourceVersion IS NOT NULL AND rec.valuesAsOf IS NULL))"
             )
 
         seed = record_query_seed(pushed)
@@ -29733,7 +29760,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "org_id": org_id,
             "connector_ids": list(connector_ids),
             "within": within_param(within),
-            "completed": ProgressStatus.COMPLETED.value,
             "scan_cap": cap,
         }
         options = {"timeout": timeout_seconds} if timeout_seconds is not None else {}

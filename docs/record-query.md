@@ -110,7 +110,10 @@ node stores a value outside the wanted ones is dropped; one with nothing
 stored, or no type node, stays, and the evaluator reads its state category
 from its status or counts it unknown. So "open records" fills the scan cap
 with candidates, not done tickets, and its total stays exact. A negated
-condition, or one inside `any_of`, pushes nothing. The prune is a
+condition, or one inside `any_of`, pushes nothing; the one exception is
+an `any_of` whose every branch needs an attribute key, pushed as
+`any_attributes` (the claim maps hold one of the keys, or were never read).
+The prune is a
 per-candidate check on the type node of records the indexed conditions
 already selected, so no index on `stateCategory` is added: the scan is
 driven from `Record`, never seeded from `Ticket`.
@@ -157,10 +160,19 @@ ones, so the scan is never seeded from one it must not name: the answer is the
 one for an id that exists nowhere, and the records linking to it cannot tell it
 exists.
 
-**Unknown is never "no".** A record whose connector did not supply a field
-neither matches nor fails a condition on it: the engine counts it as
-`unknown` for that field and reports the count. A derived field is unknown
-when any input is.
+**No value is a miss; not written yet is unknown.** A field the sync writes
+(a ticket's due date, priority or status, a deal's amount) that holds no
+value means the record has none: a miss for any value or range, counted in
+`lacking` and named ("N lack due"), and a match for `missing` and under
+`not`. So a ticket with no due date is never a possible match for "past
+due", and a negated condition that admits it says so ("3 with no due"),
+counted in `included_without_value`. A record is unknown for the field only
+while its value cannot be known yet: its type node (ticket, deal, project)
+is not written, a derived field's input node is not written
+(`resolution_days` reads the ticket, `deal_outcome` the deal;
+`DERIVED_INPUT_NODE`), a list field was stored before the property existed,
+or the state category (said apart by raw status). Unknown is counted as
+`unknown`, said on its own line apart from `lacking`, and is never "no".
 
 **Not classified yet is unknown too.** Topics, categories, subcategories,
 departments, languages and an organisation's `MENTIONS` edges are written by
@@ -265,6 +277,10 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
 - When records not classified yet or failed outnumber the matches (over half
   of matches plus those), one line says the answer is mostly unknown and a
   classification pass would make it exact.
+- `lacking`: `{field: count}` of admitted candidates ruled out only because they
+  hold no value for the field.
+- `included_without_value`: `{field: count}` of matches a negated condition
+  admitted only because they hold no value for the field.
 - `unknown`: `{field: count}` of admitted candidates a condition could not judge;
   `classification` counts records not classified yet, `classification_failed`
   those whose classification failed.
@@ -292,9 +308,14 @@ Two calls. The engine scans once, decides access, then reads rows by id:
 `get_record_query_candidates(org_id, *, connector_ids, pushdown, scan_cap,
 timeout_seconds, within)` returns `RecordCandidates(keys, capped)`:
 
-- Candidates are records in `org_id`, in `connector_ids`, not deleted, not
-  placeholders (the `_ENTITY_CANDIDATE_RECORD_FILTER` rules), narrowed by
-  `within` exactly as `get_permitted_entity_records` narrows them.
+- Candidates are the queryable records in `org_id` and `connector_ids`:
+  not deleted, not a placeholder, not an internal record, whatever their
+  indexing (`*_queryable_record` in `graph_db/common/record_visibility.py`),
+  narrowed by `within` exactly as `get_permitted_entity_records` narrows
+  them. Fields and grants are written by sync, and `check_access` decides
+  every candidate, so a record counts before its text is indexed, and a
+  record whose text can never be indexed (failed, unsupported, empty) still
+  counts. Search keeps its own searchable gate.
 - Every pushed-down condition is evaluated inside the query.
 - One query per call, run once per record query: at most `scan_cap` rows
   are read (`capped` says the cap was hit) and returned as keys only,
@@ -339,6 +360,79 @@ records, with `walk_capped` when the cap stopped it. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
+
+## Attributes: a source's own fields
+
+A field name with a `/` is an attribute key from the attribute catalog
+(`<connector id>/<field id>`, for example a Jira custom field). It is used
+wherever a declared field is: `where` (`in`, `from`/`to`, `missing: true` or
+`false`), `group_by` (keyword and enum keys), `aggregate` (number keys) and
+`describe`. Code: `record_query/attributes.py` (binding, each row's resolved
+value, summaries) and `agents/actions/knowledge_graph/ops/record_attributes.py`
+(the catalog view, the holder check, `describe` and the hints).
+
+- **Found, never listed.** The catalog reaches the model only through
+  `describe: ["<a name>"]`, which searches it by name among the sources the
+  asker reads and shows at most five attributes, each with its key and at
+  most ten values counted over the records the asker can open (or the
+  range, for numbers and dates). Only attributes a readable record holds
+  are ranked and cut to five (checked a hundred names to a scan, over the
+  records holding any of them), and the spelling fallback runs when none of
+  those matches the name: an attribute only hidden records hold never
+  pushes one out or stands in for one.
+- **One answer for a key the asker cannot see.** A key of a source the asker
+  does not read, a restricted or row-only one, one that does not exist, and
+  one no readable record holds all answer the same `No attribute "<key>" on
+  records you can open` line. When a query names several such keys, the
+  line names the first one in query order (`where`, `group_by`,
+  `aggregate`, `describe`) that no readable record holds, so which key it
+  names never tells a key that exists from one that does not. The last is
+  checked lazily: a scan of the asker's whole scope for one holder, skipped
+  when a positive condition on the key already matched, and tried first
+  under the question's own conditions that read no attribute (a project, a
+  person, a date range), where a readable holder proves the key visible. A
+  misuse of a key (a range on a keyword, a sum of a date, a group on a
+  number) names its label and type, so it is answered only after that check:
+  before, the key answers as one that does not exist. No count of candidates
+  stops the check, so its answer never depends on how many records the asker
+  cannot read hold the key. It ends at the first readable holder, when the
+  candidates run out (only then "no such attribute"), or at the deadline
+  ("not found on the records you can open that were checked; narrow the
+  question…", never remembered). The question and all its checks share one
+  deadline. With very many hidden holders newer than any readable one the
+  check runs to that deadline; listing the asker's readable records first is
+  the planned answer to that.
+- **Values are exact.** `in` compares the stored value, trimmed, case
+  included; enum labels are read as their option ids. When nothing matched,
+  the answer lists the values that exist in the asker's scope.
+- **Resolved per row.** A value is known only when the record's values chunk
+  was read at the record's current source version (`valuesAsOf`,
+  `sourceVersion`); a map written with the record holds both at once. A
+  stale or never-read value is unknown: counted apart, never a match and
+  never missing. A record of another connector is outside the key: never
+  missing. A value from extraction answers only for keys that take one, and
+  the total is then labelled `includes_extracted_values`. Claim maps never
+  leave the engine: a row carries only the bound keys' values.
+- **Relative dates.** A date bound may be `now` or `today` with an offset in
+  hours, days or weeks (`today-1d`, `now-24h`, `today+2w`), read once per
+  request at its own time and in the asker's time zone. `today` is the
+  asker's calendar date. A calendar date (a due date stored as its UTC
+  midnight in `due`, `start_date`, `target_date` or `close_date`, or a DATE
+  key whose source wrote a bare `YYYY-MM-DD`) is compared with that date as a written date is; a time (`created`,
+  `updated`, a due time) with the asker's local day as instants. Comparing a
+  calendar date with local instants would move it a day for anyone west of
+  UTC. Past due is `{"field": "due", "to": "today-1d"}`. The answer names the
+  time it read them at.
+- **The scan's prune.** A key condition that must hold (top level, not
+  `missing: true`) is pushed as `attributes: [{needle, values}]`: a candidate
+  is kept when its stored claim text contains `"<key>":` and, for `in`, one
+  of the values in lower case (ASCII values only; any other value prunes by
+  the key alone). A record whose values were never read (a source version
+  and no chunk stamp) is always kept, so it counts as unknown. The prune
+  only ever keeps too much; the evaluator decides.
+- **Exact from the graph.** Every key is answered from the graph, so totals
+  are exact over what the asker reads. A read from the index of resolved
+  values comes once that index has a reader.
 
 ## Added conditions and aggregates
 
@@ -624,8 +718,18 @@ after the engine, on the first page only).
   decided before the access check, so it is read only from lookups narrowed
   to the matches: with no filter a phrase count is always "at least" (and
   counts each text once).
-- **Not searchable.** Matches not yet indexed, or with nothing to index,
-  are reported apart: they are in the total and in no text line.
+- **Not searchable.** Matches search cannot read yet are counted in exact
+  parts: still indexing (not started, queued, in progress), not being
+  indexed (failed, unsupported, empty, off, paused, skipped: none of which
+  indexing reaches on its own), and, when any, those with no indexing
+  status, which are neither. Indexing never changes the total,
+  groups or aggregates. Without `text`, one line after the total says how
+  many of the matches are not searchable yet. With `text`, the answer says
+  on how many of the matches text was checked, and each phrase count is
+  stated among those. When none is searchable the text step does not run
+  and says so, never "0 contain". A classification-only condition on a
+  record that will never have text is unknown under its own reason, and
+  such a record is not handed to first-use classification.
 - **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
   search that times out, fails or answers partially leaves the ranking
   out and says so; the total stands.

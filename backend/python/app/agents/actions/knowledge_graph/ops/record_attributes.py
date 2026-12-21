@@ -1,0 +1,445 @@
+"""``find_records`` over attribute catalog keys: binding the keys a query names, the lazy check that the asker reads a
+record holding one, ``describe`` of an attribute's values in scope, and the hint when a value matched nothing.
+
+The catalog is never listed. ``describe`` finds an attribute by name (``AttributeCatalog.search``) among the sources the
+asker can read, then shows at most ``MAX_DESCRIBED_ATTRIBUTES`` of them, each only when a record the asker can read holds
+a value for it, with at most ``attributes.MAX_ATTRIBUTE_VALUES`` values, each counted over those records. A key nobody
+the asker can read holds answers exactly as a key that does not exist (``UnknownAttribute``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from app.modules.attributes.coverage import chunk_of
+from app.modules.attributes.definition import AttributeType
+from app.modules.record_index.catalog import (
+    AttributeCatalog,
+    closest_by_spelling,
+)
+from app.modules.record_index.lookup import (
+    LOOKUP_UNAVAILABLE,
+    catalog_cache,
+    not_declared_line,
+)
+from app.modules.record_index.packs import pack_registry
+from app.modules.retrieval.record_query import attributes as attr
+from app.modules.retrieval.record_query.engine import (
+    DEADLINE_SECONDS,
+    SCAN_CAP,
+    run_record_query,
+)
+from app.modules.retrieval.record_query.model import (
+    EntityCondition,
+    FieldCondition,
+    PersonCondition,
+    RecordQuery,
+)
+from app.utils import clock
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from app.modules.agents.qna.chat_state import ChatState
+    from app.modules.attributes.definition import AttributeDefinition
+    from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.record_query.model import Condition
+    from app.modules.retrieval.record_query.relative_time import TimeAnchor
+
+logger = logging.getLogger(__name__)
+
+#: Attributes one ``describe`` name shows with their values: each costs one scan of its holders.
+MAX_DESCRIBED_ATTRIBUTES = 5
+#: Attributes named like a ``describe`` name that one holder scan checks at once, best match first.
+HELD_PROBE_BATCH = 100
+#: Readable records one batch holder scan admits before it rescans for the keys it has not seen held yet.
+HELD_SCAN_CAP = 200
+CATALOG_UNREADABLE_MSG = "The attribute catalog could not be read - try again. This is not an empty result."
+NOT_FOUND_IN_SCOPE_MSG = (
+    'No attribute "{key}" found on the records you can open that were checked; narrow the question to a project, '
+    "space, team, person or date range to look further."
+)
+NAME_NOT_FOUND_IN_SCOPE_MSG = (
+    'No attribute named like "{name}" found on the records you can open that were checked before the time ran out; '
+    "narrow the question to a project, space, team, person or date range to look further."
+)
+
+
+class CatalogUnreadable(RuntimeError):
+    pass
+
+
+class NotFoundInScope(attr.AttributeQueryError):
+    """The check for a holder reached the deadline before it found one: not read as "no such attribute", never cached."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(NOT_FOUND_IN_SCOPE_MSG.format(key=key))
+        self.key = key
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """The definitions the asker may name, and the values chunk of each."""
+
+    definitions: Mapping[str, AttributeDefinition]
+    all_definitions: Sequence[AttributeDefinition]
+
+    def chunks(self, keys: Iterable[str]) -> dict[str, int]:
+        connectors = {self.definitions[k].connector_id for k in keys if k in self.definitions}
+        out: dict[str, int] = {}
+        for connector in connectors:
+            out.update(chunk_of(d for d in self.all_definitions if d.connector_id == connector))
+        return out
+
+    def binding(self, keys: Iterable[str]) -> attr.AttributeBinding:
+        keys = [k for k in keys if k in self.definitions]
+        return attr.AttributeBinding({k: self.definitions[k] for k in keys}, self.chunks(keys))
+
+
+async def load_catalog(state: ChatState, context: EntityAccessContext) -> Catalog:
+    """The asker's view of the org's catalog: definitions of sources they can read, none restricted or row-only.
+
+    Raises:
+        CatalogUnreadable: no configuration service, or the catalog could not be read (never read as "no attributes").
+    """
+    config = state.get("config_service")
+    if config is None:
+        raise CatalogUnreadable("no configuration service")
+    try:
+        catalog = await catalog_cache(config).catalog(context.org_id)
+    except Exception as exc:
+        raise CatalogUnreadable(type(exc).__name__) from exc
+    catalog.add(pack_registry().attributes(context.org_id))
+    every = list(catalog.definitions.values())
+    return Catalog(attr.visible(every, context.app_ids), every)
+
+
+@dataclass
+class Holders:
+    summary: attr.AttributeSummary
+    #: The scan decided every candidate: a zero is "none", not "none among those read".
+    complete: bool
+    approximate: bool
+
+    @property
+    def held(self) -> bool:
+        return bool(self.summary.holders or self.summary.unknown)
+
+
+def question_deadline() -> float:
+    """When a question that starts now must have its answer, holder checks included (``clock.monotonic`` seconds)."""
+    return clock.monotonic() + DEADLINE_SECONDS
+
+
+def _left(deadline: float | None) -> float:
+    return DEADLINE_SECONDS if deadline is None else max(0.0, deadline - clock.monotonic())
+
+
+async def holders(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, key: str, *,
+    where: Sequence[Condition] = (), apps: Sequence[str] | None = None, anchor: TimeAnchor | None = None,
+    scan_cap: int = SCAN_CAP, correlation_id: str = "", deadline: float | None = None, until_deadline: bool = False,
+) -> Holders:
+    """The records the asker can read that hold a value (or an unknown one) for ``key``, under ``where``: counted, with the
+    top values or the range. ``deadline`` is the question's (``question_deadline``); ``until_deadline`` as
+    ``run_record_query``'s."""
+    present = FieldCondition.model_validate({"field": key, "missing": False})
+    query = RecordQuery.model_validate({"where": [*where, present], "describe": [key], "limit": 0})
+    result = await run_record_query(
+        state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
+        user_id=state.get("user_id") or "", attributes=catalog.binding([key]), anchor=anchor, scan_cap=scan_cap,
+        deadline_seconds=_left(deadline), until_deadline=until_deadline,
+    )
+    summary = result.attribute_summaries.get(key) or attr.AttributeSummary(key)
+    # A value nobody holds but whose record is unknown for the key still names a holder the asker reads.
+    summary.unknown += result.unknown.get(key, 0)
+    return Holders(summary, complete=result.checked_all, approximate=result.approximate)
+
+
+async def probe(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, key: str, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None,
+    narrowing: Sequence[Condition] = (),
+) -> Holders:
+    """Whether a record the asker can read holds ``key``, over their whole scope. No count of candidates stops it, so the
+    answer never depends on how many records the asker cannot read hold the key: it ends at the first readable holder,
+    when the candidates run out (``complete``), or at the deadline (not ``complete``).
+
+    ``narrowing`` (the question's own conditions, ``narrowing_of``) is tried first: a readable holder under it is one in
+    the asker's scope, and a narrow question finds it long before a whole-scope scan would. Only the whole scope decides
+    that none holds the key."""
+    if narrowing:
+        near = await holders(state, context, catalog, key, where=narrowing, apps=apps, anchor=anchor, scan_cap=1,
+                             correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+        if near.held:
+            log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="narrowed",
+                      outcome="held")
+            return near
+    held = await holders(state, context, catalog, key, apps=apps, anchor=anchor, scan_cap=1,
+                         correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+    outcome = "held" if held.held else "not_held" if held.complete else "deadline"
+    log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="scan", outcome=outcome)
+    return held
+
+
+def narrowing_of(query: RecordQuery) -> list[Condition]:
+    """The question's top-level conditions that read no attribute (a project, a person, a date range): every record
+    they keep is in the asker's scope, so a readable holder among them proves a key visible."""
+    return [c for c in query.where
+            if isinstance(c, (EntityCondition, PersonCondition)) or (isinstance(c, FieldCondition) and not c.attribute)]
+
+
+def _positive_top_level(query: RecordQuery) -> set[str]:
+    return {c.field for c in query.where
+            if isinstance(c, FieldCondition) and c.attribute and c.missing is not True}
+
+
+async def check_visible(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, query: RecordQuery, total: int, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+) -> None:
+    """The lazy check that every key the query reads is held by a record the asker can read, over their whole scope
+    (never only inside the question's narrowing, so a field held elsewhere is not denied). A key a positive condition
+    matched on is held by construction.
+
+    Raises:
+        UnknownAttribute: no record the asker can read holds the key.
+        NotFoundInScope: the check stopped before it found one.
+    """
+    proven = _positive_top_level(query) if total > 0 else set()
+    keys = [k for k in query.attribute_keys if k not in proven and k not in query.describe]
+    await require_held(state, context, catalog, keys, apps=apps, anchor=anchor, correlation_id=correlation_id,
+                       deadline=deadline, narrowing=narrowing_of(query))
+
+
+async def require_held(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, keys: Sequence[str], *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+    narrowing: Sequence[Condition] = (),
+) -> None:
+    """Raise unless a record the asker can read holds each key, checked over their whole scope (``probe``).
+
+    The error names the first key, in the order given, that no readable record holds. A key outside the asker's view
+    is such a key without a probe, but every key before it is probed first: which key the error names never tells a key
+    that exists apart from one that does not.
+
+    Raises:
+        UnknownAttribute: the first key no record the asker can read holds, by a check that decided every candidate.
+        NotFoundInScope: the check of that key reached the deadline before it found one.
+    """
+    keys = list(dict.fromkeys(keys))
+    outside = next((i for i, k in enumerate(keys) if k not in catalog.definitions), len(keys))
+    probed = keys[:outside]
+    found = await asyncio.gather(*(
+        probe(state, context, catalog, k, apps=apps, anchor=anchor, correlation_id=correlation_id, deadline=deadline,
+              narrowing=narrowing)
+        for k in probed
+    ))
+    for key, held in zip(probed, found, strict=True):
+        if held.held:
+            continue
+        # Only a check that decided every candidate says the key is held by none: a stopped one never does.
+        raise attr.UnknownAttribute(key) if held.complete else NotFoundInScope(key)
+    if outside < len(keys):
+        raise attr.UnknownAttribute(keys[outside])
+
+
+async def bind_held(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, query: RecordQuery, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+) -> attr.AttributeBinding:
+    """The query's keys bound to their definitions. A misuse (a range on a keyword, a sum of a date, a group on a
+    number) names the attribute's label and type, so it is answered only once a record the asker can read is shown to
+    hold every key the query names: until then any key answers as one that does not exist.
+
+    Raises:
+        AttributeQueryError: as ``attributes.bind``, after the holder check when the query misuses a key.
+    """
+    try:
+        return attr.bind(query, catalog.definitions, catalog.chunks(query.attribute_keys))
+    except attr.AttributeQueryError:
+        # Raises for the first key no readable record holds; a key outside the view only after the keys before it.
+        await require_held(state, context, catalog, query.attribute_keys, apps=apps, anchor=anchor,
+                           correlation_id=correlation_id, deadline=deadline, narrowing=narrowing_of(query))
+        raise
+
+
+def _day(epoch_ms: float) -> str:
+    return dt.datetime.fromtimestamp(epoch_ms / 1000, tz=dt.UTC).date().isoformat()
+
+
+def _number(value: float) -> str:
+    return f"{value:,.2f}".rstrip("0").rstrip(".")
+
+
+def definition_line(d: AttributeDefinition, app_names: Mapping[str, str]) -> str:
+    source = app_names.get(d.connector_id) or d.connector_name or "every source"
+    return f"{d.label} ({d.type.value}, from {source}; key {d.key})"
+
+
+def summary_text(d: AttributeDefinition, held: Holders, *, scope: str) -> str:
+    s = held.summary
+    least = "at least " if held.approximate else ""
+    parts = [f"{least}{s.holders} {scope} hold a value"]
+    if s.unknown:
+        parts.append(f"{s.unknown} not known yet")
+    if s.values:
+        parts.append("values: " + ", ".join(f"{v} ({n})" for v, n in s.values))
+    elif s.low is not None and s.high is not None:
+        show = _day if d.type is AttributeType.DATE else _number
+        parts.append(f"from {show(s.low)} to {show(s.high)}")
+    return "; ".join(parts)
+
+
+async def describe_lines(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, query: RecordQuery, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+) -> list[str]:
+    """``describe``: each attribute key named, and each name looked up, with its values over the query's matches."""
+    names = query.attribute_lookups
+    keys = [n for n in query.describe if n in catalog.definitions]
+    lines: list[str] = []
+    found = dict(zip(names, await asyncio.gather(*(
+        held_by_name(state, context, catalog, name, apps=apps, anchor=anchor, correlation_id=correlation_id,
+                     deadline=deadline)
+        for name in names
+    )), strict=True))
+    wanted = list(dict.fromkeys([*keys, *(k for hits, _ in found.values() for k in hits)]))
+    scope = "matches" if query.where else "records you can open"
+    held = dict(zip(wanted, await asyncio.gather(*(
+        holders(state, context, catalog, k, where=query.where, apps=apps, anchor=anchor, correlation_id=correlation_id,
+                deadline=deadline)
+        for k in wanted
+    )), strict=True))
+    # A key named outright answers as binding it does: one no readable record holds reads as one that does not exist.
+    await require_held(state, context, catalog, [k for k in keys if not held[k].held],
+                       apps=apps, anchor=anchor, correlation_id=correlation_id, deadline=deadline,
+                       narrowing=narrowing_of(query))
+    for key in keys:
+        d = catalog.definitions[key]
+        lines.append(f"{definition_line(d, context.app_names)}: {summary_text(d, held[key], scope=scope)}")
+    for name, (hits, complete) in found.items():
+        if not hits:
+            lines.append(not_declared_line(name))
+            # Only a check that read every candidate may say none is held.
+            lines.append(f'No attribute named like "{name}" on records you can open.' if complete
+                         else NAME_NOT_FOUND_IN_SCOPE_MSG.format(name=name))
+            continue
+        lines.append(f'Attributes named like "{name}" (filter, group or total on one by its key):')
+        lines += [f"- {definition_line(catalog.definitions[k], context.app_names)}: "
+                  f"{summary_text(catalog.definitions[k], held[k], scope=scope)}" for k in hits]
+    log_event(logger, "record_query.attributes.describe", level=logging.DEBUG, query_id=correlation_id,
+              names=len(names), keys=len(wanted))
+    return lines
+
+
+async def held_by_name(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, name: str, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+) -> tuple[list[str], bool]:
+    """The keys of at most ``MAX_DESCRIBED_ATTRIBUTES`` attributes named like ``name`` that a record the asker can read
+    holds, best match first, and whether every check finished. Only held keys are ranked and cut, and the spelling
+    fallback runs when no held attribute matches the name, so a definition only hidden records hold never pushes one
+    out or stands in for one."""
+    view = AttributeCatalog("", dict(catalog.definitions))
+    readable = {d.connector_id for d in catalog.definitions.values()}
+    every = len(catalog.definitions)
+    complete = True
+    for ranked in (lambda: view.search(name, readable, limit=every),
+                   lambda: closest_by_spelling(name, catalog.definitions.values(), limit=every)):
+        held, finished = await _first_held(state, context, catalog, [m.definition.key for m in ranked()], apps=apps,
+                                           anchor=anchor, correlation_id=correlation_id, deadline=deadline)
+        complete = complete and finished
+        if held:
+            return held, complete
+    return [], complete
+
+
+async def _first_held(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, ranked: Sequence[str], *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None,
+) -> tuple[list[str], bool]:
+    """The first ``MAX_DESCRIBED_ATTRIBUTES`` of ``ranked`` a readable record holds, a batch of keys per scan, and
+    whether every batch checked was finished."""
+    out: list[str] = []
+    complete = True
+    for start in range(0, len(ranked), HELD_PROBE_BATCH):
+        batch = ranked[start:start + HELD_PROBE_BATCH]
+        found, finished = await held_keys(state, context, catalog, batch, apps=apps, anchor=anchor,
+                                          correlation_id=correlation_id, deadline=deadline)
+        complete = complete and finished
+        out += [k for k in batch if k in found]
+        if len(out) >= MAX_DESCRIBED_ATTRIBUTES or not finished:
+            break
+    return out[:MAX_DESCRIBED_ATTRIBUTES], complete
+
+
+async def held_keys(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, keys: Sequence[str], *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None,
+) -> tuple[set[str], bool]:
+    """Which of ``keys`` a record the asker can read holds, by scans of the records holding any of them, and whether the
+    check finished: every key found held, or a scan decided every candidate. Each scan admits up to ``HELD_SCAN_CAP``
+    readable records with no count of candidates stopping it, and the next asks only for the keys not seen held yet, so
+    the answer depends on readable records alone. A key left when the deadline stops the scans is not counted held, and
+    the check is then unfinished: no key may be called absent from it."""
+    deadline = question_deadline() if deadline is None else deadline
+    left, held = list(dict.fromkeys(keys)), set()
+    scans, cap, finished = 0, HELD_SCAN_CAP, False
+    while left and _left(deadline) > 0:
+        query = RecordQuery.model_validate({
+            "where": [{"any_of": [{"field": k, "missing": False} for k in left]}], "describe": left, "limit": 0,
+        })
+        result = await run_record_query(
+            state["graph_provider"], context, query, apps=apps, correlation_id=correlation_id,
+            user_id=state.get("user_id") or "", attributes=catalog.binding(left), anchor=anchor,
+            scan_cap=cap, deadline_seconds=_left(deadline), until_deadline=True,
+        )
+        scans += 1
+        found = {k for k in left if (s := result.attribute_summaries.get(k)) is not None and (s.holders or s.unknown)}
+        found |= {k for k in left if result.unknown.get(k, 0)}
+        held |= found
+        left = [k for k in left if k not in found]
+        if result.checked_all:
+            finished = True
+            break
+        # Every record admitted held none of the keys left (a needle in text the values do not bear out): read further.
+        cap = cap if found else cap * 4
+    finished = finished or not left
+    log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="batch",
+              keys=len(keys), held=len(held), scans=scans, outcome="complete" if finished else "deadline")
+    return held, finished
+
+
+async def unmatched_value_lines(
+    state: ChatState, context: EntityAccessContext, catalog: Catalog, query: RecordQuery, *,
+    apps: Sequence[str] | None, anchor: TimeAnchor | None, correlation_id: str, deadline: float | None = None,
+) -> list[str]:
+    """For a query that matched nothing, each top-level attribute value condition's values in the asker's scope: a value
+    is compared exactly (case included), so the model can retry with one that exists."""
+    conds = [c for c in query.where if isinstance(c, FieldCondition) and c.attribute and c.in_]
+    found = await asyncio.gather(*(
+        holders(state, context, catalog, c.field, apps=apps, anchor=anchor, correlation_id=correlation_id,
+                deadline=deadline)
+        for c in conds
+    ))
+    lines = []
+    for cond, held in zip(conds, found, strict=True):
+        if not held.summary.values:
+            continue
+        d = catalog.definitions[cond.field]
+        lines.append(f"Values of {d.label} on records you can open (matched exactly, case included): "
+                     + ", ".join(f"{v} ({n})" for v, n in held.summary.values))
+    return lines
+
+
+__all__ = [
+    "CATALOG_UNREADABLE_MSG", "LOOKUP_UNAVAILABLE", "MAX_DESCRIBED_ATTRIBUTES", "Catalog", "CatalogUnreadable",
+    "Holders", "NotFoundInScope", "held_keys", "narrowing_of", "probe", "question_deadline", "bind_held", "held_by_name", "check_visible", "require_held", "definition_line", "describe_lines", "holders", "load_catalog",
+    "summary_text", "unmatched_value_lines",
+]

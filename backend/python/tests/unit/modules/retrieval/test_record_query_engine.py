@@ -168,7 +168,7 @@ async def test_rows_page_with_a_cursor_and_unknowns_are_counted(readable: set[st
     readable.update(r["_key"] for r in rows)
     query = {"where": [{"field": "status", "in": ["open"]}], "limit": 3}
     first = await run_record_query(FakeProvider(rows), CONTEXT, q(**query))
-    assert (first.total, first.unknown, len(first.rows), first.offset) == (4, {"status": 1}, 3, 0)
+    assert (first.total, first.unknown, first.lacking, len(first.rows), first.offset) == (4, {}, {"status": 1}, 3, 0)
     assert first.next_cursor
     rest = await run_record_query(FakeProvider(rows), CONTEXT, q(**query, cursor=first.next_cursor))
     assert (len(rest.rows), rest.offset, rest.next_cursor) == (1, 3, None)

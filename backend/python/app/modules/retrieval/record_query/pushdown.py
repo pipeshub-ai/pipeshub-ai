@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 from app.modules.retrieval.record_fields import field, role_edges
 from app.modules.retrieval.record_query.model import (
+    AnyOf,
     EntityCondition,
     ExtensionCondition,
     FieldCondition,
@@ -54,6 +55,11 @@ class PushedLinks(TypedDict):
 class PushedList(TypedDict):
     property: str  # the Ticket node's list property, from the registry
     values: list[str]  # upper case; any of them
+
+
+class PushedAttribute(TypedDict):
+    needle: str  # the key as a claim map's text holds it: '"<key>":'
+    values: list[str]  # lower case; the claim map's text holds one of them (empty: any value)
 
 
 class PushedWalk(TypedDict):
@@ -102,6 +108,16 @@ class Pushdown(TypedDict, total=False):
       other record (property absent, no Ticket node) passes.
     - ``walk``: only the records walked from ``ids`` (``extensions.Walk``)
       are candidates; the provider returns the walk's edges with them.
+    - ``attributes``: a record whose claim maps (``sourceAttributes``,
+      ``extractedAttributes``, compared as stored text) do not hold ``needle``,
+      or hold none of ``values`` (lower case), is dropped; a record whose
+      values were never read (``sourceVersion`` set, no ``valuesAsOf``) stays,
+      for the evaluator to count unknown. A prune of known misses for an
+      attribute condition that must hold: the evaluator decides every record
+      kept.
+    - ``any_attributes``: each entry is a list of needles, any of which the
+      claim maps must hold (an ``any_of`` of attribute conditions that each
+      need their key); a record whose values were never read stays.
     """
 
     sources: list[str]
@@ -117,6 +133,8 @@ class Pushdown(TypedDict, total=False):
     state_categories: list[list[str]]
     lists: list[PushedList]
     walk: PushedWalk
+    attributes: list[PushedAttribute]
+    any_attributes: list[list[str]]
     facts: PushedFacts
 
 
@@ -153,8 +171,45 @@ def _hold_to_turn(out: dict[str, Any], window: Mapping[str, int] | None) -> None
         out[key] = [max(starts) if starts else None, min(ends) if ends else None]
 
 
+def _value_needles(values: list[str]) -> list[str]:
+    """The values as a claim map's text holds them, lower case; empty (prune by the key alone) when one of them may be
+    stored escaped or in another normal form: non-ASCII text, a quote or a backslash."""
+    needles = [v.strip().lower() for v in values]
+    if any(not n or not n.isascii() or not n.isprintable() or '"' in n or "\\" in n for n in needles):
+        return []
+    return sorted(set(needles))
+
+
+def _push_attribute(cond: FieldCondition, out: dict[str, Any]) -> None:
+    if cond.missing is True:
+        # A record without the key is what is asked for; nothing can be dropped.
+        return
+    out.setdefault("attributes", []).append(PushedAttribute(
+        needle=f'"{cond.field}":', values=_value_needles(cond.in_) if cond.in_ is not None else [],
+    ))
+
+
+def _push_any_attribute(cond: AnyOf, out: dict[str, Any]) -> None:
+    """An ``any_of`` whose every branch needs its key: a record holding none of the keys matches no branch."""
+    needles: list[str] = []
+    for part in cond.any_of:
+        own: dict[str, Any] = {}
+        if isinstance(part, FieldCondition) and part.attribute:
+            _push_attribute(part, own)
+        if not own.get("attributes"):
+            return
+        needles.append(own["attributes"][0]["needle"])
+    out.setdefault("any_attributes", []).append(sorted(set(needles)))
+
+
 def _push(cond: object, out: dict[str, Any]) -> None:
-    if isinstance(cond, FieldCondition) and cond.missing:
+    if isinstance(cond, FieldCondition) and cond.attribute:
+        _push_attribute(cond, out)
+        return
+    if isinstance(cond, AnyOf):
+        _push_any_attribute(cond, out)
+        return
+    if isinstance(cond, FieldCondition) and cond.missing is not None:
         # Decided in the engine: a store cannot tell an absent property from one it was not asked to read.
         return
     if isinstance(cond, FieldCondition) and cond.field == "container" and cond.in_:
@@ -252,4 +307,4 @@ def is_selective(pushed: Pushdown) -> bool:
                                         "records", "entities", "walk"))
 
 
-__all__ = ["PushedFacts", "PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]
+__all__ = ["PushedAttribute", "PushedFacts", "PushedLinks", "PushedList", "PushedPeople", "PushedWalk", "Pushdown", "is_selective", "pushdown"]

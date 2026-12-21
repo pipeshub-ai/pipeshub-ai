@@ -66,7 +66,7 @@ read from v1, and a v2 save also rewrites the v1 pages while a v1-only release m
 restricted or row-only definition: a v1 reader cannot honour either. v1 moves in the safe direction first: before the
 swap it is narrowed to definitions plain in both the old and the new generation, and it gains the ones a save made plain
 only after the swap, so a crash or failed write never leaves v1 more open than v2. Parsed generations
-are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, in the claim-writes slice.
+are cached by id up to `CATALOG_CACHE_BYTES`. Readers and writers move to it together, in one change.
 
 Values are compared in one form on every path: `app/modules/attributes/canonical.py` (NFC, trimmed, case by field kind),
 used by the document builder and the graph evaluator alike, always on the whole value. Only the index's stored term is

@@ -10,9 +10,11 @@ field's top values within the user's permissions when the model needs them.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import uuid
+from collections import Counter
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -26,17 +28,26 @@ from app.agents.actions.knowledge_graph.ops.entity_filters import (
     limited_scope_note,
     load_entity_access_context,
 )
+from app.agents.actions.knowledge_graph.ops.record_attributes import (
+    CATALOG_UNREADABLE_MSG,
+    LOOKUP_UNAVAILABLE,
+    CatalogUnreadable,
+    bind_held,
+    check_visible,
+    describe_lines,
+    load_catalog,
+    question_deadline,
+    unmatched_value_lines,
+)
 from app.agents.actions.knowledge_graph.ops.scope import search_scope
 from app.agents.actions.knowledge_graph.views import CITE_NOTE
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
-from app.config.constants.arangodb import ProgressStatus
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
-from app.modules.record_index.lookup import describe_attributes
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.provenance import graph_record_refs, note_retrieved_by
 from app.modules.retrieval.record_fields import (
@@ -47,6 +58,7 @@ from app.modules.retrieval.record_fields import (
     FieldKind,
     Store,
 )
+from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import judge as judge_module
 from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
@@ -57,6 +69,7 @@ from app.modules.retrieval.record_query.engine import (
 )
 from app.modules.retrieval.record_query.evaluate import (
     CLASSIFICATION_FAILED,
+    NO_TEXT,
     NOT_CLASSIFIED,
     STATE_CATEGORY,
 )
@@ -86,6 +99,7 @@ from app.modules.retrieval.record_query.recall import (
     finish_recall,
     start_search,
 )
+from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.record_query.text_step import (
     Hits,
     Match,
@@ -95,8 +109,10 @@ from app.modules.retrieval.record_query.text_step import (
     run_text_step,
 )
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
+from app.services.graph_db.common.record_query_rows import has_searchable_text
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.services.vector_db.errors import EXACT_BUSY, EXACT_TOO_MANY
+from app.utils import clock
 from app.utils.chat_helpers import get_record_id_shortener_if_enabled
 from app.utils.exact_text_index import INDEX_CANDIDATE_CHUNKS
 
@@ -175,7 +191,14 @@ TEXT_ON_FIRST_PAGE = "Text ranking and phrase counts: on the first page of this 
 OWN_TEXT_NOTE = (
     "text is matched against each record's own indexed text only: not its title, comments, attachments or linked records."
 )
-NO_SEARCHABLE_TEXT = "{n} matches have no searchable text yet (not indexed, or nothing to index): in no text line above."
+NOT_SEARCHABLE_YET = "{n} of {m} matched records are not searchable by text yet ({why})."
+TEXT_CHECKED_ON = "Text checked on {s} of {m} records; {n} not searchable by text ({why})."
+NONE_SEARCHABLE_YET = "Text step did not run: none of the {m} matched records is searchable by text yet; the total above stands."
+NO_TEXT_UNKNOWN = (
+    "Not counted: {n} records with no text to classify (not being indexed: failed, paused, off, or a file that cannot be "
+    "indexed), so whether they "
+    "match a topic, category or organisation condition is unknown (neither a match nor a miss)."
+)
 UNKNOWN_FIELD_HINT = " If this is a topic or wording rather than a field, pass it in text.about."
 _TEXT_DID_NOT_RUN_WHY = {
     "timeout": "timed out", "degraded": "the search answered partially", "failed": "the search failed",
@@ -293,6 +316,9 @@ async def execute_find_records(
         return False, NAMED_ENTITIES_DISABLED_MSG
     # The turn's dates hold for this tool as they do for search: never read from the call's arguments.
     query.hold_to_turn_window(state.get(TURN_TIME_RANGE_STATE_KEY))
+    # Every relative date of the query ("today-1d") is read at the request's own time, in the asker's zone.
+    anchor = TimeAnchor.current(current_time=state.get("current_time"), timezone=state.get("timezone"))
+    query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
     _resolve_ids(query, state)
@@ -306,6 +332,23 @@ async def execute_find_records(
         if sources and not apps:
             query.where.append(FieldCondition.model_validate({"field": "container", "in": list(sources)}))
         qid = uuid.uuid4().hex[:12]
+        # The question, its holder checks included, answers within one deadline.
+        deadline = question_deadline()
+        catalog, binding, attribute_lines = None, None, []
+        if query.attribute_keys or query.attribute_lookups:
+            try:
+                catalog = await load_catalog(state, context)
+            except CatalogUnreadable as exc:
+                logger.warning("record query %s: attribute catalog not read (%s)", qid, exc)
+                if query.attribute_keys:
+                    return False, CATALOG_UNREADABLE_MSG
+                attribute_lines = [LOOKUP_UNAVAILABLE]
+        if catalog is not None and query.attribute_keys:
+            try:
+                binding = await bind_held(state, context, catalog, query, apps=apps or None, anchor=anchor,
+                                          correlation_id=qid, deadline=deadline)
+            except attr.AttributeQueryError as exc:
+                return False, str(exc)
         passages: dict[str, list[str]] = {}
         # Beside the engine, so it adds no wait of its own; a pure describe has nothing to recall.
         recall_task = None if _no_recall(query) else start_search(
@@ -314,19 +357,23 @@ async def execute_find_records(
         try:
             result = await run_record_query(state["graph_provider"], context, query, apps=apps or None,
                                             correlation_id=qid, user_id=state.get("user_id") or "",
-                                            people_and_companies=policy.people_and_companies)
+                                            people_and_companies=policy.people_and_companies,
+                                            attributes=binding, anchor=anchor,
+                                            deadline_seconds=max(0.0, deadline - clock.monotonic()))
             caller_note = await _caller_note(state, context, query, result, apps=apps or None, correlation_id=qid,
                                              people_and_companies=policy.people_and_companies)
-            attribute_lines = await describe_attributes(
-                state.get("config_service"), context.org_id, context.app_ids, query.attribute_lookups,
-                context.app_names, correlation_id=qid,
-            )
+            if catalog is not None:
+                attribute_lines += await _attribute_lines(state, context, catalog, binding, query, result,
+                                                          apps=apps or None, anchor=anchor, qid=qid, deadline=deadline)
         except BaseException:
             if recall_task is not None:
                 # Also marks a search that already failed as read, so the loop never logs it as never retrieved.
                 recall_task.cancel()
             raise
     except QueryNotRunnable as exc:
+        return False, str(exc)
+    except attr.AttributeQueryError as exc:
+        # Raised before any figure is shown: a key no record the asker reads holds answers as one that does not exist.
         return False, str(exc)
     except EntityAccessError:
         logger.warning("find_records failed", exc_info=True)
@@ -376,7 +423,28 @@ async def execute_find_records(
     )
     return True, render(query, result, shortener=get_record_id_shortener_if_enabled(state), cite_refs=cite_refs,
                         scope_note=limited_scope_note(context), people=people, recall=recall, possible=possible,
-                        judged=judged, caller_note=caller_note, attribute_lines=attribute_lines)
+                        judged=judged, caller_note=caller_note, attribute_lines=attribute_lines,
+                        attributes=binding, anchor=anchor if attr.relative_bounds(query) else None)
+
+
+async def _attribute_lines(
+    state: ChatState, context: EntityAccessContext, catalog: Any, binding: attr.AttributeBinding | None,  # noqa: ANN401
+    query: RecordQuery, result: RecordQueryResult, *, apps: list[str] | None, anchor: TimeAnchor, qid: str,
+    deadline: float,
+) -> list[str]:
+    """The lazy holder check of the keys the query reads, then ``describe``'s attribute lines and, when nothing matched,
+    the values each attribute condition could have matched."""
+    if binding is not None:
+        await check_visible(state, context, catalog, query, result.total, apps=apps, anchor=anchor, correlation_id=qid,
+                            deadline=deadline)
+    lines: list[str] = []
+    if query.attribute_lookups or any(k in catalog.definitions for k in query.describe):
+        lines += await describe_lines(state, context, catalog, query, apps=apps, anchor=anchor, correlation_id=qid,
+                                      deadline=deadline)
+    if binding is not None and not result.total and not result.approximate:
+        lines += await unmatched_value_lines(state, context, catalog, query, apps=apps, anchor=anchor,
+                                             correlation_id=qid, deadline=deadline)
+    return lines
 
 
 class _TextSearcher:
@@ -451,7 +519,11 @@ async def _run_text(
     if query.text is None or query.cursor:
         return []
     matches = [Match(str(r["_key"]), str(r["virtualRecordId"]) if r.get("virtualRecordId") else None,
-                     r.get("indexingStatus") == ProgressStatus.COMPLETED.value) for r in result.matched_rows]
+                     has_searchable_text(r)) for r in result.matched_rows]
+    if matches and not any(m.indexed for m in matches):
+        # Nothing to search: "0 contain" would read as a finding.
+        _keep_outcome(result, TextOutcome(TextStep.DID_NOT_RUN, reason="no_searchable_text"), [])
+        return []
     try:
         searcher = _TextSearcher(state, context.org_id)
     except RuntimeError:
@@ -469,7 +541,8 @@ async def _run_text(
 
 
 def _keep_outcome(result: RecordQueryResult, outcome: TextOutcome, rows: list[dict[str, Any]]) -> None:
-    result.ranked, result.contains, result.no_searchable_text = rows, outcome.contains, outcome.no_searchable_text
+    # ``no_searchable_text`` stays the engine's: counted over every admitted match, a record with no virtual record included.
+    result.ranked, result.contains = rows, outcome.contains
     result.ranked_within = outcome.ranked_within.value if outcome.ranked_within else None
     result.text_step, result.text_step_reason = outcome.step.value, outcome.reason
 
@@ -779,19 +852,31 @@ def render(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "", people: Mapping[str, str] | None = None,
     recall: RecallCheck | None = None, possible: list[dict[str, Any]] | None = None,
     judged: JudgeOutcome | None = None, caller_note: str = "", attribute_lines: list[str] | None = None,
+    attributes: attr.AttributeBinding | None = None, anchor: TimeAnchor | None = None,
 ) -> str:
     """Totals first, then what was computed, then a page of rows to cite."""
     cite_refs = cite_refs or {}
+    named = attributes.label if attributes is not None else (lambda key: key)
     total = f"at least {result.total}" if result.approximate else str(result.total)
     lines = [NO_MATCHES_MSG] if not result.total and not result.approximate else []
+    exact = number_label(NumberClass.INCLUDES_EXTRACTED_VALUES if result.includes_extracted else NumberClass.EXACT)
     lines += [f"Total: {total} matching records you can open" + (
-        _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else " (exact)"
+        _APPROXIMATE_NOTE[result.stopped or "limit"] if result.approximate else f" ({exact})"
     )]
+    unsearchable = result.no_searchable_text
+    if unsearchable and query.text is None:
+        lines.append(NOT_SEARCHABLE_YET.format(n=unsearchable, m=total, why=_not_searchable_why(result)))
     if scope_note:
         # Every figure below counts only the sources the conversation is limited to.
         lines.append(scope_note)
     if query.where:
         lines.append(f"Conditions as applied: {_applied(query)}")
+    if attributes is not None:
+        lines += [f"Attribute {key} is {d.label} ({d.type.value})" for key, d in attributes.definitions.items()
+                  if key not in query.describe]
+    if anchor is not None:
+        moment = dt.datetime.fromtimestamp(anchor.now_ms / 1000, tz=anchor.tz)
+        lines.append(f"Relative dates read at {moment.isoformat(timespec='minutes')} (today is {moment.date().isoformat()}).")
     for asked, label in (people or {}).items():
         lines.append(f'Person "{asked}" is {label}.')
     if caller_note:
@@ -803,7 +888,7 @@ def render(
     lines += result.notes
     added = registry().aggregates.get(query.aggregate.op)
     if query.aggregate.op != "count":
-        op, name = query.aggregate.op, query.aggregate.field
+        op, name = query.aggregate.op, named(str(query.aggregate.field))
         if result.value is not None:
             lines.append(f"{op} of {name}: {_number(result.value)} ({kind})")
         if result.value_missing:
@@ -812,7 +897,8 @@ def render(
         lines += added.render(result.extension_value, kind, grouped=False)
     if result.groups or result.unassigned:
         by = query.group_by
-        label = by.field or by.month or ("organization" if by.organization else (by.person_role or "person"))
+        label = (named(by.field) if by.field else None) or by.month or (
+            "organization" if by.organization else (by.person_role or "person"))
         several = f", {LIST_GROUP_NOTE}" if by.field in LIST_FIELDS else ""
         lines.append(f"Groups by {label} (top {len(result.groups)}, {kind} counts{several}):")
         lines += [f"- {g.label}: {'at least ' if result.approximate else ''}{g.count}"
@@ -820,7 +906,17 @@ def render(
                   + "".join(f", {line}" for line in (added.render(g.extension_value, kind, grouped=True)
                                                      if added is not None and g.extension_value is not None else []))
                   for g in [*result.groups, *result.unassigned]]
-    lacking = {name: n for name, n in result.unknown.items() if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED)}
+    bound = attributes.definitions if attributes is not None else {}
+    # Unknown: the value is not written yet (neither a match nor a miss). Lacking: the record holds none (a miss).
+    not_known = {name: n for name, n in result.unknown.items()
+                 if name not in (NOT_CLASSIFIED, CLASSIFICATION_FAILED, NO_TEXT, STATE_CATEGORY) and name not in bound}
+    lacking = Counter(result.lacking)
+    if result.unknown.get(STATE_CATEGORY):
+        lacking[STATE_CATEGORY] += result.unknown[STATE_CATEGORY]
+    for key in bound:
+        if result.unknown.get(key):
+            lines.append(f"Not counted: {result.unknown[key]} records whose {named(key)} is not known yet (read before "
+                         "the record last changed): neither a match nor a miss.")
     if result.no_state_category:
         lines.append("No state category: " + ", ".join(
             f"{n} records with status '{status}'" for status, n in result.no_state_category.items())
@@ -828,14 +924,23 @@ def render(
         # Said above by status; what is left lacks a state category because it is no ticket, project or pull request.
         lacking[STATE_CATEGORY] = lacking.get(STATE_CATEGORY, 0) - result.no_state_category_unjudged
         lacking = {name: n for name, n in lacking.items() if n > 0}
+    if not_known:
+        lines.append("Not counted, because the value is not known yet (the record's fields are not written yet, or "
+                     "were stored before the field existed): " + ", ".join(
+                         f"{n} with {name} unknown" for name, n in not_known.items()) + "; neither a match nor a miss.")
     if lacking:
-        lines.append("Not counted, because the record does not carry the field: " + ", ".join(
+        lines.append("Not matched, because the record holds no value for the field: " + ", ".join(
             f"{n} lack {name}" for name, n in lacking.items()))
+    if result.included_without_value:
+        lines.append("Included because a negated condition matches a record with no value: " + ", ".join(
+            f"{n} with no {name}" for name, n in result.included_without_value.items()) + ".")
     if result.unknown.get(NOT_CLASSIFIED):
         lines.append(
             f"Not counted: {result.unknown[NOT_CLASSIFIED]} records not classified yet, so whether they "
             "match a topic, category or organisation condition is unknown (neither a match nor a miss)."
         )
+    if result.unknown.get(NO_TEXT):
+        lines.append(NO_TEXT_UNKNOWN.format(n=result.unknown[NO_TEXT]))
     undecided = result.unknown.get(NOT_CLASSIFIED, 0) + result.unknown.get(CLASSIFICATION_FAILED, 0)
     if undecided > _UNKNOWN_DOMINATES * (result.total + undecided):
         lines.append("Most records here are not classified, so the answer is mostly unknown; "
@@ -862,6 +967,8 @@ def render(
             lines.append(CITE_NOTE.format(ref=cited[0]))
         for row in result.rows[:_TOP_ROWS_SHOWN_AS_IDS]:
             shown = dict(row)
+            if shown.get("attributes"):
+                shown["attributes"] = _attribute_view(shown["attributes"], attributes)
             if shown.get("record_id") in cite_refs:
                 shown["cite"] = cite_refs[shown["record_id"]]
             if shortener is not None and shown.get("record_id"):
@@ -876,6 +983,18 @@ def render(
     return "\n".join(lines)
 
 
+def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
+    """A row's attribute values by label, dates as days."""
+    out: dict[str, Any] = {}
+    for key, value in values.items():
+        d = binding.definitions.get(key) if binding is not None else None
+        if d is None:
+            continue
+        is_day = d.type.value == "date" and isinstance(value, (int, float))
+        out[d.label] = dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day else value
+    return out
+
+
 def _listed(row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any) -> str:  # noqa: ANN401
     shown = dict(row)
     if shown.get("record_id") in cite_refs:
@@ -883,6 +1002,15 @@ def _listed(row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any) -
     if shortener is not None and shown.get("record_id"):
         shown["record_id"] = shortener.shorten_record_ids_in_text(shown["record_id"])
     return "- " + json.dumps(shown, ensure_ascii=False, separators=(",", ":"))
+
+
+def _not_searchable_why(result: RecordQueryResult) -> str:
+    """Why matches are not searchable, by exact count. "Not being indexed": failed, paused, off, skipped or a file that
+    cannot be indexed, none of which indexing reaches on its own."""
+    parts = [f"{result.text_pending} still indexing", f"{result.text_never} not being indexed"]
+    if result.text_unstated:
+        parts.append(f"{result.text_unstated} with no indexing status")
+    return ", ".join(parts)
 
 
 def _text_lines(
@@ -896,6 +1024,13 @@ def _text_lines(
         return [TEXT_ON_FIRST_PAGE]
     lines = [OWN_TEXT_NOTE]
     about = text.about or ""
+    total = f"at least {result.total}" if result.approximate else str(result.total)
+    unsearchable = result.no_searchable_text
+    searchable = result.total - unsearchable
+    if query.where and result.total and not searchable:
+        return [*lines, NONE_SEARCHABLE_YET.format(m=total)]
+    if query.where and unsearchable:
+        lines.append(TEXT_CHECKED_ON.format(s=searchable, m=total, n=unsearchable, why=_not_searchable_why(result)))
     if result.text_step == TextStep.DID_NOT_RUN.value:
         lines.append(TEXT_DID_NOT_RUN.format(why=_TEXT_DID_NOT_RUN_WHY.get(result.text_step_reason or "", "error")))
     elif result.text_step == TextStep.NARROW_TO_RANK.value:
@@ -905,13 +1040,13 @@ def _text_lines(
                   RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
         lines.append(header.format(about=about) + ("" if result.ranked else " none."))
         lines += [_listed(row, cite_refs, shortener) for row in result.ranked]
-    scope = "records you can open" if not query.where else "matches"
+    scope = ("records you can open" if not query.where
+             else f"among the {searchable} matches searchable by text" if unsearchable else "matches")
     for found in result.contains:
-        count = f"{found.count}" if found.complete else f"at least {found.count}"
+        # "At least 0" reads as a finding; a lookup that found nothing before it stopped counted nothing.
+        count = f"{found.count}" if found.complete else f"at least {found.count}" if found.count else "not counted"
         why = "" if found.complete else f"; {_PHRASE_WHY.get(found.reason or '', 'not every passage was checked')}"
         lines.append(f'Contains "{found.phrase}" ({number_label(NumberClass.CONTAINS)}): {count} {scope}{why}')
-    if result.no_searchable_text:
-        lines.append(NO_SEARCHABLE_TEXT.format(n=result.no_searchable_text))
     return lines
 
 

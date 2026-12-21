@@ -57,6 +57,9 @@ class RecordField:
     # Several values a record (labels, releases): "in" matches when any of
     # them is wanted, and a grouping counts the record under each.
     multi: bool = False
+    # A date field some sources fill with a calendar date (a due date) stored as its UTC midnight: such a value is
+    # compared as that date, so "today" is the asker's date and not their local day as instants.
+    calendar_dates: bool = False
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
@@ -83,7 +86,7 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="the status as the source system names it"),
     RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", _TICKETS, tuple(p.value for p in Priority)),
     RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", _TICKETS),
-    RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", _TICKETS),
+    RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", _TICKETS, calendar_dates=True),
     RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", _WORK,
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
@@ -110,13 +113,14 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("progress", FieldKind.NUMBER, Store.PROJECT, "progress", _PROJECTS,
                 description="the share of a project's work done, 0 to 1"),
     RecordField("start_date", FieldKind.DATE, Store.PROJECT, "startDateTimestamp", _PROJECTS,
-                description="when a project, release or iteration starts"),
+                description="when a project, release or iteration starts", calendar_dates=True),
     RecordField("target_date", FieldKind.DATE, Store.PROJECT, "targetDateTimestamp", _PROJECTS,
-                description="the target date the source stores for a project, release or iteration"),
+                description="the target date the source stores for a project, release or iteration",
+                calendar_dates=True),
     RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", _PROJECTS,
                 description="when a project, release or iteration finished"),
     RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", _DEALS),
-    RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", _DEALS),
+    RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", _DEALS, calendar_dates=True),
     RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, _DEALS, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
     RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, _TICKETS,

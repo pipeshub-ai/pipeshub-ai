@@ -102,7 +102,8 @@ def recall_terms(query: RecordQuery, names: Mapping[str, str]) -> list[str]:
             terms += [names[i] for i in cond.organization.ids if i in names]
         elif isinstance(cond, EntityCondition) and cond.entity.id in names:
             terms.append(names[cond.entity.id])
-        elif (isinstance(cond, FieldCondition) and cond.in_ and cond.field not in _NOT_SEARCH_TERMS
+        elif (isinstance(cond, FieldCondition) and cond.in_ and not cond.attribute
+              and cond.field not in _NOT_SEARCH_TERMS
               and field_spec(cond.field).kind in (FieldKind.VALUE, FieldKind.TEXT)):
             terms += [v.replace("_", " ").lower() for v in cond.in_]
         elif isinstance(cond, MentionCondition):

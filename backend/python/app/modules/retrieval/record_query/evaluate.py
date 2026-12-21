@@ -29,8 +29,11 @@ from app.modules.retrieval.record_fields import (
     ROLE_OF_EDGE,
     SINGLE_PERSON_ROLES,
     FieldKind,
+    RecordField,
+    Store,
 )
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.extensions import registry
 from app.modules.retrieval.record_query.model import (
     BUILTIN_AGGREGATES,
@@ -45,11 +48,13 @@ from app.modules.retrieval.record_query.model import (
     OrganizationCondition,
     PersonCondition,
     day_start_ms,
+    is_attribute_key,
 )
 from app.services.graph_db.common.record_query_rows import (
     CLASSIFIED_ENTITY_TYPES,
     classification_failed,
     classification_pending,
+    never_has_text,
 )
 
 if TYPE_CHECKING:
@@ -64,6 +69,8 @@ _DAY_MS = 86_400_000
 NOT_CLASSIFIED = "classification"
 # ... and when its classification failed: not known either, and not retried on use.
 CLASSIFICATION_FAILED = "classification_failed"
+# A record with no text to classify (indexing failed, unsupported, empty or off): classification will not run on it.
+NO_TEXT = "no_text"
 STATE_CATEGORY = "state_category"
 # The unknown reason of a row a mentions condition did not find: extraction
 # misses values, so no extracted mention is not "does not mention".
@@ -105,7 +112,10 @@ _PROJECT_KEYS = {"project_status": "status", "health": "health", "progress": "pr
 
 def field_value(row: Row, name: str) -> Any:  # noqa: ANN401 - a field is a value, a number, a date or a list
     """A row's value for a declared field; None when the record does not carry
-    it. A list field is a list, empty when the record carries none."""
+    it. A list field is a list, empty when the record carries none. An attribute
+    key reads the row's resolved value (``attributes.resolve_row``)."""
+    if is_attribute_key(name):
+        return attr.value_of(row, name)
     ticket, deal = row.get("ticket") or {}, row.get("deal") or {}
     if name == "deal_outcome":
         if not deal or deal.get("isClosed") is None:
@@ -156,24 +166,64 @@ def keyword_case(kind: FieldKind | None) -> Case:
 
 @dataclass
 class Verdict:
-    """True, False or None (unknown), and the fields that made it unknown."""
+    """True, False or None (unknown), and the fields that made it unknown. ``absent``: a miss only because the record
+    carries no value for these fields, said apart so an answer can name them. ``included``: a match only because a
+    negated condition met a record with no value for these fields, said so the answer can name them too."""
 
     value: bool | None
     unknown_fields: frozenset[str] = frozenset()
+    absent: frozenset[str] = frozenset()
+    included: frozenset[str] = frozenset()
+
+
+def _attribute(cond: FieldCondition, row: Row) -> Verdict:
+    """A condition on an attribute key. A record outside the key (another connector) is a miss, never ``missing``; an
+    applicable record without a value is ``missing`` and a miss for any value or range; an unknown one is neither."""
+    key = cond.field
+    if attr.is_unknown(row, key):
+        return Verdict(None, frozenset({key}))
+    value = attr.value_of(row, key)
+    if cond.missing is not None:
+        if not attr.applies(row, key):
+            return Verdict(False)
+        return Verdict((value is None) is cond.missing)
+    if value is None:
+        return Verdict(False)
+    if cond.in_ is not None:
+        wanted = keyword_set(cond.in_, Case.PRESERVE)
+        return Verdict(bool(keyword_set(value, Case.PRESERVE) & wanted))
+    if isinstance(value, (list, bool)) or not isinstance(value, (int, float)):
+        return Verdict(False)
+    if isinstance(cond.from_, str) or isinstance(cond.to, str):
+        low, high = cond.bounds_ms(calendar=attr.is_calendar(row, key))
+    else:
+        low = float(cond.from_) if cond.from_ is not None else None
+        high = float(cond.to) if cond.to is not None else None
+    return Verdict((low is None or value >= low) and (high is None or value <= high))
+
+
+def _calendar_date(value: object) -> bool:
+    """A date stored as a UTC midnight: a calendar date (a due date) from a source that keeps no time for it."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and value % _DAY_MS == 0
 
 
 def _field(cond: FieldCondition, row: Row) -> Verdict:
-    if cond.missing:
-        # Never unknown: carrying no value is the fact asked about.
-        return Verdict(field_value(row, cond.field) in (None, []))
+    if cond.attribute:
+        return _attribute(cond, row)
+    if cond.missing is not None:
+        # Never unknown: carrying no value (or carrying one) is the fact asked about.
+        return Verdict((field_value(row, cond.field) in (None, [])) is cond.missing)
     if cond.field == "container":
         # Only ever top level (RecordQuery checks), where the provider applies it
         # with nested groups included; a row knows only its own group.
         return Verdict(True)
     value = field_value(row, cond.field)
-    if value is None:
-        return Verdict(None, frozenset({cond.field}))
     spec = field_spec(cond.field)
+    if value is None:
+        if _not_written(spec, row):
+            return Verdict(None, frozenset({cond.field}))
+        # Sync writes these fields: a record that holds none has no value, so no value or range can match it.
+        return Verdict(False, absent=frozenset({cond.field}))
     if cond.in_ is not None:
         case = keyword_case(spec.kind)
         wanted = keyword_set(cond.in_, case)
@@ -182,18 +232,38 @@ def _field(cond: FieldCondition, row: Row) -> Verdict:
             return Verdict(bool(keyword_set(value, case) & wanted))
         return Verdict(canonical_keyword(value, case) in wanted)
     if spec.kind is FieldKind.DATE:
-        low, high = cond.bounds_ms()
+        low, high = cond.bounds_ms(calendar=spec.calendar_dates and _calendar_date(value))
     else:
         low = float(cond.from_) if cond.from_ is not None else None
         high = float(cond.to) if cond.to is not None else None
     return Verdict((low is None or value >= low) and (high is None or value <= high))
 
 
+def _not_written(spec: RecordField, row: Row) -> bool:
+    """Whether a missing value means the field is not known yet rather than empty: the state category (said apart by
+    raw status), a list stored only by newer writers, or a field of the type node the record does not have yet."""
+    if spec.name == STATE_CATEGORY or spec.multi:
+        return True
+    if spec.record_types is not None and row.get("recordType") not in spec.record_types:
+        return False
+    node = DERIVED_INPUT_NODE.get(spec.name) if spec.store is Store.DERIVED else _TYPE_NODE.get(spec.store)
+    if node is None:
+        return False
+    return not any(row.get(n) for n in node)
+
+
+_TYPE_NODE: dict[Store, tuple[str, ...]] = {
+    Store.TICKET: ("ticket",), Store.DEAL: ("deal",), Store.PROJECT: ("project",), Store.WORK: ("ticket", "project"),
+}
+# The type node each derived field is computed from: until it is written the field is not known, and no input is "no value".
+DERIVED_INPUT_NODE: dict[str, tuple[str, ...]] = {"resolution_days": ("ticket",), "deal_outcome": ("deal",)}
+
+
 def _undecided(row: Row) -> Verdict:
     """A row without the classification edge a condition needs: a miss once
     classification succeeded (or does not apply), else unknown."""
     if classification_pending(row):
-        return Verdict(None, frozenset({NOT_CLASSIFIED}))
+        return Verdict(None, frozenset({NO_TEXT if never_has_text(row) else NOT_CLASSIFIED}))
     if classification_failed(row):
         return Verdict(None, frozenset({CLASSIFICATION_FAILED}))
     return Verdict(False)
@@ -259,15 +329,23 @@ def evaluate(cond: Condition, row: Row, *, recall: bool = False) -> Verdict:
         return evaluate_all(list(resolved.conditions), row, recall=recall)
     if isinstance(cond, Not):
         inner = evaluate(cond.not_, row, recall=recall)
-        return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields)
+        return Verdict(None if inner.value is None else not inner.value, inner.unknown_fields, included=inner.absent)
     parts = [evaluate(c, row, recall=recall) for c in (cond.all_of if isinstance(cond, AllOf) else cond.any_of)]
     unknown = frozenset().union(*(p.unknown_fields for p in parts if p.value is None))
     decisive = False if isinstance(cond, AllOf) else True
     if any(p.value is decisive for p in parts):
-        return Verdict(decisive)
+        misses = [p for p in parts if p.value is False]
+        # Named as lacking only when nothing but missing values ruled the record out.
+        absent = frozenset().union(*(p.absent for p in misses)) if not decisive and all(p.absent for p in misses) else frozenset()
+        hits = [p for p in parts if p.value is True]
+        # Named as included only when every branch that matched did so on a missing value.
+        included = frozenset().union(*(p.included for p in hits)) if decisive and all(p.included for p in hits) else frozenset()
+        return Verdict(decisive, absent=absent, included=included)
     if unknown:
         return Verdict(None, unknown)
-    return Verdict(not decisive)
+    if decisive:
+        return Verdict(False, absent=frozenset().union(*(p.absent for p in parts)) if all(p.absent for p in parts) else frozenset())
+    return Verdict(True, included=frozenset().union(*(p.included for p in parts)))
 
 
 # Set on a recall row: the exact ``RECORD_TYPE:EDGE_TYPE`` pairs its connector's
@@ -301,6 +379,10 @@ class Tally:
 
     matched: list[Row] = field(default_factory=list)
     unknown: Counter[str] = field(default_factory=Counter)
+    # Rows ruled out only because they hold no value for these fields: misses, counted to be named.
+    lacking: Counter[str] = field(default_factory=Counter)
+    # Matches counted only because a negated condition met a record with no value for these fields.
+    included: Counter[str] = field(default_factory=Counter)
     # Rows left unknown only because they are not classified yet, newest first.
     not_classified: list[Row] = field(default_factory=list)
     # Records a state category condition could not judge, by their raw status: a
@@ -314,6 +396,9 @@ def tally(query: RecordQuery, rows: Iterable[Row], *, keep_not_classified: int =
         verdict = evaluate_all(query.where, row)
         if verdict.value is True:
             out.matched.append(row)
+            out.included.update(verdict.included)
+        elif verdict.value is False:
+            out.lacking.update(verdict.absent)
         elif verdict.value is None:
             out.unknown.update(verdict.unknown_fields)
             if STATE_CATEGORY in verdict.unknown_fields and is_work_item(row):
@@ -394,6 +479,7 @@ UNASSIGNED_LABELS = {
     NO_ORGANIZATION: "(no organization)",
     NOT_CLASSIFIED: "unknown (not classified yet)",
     CLASSIFICATION_FAILED: "unknown (classification failed)",
+    NO_TEXT: "unknown (no text to classify)",
 }
 
 
@@ -422,7 +508,8 @@ def unassigned(query: RecordQuery, rows: list[Row]) -> list[Group]:
     for row in rows:
         if row.get("organizations"):
             continue
-        reason = (NOT_CLASSIFIED if classification_pending(row)
+        reason = (NO_TEXT if classification_pending(row) and never_has_text(row)
+                  else NOT_CLASSIFIED if classification_pending(row)
                   else CLASSIFICATION_FAILED if classification_failed(row) else NO_ORGANIZATION)
         members[reason].append(row)
     return [_group(query, reason, UNASSIGNED_LABELS[reason], members[reason])
@@ -465,6 +552,6 @@ def _without_values(query: RecordQuery, name: str, rows: list[Row]) -> list[Grou
     return out + ([_group(query, "unknown", f"unknown ({name} not stored)", unknown)] if unknown else [])
 
 
-__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
+__all__ = ["EDGE_ENTITY_TYPES", "CLASSIFICATION_FAILED", "NO_TEXT", "MENTIONS", "NO_STATE_CATEGORY", "NO_STATUS", "STATE_CATEGORY",
            "is_work_item", "raw_status", "state_category", "NOT_CLASSIFIED", "NO_ORGANIZATION", "NO_VALUE", "UNASSIGNED_LABELS", "unassigned", "ROLE_OF_EDGE", "Row", "Tally", "Verdict", "aggregate_value", "evaluate", "evaluate_all",
            "field_value", "groups", "tally"]

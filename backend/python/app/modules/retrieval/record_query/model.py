@@ -26,6 +26,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.attributes.keys import KEY_SEPARATOR, is_well_formed
 from app.modules.retrieval.record_fields import (
     FIELDS,
     FieldKind,
@@ -36,6 +37,11 @@ from app.modules.retrieval.record_fields import (
     field,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, OLDEST, decode_cursor
+from app.modules.retrieval.record_query.relative_time import (
+    RelativeDateError,
+    TimeAnchor,
+    is_relative,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -59,8 +65,23 @@ def _value_key(value: str) -> str:
     return value.strip().upper().replace(" ", "_").replace("-", "_")
 
 
+def is_attribute_key(name: object) -> bool:
+    """Whether ``name`` is an attribute catalog key (``<scope>/<field id>``, as ``describe`` prints it), not a declared field."""
+    return isinstance(name, str) and KEY_SEPARATOR in name and is_well_formed(name)
+
+
 def _field_name(name: object) -> object:
+    if is_attribute_key(name):
+        return name
     return canonical_field(name) if isinstance(name, str) else name
+
+
+def _date_bound(bound: object) -> None:
+    """Raises ``ValueError`` unless ``bound`` is a date (``YYYY-MM-DD``) or a relative bound (``now``, ``today-7d``)."""
+    if is_relative(bound):
+        TimeAnchor(0).resolve(str(bound), end=False)
+        return
+    day_start_ms(str(bound))
 
 
 def day_start_ms(value: str) -> int:
@@ -75,30 +96,55 @@ class _Strict(BaseModel):
 class FieldCondition(_Strict):
     """``{"field": "status", "in": ["OPEN"]}`` or ``{"field": "created", "from": "2026-03-01", "to": ...}``.
     Values of a value field match case-insensitively; date bounds are whole
-    UTC days, both inclusive; number bounds are inclusive."""
+    UTC days, both inclusive, or relative to now (``relative_time``); number bounds are inclusive.
+
+    ``field`` may also be an attribute catalog key (``<scope>/<field id>``); its type is checked against the catalog
+    when the query is bound (``attributes.bind``), since the catalog is not read while the query is parsed."""
 
     field: str
     in_: list[str] | None = Field(default=None, alias="in")
     from_: str | float | None = Field(default=None, alias="from")
     to: str | float | None = None
     # ``{"field": name, "missing": true}``: the record carries no value for it
-    # (no property, or an empty list). Decided by the engine, never pushed.
+    # (no property, or an empty list); ``false``: it carries one. Decided by the engine, never pushed.
     missing: bool | None = None
+    _anchor: TimeAnchor | None = PrivateAttr(default=None)
 
     @field_validator("field", mode="before")
     @classmethod
     def _canonical(cls, name: object) -> object:
         return _field_name(name)
 
+    @property
+    def attribute(self) -> bool:
+        """Whether ``field`` is an attribute catalog key."""
+        return is_attribute_key(self.field)
+
     @model_validator(mode="after")
     def _matches_kind(self) -> FieldCondition:
-        spec = field(self.field)
         if self.missing is not None:
-            if self.missing is not True or self.in_ is not None or self.from_ is not None or self.to is not None:
-                raise ValueError(f"{self.field} takes \"missing\": true alone")
-            if spec.store is Store.EDGE:
+            if self.in_ is not None or self.from_ is not None or self.to is not None:
+                raise ValueError(f"{self.field} takes \"missing\": true or false alone")
+            if not self.attribute and field(self.field).store is Store.EDGE:
                 raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
             return self
+        if self.attribute:
+            if (self.in_ is not None) == (self.from_ is not None or self.to is not None):
+                raise ValueError(f"{self.field} takes \"in\": [values], or \"from\" and/or \"to\"")
+            if self.in_ is not None and not self.in_:
+                raise ValueError(f"{self.field} takes \"in\": [values]")
+            for bound in (self.from_, self.to):
+                if isinstance(bound, str) and not _finite(bound):
+                    # A date or a relative bound; a number written as text is read as a number when the key is bound.
+                    try:
+                        _date_bound(bound)
+                    except ValueError:
+                        raise ValueError(f"{self.field} bounds are numbers, dates (YYYY-MM-DD) or now/today with an "
+                                         "offset (today-7d)") from None
+                elif bound is not None and not _finite(bound):
+                    raise ValueError(f"{self.field} bounds are numbers")
+            return self
+        spec = field(self.field)
         if spec.kind in _LIST_KINDS:
             if not self.in_ or self.from_ is not None or self.to is not None:
                 raise ValueError(f"{self.field} takes \"in\": [values]")
@@ -118,17 +164,44 @@ class FieldCondition(_Strict):
                 if bound is None:
                     continue
                 if spec.kind is FieldKind.DATE:
-                    day_start_ms(str(bound))
+                    try:
+                        _date_bound(bound)
+                    except RelativeDateError as exc:
+                        raise ValueError(str(exc)) from None
                 elif not _finite(bound):
                     raise ValueError(f"{self.field} bounds are numbers")
         else:
             raise ValueError(f"{self.field} is matched with its own condition, not \"field\"")
         return self
 
-    def bounds_ms(self) -> tuple[int | None, int | None]:
-        """A date range as epoch ms, the end at the last millisecond of its day."""
-        start = day_start_ms(str(self.from_)) if self.from_ is not None else None
-        end = day_start_ms(str(self.to)) + _DAY_MS - 1 if self.to is not None else None
+    def anchor(self, anchor: TimeAnchor) -> None:
+        """Read this condition's relative bounds at ``anchor``; the first anchor holds."""
+        if self._anchor is None:
+            self._anchor = anchor
+
+    @property
+    def relative(self) -> bool:
+        return is_relative(self.from_) or is_relative(self.to)
+
+    def _bound_ms(self, bound: str | float, *, end: bool, calendar: bool) -> int:
+        if is_relative(bound):
+            if self._anchor is None:
+                self._anchor = TimeAnchor.current()
+            day = self._anchor.day(str(bound)) if calendar else None
+            if day is None:
+                return self._anchor.resolve(str(bound), end=end)
+            bound = day.isoformat()
+        start = day_start_ms(str(bound))
+        return start + _DAY_MS - 1 if end else start
+
+    def bounds_ms(self, *, calendar: bool = False) -> tuple[int | None, int | None]:
+        """A date range as epoch ms, the end at the last millisecond of its day (or at the instant ``now`` names).
+
+        ``calendar``: the value compared is a calendar date (its UTC midnight), so ``today`` is the asker's date read as
+        a written date is, never the asker's local day as instants.
+        """
+        start = self._bound_ms(self.from_, end=False, calendar=calendar) if self.from_ is not None else None
+        end = self._bound_ms(self.to, end=True, calendar=calendar) if self.to is not None else None
         return start, end
 
 
@@ -405,6 +478,9 @@ class Aggregate(_Strict):
         if self.op == "count":
             if self.field is not None:
                 raise ValueError("count takes no field")
+        elif is_attribute_key(self.field):
+            # A number attribute's type is checked when the query is bound to the catalog.
+            return self
         elif self.field is None or field(self.field).kind not in _RANGE_KINDS:
             numeric = sorted(n for n, f in FIELDS.items() if f.kind is FieldKind.NUMBER)
             raise ValueError(f"{self.op} needs a number field: {', '.join(numeric)}")
@@ -436,7 +512,8 @@ class GroupBy(_Strict):
                   self.month is not None]
         if sum(chosen) != 1:
             raise ValueError("group_by takes exactly one of field, person_role/by_person, organization, month")
-        if self.field is not None and field(self.field).kind not in (FieldKind.VALUE, FieldKind.TEXT):
+        if self.field is not None and not is_attribute_key(self.field) and field(self.field).kind not in (
+                FieldKind.VALUE, FieldKind.TEXT):
             raise ValueError(f"group by {self.field} is not possible; group by a value field or use month")
         if self.month is not None and field(self.month).kind is not FieldKind.DATE:
             raise ValueError(f"month needs a date field, not {self.month}")
@@ -527,6 +604,23 @@ class RecordQuery(_Strict):
     def turn_window(self) -> dict[str, int] | None:
         return self._turn_window
 
+    def anchor_time(self, anchor: TimeAnchor) -> None:
+        """Read every relative date bound of the query at one ``now``; a bound already anchored keeps its anchor."""
+        for cond in walk_conditions(self.where):
+            if isinstance(cond, FieldCondition):
+                cond.anchor(anchor)
+
+    @property
+    def attribute_keys(self) -> list[str]:
+        """Every attribute catalog key the query names: in conditions, the grouping, the aggregate and ``describe``."""
+        keys = [c.field for c in walk_conditions(self.where) if isinstance(c, FieldCondition) and c.attribute]
+        if self.group_by is not None and is_attribute_key(self.group_by.field):
+            keys.append(str(self.group_by.field))
+        if is_attribute_key(self.aggregate.field):
+            keys.append(str(self.aggregate.field))
+        keys += [n for n in self.describe if is_attribute_key(n)]
+        return list(dict.fromkeys(keys))
+
     def hold_to_turn_window(self, window: Mapping[str, int] | None) -> None:
         """Hold every date this query pushes down inside the turn's bounds."""
         self._turn_window = dict(window) if window else None
@@ -601,7 +695,7 @@ class RecordQuery(_Strict):
             try:
                 name = canonical_field(name)
             except ValueError:
-                if not name or len(name) > MAX_ATTRIBUTE_LOOKUP_CHARS:
+                if not is_attribute_key(name) and (not name or len(name) > MAX_ATTRIBUTE_LOOKUP_CHARS):
                     raise ValueError(f"describe takes a field name or an attribute name of at most "
                                      f"{MAX_ATTRIBUTE_LOOKUP_CHARS} characters") from None
             else:
@@ -614,7 +708,7 @@ class RecordQuery(_Strict):
     @property
     def attribute_lookups(self) -> list[str]:
         """``describe`` names that are not declared fields: attributes to find in the catalog."""
-        return [n for n in self.describe if n not in FIELDS]
+        return [n for n in self.describe if n not in FIELDS and not is_attribute_key(n)]
 
 
 class Group(BaseModel):
@@ -653,6 +747,10 @@ class RecordQueryResult(BaseModel):
     # Rows an organisation grouping puts in no group, by reason; never in ``groups``.
     unassigned: list[Group] = Field(default_factory=list)
     unknown: dict[str, int] = Field(default_factory=dict)
+    # Records ruled out only because they hold no value for a field the query asks about, by field: misses.
+    lacking: dict[str, int] = Field(default_factory=dict)
+    # Matches counted only because a negated condition met a record with no value for the field, by field.
+    included_without_value: dict[str, int] = Field(default_factory=dict)
     described: dict[str, list[Group]] = Field(default_factory=dict)
     # Records whose status maps to no state category, by raw status, when the query
     # filters on state category or describes it; a grouping by state category lists them itself.
@@ -673,6 +771,12 @@ class RecordQueryResult(BaseModel):
     ranked_within: str | None = None
     contains: list[PhraseCount] = Field(default_factory=list)
     no_searchable_text: int = 0
+    # Matched records search cannot read yet, of the ones counted: still indexing, and ones indexing will not make
+    # searchable (failed, unsupported, empty, off). Indexing never changes the total, groups or aggregates.
+    text_pending: int = 0
+    text_never: int = 0
+    # Of those, records whose indexing status is not stored: neither still indexing nor not being indexed.
+    text_unstated: int = 0
     text_step: str | None = None
     text_step_reason: str | None = None
     # Every match as the text step reads it, in the engine's order; only for a query with text. Never rendered.
@@ -682,6 +786,12 @@ class RecordQueryResult(BaseModel):
     matched_virtual_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True)
     connector_ids: list[str] = Field(default_factory=list, exclude=True)
     resolved_query: Any = Field(default=None, exclude=True)  # the RecordQuery as the engine ran it
+    # ``describe``d attribute keys over the matches (``attributes.AttributeSummary``), and whether a value extraction found
+    # decided a match; rendered by the tool, which knows the attributes' labels.
+    attribute_summaries: dict[str, Any] = Field(default_factory=dict, exclude=True)
+    includes_extracted: bool = Field(default=False, exclude=True)
+    # Every candidate was decided: a zero is "none", not "none among the candidates read".
+    checked_all: bool = Field(default=False, exclude=True)
 
 
 for _model in (AllOf, AnyOf, Not, RecordQuery):
@@ -713,5 +823,6 @@ __all__ = [
     "RecordQueryResult",
     "TextPart",
     "day_start_ms",
+    "is_attribute_key",
     "walk_conditions",
 ]

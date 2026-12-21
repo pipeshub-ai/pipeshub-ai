@@ -1,0 +1,332 @@
+"""Attribute catalog keys in a record query: binding them to their definitions, and each row's resolved values.
+
+A ``where`` condition, a grouping, an aggregate or a ``describe`` may name an attribute catalog key
+(``<scope>/<field id>``, as ``describe`` prints it) instead of a declared field. The tool binds every key the query names
+to the asker's view of the catalog (``bind``): a key that is not in the catalog, belongs to a source the asker cannot
+read, or is restricted or row-only is one ``UnknownAttribute``, whichever of those it is. The engine then resolves each
+admitted row's value for every bound key with the resolver the record index uses (``resolve_row``), so a key never
+resolves one way in the graph and another in the index, and drops the claim maps from the row before anything else
+reads it.
+
+Which path answers (``route``): the graph, always, until the record index has projected the key for the connector and
+a reader of it exists. The graph path is exact: it reads every admitted holder's claims.
+
+A record's value for a key is one of three:
+
+- a value: the source's own (or a correction, or the best automatic extraction), canonical;
+- unknown: the values chunk holding the key was read before the record last changed, a draft extraction, or a claim
+  that is not a value of the key's type; neither a match nor a miss, counted apart;
+- absent: the record's connector carries the key and the record holds no value for it (``missing``).
+
+A record of another connector is outside the key: never a match, never ``missing``.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING, Any
+
+from app.modules.attributes.claims import (
+    EXTRACTED_ATTRIBUTES,
+    SOURCE_ATTRIBUTES,
+    SOURCE_VERSION,
+    VALUES_AS_OF,
+    ClaimsUnreadable,
+    decode_map,
+    strip_claims,
+)
+from app.modules.attributes.definition import (
+    ANY_SOURCE,
+    AttributeDefinition,
+    AttributeType,
+    ClaimMethod,
+)
+from app.modules.attributes.resolver import (
+    ResolvedState,
+    parse_extracted_claims,
+    resolve,
+)
+from app.modules.attributes.values_pass import chunk_is_current
+from app.modules.retrieval.record_query.model import (
+    FieldCondition,
+    is_attribute_key,
+    walk_conditions,
+)
+from app.modules.retrieval.record_query.relative_time import is_relative
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
+
+    from app.modules.retrieval.record_query.model import RecordQuery
+
+logger = logging.getLogger(__name__)
+
+#: Values ``describe`` shows for one attribute: each counted in the asker's scope.
+MAX_ATTRIBUTE_VALUES = 10
+
+#: Row fields the engine adds: a bound key's value (``VALUES``), the keys it could not judge (``UNKNOWN``), the keys the
+#: record's connector carries and the record holds no value for (``ABSENT``), and the keys whose value came from
+#: extraction (``EXTRACTED``).
+VALUES = "attributes"
+UNKNOWN = "attributesUnknown"
+ABSENT = "attributesAbsent"
+EXTRACTED = "attributesExtracted"
+#: Date keys whose value is a calendar date (the source wrote a bare ``YYYY-MM-DD``), not a time.
+CALENDAR = "attributesCalendar"
+_BARE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+_KEYWORD_TYPES = (AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.BOOL)
+_RANGE_TYPES = (AttributeType.NUMBER, AttributeType.DATE)
+
+
+class AttributeQueryError(ValueError):
+    """A key the query names cannot be used as asked; the message is shown to the model."""
+
+
+class UnknownAttribute(AttributeQueryError):
+    """One answer for a key that is not in the catalog, of a source the asker cannot read, or restricted: telling them
+    apart would say what the asker may not see."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f'No attribute "{key}" on records you can open. Find an attribute\'s key with '
+                         f'describe: ["<its name>"].')
+        self.key = key
+
+
+class Route(str, Enum):
+    GRAPH = "graph"
+
+
+class RouteReason(str, Enum):
+    #: The record index has no reader for projected attributes yet.
+    NO_INDEX_READER = "no_index_reader"
+
+
+@dataclass(frozen=True)
+class AttributeBinding:
+    """The definitions of the keys a query names, as the asker may see them, and each key's values chunk."""
+
+    definitions: Mapping[str, AttributeDefinition]
+    chunks: Mapping[str, int] = field(default_factory=dict)
+
+    @property
+    def keys(self) -> list[str]:
+        return list(self.definitions)
+
+    def connectors(self, keys: Iterable[str]) -> set[str]:
+        return {self.definitions[k].connector_id for k in keys if k in self.definitions}
+
+    def label(self, key: str) -> str:
+        d = self.definitions.get(key)
+        return d.label if d is not None else key
+
+
+def route(binding: AttributeBinding) -> tuple[Route, RouteReason]:
+    """Where a query on ``binding``'s keys is answered. The graph answers every key exactly, so it is the path until the
+    index has a reader of projected attributes; the reason is logged, never shown."""
+    del binding
+    return Route.GRAPH, RouteReason.NO_INDEX_READER
+
+
+def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition], chunks: Mapping[str, int]) -> AttributeBinding:
+    """The binding of every key ``query`` names. ``definitions`` holds only what the asker may see (``visible``).
+
+    Raises:
+        UnknownAttribute: a key the asker may not see, or that does not exist.
+        AttributeQueryError: a key used in a way its type does not allow.
+    """
+    bound: dict[str, AttributeDefinition] = {}
+    for key in query.attribute_keys:
+        definition = definitions.get(key)
+        if definition is None:
+            raise UnknownAttribute(key)
+        bound[key] = definition
+    for cond in walk_conditions(query.where):
+        if isinstance(cond, FieldCondition) and cond.attribute:
+            _check_condition(cond, bound[cond.field])
+    by = query.group_by
+    if by is not None and is_attribute_key(by.field):
+        d = bound[str(by.field)]
+        if d.type not in _KEYWORD_TYPES or not d.effective_capabilities.facetable:
+            raise AttributeQueryError(f"{d.label} ({d.type.value}) cannot be grouped by; group by a value attribute")
+    if query.aggregate.op != "count" and is_attribute_key(query.aggregate.field):
+        d = bound[str(query.aggregate.field)]
+        if d.type is not AttributeType.NUMBER:
+            raise AttributeQueryError(f"{query.aggregate.op} needs a number; {d.label} is {d.type.value}")
+    return AttributeBinding(bound, {k: chunks.get(k, 0) for k in bound})
+
+
+def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
+    if not d.effective_capabilities.filterable:
+        raise AttributeQueryError(f"{d.label} ({d.type.value}) is not a filter; pass its words in text.about")
+    if cond.missing is not None:
+        return
+    if cond.in_ is not None:
+        if d.type not in _KEYWORD_TYPES:
+            raise AttributeQueryError(f'{d.label} is a {d.type.value}: filter it with "from" and/or "to"'
+                                      if d.type in _RANGE_TYPES else f"{d.label} ({d.type.value}) takes no \"in\"")
+        if d.type is AttributeType.ENUM:
+            # An option is matched by its id or its label; the stored value is the id.
+            by_label = {label.casefold(): option for option, label in d.enum_values}
+            cond.in_ = [v if d.enum_label(v) is not None else by_label.get(v.casefold(), v) for v in cond.in_]
+        return
+    if d.type is AttributeType.NUMBER:
+        for name in ("from_", "to"):
+            bound = getattr(cond, name)
+            if isinstance(bound, str):
+                try:
+                    setattr(cond, name, float(bound))
+                except ValueError:
+                    raise AttributeQueryError(f"{d.label} is a number: its bounds are numbers") from None
+        return
+    if d.type is AttributeType.DATE:
+        if any(b is not None and not isinstance(b, str) for b in (cond.from_, cond.to)):
+            raise AttributeQueryError(f"{d.label} is a date: its bounds are YYYY-MM-DD or now/today with an offset "
+                                      "(today-7d)")
+        return
+    raise AttributeQueryError(f'{d.label} ({d.type.value}) takes "in" or "missing", not "from"/"to"')
+
+
+def visible(definitions: Iterable[AttributeDefinition], readable_connectors: Iterable[str]) -> dict[str, AttributeDefinition]:
+    """The definitions an asker may name: of a connector they can read (or of every source), never restricted or
+    row-only. Whether they read a record holding a value is decided lazily, after the query (``holders``)."""
+    readable = set(readable_connectors)
+    return {d.key: d for d in definitions
+            if not d.fails_closed and (d.connector_id in readable or d.connector_id == ANY_SOURCE)}
+
+
+def _applies(d: AttributeDefinition, row: Mapping[str, Any]) -> bool:
+    return d.connector_id == ANY_SOURCE or str(row.get("connectorId") or "") == d.connector_id
+
+
+def _chunk_stale(row: Mapping[str, Any], chunk: int) -> bool:
+    """Whether the record's values of ``chunk`` were read before the record last changed. A record whose claim map was
+    written with the record itself (no source version, no chunk stamps: a connector that keeps its map in the upsert)
+    holds the values of that write, so they are current."""
+    if row.get(SOURCE_VERSION) is None and not row.get(VALUES_AS_OF):
+        return False
+    return not chunk_is_current(row, max(chunk, 1))
+
+
+def _row_value(value: object) -> object:
+    if isinstance(value, frozenset):
+        return sorted(value, key=str)
+    return value
+
+
+def resolve_row(row: dict[str, Any], binding: AttributeBinding | None) -> dict[str, Any]:
+    """``row`` without its claim maps, with the resolved value of every bound key that applies to it."""
+    out = strip_claims(row)
+    if binding is None or not binding.definitions:
+        return out
+    values: dict[str, Any] = {}
+    unknown: list[str] = []
+    absent: list[str] = []
+    extracted: list[str] = []
+    calendar: list[str] = []
+    try:
+        source = decode_map(row, SOURCE_ATTRIBUTES)
+        found_extracted = decode_map(row, EXTRACTED_ATTRIBUTES)
+    except ClaimsUnreadable:
+        source, found_extracted = None, {}
+    content_rev = str(row.get("contentRev") or "")
+    for key, d in binding.definitions.items():
+        if not _applies(d, row):
+            continue
+        if source is None:
+            # A claim map that is not readable says nothing: every key of it is unknown, never absent.
+            unknown.append(key)
+            continue
+        resolution = resolve(
+            d, connector_value=source.get(key), connector_stale=_chunk_stale(row, binding.chunks.get(key, 0)),
+            extracted=parse_extracted_claims(found_extracted, key), content_rev=content_rev,
+        )
+        if resolution.state is ResolvedState.VALUE:
+            values[key] = _row_value(resolution.value)
+            if resolution.method is ClaimMethod.EXTRACTED:
+                extracted.append(key)
+            elif d.type is AttributeType.DATE and is_bare_date(source.get(key)):
+                calendar.append(key)
+        elif resolution.state is ResolvedState.UNKNOWN:
+            unknown.append(key)
+        else:
+            absent.append(key)
+    out[VALUES], out[UNKNOWN], out[ABSENT], out[EXTRACTED] = values, unknown, absent, extracted
+    out[CALENDAR] = calendar
+    return out
+
+
+def is_bare_date(raw: object) -> bool:
+    """A value written as a date alone: compared as a calendar date, whatever time its epoch ms lands on."""
+    return isinstance(raw, str) and _BARE_DATE.fullmatch(raw.strip()) is not None
+
+
+def is_calendar(row: Mapping[str, Any], key: str) -> bool:
+    return key in (row.get(CALENDAR) or ())
+
+
+def is_unknown(row: Mapping[str, Any], key: str) -> bool:
+    return key in (row.get(UNKNOWN) or ())
+
+
+def value_of(row: Mapping[str, Any], key: str) -> Any:  # noqa: ANN401 - a keyword, a number, epoch ms or a list
+    return (row.get(VALUES) or {}).get(key)
+
+
+def applies(row: Mapping[str, Any], key: str) -> bool:
+    return key in (row.get(VALUES) or {}) or key in (row.get(ABSENT) or ()) or is_unknown(row, key)
+
+
+@dataclass
+class AttributeSummary:
+    """One key over the matched records: how many hold a value, how many are unknown, the top values (keywords) or the
+    range (numbers, dates). Every number is counted over records the asker can read."""
+
+    key: str
+    holders: int = 0
+    unknown: int = 0
+    values: list[tuple[str, int]] = field(default_factory=list)
+    low: float | None = None
+    high: float | None = None
+
+
+def summarize(key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES) -> AttributeSummary:
+    out = AttributeSummary(key)
+    counts: Counter[str] = Counter()
+    numbers: list[float] = []
+    for row in rows:
+        if is_unknown(row, key):
+            out.unknown += 1
+            continue
+        value = value_of(row, key)
+        if value is None:
+            continue
+        out.holders += 1
+        if isinstance(value, list):
+            counts.update({str(v) for v in value})
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
+            counts[str(value)] += 1
+        else:
+            numbers.append(float(value))
+    out.values = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:top]
+    if numbers:
+        out.low, out.high = min(numbers), max(numbers)
+    return out
+
+
+def relative_bounds(query: RecordQuery) -> bool:
+    """Whether a condition of the query reads a bound relative to now."""
+    return any(isinstance(c, FieldCondition) and (is_relative(c.from_) or is_relative(c.to))
+               for c in walk_conditions(query.where))
+
+
+__all__ = [
+    "CALENDAR", "is_bare_date", "is_calendar",
+    "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
+    "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "relative_bounds",
+    "resolve_row", "route", "summarize", "value_of", "visible",
+]

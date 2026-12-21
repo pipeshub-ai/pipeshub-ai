@@ -35,14 +35,15 @@ WHERE = [{"field": "record_type", "in": ["TICKET"]}]
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     seen: dict[str, Any] = {"outcome": TextOutcome(ranked=["r1"], ranked_within=RankedWithin.FILTER)}
-    engine = AsyncMock(return_value=RecordQueryResult(total=3, matched_rows=list(ROWS), matched_ids=frozenset({"r1", "r2", "r3"})))
+    engine = AsyncMock(return_value=RecordQueryResult(total=3, matched_rows=list(ROWS), matched_ids=frozenset({"r1", "r2", "r3"}),
+                                                      text_pending=1, no_searchable_text=1))
     monkeypatch.setattr(op, "run_record_query", engine)
     monkeypatch.setattr(op, "load_entity_access_context",
                         AsyncMock(return_value=MagicMock(org_id="org", row_scopes=(), app_names={})))
     monkeypatch.setattr(op, "cite_listed_records", AsyncMock(return_value={}))
     monkeypatch.setattr(op, "remember_record_ids", MagicMock())
     monkeypatch.setattr(op, "note_retrieved_by", MagicMock())
-    monkeypatch.setattr(op, "describe_attributes", AsyncMock(return_value=[]))
+    monkeypatch.setattr(op, "_attribute_lines", AsyncMock(return_value=[]))
 
     async def step(text: Any, matches: Any, searcher: Any, **kw: Any) -> TextOutcome:  # noqa: ANN401
         seen.update(text=text, matches=matches, kw=kw)
@@ -70,15 +71,16 @@ async def test_the_exact_total_leads_and_the_ranking_is_labelled_an_order(world:
     assert ok and lines[0] == "Total: 3 matching records you can open (exact)"
     ranked = lines.index(op.RANKED_IN_FILTER.format(about="checkout latency"))
     assert '"record_id":"r1"' in lines[ranked + 1] and "Checkout slow" in lines[ranked + 1]
-    assert 'Contains "ERR_502" (contains: a text test over the records\' own text, not a filter): 1 matches' in text
-    assert op.NO_SEARCHABLE_TEXT.format(n=1) in text and op.OWN_TEXT_NOTE in text
+    assert ('Contains "ERR_502" (contains: a text test over the records\' own text, not a filter): 1 among the 2 matches '
+            "searchable by text") in text
+    assert op.TEXT_CHECKED_ON.format(s=2, m=3, n=1, why="1 still indexing, 0 not being indexed") in text and op.OWN_TEXT_NOTE in text
     assert world["matches"] == [Match("r1", "v1", True), Match("r2", "v2", True), Match("r3", None, False)]
 
 
 async def test_a_phrase_count_that_could_not_finish_is_at_least_and_says_why(world: dict[str, Any]) -> None:
     world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="refund", count=4, complete=False, reason="lookups_spent")])
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
-    assert ": at least 4 matches; too many records hold its words to check them all" in text
+    assert ": at least 4 among the 2 matches searchable by text; too many records hold its words to check them all" in text
 
 
 @pytest.mark.parametrize(("outcome", "line"), [
@@ -238,3 +240,10 @@ def test_about_and_phrases_are_both_normalised_to_one_unicode_form() -> None:
     decomposed = "cafe\u0301  latency"
     part = TextPart(about=decomposed, phrases=[decomposed])
     assert part.about == "caf\u00e9 latency" and part.phrases == ["caf\u00e9 latency"]
+
+
+async def test_a_phrase_lookup_that_timed_out_before_finding_any_says_it_did_not_count(world: dict[str, Any]) -> None:
+    world["outcome"] = TextOutcome(contains=[PhraseCount(phrase="refund", count=0, complete=False, reason="timeout")])
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"phrases": ["refund"]})
+    assert "at least 0" not in text
+    assert ": not counted among the 2 matches searchable by text; the lookups timed out" in text

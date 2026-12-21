@@ -288,3 +288,13 @@ async def test_a_search_that_raises_leaves_the_ranking_undone_and_the_call_answe
 
     out = await _run(Raising(chunks={"a": ["x"]}), _matches("a"))
     assert (out.step, out.reason) == (ts.TextStep.DID_NOT_RUN, "failed")
+
+
+async def test_a_match_that_is_not_searchable_is_never_counted_by_its_old_points() -> None:
+    """Re-indexing a record written before its indexed copy was marked, or a copy sharing another's virtual record, leaves
+    points behind; the text step reads only searchable matches, so a phrase count stays among them."""
+    fake = Fake(chunks={"v1": ["the timeout again"], "v2": ["a timeout here"]}, order=["v1", "v2"])
+    matches = [Match("r-done", "v1", True), Match("r-pending", "v2", False), Match("r-copy", "v1", False)]
+    out = await run_text_step(TextPart(about="timeout", phrases=["timeout"]), matches, fake, limit=10)
+    assert (out.contains[0].count, out.contains[0].complete) == (1, True)
+    assert out.ranked == ["r-done"]

@@ -170,7 +170,7 @@ def test_points_total_and_filter_like_any_number() -> None:
     rows = [_item("a", points=3), _item("b", points=5), _item("c")]
     query = q(where=[{"field": "points", "from": 4}], aggregate={"op": "sum", "field": "points"})
     found = tally(query, rows)
-    assert [r["_key"] for r in found.matched] == ["b"] and found.unknown == {"points": 1}
+    assert [r["_key"] for r in found.matched] == ["b"] and (found.unknown, found.lacking) == ({}, {"points": 1})
     assert aggregate_value(q(aggregate={"op": "sum", "field": "points"}), rows) == (8.0, 1)
 
 
@@ -202,9 +202,10 @@ def test_projects_have_state_categories_and_their_own_fields_and_tickets_do_not(
     assert _verdict({"field": "progress", "to": 0.5}, project) is True
     assert _verdict({"field": "target_date", "from": "2026-06-01", "to": "2026-06-30"}, project) is True
     assert _verdict({"field": "project_status", "in": ["started"]}, project) is True
-    assert _verdict({"field": "health", "in": ["AT_RISK"]}, ticket) is None
+    # A field of another record type is a miss; a list written only by newer writers stays unknown.
+    assert _verdict({"field": "health", "in": ["AT_RISK"]}, ticket) is False
     assert _verdict({"field": "release", "in": ["2.0"]}, project) is None
-    assert _verdict({"field": "status", "in": ["OPEN"]}, project) is None
+    assert _verdict({"field": "status", "in": ["OPEN"]}, project) is False
     # A project's status names no state category: without its own, it has none.
     assert field_value(_project("q", category=None, status="DONE"), "state_category") is None
 

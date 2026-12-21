@@ -22,12 +22,12 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import logging
-import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
+from app.modules.attributes.definition import ANY_SOURCE
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterHit,
@@ -42,6 +42,7 @@ from app.modules.retrieval.entity_permissions import (
 )
 from app.modules.retrieval.person_identity import MAX_PERSON_NODES, people_of
 from app.modules.retrieval.record_fields import FIELDS
+from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query.evaluate import (
     NOT_CLASSIFIED,
     ROLE_OF_EDGE,
@@ -69,6 +70,7 @@ from app.modules.retrieval.record_query.model import (
     Condition,
     EntityCondition,
     ExtensionCondition,
+    FieldCondition,
     Group,
     LinkCondition,
     MentionCondition,
@@ -76,12 +78,20 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQuery,
     RecordQueryResult,
+    is_attribute_key,
     walk_conditions,
 )
 from app.modules.retrieval.record_query.paging import page
 from app.modules.retrieval.record_query.pushdown import Pushdown, pushdown
+from app.modules.retrieval.record_query.relative_time import TimeAnchor
 from app.modules.retrieval.selection_scope import candidate_filters
-from app.services.graph_db.common.record_query_rows import classification_pending
+from app.services.graph_db.common.record_query_rows import (
+    classification_pending,
+    has_searchable_text,
+    never_has_text,
+)
+from app.utils import clock
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -129,6 +139,22 @@ def _connector_ids(context: EntityAccessContext, query: RecordQuery) -> list[str
     return sorted(connectors)
 
 
+def _attribute_connectors(query: RecordQuery, binding: attr.AttributeBinding | None) -> set[str] | None:
+    """The connectors a top-level attribute condition that must hold leaves: only records of the key's connector can
+    hold its value. None when no such condition narrows (none, ``missing``, or a key every source carries)."""
+    if binding is None:
+        return None
+    out: set[str] | None = None
+    for cond in query.where:
+        if not isinstance(cond, FieldCondition) or not cond.attribute:
+            continue
+        d = binding.definitions.get(cond.field)
+        if d is None or d.connector_id == ANY_SOURCE:
+            continue
+        out = {d.connector_id} if out is None else out & {d.connector_id}
+    return out
+
+
 async def run_record_query(
     graph_provider: IGraphDBProvider,
     context: EntityAccessContext,
@@ -141,19 +167,37 @@ async def run_record_query(
     apps: Iterable[str] | None = None,
     user_id: str = "",
     people_and_companies: bool = False,
+    attributes: attr.AttributeBinding | None = None,
+    anchor: TimeAnchor | None = None,
+    candidate_ceiling: int | None = None,
+    until_deadline: bool = False,
 ) -> RecordQueryResult:
-    """``apps``, when given, narrows the connectors read to those of them in scope.
+    """``attributes`` binds the attribute keys the query names (``attributes.bind``); every row is read without its claim
+    maps, with the resolved value of each bound key. ``anchor`` is the ``now`` relative date bounds are read at (the
+    product clock when None). ``candidate_ceiling`` bounds the candidates read in all (``scan_cap`` times
+    ``CANDIDATE_CEILING_FACTOR`` when None). ``until_deadline`` lifts that bound: the scan reads candidates until
+    ``scan_cap`` records are admitted, the candidates run out or the deadline, so where it stops never depends on how
+    many records the asker cannot read precede a readable one (the holder probe; ``checked_all`` says it ran out).
+
+    ``apps``, when given, narrows the connectors read to those of them in scope.
     ``user_id`` (the asking user's ``userId``) counts a mention too broad across
     the org within the records that user can read. ``people_and_companies`` is the
     request's policy: without it a row carries no person or organisation."""
     qid = correlation_id or uuid.uuid4().hex[:12]
+    query.anchor_time(anchor or TimeAnchor.current())
     connector_ids = _connector_ids(context, query)
     if apps is not None:
         wanted = set(apps)
         connector_ids = [c for c in connector_ids if c in wanted]
+    if (holding := _attribute_connectors(query, attributes)) is not None:
+        connector_ids = [c for c in connector_ids if c in holding]
+    if attributes is not None and attributes.definitions:
+        path, reason = attr.route(attributes)
+        log_event(logger, "record_query.attributes.route", level=logging.DEBUG, query_id=qid, route=path.value,
+                  reason=reason.value, keys=len(attributes.definitions))
     if not connector_ids:
         logger.debug("record query %s: no connector in scope", qid)
-        return RecordQueryResult(total=0, resolved_query=query)
+        return RecordQueryResult(total=0, resolved_query=query, checked_all=True)
     query = await resolve_people(graph_provider, context, query, query_id=qid)
     query = await resolve_links(graph_provider, context, query)
     query = await resolve_mentions(
@@ -161,8 +205,8 @@ async def run_record_query(
     )
     if _names_no_readable_link(query):
         # As a link to a record that does not exist: one the user cannot read matches nothing.
-        return RecordQueryResult(total=0, resolved_query=query, connector_ids=connector_ids)
-    started = time.monotonic()
+        return RecordQueryResult(total=0, resolved_query=query, connector_ids=connector_ids, checked_all=True)
+    started = clock.monotonic()
     deadline = started + deadline_seconds
     query = await resolve_extensions(graph_provider, context, query, query_id=qid, timeout_seconds=deadline_seconds)
     pushed = pushdown(query)
@@ -170,14 +214,15 @@ async def run_record_query(
                  len(connector_ids), sorted(pushed))
     decided: dict[str, Row | None] = {}
     admitted_count, candidate_cap, scans = 0, scan_cap, 0
-    ceiling = scan_cap * CANDIDATE_CEILING_FACTOR
+    ceiling = candidate_ceiling if candidate_ceiling is not None else scan_cap * CANDIDATE_CEILING_FACTOR
     stopped_early = False
     walk: HierarchyWalk | None = None
     while True:
         try:
             found = await graph_provider.get_record_query_candidates(
                 context.org_id, connector_ids=connector_ids, pushdown=pushed, scan_cap=candidate_cap,
-                timeout_seconds=deadline_seconds + _SERVER_GRACE_SECONDS,
+                # A rescan gets what is left of the deadline, so the whole query ends within one deadline.
+                timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
                 within=candidate_filters(context.row_scopes),
             )
         except Exception as exc:
@@ -185,7 +230,7 @@ async def run_record_query(
             raise EntityAccessError("Record query failed") from exc
         scans += 1
         logger.debug("record query %s: scan done candidates=%d capped=%s ms=%d", qid, len(found.keys), found.capped,
-                     (time.monotonic() - started) * 1000)
+                     (clock.monotonic() - started) * 1000)
         walk = await _walk(graph_provider, context, query, found, connector_ids, window=window, deadline=deadline,
                            query_id=qid)
         # A candidate an earlier, narrower walk did not reach may be reached by this one through a readable path.
@@ -194,7 +239,7 @@ async def run_record_query(
             if k.id not in decided or (decided[k.id] is None and walk is not None and k.id in walk.members)
         ]
         for start in range(0, len(todo), window):
-            if start and time.monotonic() >= deadline:
+            if start and clock.monotonic() >= deadline:
                 stopped_early = True
                 break
             keys = todo[start:start + window]
@@ -205,7 +250,7 @@ async def run_record_query(
             try:
                 rows = await graph_provider.get_record_query_rows(
                     context.org_id, record_ids=ids, pushdown=pushed,
-                    timeout_seconds=max(0.0, deadline - time.monotonic()) + _SERVER_GRACE_SECONDS,
+                    timeout_seconds=max(0.0, deadline - clock.monotonic()) + _SERVER_GRACE_SECONDS,
                 ) if ids else []
             except Exception as exc:
                 logger.debug("record query %s: rows failed at window %d", qid, start // window)
@@ -213,16 +258,22 @@ async def run_record_query(
             by_id = {str(r.get("_key")): r for r in rows}
             for k in keys:
                 row = by_id.get(k.id)
+                if row is not None:
+                    # Claim maps never travel past this point: only bound keys' resolved values do.
+                    row = attr.resolve_row(row, attributes)
                 decided[k.id] = _without_people(row) if row is not None and not people_and_companies else row
                 admitted_count += row is not None
             if admitted_count >= scan_cap:
                 break
         if stopped_early or admitted_count >= scan_cap or not found.capped:
             break
-        if candidate_cap >= ceiling or time.monotonic() >= deadline:
+        if candidate_cap >= ceiling and not until_deadline:
             stopped_early = True
             break
-        candidate_cap = min(candidate_cap * RESCAN_GROWTH, ceiling)
+        if clock.monotonic() >= deadline:
+            stopped_early = True
+            break
+        candidate_cap = candidate_cap * RESCAN_GROWTH if until_deadline else min(candidate_cap * RESCAN_GROWTH, ceiling)
     # Rows keep the scan's order and the time it ordered them by.
     admitted_rows: list[Row] = []
     over = False
@@ -245,8 +296,10 @@ async def run_record_query(
     # A count stopped among records none of which the user can read reads as one
     # that found nothing: "approximate" would say such records exist.
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
-    result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names)
+    result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
+                     binding=attributes)
     result.stopped = stopped if result.approximate else None
+    result.checked_all = not (stopped_early or found.capped or undecided or (walk is not None and walk.approximate))
     result.connector_ids, result.resolved_query = connector_ids, query
     _count_where(query, admitted_rows, result.matched_ids)
     result.notes = _notes(query, walk, approximate=result.approximate)
@@ -254,7 +307,7 @@ async def run_record_query(
         "record query %s org=%s scans=%d scanned=%d admitted=%d total=%d approximate=%s stopped=%s "
         "not_classified=%d ms=%d",
         qid, context.org_id, scans, len(found.keys), len(admitted_rows), result.total, result.approximate,
-        result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (time.monotonic() - started) * 1000,
+        result.stopped, result.unknown.get(NOT_CLASSIFIED, 0), (clock.monotonic() - started) * 1000,
     )
     return result
 
@@ -375,7 +428,7 @@ async def _walk(
     admitted: set[str] = set()
     stopped = False
     for start in range(0, len(ids), window):
-        if start and time.monotonic() >= deadline:
+        if start and clock.monotonic() >= deadline:
             # Unchecked records are not admitted: the walk stops short, never wide.
             stopped = True
             break
@@ -598,6 +651,7 @@ def _person_entities_as_people(conditions: list[Condition]) -> list[Condition]:
 
 def _result(
     query: RecordQuery, admitted: list[Row], *, approximate: bool, app_names: Mapping[str, str] | None = None,
+    binding: attr.AttributeBinding | None = None,
 ) -> RecordQueryResult:
     found = tally(query, admitted, keep_not_classified=MAX_TO_CLASSIFY)
     matched = found.matched
@@ -606,7 +660,14 @@ def _result(
     shown, start, next_cursor = page(
         matched, sort=query.sort, cursor=query.cursor, limit=query.limit, value_of=field_value,
     )
-    waiting = {r["_key"]: r for r in [*shown, *found.not_classified] if classification_pending(r)}
+    # Classification reads a record's text: one that will never have any is not handed to it.
+    waiting = {r["_key"]: r for r in [*shown, *found.not_classified]
+               if classification_pending(r) and not never_has_text(r)}
+    # A row read without its indexing fields says nothing about its text.
+    unsearchable = [r for r in matched if "indexingStatus" in r and not has_searchable_text(r)]
+    never = sum(1 for r in unsearchable if never_has_text(r))
+    # A null status says neither that indexing will run nor that it will not.
+    unstated = sum(1 for r in unsearchable if r.get("indexingStatus") is None)
     no_state_category = Counter(found.no_state_category)
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
@@ -617,14 +678,27 @@ def _result(
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=groups(query, matched),
         unassigned=unassigned(query, matched),
-        unknown=dict(found.unknown), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
+        unknown=dict(found.unknown), lacking=dict(found.lacking),
+        included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
         rows=[row_view(r, app_names) for r in shown], offset=start, next_cursor=next_cursor,
         not_classified=[_first_use_doc(r) for r in list(waiting.values())[:MAX_TO_CLASSIFY]],
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
+        attribute_summaries={k: attr.summarize(k, matched) for k in query.describe if is_attribute_key(k)},
+        includes_extracted=_counts_extracted(query, binding, matched),
+        text_pending=len(unsearchable) - never - unstated, text_never=never, text_unstated=unstated,
+        no_searchable_text=len(unsearchable),
     )
+
+
+def _counts_extracted(query: RecordQuery, binding: attr.AttributeBinding | None, matched: list[Row]) -> bool:
+    """Whether a value extraction found decided a match: a condition, the grouping or the aggregate read one."""
+    if binding is None:
+        return False
+    read = set(query.attribute_keys) - {k for k in query.describe if is_attribute_key(k)}
+    return any(set(r.get(attr.EXTRACTED) or ()) & read for r in matched)
 
 
 def _first_use_doc(row: Row) -> dict[str, Any]:
@@ -634,7 +708,7 @@ def _first_use_doc(row: Row) -> dict[str, Any]:
 def _described(query: RecordQuery, matched: list[Row]) -> dict[str, list[Group]]:
     out: dict[str, list[Group]] = {}
     for name in query.describe:
-        if name not in FIELDS:  # an attribute lookup, answered from the catalog by the caller
+        if name not in FIELDS:  # an attribute: summarised apart (``attribute_summaries``), or a lookup the caller answers
             continue
         counts: Counter[str] = Counter()
         for row in matched:
@@ -696,10 +770,14 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
         "target_date": _day(project.get("targetAt")), "completed": _day(project.get("completedAt")),
         "amount": deal.get("amount"),
         "outcome": field_value(row, "deal_outcome"), "close_date": deal.get("closeDate"),
+        # Bound attribute keys' resolved values; the tool shows them by label.
+        "attributes": dict(row.get(attr.VALUES) or {}) or None,
         "people": {k: sorted(set(v)) for k, v in people.items()} or None,
         "organizations": sorted({o.get("name") or o["id"] for o in row.get("organizations") or []}) or None,
         # No URL: a row is cited by record_id, and a link the source hides must never show.
         "record_id": row.get("_key"),
+        **({"indexed": has_searchable_text(row), "indexing_status": row.get("indexingStatus")}
+           if "indexingStatus" in row else {}),
     }
     return {k: v for k, v in view.items() if v not in (None, "", [], {})}
 

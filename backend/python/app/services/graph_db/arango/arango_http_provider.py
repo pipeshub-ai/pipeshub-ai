@@ -271,6 +271,7 @@ from app.services.graph_db.common.record_visibility import (
     aql_live_record,
     aql_placeholder_filter,
     aql_record_visibility,
+    aql_queryable_record,
     aql_searchable_record,
     indexed_copy_fields,
     is_live_record,
@@ -26754,6 +26755,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         "recordGroupId": r.recordGroupId, "webUrl": r.webUrl,
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
+                        "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
+                        "sourceVersion": r.sourceVersion,
                         "ticket": t == null ? null : {{
                             status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
@@ -26773,6 +26776,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         }},
                         "people": people, "organizations": organizations, "links": links,
                         "extractionStatus": r.extractionStatus, "indexingStatus": r.indexingStatus,
+                        "hasIndexedCopy": r.hasIndexedCopy,
                         "virtualRecordId": r.virtualRecordId, "contentRev": r.contentRev, "mimeType": r.mimeType,
                         "entities": entities,
                     }}"""
@@ -26860,8 +26864,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         and only variables the query references are bound."""
         bind_vars: dict[str, Any] = {}
         where = [
-            "rec.orgId == @org_id AND rec.isDeleted != true",
-            aql_searchable_record("rec", "completed"),
+            aql_queryable_record("rec"),
             "rec.connectorId IN @connector_ids",
             self._entity_within_aql("rec"),
         ]
@@ -26962,6 +26965,21 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         FILTER IS_SAME_COLLECTION("{tickets}", t) AND IS_ARRAY(t.{prop})
                             AND (t.{prop}[* RETURN UPPER(TO_STRING(CURRENT))] NONE IN @lists_{i})
                         LIMIT 1 RETURN 1) == 0""")
+        # Known misses only: claims whose stored text lacks the key, or every wanted value, cannot match. A record
+        # whose values were never read stays, for the evaluator to count unknown.
+        for i, entry in enumerate(pushed.get("attributes", [])):
+            bind_vars[f"attr_{i}_needle"] = str(entry["needle"])
+            bind_vars[f"attr_{i}_values"] = [str(v) for v in entry["values"]]
+            claims = "CONCAT(TO_STRING(NOT_NULL(rec.sourceAttributes, \"\")), TO_STRING(NOT_NULL(rec.extractedAttributes, \"\")))"
+            where.append(f"""((CONTAINS({claims}, @attr_{i}_needle)
+                            AND (LENGTH(@attr_{i}_values) == 0
+                                 OR LENGTH(FOR v IN @attr_{i}_values FILTER CONTAINS(LOWER({claims}), v) LIMIT 1 RETURN 1) > 0))
+                        OR (rec.sourceVersion != null AND rec.valuesAsOf == null))""")
+        for i, needles in enumerate(pushed.get("any_attributes", [])):
+            bind_vars[f"any_attr_{i}"] = [str(n) for n in needles]
+            claims = "CONCAT(TO_STRING(NOT_NULL(rec.sourceAttributes, \"\")), TO_STRING(NOT_NULL(rec.extractedAttributes, \"\")))"
+            where.append(f"""(LENGTH(FOR n IN @any_attr_{i} FILTER CONTAINS({claims}, n) LIMIT 1 RETURN 1) > 0
+                        OR (rec.sourceVersion != null AND rec.valuesAsOf == null))""")
 
         seed = record_query_seed(pushed)
         loop = self._record_query_seed_aql(seed, pushed, bind_vars)
@@ -27040,7 +27058,6 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "completed": ProgressStatus.COMPLETED.value,
                 "scan_cap": cap,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),

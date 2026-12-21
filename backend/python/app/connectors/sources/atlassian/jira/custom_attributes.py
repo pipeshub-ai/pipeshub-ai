@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from app.modules.attributes.definition import Cardinality
 from app.modules.record_index.catalog import (
     AttributeDefinition,
     AttributeType,
@@ -59,6 +60,11 @@ def attribute_type(field_def: Mapping[str, Any]) -> AttributeType | None:
     return _SCALAR_TYPES.get(kind)
 
 
+def _is_array(field_def: Mapping[str, Any]) -> bool:
+    schema = field_def.get("schema") or {}
+    return isinstance(schema, Mapping) and str(schema.get("type") or "") == "array"
+
+
 def _field_order(field_id: str) -> tuple[int, str]:
     """``customfield_10016`` by its number, so a site's fields keep one order whatever order /field returns them in."""
     _, _, number = field_id.rpartition("_")
@@ -90,6 +96,8 @@ def catalog_definitions(
                 key=attribute_key(connector_id, field_id), label=name, type=attr_type,
                 connector_name=connector_name, connector_id=connector_id,
                 aliases=tuple(str(c) for c in f.get("clauseNames") or () if str(c) != field_id and "[" not in str(c)),
+                # A multi select or a labels-like list holds several values: each is matched and grouped on its own.
+                cardinality=Cardinality.MANY if _is_array(f) else Cardinality.ONE,
             ))
         except InvalidAttribute:
             continue

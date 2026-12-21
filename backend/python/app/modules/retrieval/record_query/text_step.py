@@ -271,8 +271,9 @@ async def run_text_step(
         for match in matches:
             if not (match.indexed and match.virtual_record_id):
                 no_text += 1
-            # A record being indexed again keeps its earlier points, so every match with a virtual record is searched.
-            if match.virtual_record_id and match.virtual_record_id not in first_copy:
+            # Only a searchable match is searched (one being indexed again is, through its indexed copy): a stale
+            # record's old points would count it in a text line the answer says it is not in.
+            if match.indexed and match.virtual_record_id and match.virtual_record_id not in first_copy:
                 first_copy[match.virtual_record_id] = match.record_id
         vrids = list(first_copy)
         cap = searcher.exact_cap()
@@ -316,7 +317,7 @@ async def run_text_step(
             state.reason = state.reason or "timeout"
         holders = state.found if first_copy is None else {v for v in state.found if v in first_copy}
         count = len(holders) if matches is None else sum(
-            1 for m in matches if m.virtual_record_id in holders)
+            1 for m in matches if m.indexed and m.virtual_record_id in holders)
         complete = state.reason is None and not (approximate and matches is not None)
         outcome.contains.append(PhraseCount(phrase=state.text, count=count, complete=complete,
                                             reason=None if complete else state.reason or "partial_matches"))

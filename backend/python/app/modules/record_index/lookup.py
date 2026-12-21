@@ -49,6 +49,11 @@ def _match_line(m: AttributeMatch, app_names: Mapping[str, str]) -> str:
     return f"- {d.label} ({d.type.value}, from {source}; key {d.key})"
 
 
+def catalog_cache(config: ConfigurationService) -> CatalogCache:
+    """The process's cache of org catalogs read through ``config``."""
+    return _cache(config)
+
+
 def _cache(config: ConfigurationService) -> CatalogCache:
     cache = _caches.get(id(config))
     if cache is None:
