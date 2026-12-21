@@ -285,8 +285,8 @@ class TestLoopFailures:
             now[0] += 1.0
             failures.failed(ConnectionError(), retry_in_s=1)  # empty text: the type still shows
         lines = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
-        assert [r.levelno for r in lines].count(logging.ERROR) == 2 and len(lines) == 60
-        assert lines[29].levelno == logging.ERROR and log_record_fields(lines[29])["consecutive"] == 30
+        assert [i for i, r in enumerate(lines) if r.levelno == logging.ERROR] == [29, 59] and len(lines) == 60
+        assert log_record_fields(lines[29])["consecutive"] == 30
         assert log_record_fields(lines[0])["error_type"] == "ConnectionError"
 
     def test_a_quiet_gap_starts_the_count_again(self, caplog: pytest.LogCaptureFixture,
