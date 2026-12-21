@@ -357,7 +357,7 @@ async def test_an_arango_pinned_read_finds_its_records_by_the_virtual_record_id_
 
     assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn", raise_on_error=True, virtual_record_ids=["v1"]) == {"v1": "r1"}
     provider._records_index_hint.assert_awaited_once_with(["virtualRecordId", "orgId"])
-    assert hint in sent[0] and "record.virtualRecordId == v AND record.orgId == @orgId" in sent[0]
+    assert hint in sent[0] and "FILTER record.virtualRecordId == v\n" in sent[0]
     assert len(sent) == (2 if refused else 1) and (not refused or hint not in sent[1])
     assert provider._forget_records_index.call_count == (1 if refused else 0)
 

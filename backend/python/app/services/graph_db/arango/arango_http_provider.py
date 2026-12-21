@@ -30401,13 +30401,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars["vrids"] = virtual_record_ids
                 # Of an app-level app, as in the whole read: each row says whether it is a member, kept as read without asking check_access.
                 pinned_kept = kept_rows(row_limit_clause, f", member: appWide AND {_AQL_APP_MEMBER}")
-                # Each id read by the (virtualRecordId, orgId) index: left to the planner, the connector's index scans the connector.
+                # Each id read by the (virtualRecordId, orgId) index (its prefix): left to the planner, the connector's index scans the
+                # connector. The orgId filter stays the app-level arm's alone, as the whole read's walk applies none.
                 pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
                 walk = f"""LET seedIds = {seeds}
             LET allPairs = (
                 FOR v IN @vrids
                     FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
-                        FILTER record.virtualRecordId == v AND record.orgId == @orgId
+                        FILTER record.virtualRecordId == v
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
                             FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
