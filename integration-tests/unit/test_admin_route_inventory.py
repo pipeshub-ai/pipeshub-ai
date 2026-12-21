@@ -307,6 +307,7 @@ def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> No
           const router = Router();
           router.patch('/', handler);
           router.patch('/:key/value', handler);
+          router.put(valuePath, handler);
           return router;
         }
     """)
@@ -315,6 +316,29 @@ def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> No
     assert not routes_serving("PATCH", "/api/v1/other", tmp_path)
     assert not routes_serving("PATCH", "/api/v1/settings/a/b/value", tmp_path)
     assert not routes_serving("GET", "/api/v1/settings", tmp_path)
+    # A path the reader cannot read still sits under its router's mount.
+    assert routes_serving("PUT", "/api/v1/settings/a/b", tmp_path)
+    assert not routes_serving("PUT", "/api/v1/other/value", tmp_path)
+
+
+def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/org', createOrgRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createOrgRouter() {
+          const router = Router();
+          router.use('/links', createLinkRouter(container));
+          return router;
+        }
+        export function createLinkRouter() {
+          const router = Router();
+          router.patch('/:id', handler);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/org/links/:linkId", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
 
 
 def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -336,15 +336,22 @@ def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
     return unread
 
 
-def _segments(path: str) -> list[str]:
-    return [part for part in path.split("/") if part]
+_TEMPLATE_PART = re.compile(r"\$\{[^}]*\}")
 
 
-def _same_segments(route: list[str], path: list[str]) -> bool:
-    """A route's segments against a path's, where a parameter or wildcard on either side matches any one segment."""
-    def wild(part: str) -> bool:
-        return part.startswith((":", "{")) or "*" in part or "(" in part
-    return len(route) == len(path) and all(a == b or wild(a) or wild(b) for a, b in zip(route, path))
+def _path_pattern(path: str | None) -> str:
+    """A regex for the paths an Express route path answers. A parameter or ``*`` stands for any segment(s), and so
+    does a ``${...}`` part of a template string; a path that cannot be read at all, or holds a regex group or an
+    optional part, stands for any path."""
+    if path is None or "(" in path or "?" in path:
+        return ".*"
+    literal_parts = _TEMPLATE_PART.split(path)
+    converted = []
+    for part in literal_parts:
+        part = re.escape(part)
+        part = re.sub(r"\\\*", ".*", part)
+        converted.append(re.sub(r":\w+", "[^/]+", part))
+    return ".*".join(converted)
 
 
 @functools.lru_cache(maxsize=8)
@@ -355,15 +362,50 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     mounts = router_mounts(node_src)
     unread = _unread_mounts(sources, constants)
     replaced = replaced_router_factories(node_src)
+    texts = {source: _strip_comments(source.read_text(encoding="utf-8")) for source in sources}
+    # A router mounted on another router's sub-path (``router.use('/links', createLinkRouter(...))``) is served at
+    # every prefix of that router joined to the sub-path.
+    nested: dict[str, set[tuple[str, str]]] = {}
+    for text in texts.values():
+        for factory, start, end in _factory_spans(text):
+            for match in _ROUTE_CALL.finditer(text, start, end):
+                if match.group(1) != "use":
+                    continue
+                args = _call_arguments(text, match.end() - 1)
+                children = _FACTORY_NAME.findall(",".join(args[1:]))
+                literal = _STRING.match(args[0]) if args else None
+                sub = literal.group(2) if literal else constants.get(args[0]) if args else None
+                for child in children:
+                    if sub is None:
+                        unread.add(child)
+                    else:
+                        nested.setdefault(child, set()).add((factory, sub))
+    pinned_at: dict[str, frozenset[str] | None] = {}
+
+    def prefixes(factory: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
+        """Every prefix ``factory`` is served at, or None when any of them cannot be read."""
+        if factory in pinned_at:
+            return pinned_at[factory]
+        if factory in unread or factory in seen:
+            return None
+        found = set(mounts.get(factory, ()))
+        for parent, sub in nested.get(factory, ()):
+            above = prefixes(parent, seen | {factory})
+            if above is None:
+                found = set()
+                break
+            found |= {_join(prefix, sub) for prefix in above}
+        pinned_at[factory] = frozenset(found) or None
+        return pinned_at[factory]
+
     index = []
-    for source in sources:
-        text = _strip_comments(source.read_text(encoding="utf-8"))
+    for source, text in texts.items():
         spans = _factory_spans(text)
         # Text ahead of the first factory belongs to none: a helper that adds routes to a router it is handed.
         for factory, start, end in [(None, 0, spans[0][1] if spans else len(text)), *spans]:
             if factory in replaced:
                 continue
-            pinned = frozenset(mounts[factory]) if factory and factory not in unread and mounts.get(factory) else None
+            pinned = prefixes(factory) if factory else None
             for match in _ANY_ROUTE_CALL.finditer(text, start, end):
                 args = _call_arguments(text, match.end() - 1)
                 literal = _STRING.match(args[0]) if args else None
@@ -381,20 +423,17 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     ``/``, ``path`` ends with it, or it cannot be read. A parameter segment on either side matches any segment. What
     the reader cannot pin down reads as served, never as gone.
     """
-    wanted = _segments(path)
     found: set[str] = set()
     for verb, own, pinned, source in _route_index(node_src):
         if verb not in ("all", method.lower()):
             continue
-        if own is None:
-            found.add(source)
-        elif pinned is not None:
-            if any(_same_segments(_segments(_join(prefix, own)), wanted) for prefix in pinned):
-                found.add(source)
+        if pinned is not None:
+            tail = "(?:/.*)?" if own is None else "" if own == "/" else "/" + _path_pattern(own.lstrip("/"))
+            patterns = [_path_pattern(prefix.rstrip("/")) + tail for prefix in pinned]
         else:
-            route = _segments(own)
-            if len(route) <= len(wanted) and _same_segments(route, wanted[len(wanted) - len(route):]):
-                found.add(source)
+            patterns = [".*" if own in (None, "/") else ".*" + _path_pattern("/" + own.lstrip("/"))]
+        if any(re.fullmatch(pattern, path) for pattern in patterns):
+            found.add(source)
     return sorted(found)
 
 
