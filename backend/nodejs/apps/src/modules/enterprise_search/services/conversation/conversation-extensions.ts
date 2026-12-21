@@ -218,7 +218,11 @@ export interface ProjectChatsDeletedEvent {
   projectName: string;
   /** Who deleted it. */
   deletedBy: string;
-  /** The chats the delete itself took (none deleted before it, none moved out of the project before it); never empty. */
+  /**
+   * The chats the delete itself took (none deleted before it, none moved out of the project before it); never empty.
+   * On MongoDB without a transaction, two deletes of the same project by the same user in the same millisecond that each
+   * take some chats can both report the chats of both, so a consumer must be idempotent per chat id.
+   */
   chatIds: readonly string[];
   /**
    * Who could open the project just before the delete, as `ProjectService.computeRole` reads it: its owner, its members
@@ -250,7 +254,8 @@ export interface ConversationEventsExtension {
   ): Promise<void>;
   /**
    * After a project delete commits, once, with the chats it deleted; not when the delete fails, finds the project
-   * already deleted, or took no chat. The delete stands whether this fails or not.
+   * already deleted, or took no chat. The delete stands whether this fails or not. In the rare case `chatIds` describes,
+   * two calls can carry overlapping ids: handle each chat id idempotently.
    */
   chatsDeletedWithProject(event: ProjectChatsDeletedEvent): Promise<void>;
 }
