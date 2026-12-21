@@ -62,6 +62,26 @@ functions:
       IF current_setting('app.org_id', true) <> '' THEN RETURN; END IF;
       RETURN QUERY SELECT n.org_id, n.id, n.doc::text FROM graph.nodes n WHERE n.coll = 'apps' AND n.id = p_id ORDER BY n.org_id LIMIT 1;
 
+  # One page of the orgs that hold record history documents, after p_after, read from the documents themselves so an org that is gone
+  # is still listed: the daily sweep removes the documents an erased org, connector or record left. Each org is one seek of the primary key.
+  - name: graph.system_record_history_orgs
+    class: read
+    scope: global
+    grants: [pipeshub_connectors, pipeshub_indexing]
+    args:
+      - {name: p_after, type: text, default: "''", length: [0, 200]}
+      - {name: p_limit, type: int, default: "100", range: [1, 1000]}
+    returns: "TABLE (org_id text)"
+    reads: [graph.record_history]
+    body: |
+      IF current_setting('app.org_id', true) <> '' THEN RETURN; END IF;
+      RETURN QUERY WITH RECURSIVE o(org_id, n) AS (
+          (SELECT h.org_id, 1 FROM graph.record_history h WHERE h.org_id > p_after ORDER BY h.org_id LIMIT 1)
+          UNION ALL
+          SELECT (SELECT h.org_id FROM graph.record_history h WHERE h.org_id > o.org_id ORDER BY h.org_id LIMIT 1), o.n + 1
+            FROM o WHERE o.org_id IS NOT NULL AND o.n < p_limit)
+        SELECT o.org_id FROM o WHERE o.org_id IS NOT NULL ORDER BY o.org_id LIMIT p_limit;
+
 # ---- the code graph's hot lookups -------------------------------------------------------------------------------------------------
 # A document read by a key of its document that has an expression index (graph_0001). Row-level security hides those indexes from
 # the services' own role (the `->>` operator is not leakproof, so the planner may use only `org_id`), so the read goes through a function

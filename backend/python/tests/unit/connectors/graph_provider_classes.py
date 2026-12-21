@@ -16,7 +16,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 """
 
 READS = frozenset("""
-    read_deletion_log
+    read_deletion_log read_record_histories list_history_holders list_history_orgs
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
     kh_pages_read_grants kh_refresh_plans kh_warm_classes
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
@@ -91,6 +91,7 @@ READS = frozenset("""
 """.split())
 
 HARMLESS = frozenset("""
+    cas_record_histories purge_record_histories sweep_record_histories
     ensure_record_group_walk_index drop_record_group_walk_index
     log_scope_deletion trim_deletion_log purge_deletion_log
     stamp_external_org_parents

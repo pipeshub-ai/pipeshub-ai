@@ -67,6 +67,8 @@ NOT_LOGGED: dict[str, str] = {
     "stage_states_delete_unheld_revisions": "stage states",
     "trim_deletion_log": "the deletion log itself",
     "purge_deletion_log": "the deletion log itself",
+    "purge_record_histories": "record history documents",
+    "sweep_record_histories": "record history documents",
 }
 
 

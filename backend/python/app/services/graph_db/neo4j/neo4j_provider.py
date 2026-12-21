@@ -170,6 +170,7 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
+from app.modules.attributes import history
 from app.modules.code_graph.build_state import (
     SYNC_POINT_SUFFIX as CODE_EDGE_BUILD_SUFFIX,
 )
@@ -418,6 +419,18 @@ from app.services.graph_db.push_claim import (
     PushExpect,
     PushSet,
 )
+from app.services.graph_db.record_history import NEO4J_LABEL as _HISTORY_LABEL
+from app.services.graph_db.record_history import PURGE_PAGE as _HISTORY_PURGE_PAGE
+from app.services.graph_db.record_history import (
+    SCOPE_CONNECTOR as _HISTORY_SCOPE_CONNECTOR,
+)
+from app.services.graph_db.record_history import (
+    UnreadableHistoryError as _UnreadableHistoryError,
+)
+from app.services.graph_db.record_history import check_scope as _check_history_scope
+from app.services.graph_db.record_history import fit_budget as _fit_history_budget
+from app.services.graph_db.record_history import from_neo4j_bytes as _history_from_bytes
+from app.services.graph_db.record_history import neo4j_bytes as _history_bytes
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
@@ -896,6 +909,15 @@ def _cypher_log_deletion(v: str) -> str:
             f"connectorId: CASE WHEN {v}:App THEN {v}.id ELSE {v}.connectorId END, nodeId: {v}.id, deletedAt: timestamp()}}))")
 
 
+def _cypher_history_goes_with(v: str) -> str:
+    """Delete the history document of node ``v`` when it is a record, in the statement that deletes it. Goes right before
+    ``DETACH DELETE v``. The record's lock comes first, as a history write takes it first: a document a write committed while
+    this waited is then read and deleted, and a write that waited on this delete finds no record."""
+    return (f"FOREACH (_ IN CASE WHEN {v}:Record THEN [1] ELSE [] END | SET {v}.id = {v}.id)\n"
+            f"            FOREACH (gone IN CASE WHEN {v}:Record THEN COLLECT {{ MATCH (h:{_HISTORY_LABEL} {{recordId: {v}.id}}) RETURN h }} "
+            f"ELSE [] END | DELETE gone)")
+
+
 def _cypher_type_row_bump(v: str, collection: str, keep: str = "") -> str:
     """For a write of a record's type row ``v`` (tickets, files, ...): bump the Record of the same id in the same statement,
     since the type row holds the record's core fields too. Empty for any other collection. ``keep`` names the other
@@ -1078,6 +1100,12 @@ def _cypher_kh_tree_refresh(rel_types: str, *node_vars: str) -> str:
     if not set(rel_types.split("|")) & set(_KH_TREE_TYPES):
         return ""
     return "\n            ".join(_cypher_kh_tree_state(v) for v in node_vars)
+
+
+def _deleted_under_lock(error: BaseException) -> bool:
+    """A statement that waited for a node's lock while another transaction deleted the node, and failed once that one committed."""
+    code = getattr(error, "code", "") or ""
+    return code.endswith("EntityNotFound") or "DeletedEntity" in code or type(error).__name__ == "EntityNotFoundError"
 
 
 def _in_lock_order(rows: list[dict], key: Callable[[dict], tuple[str, ...]]) -> list[dict]:
@@ -2030,6 +2058,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # two first upserts both created one, and reads returned either (B3).
             "CREATE CONSTRAINT syncpoint_key_unique IF NOT EXISTS "
             f"FOR (n:{collection_to_label(CollectionNames.SYNC_POINTS.value)}) REQUIRE n.syncPointKey IS UNIQUE",
+            # One history document per record, read and locked by the record's id (app/services/graph_db/record_history.py).
+            f"CREATE CONSTRAINT record_history_record_unique IF NOT EXISTS FOR (n:{_HISTORY_LABEL}) REQUIRE n.recordId IS UNIQUE",
         ]
 
     def _generate_performance_indexes(self) -> list[str]:
@@ -2599,6 +2629,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.extend(_STAGE_STATE_INDEXES)
         # the change feed reads an org's deletion log rows by time
         indexes.append(f"CREATE INDEX deletion_log_at IF NOT EXISTS FOR (n:{_DELETION_LOG_LABEL}) ON (n.orgId, n.deletedAt)")
+        # a connector's history documents in record order (a rewrite of each, a purge), and the orgs that hold any (the sweep)
+        indexes.append(f"CREATE INDEX record_history_connector IF NOT EXISTS FOR (n:{_HISTORY_LABEL}) ON (n.orgId, n.connectorId, n.recordId)")
+        indexes.append(f"CREATE INDEX record_history_org IF NOT EXISTS FOR (n:{_HISTORY_LABEL}) ON (n.orgId)")
         indexes.append(_KH_CHILDREN_ORDER_DDL)
         # the flagged (external-collaborator) app memberships: the reaper and the memberships a write without a transaction makes again
         indexes.append("CREATE INDEX user_app_external IF NOT EXISTS FOR ()-[r:USER_APP_RELATION]-() ON (r.isExternalUser)")
@@ -3657,6 +3690,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND $keys AS key
             MATCH (n:{label} {{id: key}})
             {_taxonomy_aliases_go_with("n", collection)}
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n")}
             DETACH DELETE n
             RETURN count(n) AS deleted
@@ -4746,6 +4780,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND $keys AS key
             MATCH (n:{label} {{id: key}})
             {_taxonomy_aliases_go_with("n", collection)}
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n")}
             DETACH DELETE n
             RETURN count(n) AS deleted
@@ -4784,6 +4819,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             REMOVE n.{_MATCH_LOCK}
             WITH n
             WHERE {" AND ".join(conditions)}
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n")}
             DETACH DELETE n
             RETURN 1 AS deleted
@@ -5699,6 +5735,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = f"""
             MATCH (n:{label})
             WHERE n.{field_name} = $value
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n")}
             DETACH DELETE n
             RETURN count(n) AS deleted
@@ -6841,6 +6878,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WITH n WHERE {" AND ".join(clauses) or "true"}
             {_taxonomy_aliases_go_with("n", collection)}
             WITH n, n.id AS id
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n")}
             DETACH DELETE n
             RETURN id
@@ -9569,6 +9607,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # it (ORG_APP_RELATION, USER_APP_RELATION, or anything else) in one step.
             delete_query = """
             MATCH (hub:App {id: $hub_app_key})
+            """ + _cypher_history_goes_with("hub") + """
             """ + _cypher_log_deletion("hub") + """
             DETACH DELETE hub
             """
@@ -13573,6 +13612,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = f"""
             MATCH (r:{record_label} {{id: $record_key}})
             WITH r, r.connectorId AS connectorId
+            {_cypher_history_goes_with("r")}
             {_cypher_log_deletion("r")}
             DETACH DELETE r
             RETURN count(*) AS deleted, collect(DISTINCT connectorId) AS connectorIds
@@ -13673,6 +13713,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             UNWIND linked + [{candidates}] AS candidate
             WITH v, collect(DISTINCT candidate) AS types
             FOREACH (t IN types | DETACH DELETE t)
+            {_cypher_history_goes_with("v")}
             {_cypher_log_deletion("v")}
             DETACH DELETE v
             """,
@@ -14530,6 +14571,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             query = f"""
             MATCH (n:{label})
             WHERE n.id IN $keys
+            {_cypher_history_goes_with("n")}
             {_cypher_log_deletion("n") if log_each else ""}
             DETACH DELETE n
             RETURN count(n) AS deleted_count
@@ -14592,7 +14634,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         WITH count(n) AS expected_count
 
         MATCH (n:{label} {{connectorId: $connector_id}})
-        {_cypher_log_deletion("n")}
+        {_cypher_history_goes_with("n")}
+            {_cypher_log_deletion("n")}
         DETACH DELETE n
         RETURN count(n) AS deleted_count
         """
@@ -14833,6 +14876,152 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return int(rows[0]["removed"]) if rows else 0
 
+    async def read_record_histories(
+        self, org_id: str, record_ids: Sequence[str], *, max_bytes: int,
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """See :meth:`IGraphDBProvider.read_record_histories`: the sizes first, then the documents that fit."""
+        ids = sorted(set(record_ids))
+        if len(ids) > history.MAX_HISTORY_IDS:
+            raise ValueError(f"read_record_histories reads at most {history.MAX_HISTORY_IDS} records")
+        if not ids:
+            return {}, []
+        sizes = await self.client.execute_query(
+            f"""
+            UNWIND $ids AS id
+            MATCH (h:{_HISTORY_LABEL} {{recordId: id}}) WHERE h.orgId = $org
+            RETURN h.recordId AS id, h.bytes AS bytes ORDER BY id
+            """,
+            parameters={"ids": ids, "org": org_id},
+        )
+        # Read committed: a node a concurrent delete removes after the match reads as nulls. That record is gone, as if
+        # the match had missed it, so its id is left out here and the writer reports it missing.
+        taken, rest = _fit_history_budget(
+            [(r["id"], int(r["bytes"])) for r in sizes or [] if r["id"] is not None and r["bytes"] is not None], max_bytes)
+        if not taken:
+            return {}, rest
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $ids AS id
+            MATCH (h:{_HISTORY_LABEL} {{recordId: id}}) WHERE h.orgId = $org
+            RETURN h.recordId AS id, h.connectorId AS connectorId, h.hBin AS bin, h.hDoc IS NOT NULL AS legacy
+            """,
+            parameters={"ids": taken, "org": org_id},
+        )
+        held = {}
+        for r in rows or []:
+            try:
+                if r["bin"] is None and r["legacy"]:
+                    raise _UnreadableHistoryError("hDoc")
+                if r["id"] is None or r["bin"] is None:
+                    continue
+                # the revision from hBin, never the hrev property: see neo4j_bytes
+                doc, hrev = _history_from_bytes(r["bin"])
+            except _UnreadableHistoryError as e:
+                log_event(self.logger, "history.read.unreadable", level=logging.ERROR, record_id=r["id"], form=e.form)
+                raise
+            held[r["id"]] = {"connectorId": r["connectorId"], "doc": doc, "hrev": hrev}
+        return held, rest
+
+    async def cas_record_histories(
+        self, org_id: str, rows: Sequence[tuple[str, str, Mapping[str, Any], int | None]],
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.cas_record_histories`. Each row takes its record's lock first (``SET r.id = r.id``, a write that
+        changes nothing and bumps nothing), in id order, as a delete of the record does before it removes the history: the check that
+        follows reads a document a concurrent write committed meanwhile, and a record deleted meanwhile is not matched again."""
+        if len(rows) > history.MAX_HISTORY_IDS:
+            raise ValueError(f"cas_record_histories writes at most {history.MAX_HISTORY_IDS} records")
+        if not rows:
+            return []
+        params = []
+        for record_id, connector_id, doc, expected in rows:
+            text = history.encode(doc)
+            params.append({"id": record_id, "c": connector_id, "d": _history_bytes(text, (expected or 0) + 1), "b": len(text.encode()),
+                           "e": expected})
+        query = f"""
+            UNWIND $rows AS row
+            MATCH (r:Record {{id: row.id}})
+            SET r.id = r.id
+            WITH row WHERE EXISTS {{ MATCH (:Record {{id: row.id}}) }}
+            OPTIONAL MATCH (h:{_HISTORY_LABEL} {{recordId: row.id}})
+            WITH row, h WHERE (row.e IS NULL AND h IS NULL) OR (h IS NOT NULL AND h.hrev = row.e)
+            FOREACH (_ IN CASE WHEN h IS NULL THEN [1] ELSE [] END |
+                CREATE (:{_HISTORY_LABEL} {{recordId: row.id, orgId: $org, connectorId: row.c, hBin: row.d, bytes: row.b, hrev: 1}}))
+            FOREACH (_ IN CASE WHEN h IS NULL THEN [] ELSE [1] END |
+                SET h.hBin = row.d, h.bytes = row.b, h.connectorId = row.c, h.hrev = h.hrev + 1)
+            RETURN row.id AS id
+            """
+        ordered = _in_lock_order(params, lambda r: (r["id"],))
+        try:
+            written = await self.client.execute_query(query, parameters={"rows": ordered, "org": org_id}) or []
+        except Exception as e:
+            if not _deleted_under_lock(e):
+                raise
+            # A record's lock waited on its delete, which then committed, and that fails the whole statement. Rerunning the batch
+            # can meet the next such delete, round after round under batch deletes; one row at a time, a row that meets one is a
+            # record that is gone and is left unwritten, and every other row is written.
+            written = []
+            for row in ordered:
+                try:
+                    written.extend(await self.client.execute_query(query, parameters={"rows": [row], "org": org_id}) or [])
+                except Exception as row_error:
+                    if not _deleted_under_lock(row_error):
+                        raise
+        return [r["id"] for r in written]
+
+    async def list_history_holders(self, org_id: str, connector_id: str, *, after_id: str, limit: int) -> list[str]:
+        """See :meth:`IGraphDBProvider.list_history_holders`: a keyset on ``record_history_connector``."""
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (h:{_HISTORY_LABEL})
+            WHERE h.orgId = $org AND h.connectorId = $connector AND h.recordId > $after
+            RETURN h.recordId AS id ORDER BY h.recordId LIMIT $limit
+            """,
+            parameters={"org": org_id, "connector": connector_id, "after": after_id, "limit": max(1, int(limit))},
+        )
+        return [r["id"] for r in rows or []]
+
+    async def purge_record_histories(self, org_id: str, scope: str, connector_id: str | None = None, *, limit: int) -> int:
+        """See :meth:`IGraphDBProvider.purge_record_histories`: a connector's documents only where the record is gone."""
+        _check_history_scope(scope, connector_id)
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (h:{_HISTORY_LABEL})
+            WHERE h.orgId = $org
+              AND ($connector IS NULL OR (h.connectorId = $connector AND NOT EXISTS {{ MATCH (:Record {{id: h.recordId}}) }}))
+            WITH h LIMIT $limit
+            DELETE h
+            RETURN count(*) AS removed
+            """,
+            parameters={"org": org_id, "connector": connector_id if scope == _HISTORY_SCOPE_CONNECTOR else None,
+                        "limit": max(1, min(int(limit), _HISTORY_PURGE_PAGE))},
+        )
+        return int(rows[0]["removed"]) if rows else 0
+
+    async def list_history_orgs(self, *, after: str, limit: int) -> list[str]:
+        """See :meth:`IGraphDBProvider.list_history_orgs`: from the history nodes themselves, on ``record_history_org``."""
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (h:{_HISTORY_LABEL}) WHERE h.orgId > $after
+            RETURN DISTINCT h.orgId AS org ORDER BY org LIMIT $limit
+            """,
+            parameters={"after": after, "limit": max(1, int(limit))},
+        )
+        return [r["org"] for r in rows or []]
+
+    async def sweep_record_histories(self, org_id: str, *, limit: int) -> int:
+        """See :meth:`IGraphDBProvider.sweep_record_histories`. A record is matched by its id, as every write of one is."""
+        rows = await self.client.execute_query(
+            f"""
+            MATCH (h:{_HISTORY_LABEL}) WHERE h.orgId = $org
+              AND NOT EXISTS {{ MATCH (:Record {{id: h.recordId}}) }}
+            WITH h LIMIT $limit
+            DELETE h
+            RETURN count(*) AS removed
+            """,
+            parameters={"org": org_id, "limit": max(1, min(int(limit), _HISTORY_PURGE_PAGE))},
+        )
+        return int(rows[0]["removed"]) if rows else 0
+
     async def delete_connector_instance(
         self,
         connector_id: str,
@@ -15031,6 +15220,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 if not stages_success:
                     raise Exception("CRITICAL: Failed to delete pipeline stage states.")
 
+                # Every record above took its history with it; this removes any a write left after its record's delete. Not in a
+                # caller's transaction, which may still roll the records back.
+                while created_transaction and await self.purge_record_histories(
+                        org_id, _HISTORY_SCOPE_CONNECTOR, connector_id, limit=_HISTORY_PURGE_PAGE) >= _HISTORY_PURGE_PAGE:
+                    pass
+
                 # An agent names its sources by connectorId, not by a relationship, so
                 # nothing above reaches them; left behind they show as a raw id.
                 _, knowledge_success = await self._delete_nodes_by_connector_id(
@@ -15220,6 +15415,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             OPTIONAL MATCH (h:{_CONNECTOR_DELETE_HANDLE_LABEL} {{connectorId: $connector_id}})
             WITH a, collect(h) AS handles
             FOREACH (h IN handles | DELETE h)
+            {_cypher_history_goes_with("a")}
             {_cypher_log_deletion("a")}
             DETACH DELETE a
             RETURN count(a) AS deleted
@@ -17824,7 +18020,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                         UNWIND linked + [""" + candidates + """] AS candidate
                         WITH root_ids, v, record, type_docs, collect(DISTINCT candidate) AS types
                         FOREACH (t IN types | DETACH DELETE t)
-                        """ + _cypher_log_deletion("v") + """
+                        """ + _cypher_history_goes_with("v") + """
+            """ + _cypher_log_deletion("v") + """
                         DETACH DELETE v
                         RETURN root_ids, collect({record: record, type_doc: head(type_docs)}) AS deleted
                         """,
@@ -18432,7 +18629,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WITH r, due, properties(r) AS rec, collect(t) AS types, collect(properties(t)) AS type_docs
             FOREACH (_ IN CASE WHEN due THEN [1] ELSE [] END |
                 FOREACH (t IN types | DETACH DELETE t)
-                {_cypher_log_deletion("r")}
+                {_cypher_history_goes_with("r")}
+            {_cypher_log_deletion("r")}
                 DETACH DELETE r)
             RETURN rec.id AS id, due, rec, head(type_docs) AS type_doc
             """,
@@ -18575,6 +18773,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             FOREACH (_ IN CASE WHEN due THEN [] ELSE [1] END | REMOVE g.{_PURGE_LOCK})
             WITH g, due WHERE due
             WITH g, g.id AS id
+            {_cypher_history_goes_with("g")}
             {_cypher_log_deletion("g")}
             DETACH DELETE g
             RETURN id
@@ -18654,7 +18853,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
                     await self.delete_blocks_for_records(record_keys, transaction=txn_id)
                     await self.client.execute_query(
-                        f"MATCH (r:Record) WHERE r.id IN $record_ids {_cypher_log_deletion('r')} DETACH DELETE r",
+                        f"MATCH (r:Record) WHERE r.id IN $record_ids {_cypher_history_goes_with('r')} {_cypher_log_deletion('r')} DETACH DELETE r",
                         parameters={"record_ids": record_keys}, txn_id=txn_id,
                     )
                 if transaction is None and txn_id:

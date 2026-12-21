@@ -45,6 +45,10 @@ class FakeGraph:
         self.scope_rows.append((org_id, "purged"))
         return 0
 
+    async def purge_record_histories(self, org_id, scope, connector_id=None, *, limit) -> int:
+        self.scope_rows.append((org_id, "histories purged"))
+        return 0
+
     async def list_node_collections(self) -> list[str]:
         return sorted(self.docs)
 
@@ -133,8 +137,9 @@ async def test_records_first_then_collections_then_apps_then_the_org_node() -> N
     assert order[-2:] == [APPS, ORGS]
     assert graph.docs[ORGS] == []
     assert graph.forgotten == ["c1"]
-    assert graph.scope_rows[-1] == ("o1", "purged"), "the erase ends by removing the org's deletion log rows"
-    assert set(graph.scope_rows[:-1]) == {("o1", "org")}, "every page writes the org's deletion log row first"
+    assert graph.scope_rows[-2:] == [("o1", "purged"), ("o1", "histories purged")], (
+        "the erase ends by removing the org's deletion log rows and record histories")
+    assert set(graph.scope_rows[:-2]) == {("o1", "org")}, "every page writes the org's deletion log row first"
     # Another org's nodes are never touched.
     assert graph.docs[RECORDS] == [{"_key": "other", "orgId": "o2"}]
     assert graph.docs[APPS] == [{"_key": "c9", "orgId": "o2"}]

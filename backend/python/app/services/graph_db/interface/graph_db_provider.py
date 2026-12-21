@@ -3099,6 +3099,79 @@ class IGraphDBProvider(ABC):
         """
         raise NotImplementedError
 
+    async def read_record_histories(
+        self, org_id: str, record_ids: Sequence[str], *, max_bytes: int,
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """The history documents of ``record_ids`` in the bound org (``app/modules/attributes/history.py``), bounded by ids
+        (at most ``history.MAX_HISTORY_IDS``) and by ``max_bytes`` of stored document. Returns ``({record_id: {"connectorId",
+        "doc", "hrev"}}, not_returned_ids)``: a record with no document is in neither; an id left out for the byte bound is in
+        ``not_returned_ids``. The first document is returned whatever its size, so a caller always moves on.
+
+        A record whose document a concurrent delete removes while this reads is left out, as if it had none.
+
+        Raises:
+            ValueError: more than ``MAX_HISTORY_IDS`` ids.
+            UnreadableHistoryError: a stored document in a form this code does not read (``record_history``).
+            GraphQueryError: on failure (never read as "no history").
+        """
+        raise NotImplementedError
+
+    async def cas_record_histories(
+        self, org_id: str, rows: Sequence[tuple[str, str, Mapping[str, Any], int | None]],
+    ) -> list[str]:
+        """For each ``(record_id, connector_id, doc, expected_hrev)``: insert the document when ``expected_hrev`` is None and
+        none is stored; otherwise write it only while the stored ``hrev`` equals ``expected_hrev``. A write sets ``hrev`` one
+        past the stored value (1 on insert). A record that is gone gets no document, also when its delete races the write:
+        it is left out of the ids returned, never raised, and the other rows are still written. Returns the record ids
+        written. Writes no record: no ``attrRev`` moves.
+
+        Raises:
+            ValueError: more than ``MAX_HISTORY_IDS`` rows.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def list_history_holders(self, org_id: str, connector_id: str, *, after_id: str, limit: int) -> list[str]:
+        """The record ids of the connector's history documents after ``after_id``, in id order, at most ``limit``: the walk
+        of a job that rewrites every history of a connector. Never the answer to a reader, whose reads start from the records
+        it may see.
+
+        Raises:
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def purge_record_histories(self, org_id: str, scope: str, connector_id: str | None = None, *, limit: int) -> int:
+        """Remove at most ``limit`` history documents: every one of the org (``scope = org``), or those stored under one
+        connector whose record is gone (``scope = connector``); the number removed. The last step of a connector or org
+        purge, after its writers are fenced. A connector purge never goes by the stored ``connectorId`` alone: a record
+        moved to another app keeps its history until its next write restamps it, and that history is live.
+
+        Raises:
+            ValueError: an unknown scope, or a connector scope without its connector.
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def list_history_orgs(self, *, after: str, limit: int) -> list[str]:
+        """The orgs that hold history documents after ``after``, in order, at most ``limit``, read from the documents
+        themselves, so an org that is gone is still listed. A system-scope read.
+
+        Raises:
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
+    async def sweep_record_histories(self, org_id: str, *, limit: int) -> int:
+        """Remove at most ``limit`` of the org's history documents whose record is gone; the number removed. A missing org or
+        connector document is not a reason: purges delete the records first, and a history removed by mistake cannot be
+        captured again once its source has expired the events.
+
+        Raises:
+            Exception: on query failure.
+        """
+        raise NotImplementedError
+
     async def collect_connector_entities(self, connector_id: str, transaction: str | None = None) -> dict[str, Any]:
         """The keys of a connector's records, record groups, roles and groups: ``record_keys``, ``record_group_keys``,
         ``role_keys``, ``group_keys`` (and the node ids of all of them in ``all_node_ids``).

@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.services.graph_db.conditions import IS_NULL, Cond, EdgeSpec
 from app.services.graph_db.deletion_log import SCOPE_ORG
+from app.services.graph_db.record_history import PURGE_PAGE as HISTORY_PURGE_PAGE
+from app.services.graph_db.record_history import SCOPE_ORG as HISTORY_SCOPE_ORG
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -130,6 +132,14 @@ async def _page(graph: IGraphDBProvider, collection: str, filters: dict[str, Any
     ))
 
 
+async def purge_org_histories(graph: IGraphDBProvider, org_id: str) -> int:
+    """Remove every record history document of the org, page by page: the last step of its erase, once its records are gone."""
+    total = 0
+    while (removed := await graph.purge_record_histories(org_id, HISTORY_SCOPE_ORG, limit=HISTORY_PURGE_PAGE)) > 0:
+        total += removed
+    return total
+
+
 async def sweep_org_page(graph: IGraphDBProvider, org_id: str, budget: int) -> int:
     """Delete up to about ``budget`` nodes of the org with their edges; 0 means nothing is left, the org node included."""
     if not org_id:
@@ -157,6 +167,7 @@ async def sweep_org_page(graph: IGraphDBProvider, org_id: str, budget: int) -> i
     if await graph.get_document(org_id, ORGS, raise_on_error=True) is None:
         # the org is gone, and its vectors with it (org_purge): nothing is left for a reader of its rows to drop
         await graph.purge_deletion_log(org_id)
+        await purge_org_histories(graph, org_id)
         return 0
     await graph.delete_nodes_and_edges([org_id], ORGS)
     return 1

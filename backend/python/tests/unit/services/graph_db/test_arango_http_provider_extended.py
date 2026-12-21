@@ -1224,7 +1224,7 @@ class TestDeleteNodes:
         connected_provider.__dict__["_deletion_log_ready"] = True
         connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
         assert await connected_provider.delete_nodes(["k1"], "records") is True
-        query = connected_provider.http_client.execute_aql.await_args.args[0]
+        query = connected_provider.http_client.execute_aql.await_args_list[0].args[0]
         assert "REMOVE d IN @@collection" in query and "deletionLog" not in query
 
     @pytest.mark.asyncio

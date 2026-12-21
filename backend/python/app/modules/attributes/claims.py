@@ -4,7 +4,10 @@ On the node:
 
 - ``sourceAttributes``: the connector's claims, ``{key: value}``;
 - ``extractedAttributes``: extractors' claims, ``{extractor: {key: [claim]}}``;
-- ``valuesAsOf``: ``{chunk: sourceVersion}``, the source version at which each values chunk was read;
+- ``valuesAsOf``: ``{chunk: sourceVersion}``, the source version at which each values chunk was read, keyed by
+  ``str(chunk)``. Beside the chunk entries it holds the derive guard: ``deriveEpoch`` and ``derivedFrom``, the pair the
+  keys of ``DERIVED_CHUNK`` were derived from (``app/modules/attributes/history.py``). A reader takes one chunk's entry
+  by ``.get(str(chunk))`` and never treats every key as a chunk;
 - ``sourceVersion``: the source's own version stamp, written by the connector's upsert with the core fields;
 - ``attrRev`` and ``changedAt``: set by the store on every write of a record, in the statement that writes (a computed
   value on ArangoDB, a trigger on PostgreSQL, the statement itself on Neo4j). No caller writes them.
@@ -20,7 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +47,12 @@ STRIPPED = (*CLAIM_MAPS, SOURCE_VERSION, *STORE_SET_FIELDS)
 
 #: Rounds of read-and-write per call before the write gives up.
 MAX_CAS_RETRIES = 5
+
+#: The values chunk of keys derived from a record's history: outside 1..``MAX_VALUE_PASSES``, so no pass is assigned it.
+DERIVED_CHUNK = 1_000
+#: ``valuesAsOf`` entries that are not chunks: the derive epoch and the history ``hrev`` the derived keys were read at.
+DERIVE_EPOCH = "deriveEpoch"
+DERIVED_FROM = "derivedFrom"
 
 
 class ClaimsUnreadable(ValueError):
@@ -118,9 +127,11 @@ async def write_claims(
     mutate: Mutation,
     *,
     writer: str,
+    before_round: Callable[[list[str]], Awaitable[None]] | None = None,
 ) -> ClaimWriteOutcome:
     """Read each node, compute its change with ``mutate`` and write it under ``attrRev`` as read, in one statement per
-    round; a refused node is read and computed again, up to ``MAX_CAS_RETRIES`` rounds.
+    round; a refused node is read and computed again, up to ``MAX_CAS_RETRIES`` rounds. ``before_round`` runs at the
+    start of every round with the keys still pending, for a writer whose change depends on more than the node.
 
     A node that is gone is reported in ``missing``, not written. A failed read or write raises (an outage is not "no such
     node"); so does ``mutate``.
@@ -136,6 +147,8 @@ async def write_claims(
             break
         if attempt:
             outcome.cas_retries += 1
+        if before_round is not None:
+            await before_round(pending)
         nodes = await graph.get_nodes_by_field_in(collection, "_key", pending, raise_on_error=True)
         by_key = {k: n for n in nodes if (k := node_key(n)) is not None}
         rows: list[tuple[str, Mapping[str, Any], Any]] = []

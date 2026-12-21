@@ -73,6 +73,22 @@ def writers_in_source() -> dict[str, str]:
     return {name: f for name, f in public.items() if writes(name, set())}
 
 
+#: Methods that write a table of their own beside the graph, never graph.nodes or graph.edges: kg has nothing to project for them, so the
+#: registry must not name them (the guard would report them as writers that no longer write the graph).
+SIDE_TABLE_WRITERS = ("cas_record_histories", "purge_record_histories", "sweep_record_histories")
+
+
+def test_a_side_table_writer_is_neither_found_nor_registered() -> None:
+    planted = "INSERT INTO graph.record_history (org_id, record_id) VALUES ($1, $2)"
+    assert not WRITE.search(planted) and not WRITE.search("DELETE FROM graph.record_history WHERE org_id = $1")
+    assert WRITE.search("DELETE FROM graph.nodes WHERE org_id = $1")
+    found = writers_in_source()
+    assert [m for m in SIDE_TABLE_WRITERS if m in found or m in WRITERS] == []
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    assert all(callable(getattr(PostgresGraphProvider, m, None)) for m in SIDE_TABLE_WRITERS), "a writer named here is gone: drop it"
+
+
 def test_the_registry_lists_every_writer_of_the_provider() -> None:
     found = writers_in_source()
     assert sorted(set(found) - set(WRITERS)) == [], "a provider method writes the graph and is not classified in kg/registry.py"

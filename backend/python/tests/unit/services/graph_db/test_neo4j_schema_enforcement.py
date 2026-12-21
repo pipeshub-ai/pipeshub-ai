@@ -225,6 +225,8 @@ CLASSIFICATION: dict[str, str] = {
     "log_scope_deletion": _I,
     # deletion log rows removed, not written
     "trim_deletion_log": _I, "purge_deletion_log": _I,
+    # record history documents: the provider's own fields around a document the history module encodes
+    "cas_record_histories": _I, "purge_record_histories": _I, "sweep_record_histories": _I,
     "update_agent": _U, "update_agent_template": _U, "update_knowledge_base": _U,
     "update_sync_point_if": _U, "stage_state_compare_and_set": _U, "settle_owed_copy": _U, "add_taxonomy_aliases": _U,
     "add_named_entity_aliases": _U, "replace_named_entity_values": _U, "apply_verified_user_email": _U,

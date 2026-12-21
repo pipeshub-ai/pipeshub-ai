@@ -115,6 +115,7 @@ from app.models.source_dates import (
     SOURCE_TIMESTAMP_ORIGIN_FIELD,
     upload_times_undated,
 )
+from app.modules.attributes import history
 from app.modules.code_graph.edge_build_trigger import is_code_record
 from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
@@ -428,6 +429,13 @@ from app.services.graph_db.push_claim import (
     PushSet,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
+from app.services.graph_db.record_history import PURGE_PAGE as _HISTORY_PURGE_PAGE
+from app.services.graph_db.record_history import RECORD_HISTORY
+from app.services.graph_db.record_history import (
+    SCOPE_CONNECTOR as _HISTORY_SCOPE_CONNECTOR,
+)
+from app.services.graph_db.record_history import check_scope as _check_history_scope
+from app.services.graph_db.record_history import fit_budget as _fit_history_budget
 from app.services.graph_db.taxonomy import (
     CATEGORY_HIERARCHY_PARENTS,
     MAX_TAXONOMY_ALIASES,
@@ -555,6 +563,11 @@ def _aql_kb_edge_role_ok(edge: str) -> str:
 _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 
 _WRITE_CONFLICT_ATTEMPTS = 6
+
+
+class _HistoryInsertRaced(Exception):
+    """Two first writes of one record's history: the loser runs again and its check then refuses it."""
+
 _DELETION_LOG_PURGE_PAGE = 10_000
 #: Collections that hold a record's type row (tickets, files, ...): part of the record's core fields.
 _RECORD_TYPE_COLLECTIONS = frozenset(RECORD_TYPE_COLLECTION_MAPPING.values())
@@ -582,6 +595,16 @@ def _aql_log_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> 
         LET removalLogged{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
             INSERT {{ orgId: gone.orgId, scope: 'node', coll: '{collection}', connectorId: {connector}, nodeId: gone._key,
                       deletedAt: DATE_NOW() }} INTO {DELETION_LOG})"""
+
+
+def _aql_history_removed(collection: str, old: str = "OLD", *, suffix: str = "") -> str:
+    """AQL that removes the history document of the record ``old`` names, for a statement that just removed it from
+    ``collection``, so the two commit or roll back together. Empty for any collection but records. ``old`` may be null."""
+    if collection != CollectionNames.RECORDS.value:
+        return ""
+    return f"""
+        LET historyRemoved{suffix} = (FOR gone IN ({old} == null ? [] : [{old}])
+            REMOVE {{ _key: gone._key }} IN {RECORD_HISTORY} OPTIONS {{ ignoreErrors: true }})"""
 
 
 def _aql_bump_typed_record(collection: str, new: str = "NEW") -> str:
@@ -2696,9 +2719,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # declare them or the statement fails ("unregistered collection used in transaction"). Only ones that exist:
             # naming a missing collection fails the transaction at begin. None are added in a default build.
             if any(c in LOGGED_COLLECTIONS for c in write):
-                # a delete in the transaction writes its deletion log row in the same transaction
+                # a delete in the transaction writes its deletion log row in the same transaction, and removes a record's history
                 await self._ensure_deletion_log()
                 write = [*write, DELETION_LOG] if DELETION_LOG not in write else write
+                if CollectionNames.RECORDS.value in write and RECORD_HISTORY not in write:
+                    write = [*write, RECORD_HISTORY]
             declared = await self._with_added(read, write)
             try:
                 return await self.http_client.begin_transaction(*declared)
@@ -2714,10 +2739,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             raise
 
     async def _ensure_deletion_log(self) -> None:
-        """The deletion log collection, created once per process when missing: every delete of a record, record group or app
-        names it, and a store whose schema step has not run yet must not refuse those deletes."""
+        """The deletion log and record history collections, created once per process when missing: every delete of a record,
+        record group or app names the first, every delete of a record the second, and a store whose schema step has not run yet
+        must not refuse those deletes."""
         if self.__dict__.get("_deletion_log_ready"):
             return
+        await self._ensure_record_history()
         if not await self.http_client.collection_exists(DELETION_LOG, raise_on_error=True):
             await self.http_client.create_collection(DELETION_LOG)
             # another process may have created it first
@@ -2725,6 +2752,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 raise RuntimeError("the deletion log collection could not be created")
         await self.http_client.ensure_persistent_index(DELETION_LOG, ["orgId", "deletedAt"], name="deletion_log_org_at")
         self.__dict__["_deletion_log_ready"] = True
+
+    async def _ensure_record_history(self) -> None:
+        """The record history collection and its indexes, created once per process when missing."""
+        if self.__dict__.get("_record_history_ready"):
+            return
+        if not await self.http_client.collection_exists(RECORD_HISTORY, raise_on_error=True):
+            await self.http_client.create_collection(RECORD_HISTORY)
+            # another process may have created it first
+            if not await self.http_client.collection_exists(RECORD_HISTORY, raise_on_error=True):
+                raise RuntimeError("the record history collection could not be created")
+        # a connector's documents in record order (a rewrite of each, a purge); the orgs that hold any (the sweep)
+        await self.http_client.ensure_persistent_index(RECORD_HISTORY, ["orgId", "connectorId", "_key"], name="record_history_connector")
+        self.__dict__["_record_history_ready"] = True
 
     async def _with_added(self, read: list[str], write: list[str]) -> tuple[list[str], list[str]]:
         """``read`` and ``write`` with the added edge collections that exist (a cleanup in the transaction names them all)."""
@@ -2738,10 +2778,41 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Args:
             transaction: Transaction ID (string)
         """
+        await self.http_client.commit_transaction(transaction)
+        owed = self.__dict__.get("_histories_owed", {}).pop(transaction, None)
+        if owed:
+            await self._remove_histories_left(owed)
+
+    async def _after_record_delete(self, collection: str, keys: Collection[str], transaction: str | None) -> None:
+        """The second history removal a by-key delete of records owes once it has committed: now when the delete committed by itself,
+        at the provider's commit when the caller owns the transaction. A delete's own REMOVE reads its transaction's snapshot, so it
+        misses a first write that committed while the transaction ran, and that write's re-check cannot see the uncommitted delete;
+        this pass runs after the delete commits, so either it or the write's re-check sees the other."""
+        if collection != CollectionNames.RECORDS.value:
+            return
+        keys = [k for k in keys if k]
+        if not keys:
+            return
+        if transaction is not None:
+            self.__dict__.setdefault("_histories_owed", {}).setdefault(transaction, set()).update(keys)
+            return
+        await self._remove_histories_left(keys)
+
+    async def _remove_histories_left(self, keys: Collection[str]) -> None:
+        """Remove the history of each of ``keys`` whose record is gone. The delete has committed by now: a failure is logged and the
+        daily sweep removes what is left, as it does after a crash between the commit and this pass."""
+        ids = sorted(set(keys))
         try:
-            await self.http_client.commit_transaction(transaction)
-        except Exception:
-            raise
+            for i in range(0, len(ids), _HISTORY_PURGE_PAGE):
+                page = ids[i:i + _HISTORY_PURGE_PAGE]
+                await self._retry_write_conflicts(lambda page=page: self.http_client.execute_aql(f"""
+                    FOR id IN @ids
+                        FILTER DOCUMENT(@@records, id) == null
+                        REMOVE {{ _key: id }} IN {RECORD_HISTORY} OPTIONS {{ ignoreErrors: true }}""",
+                    {"ids": page, "@records": CollectionNames.RECORDS.value}), None)
+        except Exception as e:
+            error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
+                                    op="_remove_histories_left", step="history_pass", records=len(ids))
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         """A write-write conflict (errorNum 1200) with another writer, such as
@@ -2761,10 +2832,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Args:
             transaction: Transaction ID (string)
         """
-        try:
-            await self.http_client.abort_transaction(transaction)
-        except Exception:
-            raise
+        self.__dict__.get("_histories_owed", {}).pop(transaction, None)
+        await self.http_client.abort_transaction(transaction)
 
     # ==================== Document Operations ====================
 
@@ -5256,7 +5325,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 try:
                     written = await self._upsert_record_nodes(arango_nodes, txn)
                     await self._sync_code_file_scope(code, txn)
-                    await self.http_client.commit_transaction(txn)
+                    await self.commit_transaction(txn)
                     committed = True
                     return written
                 except Exception as exc:
@@ -5456,8 +5525,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     LET d = DOCUMENT(@@collection, k)
                     FILTER d != null
                     REMOVE d IN @@collection
-                    {_aql_log_removed(collection)}
+                    {_aql_history_removed(collection)} {_aql_log_removed(collection)}
                     RETURN 1""", {"keys": keys, "@collection": collection}, txn_id=transaction), transaction)
+            await self._after_record_delete(collection, keys, transaction)
             return True
         try:
             deleted = await self.http_client.batch_delete_documents(
@@ -7245,7 +7315,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         FOR doc IN {collection}
             FILTER doc.{field} == @value
             REMOVE doc IN {collection}
-            {_aql_log_removed(collection)}
+            {_aql_history_removed(collection)} {_aql_log_removed(collection)}
             RETURN OLD
         """
 
@@ -7257,6 +7327,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 bind_vars={"value": field_value},
                 txn_id=transaction
             )
+            await self._after_record_delete(collection, [d.get("_key") for d in results or []], transaction)
             return len(results)
         except Exception:
             raise
@@ -8789,7 +8860,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             [late] = await self.http_client.execute_aql("RETURN DATE_NOW() > @bound * 1000", bind_vars={"bound": clock_at_most}, txn_id=txn)
             if late:
                 return False
-            await self.http_client.commit_transaction(txn)
+            await self.commit_transaction(txn)
             committed = True
             return True
         finally:
@@ -8833,7 +8904,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             committed = False
             try:
                 out = await body(txn)
-                await self.http_client.commit_transaction(txn)
+                await self.commit_transaction(txn)
                 committed = True
                 return out
             except Exception as exc:
@@ -8847,7 +8918,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
     async def _abort_quietly(self, txn: str) -> None:
         try:
-            await self.http_client.abort_transaction(txn)
+            await self.rollback_transaction(txn)
         except Exception as e:  # ArangoDB drops it after its idle timeout
             error_class.log_failure(self.logger, "graph.provider.step_failed", e, include_error_text=False,
                                     op="_abort_quietly", step="abort_transaction")
@@ -9083,13 +9154,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 {edge_removals}
                 FOR id IN doomed
                     REMOVE PARSE_IDENTIFIER(id).key IN @@coll
-                    {_aql_log_removed(collection)}
+                    {_aql_history_removed(collection)} {_aql_log_removed(collection)}
                     RETURN OLD._key
                 """,
                 bind_vars=bind_vars,
             ),
             None,
         )
+        await self._after_record_delete(collection, rows or [], None)
         return list(rows or [])
 
     async def update_nodes_if(
@@ -12725,7 +12797,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # 5. Delete the old recordGroup document.
             delete_rg_query = f"""
             REMOVE @kb_key IN {CollectionNames.RECORD_GROUPS.value}
-            {_aql_log_removed(CollectionNames.RECORD_GROUPS.value)}
+            {_aql_history_removed(CollectionNames.RECORD_GROUPS.value)} {_aql_log_removed(CollectionNames.RECORD_GROUPS.value)}
             """
             await self.execute_query(delete_rg_query, bind_vars={"kb_key": kb_key}, transaction=txn_id)
 
@@ -12869,7 +12941,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR app IN {CollectionNames.APPS.value}
                 FILTER app._key == @hub_app_key
                 REMOVE app IN {CollectionNames.APPS.value}
-                {_aql_log_removed(CollectionNames.APPS.value)}
+                {_aql_history_removed(CollectionNames.APPS.value)} {_aql_log_removed(CollectionNames.APPS.value)}
             """
             await self._ensure_deletion_log()
             await self.execute_query(delete_query, bind_vars={"hub_app_key": hub_app_key})
@@ -14545,7 +14617,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR doc IN {CollectionNames.RECORDS.value}
                     FILTER doc._key == @node_key
                     REMOVE doc IN {CollectionNames.RECORDS.value}
-                    {_aql_log_removed(CollectionNames.RECORDS.value)}
+                    {_aql_history_removed(CollectionNames.RECORDS.value)} {_aql_log_removed(CollectionNames.RECORDS.value)}
                     RETURN OLD
             )
 
@@ -14575,6 +14647,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             await self._ensure_deletion_log()
             result = await self.http_client.execute_aql(delete_query, bind_vars, txn_id=transaction)
+            await self._after_record_delete(CollectionNames.RECORDS.value, [node_key], transaction)
 
             self.logger.debug(
                 f"✅ Node {node_key} and its edges {'hard' if hard_delete else 'soft'} deleted: {result}"
@@ -15618,6 +15691,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             FOR doc IN @@collection
                 FILTER doc._key IN @keys
                 REMOVE doc IN @@collection
+                {_aql_history_removed(collection)}
                 {_aql_log_removed(collection) if logged else ""}
                 RETURN 1
             """
@@ -15635,6 +15709,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 )
                 deleted = len(results or [])
                 total_deleted += deleted
+                await self._after_record_delete(collection, batch_keys, transaction)
             except Exception as e:
                 if raise_on_error:
                     raise
@@ -15911,6 +15986,135 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
+
+    async def read_record_histories(
+        self, org_id: str, record_ids: Sequence[str], *, max_bytes: int,
+    ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+        """See :meth:`IGraphDBProvider.read_record_histories`: the sizes first, then the documents that fit."""
+        ids = sorted(set(record_ids))
+        if len(ids) > history.MAX_HISTORY_IDS:
+            raise ValueError(f"read_record_histories reads at most {history.MAX_HISTORY_IDS} records")
+        if not ids:
+            return {}, []
+        await self._ensure_record_history()
+        sizes = await self.http_client.execute_aql(f"""
+            FOR id IN @ids
+                LET h = DOCUMENT({RECORD_HISTORY}, id)
+                FILTER h != null AND h.orgId == @org
+                RETURN {{ id, bytes: h.bytes }}""", {"ids": ids, "org": org_id})
+        taken, rest = _fit_history_budget([(r["id"], int(r["bytes"])) for r in sizes or []], max_bytes)
+        if not taken:
+            return {}, rest
+        rows = await self.http_client.execute_aql(f"""
+            FOR id IN @ids
+                LET h = DOCUMENT({RECORD_HISTORY}, id)
+                FILTER h != null AND h.orgId == @org
+                RETURN {{ id, connectorId: h.connectorId, doc: h.doc, hrev: h.hrev }}""", {"ids": taken, "org": org_id})
+        return ({r["id"]: {"connectorId": r["connectorId"], "doc": r["doc"], "hrev": int(r["hrev"])} for r in rows or []}, rest)
+
+    async def cas_record_histories(
+        self, org_id: str, rows: Sequence[tuple[str, str, Mapping[str, Any], int | None]],
+    ) -> list[str]:
+        """See :meth:`IGraphDBProvider.cas_record_histories`. One statement checks ``hrev`` and writes; of two that write one key, the
+        second fails on the write-write conflict and runs again, when its check reads the winner's ``hrev``. The record is checked
+        before the write and again after it commits: a document written for a record deleted meanwhile is removed by its writer, and
+        one a delete's earlier read missed is removed by that delete's pass after its commit (``app/services/graph_db/record_history.py``)."""
+        if len(rows) > history.MAX_HISTORY_IDS:
+            raise ValueError(f"cas_record_histories writes at most {history.MAX_HISTORY_IDS} records")
+        if not rows:
+            return []
+        await self._ensure_record_history()
+        params = []
+        for record_id, connector_id, doc, expected in sorted(rows, key=lambda r: r[0]):
+            params.append({"id": record_id, "c": connector_id, "d": dict(doc), "b": len(history.encode(doc).encode()), "e": expected})
+        query = f"""
+            FOR row IN @rows
+                LET cur = DOCUMENT({RECORD_HISTORY}, row.id)
+                FILTER row.e == null ? cur == null : (cur != null AND cur.hrev == row.e)
+                FILTER DOCUMENT(@@records, row.id) != null
+                UPSERT {{ _key: row.id }}
+                    INSERT {{ _key: row.id, orgId: @org, connectorId: row.c, doc: row.d, bytes: row.b, hrev: 1 }}
+                    UPDATE {{ connectorId: row.c, doc: row.d, bytes: row.b, hrev: OLD.hrev + 1 }}
+                    IN {RECORD_HISTORY} OPTIONS {{ mergeObjects: false }}
+                RETURN row.id"""
+        bind = {"rows": params, "org": org_id, "@records": CollectionNames.RECORDS.value}
+
+        async def write() -> list[str]:
+            try:
+                return list(await self.http_client.execute_aql(query, bind) or [])
+            except Exception as exc:
+                if violates_unique_constraint(str(exc)):
+                    raise _HistoryInsertRaced from exc
+                raise
+
+        written: list[str] = []
+        for attempt in range(_WRITE_CONFLICT_ATTEMPTS):
+            try:
+                written = await self._retry_write_conflicts(write, None)
+                break
+            except _HistoryInsertRaced:
+                if attempt == _WRITE_CONFLICT_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(random.uniform(0.02, 0.1) * (attempt + 1))
+        if not written:
+            return []
+        gone = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+            FOR id IN @ids
+                FILTER DOCUMENT(@@records, id) == null
+                REMOVE {{ _key: id }} IN {RECORD_HISTORY} OPTIONS {{ ignoreErrors: true }}
+                RETURN id""", {"ids": written, "@records": CollectionNames.RECORDS.value}), None)
+        removed = set(gone or [])
+        return [r for r in written if r not in removed]
+
+    async def list_history_holders(self, org_id: str, connector_id: str, *, after_id: str, limit: int) -> list[str]:
+        """See :meth:`IGraphDBProvider.list_history_holders`: a keyset on ``record_history_connector``."""
+        await self._ensure_record_history()
+        rows = await self.http_client.execute_aql(f"""
+            FOR h IN {RECORD_HISTORY}
+                FILTER h.orgId == @org AND h.connectorId == @connector AND h._key > @after
+                SORT h.orgId, h.connectorId, h._key
+                LIMIT @limit
+                RETURN h._key""", {"org": org_id, "connector": connector_id, "after": after_id, "limit": max(1, int(limit))})
+        return list(rows or [])
+
+    async def purge_record_histories(self, org_id: str, scope: str, connector_id: str | None = None, *, limit: int) -> int:
+        """See :meth:`IGraphDBProvider.purge_record_histories`: a connector's documents only where the record is gone."""
+        _check_history_scope(scope, connector_id)
+        await self._ensure_record_history()
+        removed = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+            FOR h IN {RECORD_HISTORY}
+                FILTER h.orgId == @org AND (@connector == null OR (h.connectorId == @connector AND DOCUMENT(@@records, h._key) == null))
+                LIMIT @limit
+                REMOVE h IN {RECORD_HISTORY}
+                RETURN 1""", {"org": org_id, "connector": connector_id if scope == _HISTORY_SCOPE_CONNECTOR else None,
+                              "limit": max(1, min(int(limit), _HISTORY_PURGE_PAGE)),
+                              "@records": CollectionNames.RECORDS.value}), None)
+        return len(removed or [])
+
+    async def list_history_orgs(self, *, after: str, limit: int) -> list[str]:
+        """See :meth:`IGraphDBProvider.list_history_orgs`: from the history documents themselves."""
+        await self._ensure_record_history()
+        rows = await self.http_client.execute_aql(f"""
+            FOR h IN {RECORD_HISTORY}
+                FILTER h.orgId > @after
+                COLLECT org = h.orgId
+                SORT org
+                LIMIT @limit
+                RETURN org""", {"after": after, "limit": max(1, int(limit))})
+        return list(rows or [])
+
+    async def sweep_record_histories(self, org_id: str, *, limit: int) -> int:
+        """See :meth:`IGraphDBProvider.sweep_record_histories`."""
+        await self._ensure_record_history()
+        removed = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(f"""
+            FOR h IN {RECORD_HISTORY}
+                FILTER h.orgId == @org
+                FILTER DOCUMENT(@@records, h._key) == null
+                LIMIT @limit
+                REMOVE h IN {RECORD_HISTORY}
+                RETURN 1""", {"org": org_id, "limit": max(1, min(int(limit), _HISTORY_PURGE_PAGE)),
+                              "@records": CollectionNames.RECORDS.value}), None)
+        return len(removed or [])
 
     async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.read_deletion_log`."""
@@ -16243,6 +16447,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     # All operations succeeded completely - commit the transaction
                     if created_transaction:
                         await self.commit_transaction(transaction)
+                        # Every record took its history with it; this removes any a write left after its record's delete.
+                        while await self.purge_record_histories(org_id, _HISTORY_SCOPE_CONNECTOR, connector_id,
+                                                                limit=_HISTORY_PURGE_PAGE) >= _HISTORY_PURGE_PAGE:
+                            pass
 
                     # A sync that did not stop in time can commit a record after the
                     # collect above. One more pass removes those, then the sweeps.
@@ -17866,7 +18074,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc._key == @key
                 {newline.join(_aql_expectations(expected, bind_vars))}
                 REMOVE doc IN @@collection
-                {_aql_log_removed(collection)}
+                {_aql_history_removed(collection)} {_aql_log_removed(collection)}
                 RETURN 1
             """
         node_ids = [f"{collection}/{key}"]
@@ -20068,11 +20276,12 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         await self._ensure_deletion_log()
         for i in range(0, len(keys), 5000):
             rows = await self.http_client.execute_aql(
-                f"FOR doc IN @@records FILTER doc._key IN @keys REMOVE doc IN @@records {_aql_log_removed(CollectionNames.RECORDS.value)} RETURN 1",
+                f"FOR doc IN @@records FILTER doc._key IN @keys REMOVE doc IN @@records {_aql_history_removed(CollectionNames.RECORDS.value)} {_aql_log_removed(CollectionNames.RECORDS.value)} RETURN 1",
                 bind_vars={"@records": CollectionNames.RECORDS.value, "keys": keys[i:i + 5000]},
                 txn_id=txn_id,
             )
             deleted += len(rows or [])
+            await self._after_record_delete(CollectionNames.RECORDS.value, keys[i:i + 5000], txn_id)
         if deleted != len(keys):
             raise RuntimeError(f"Removed {deleted} of {len(keys)} records")
 
@@ -20845,6 +21054,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         if any(c in LOGGED_COLLECTIONS for c in write):
             await self._ensure_deletion_log()
             write = [*write, DELETION_LOG]
+            if CollectionNames.RECORDS.value in write:
+                write = [*write, RECORD_HISTORY]
         try:
             return await self.http_client.begin_transaction(
                 read, write, exclusive=exclusive, lock_timeout_seconds=_PURGE_LOCK_TIMEOUT_SECONDS
@@ -22333,7 +22544,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
         record_deletion_query = f"""
         REMOVE @record_id IN @@records_collection
-        {_aql_log_removed(CollectionNames.RECORDS.value)}
+        {_aql_history_removed(CollectionNames.RECORDS.value)} {_aql_log_removed(CollectionNames.RECORDS.value)}
         RETURN OLD
         """
         await self._ensure_deletion_log()
@@ -22346,6 +22557,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             },
             txn_id=transaction
         )
+        await self._after_record_delete(CollectionNames.RECORDS.value, [record_id], transaction)
 
     async def _delete_drive_specific_edges(
         self,
@@ -33531,7 +33743,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 # Taking the exclusive links is inside the retry: another delete holding them answers a lock timeout.
                 txn = await self.http_client.begin_transaction(read=write, write=write, exclusive=exclusive)
                 result = await work(txn)
-                await self.http_client.commit_transaction(txn)
+                await self.commit_transaction(txn)
                 committed = True
                 return result
             except Exception as exc:

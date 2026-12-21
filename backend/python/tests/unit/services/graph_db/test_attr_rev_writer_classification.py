@@ -74,6 +74,7 @@ NO_RECORD_PROPERTY: dict[str, str] = {
     "upsert_person_by_source_key": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     "_cypher_log_deletion": "deletion log nodes",
+    "cas_record_histories": "`SET r.id = r.id` takes the record's write lock and changes nothing; the write is to RecordHistory nodes",
     "log_scope_deletion": "deletion log nodes",
     "_stamp_repo_keys_of": "RecordGroup repoKey",
     "_replace_edges_to_cypher": "relationship properties, and a lock on the member set and removed",

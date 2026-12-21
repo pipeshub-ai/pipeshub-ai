@@ -51,6 +51,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
+    cas_record_histories purge_record_histories sweep_record_histories
     add_named_entity_aliases add_user_to_all_team apply_verified_user_email backfill_app_org_ids backfill_block_name_folded
     backfill_role_carriers batch_create_entity_relations batch_create_user_app_edges batch_update_team_member_roles
     batch_upsert_app_roles batch_upsert_app_users batch_upsert_node_relations batch_upsert_orgs batch_upsert_people

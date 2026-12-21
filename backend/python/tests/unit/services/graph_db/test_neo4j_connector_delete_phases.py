@@ -40,6 +40,7 @@ def _provider() -> Neo4jProvider:
     p._delete_nodes_by_keys.side_effect = lambda *a, **k: (1, 0)
     p._delete_nodes_by_connector_id = AsyncMock(return_value=(0, True))
     p._delete_stage_states_by_connector_id = AsyncMock(return_value=(0, True))
+    p.purge_record_histories = AsyncMock(return_value=0)
     p._count_connector_blocks_and_stage_states = AsyncMock(return_value=0)
     p.remove_authenticated_as = AsyncMock()
     p._stash_connector_delete_handles = AsyncMock(side_effect=lambda _c, groups, vrids: (list(groups), vrids))

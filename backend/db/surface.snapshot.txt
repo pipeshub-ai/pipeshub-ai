@@ -255,6 +255,13 @@ column graph.nodes.coll type=text notnull=true identity= generated= default=-
 column graph.nodes.doc type=jsonb notnull=true identity= generated= default=-
 column graph.nodes.id type=text notnull=true identity= generated= default=-
 column graph.nodes.org_id type=text notnull=true identity= generated= default=-
+column graph.record_history.bytes type=integer notnull=true identity= generated= default=-
+column graph.record_history.coll type=text notnull=true identity= generated=s default='records'::text
+column graph.record_history.connector_id type=text notnull=true identity= generated= default=-
+column graph.record_history.doc type=jsonb notnull=true identity= generated= default=-
+column graph.record_history.hrev type=bigint notnull=true identity= generated= default=-
+column graph.record_history.org_id type=text notnull=true identity= generated= default=-
+column graph.record_history.record_id type=text notnull=true identity= generated= default=-
 column graph.stats_apps.app_id type=text notnull=true identity= generated= default=-
 column graph.stats_apps.org_id type=text notnull=true identity= generated= default=-
 column graph.stats_changes.id type=bigint notnull=true identity=a generated= default=-
@@ -1535,6 +1542,10 @@ constraint graph.edges org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint graph.nodes nodes_pkey p def=50f154e59db48322060e26dda7c3ea73
 constraint graph.nodes org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint graph.nodes org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint graph.record_history org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
+constraint graph.record_history org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
+constraint graph.record_history record_history_org_id_coll_record_id_fkey f def=5cb282248236ac0c70b52d156bd2b23b
+constraint graph.record_history record_history_pkey p def=67cbfbd0c6c7d6b46f9a17739caaf2c4
 constraint graph.stats_apps org_id_format c def=e0f1eb94c06a8955f0a535ae12b27833
 constraint graph.stats_apps org_id_not_empty c def=86dc6958e5ad13c746af6a127e1321fd
 constraint graph.stats_apps stats_apps_pkey p def=a54c4f5fa367b96319112e7f6930d18a
@@ -2087,6 +2098,7 @@ func graph.stats_log_change() owner=pipeshub_owner secdef=false leakproof=false 
 func graph.system_app(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=7e852a41157bd583b59cd355ecf2ab17 ext=-
 func graph.system_apps(boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=38a12375221a8449e9c71d161e1a420a ext=-
 func graph.system_orgs(boolean,boolean,text,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=ad1a12833a71cb173abe6c2fc37f174e ext=-
+func graph.system_record_history_orgs(text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=640a50436cccd9ca306e232eb82d27c9 ext=-
 func graph.ticket_sites(text,text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=5b5b0d0a31e868c7aad82a9470d6b9f1 ext=-
 func graph.user_by_user_id(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=767829aa1a689e0c9b21cd715c192256 ext=-
 func graph.value_mentions_by_records(text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=2b9b901ead6fbde52bb4cdc8db310454 ext=-
@@ -2336,6 +2348,8 @@ funcacl graph.system_apps(boolean,text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.system_orgs(boolean,boolean,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.system_orgs(boolean,boolean,text,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.system_orgs(boolean,boolean,text,text,integer) pipeshub_query EXECUTE
+funcacl graph.system_record_history_orgs(text,integer) pipeshub_connectors EXECUTE
+funcacl graph.system_record_history_orgs(text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ticket_sites(text,text[],integer) pipeshub_connectors EXECUTE
 funcacl graph.ticket_sites(text,text[],integer) pipeshub_indexing EXECUTE
 funcacl graph.ticket_sites(text,text[],integer) pipeshub_query EXECUTE
@@ -2600,6 +2614,8 @@ index graph.nodes_taxonomy_norm on graph.nodes unique=false exclusion=false vali
 index graph.nodes_user_email on graph.nodes unique=false exclusion=false valid=true def=d2dbf808e4ef54b5fb330ecfa91e8660
 index graph.nodes_user_userid on graph.nodes unique=false exclusion=false valid=true def=5f7dd84e6df3e7ea4d7b716b6ac3255e
 index graph.nodes_value_record on graph.nodes unique=false exclusion=false valid=true def=266d1a456d7c40531fc42a030e3c5fcc
+index graph.record_history_connector on graph.record_history unique=false exclusion=false valid=true def=6e7e8bafefb3f5cf0ead2211b1f3b57c
+index graph.record_history_pkey on graph.record_history unique=true exclusion=false valid=true def=1c45d345b3dd4e633177125a8f51f368
 index graph.stats_apps_pkey on graph.stats_apps unique=true exclusion=false valid=true def=421c204d4d2ad57b1e3369b204048e37
 index graph.stats_changes_pkey on graph.stats_changes unique=true exclusion=false valid=true def=47f7bdc42332cbbfa4b2eddc9bd0c0ec
 index graph.stats_counts_pkey on graph.stats_counts unique=true exclusion=false valid=true def=d4a86014e8a4dd8be6bd3a96db6ce0ca
@@ -3168,6 +3184,11 @@ policy graph.nodes org_erase cmd=* permissive=true roles=pipeshub_owner using=ke
 policy graph.nodes org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
 policy graph.nodes restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
 policy graph.nodes vetted_read cmd=r permissive=true roles=pipeshub_vetted_graph using=true check=-
+policy graph.record_history backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
+policy graph.record_history org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
+policy graph.record_history org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
+policy graph.record_history restore_insert cmd=a permissive=true roles=pipeshub_restore using=- check=kernel.restore_allows(org_id)
+policy graph.record_history vetted_read cmd=r permissive=true roles=pipeshub_vetted_graph using=true check=-
 policy graph.stats_apps backup_read cmd=r permissive=true roles=pipeshub_backup using=true check=-
 policy graph.stats_apps org_erase cmd=* permissive=true roles=pipeshub_owner using=kernel.org_erase_allows(org_id) check=kernel.org_erase_allows(org_id)
 policy graph.stats_apps org_scope cmd=* permissive=true roles=pipeshub_app using=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text)) check=(org_id = NULLIF(current_setting('app.org_id'::text, true), ''::text))
@@ -3823,6 +3844,7 @@ rel graph.deletion_log kind=r owner=pipeshub_owner rls=true force=true options=a
 rel graph.deletion_log_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
 rel graph.edges kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
 rel graph.nodes kind=p owner=pipeshub_owner rls=true force=true options=- ext=-
+rel graph.record_history kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.stats_apps kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.stats_changes kind=r owner=pipeshub_owner rls=true force=true options=autovacuum_analyze_scale_factor=0.02,autovacuum_analyze_threshold=200,autovacuum_vacuum_scale_factor=0.05 ext=-
 rel graph.stats_changes_id_seq kind=S owner=pipeshub_owner rls=false force=false options=- ext=-
@@ -4190,6 +4212,18 @@ relacl graph.nodes pipeshub_query SELECT grantable=false
 relacl graph.nodes pipeshub_query UPDATE grantable=false
 relacl graph.nodes pipeshub_restore INSERT grantable=false
 relacl graph.nodes pipeshub_vetted_graph SELECT grantable=false
+relacl graph.record_history pipeshub_backup SELECT grantable=false
+relacl graph.record_history pipeshub_connectors DELETE grantable=false
+relacl graph.record_history pipeshub_connectors INSERT grantable=false
+relacl graph.record_history pipeshub_connectors SELECT grantable=false
+relacl graph.record_history pipeshub_connectors UPDATE grantable=false
+relacl graph.record_history pipeshub_indexing DELETE grantable=false
+relacl graph.record_history pipeshub_indexing INSERT grantable=false
+relacl graph.record_history pipeshub_indexing SELECT grantable=false
+relacl graph.record_history pipeshub_indexing UPDATE grantable=false
+relacl graph.record_history pipeshub_query SELECT grantable=false
+relacl graph.record_history pipeshub_restore INSERT grantable=false
+relacl graph.record_history pipeshub_vetted_graph SELECT grantable=false
 relacl graph.stats_apps pipeshub_backup SELECT grantable=false
 relacl graph.stats_apps pipeshub_connectors DELETE grantable=false
 relacl graph.stats_apps pipeshub_connectors INSERT grantable=false

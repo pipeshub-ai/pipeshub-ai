@@ -17,6 +17,7 @@ from app.connectors.services import late_write_sweep, storage_release
 from app.connectors.services.connector_intents import ConnectorIntentStore
 from app.connectors.sources.local_repo import store as local_repo_store
 from app.modules.indexing.deleted_org import settle_deleted_org_records
+from app.services.graph_db.common.org_delete import purge_org_histories
 from app.services.principal_lifecycle.purge_results import org_purge_requested
 from app.services.vector_db.collection_epoch import (
     EPOCH_DIRECTORY,
@@ -337,6 +338,7 @@ async def purge_org(
         # The graph step removed the org's deletion log rows; a delete since (a late write swept by a residual pass) wrote new
         # ones, and once the org is done nothing lists it again for the trim.
         await deps.graph.purge_deletion_log(org_id)
+        await purge_org_histories(deps.graph, org_id)
         wait = await deps.config_service.get_config(indexing_wait_key(org_id), use_cache=False)
         result = {"state": "done", "at": now, **counts, "kv": kv_left,
                   "graphRemoved": removed, "intentsCleared": intents}
