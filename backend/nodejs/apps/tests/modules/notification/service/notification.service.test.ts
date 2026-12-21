@@ -475,6 +475,33 @@ describe('NotificationService', () => {
       expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
     })
 
+    it('two checks that overlap keep the newest at the per-user limit, whichever finishes first', async () => {
+      const answers: Array<(keep: boolean[]) => void> = []
+      service.useQueuedPushCheck((_u, queued) => new Promise((resolve) => answers.push(() => resolve(queued.map(() => true)))))
+      const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+      const queueAt = (from: number, at: number) => {
+        for (let n = from; n < from + max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+        for (const q of (service as any).notificationQueue.get('user-1')) q.timestamp = at
+      }
+      connected()
+      queueAt(0, 1000) // A, older
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      queueAt(max, 2000) // B, newer
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+      await settled()
+
+      answers[0]!([]) // A's check finishes first
+      await settled()
+      answers[1]!([])
+      await settled()
+
+      const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+      expect(held).to.have.lengthOf(max)
+      expect(held[0]?.data.n).to.equal(max)
+      expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
+    })
+
     describe('for a user another replica said it has', () => {
       /** No socket here; asked again after the check, the other replicas answer `answers`. */
       function elsewhere(answers: unknown[]) {

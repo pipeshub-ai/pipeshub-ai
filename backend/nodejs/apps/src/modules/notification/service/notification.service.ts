@@ -587,11 +587,13 @@ export class NotificationService {
   }
 
   /** Holds `items` for the user, the oldest dropped past the per-user limit as `queueNotification` drops them. */
-  private holdAgain(userId: string, items: QueuedNotification[]): void {
-    if (items.length === 0) {
+  private holdAgain(userId: string, unordered: QueuedNotification[]): void {
+    if (unordered.length === 0) {
       this.notificationQueue.delete(userId);
       return;
     }
+    // Checks that overlap finish in any order: queue time, not finishing order, says which are oldest.
+    const items = [...unordered].sort((a, b) => a.timestamp - b.timestamp);
     const over = items.length - this.MAX_QUEUE_SIZE_PER_USER;
     if (over > 0) {
       this.logger.warn(
