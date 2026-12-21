@@ -370,11 +370,27 @@ class TestKeysetPagesOnAnIndexThatHoldsSomeOfTheFilters:
         assert "USING INDEX" not in pages[0][0] and order in pages[0][0]
 
     @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
-    async def test_an_index_lost_after_it_was_online_falls_back_to_the_unhinted_page(self, field: str, hint: str, order: str) -> None:
+    async def test_an_index_lost_after_it_was_online_falls_back_and_is_asked_about_again(self, field: str, hint: str, order: str) -> None:
         pages: list[tuple[str, dict]] = []
-        assert await self._page(_provider(self._store(["ONLINE"], pages, refuse_hint=True)), field) == ["r2"]
+        provider = _provider(self._store(["ONLINE"], pages, refuse_hint=True))
+        assert await self._page(provider, field) == ["r2"]
         (hinted, _), (unhinted, _) = pages
         assert hint in hinted and "USING INDEX" not in unhinted and order in unhinted
+        # The refusal forgot the ONLINE answer: the next page asks again (no such index now) and is one unhinted read.
+        assert await self._page(provider, field) == ["r2"]
+        assert len(pages) == 3 and "USING INDEX" not in pages[2][0]
+
+    async def test_a_store_that_will_not_say_whether_the_index_is_online_gets_no_hint(self) -> None:
+        pages: list[tuple[str, dict]] = []
+
+        async def execute(query: str, parameters: dict | None = None, txn_id: str | None = None, **kw: object) -> list[dict]:
+            if query.startswith("SHOW INDEXES"):
+                raise _error("Neo.ClientError.Security.Forbidden")
+            pages.append((query, dict(parameters or {})))
+            return [{"id": "r2"}]
+
+        assert await self._page(_provider(AsyncMock(side_effect=execute)), "parsingStatus") == ["r2"]
+        assert len(pages) == 1 and "USING INDEX" not in pages[0][0]
 
     async def test_an_offset_page_and_other_filters_are_read_as_before(self) -> None:
         for kwargs in (
