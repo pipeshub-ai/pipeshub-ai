@@ -240,7 +240,8 @@ def test_admin_routes_are_read_from_the_inventory_with_their_middleware_chain() 
 def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:
     routes = node_routes()
     assert len(routes) >= _MIN_NODE_ROUTES
-    assert all(set(r) == {"method", "path", "middleware"} for r in routes)
+    # "modes" is there only in a build served in modes that cannot run together (routes-of-this-build.ts BUILD_MODES).
+    assert all({"method", "path", "middleware"} <= set(r) <= {"method", "path", "middleware", "modes"} for r in routes)
 
 
 # The source reader is kept only as a cross-check of the inventory until it is deleted (#8323). Every admin route

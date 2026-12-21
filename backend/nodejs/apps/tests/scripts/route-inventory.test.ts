@@ -5,6 +5,7 @@ import {
   middlewareName,
   recordMountPaths,
   routeInventory,
+  unionByMode,
 } from '../../scripts/route-inventory/walk';
 import { servingRouter } from '../../src/libs/http/serving-router';
 import { AuthMiddleware } from '../../src/libs/middlewares/auth.middleware';
@@ -87,5 +88,19 @@ describe('route inventory: the Express layer walk', () => {
     expect(middlewareName(auth.scopedTokenValidator('scope'))).to.equal('scopedTokenValidator');
     expect(middlewareName(auth.authenticate)).to.equal('authenticate');
     expect(middlewareName(() => undefined)).to.equal('<anonymous>');
+  });
+
+  it('lists a route served the same way in several modes once, with each mode', () => {
+    const get = { method: 'GET', path: '/a', middleware: ['authenticate'] };
+    const adminGet = { method: 'GET', path: '/a', middleware: ['authenticate', 'userAdminCheck'] };
+    const post = { method: 'POST', path: '/b', middleware: [] };
+    expect(unionByMode([
+      { mode: 'one', routes: [get, post] },
+      { mode: 'two', routes: [adminGet, post] },
+    ])).to.deep.equal([
+      { ...get, modes: ['one'] },
+      { ...adminGet, modes: ['two'] },
+      { ...post, modes: ['one', 'two'] },
+    ]);
   });
 });

@@ -13,8 +13,11 @@
 import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
-import { prepareRoutesOfThisBuild } from './routes-of-this-build';
-import { recordMountPaths, routeInventory } from './walk';
+import { spawnSync } from 'child_process';
+import * as os from 'os';
+import { BUILD_MODES, prepareRoutesOfThisBuild } from './routes-of-this-build';
+import { recordMountPaths, routeInventory, unionByMode } from './walk';
+import type { InventoryRoute, ModeRoute } from './walk';
 
 const SUITE = path.resolve(__dirname, '../../../../../integration-tests');
 /** helper/node_routes.json, or the suite extension's copy when a build has one (helper/suite_extensions.py). */
@@ -96,7 +99,7 @@ function stubContainers(): void {
   };
 }
 
-async function build(): Promise<string> {
+async function build(): Promise<InventoryRoute[]> {
   for (const [key, value] of Object.entries({ ...BUILD_ONLY_ENV, ...SWITCHES_ON })) {
     if (key in SWITCHES_ON || process.env[key] === undefined) process.env[key] = value;
   }
@@ -128,11 +131,32 @@ async function build(): Promise<string> {
         'Wrap each with servingRouter or routerBuiltOnFirstUse, or add it to SERVES_NO_ROUTE.',
     );
   }
-  return `${JSON.stringify({ routes }, null, 1)}\n`;
+  return routes;
+}
+
+/** One build per mode, each in its own process (a build changes module state), and their union. */
+function unionOfModes(): ModeRoute[] {
+  const builds = BUILD_MODES.map((mode) => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'route-inventory-')), 'routes.json');
+    const run = spawnSync(process.execPath, [...process.execArgv, __filename, '--routes-to', file], {
+      env: { ...process.env, ...mode.env },
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    if (run.status !== 0) throw new Error(`the ${mode.name} build failed (exit ${String(run.status)})`);
+    return { mode: mode.name, routes: JSON.parse(fs.readFileSync(file, 'utf-8')) as InventoryRoute[] };
+  });
+  return unionByMode(builds);
 }
 
 async function main(): Promise<void> {
-  const text = await build();
+  const routesTo = process.argv[process.argv.indexOf('--routes-to') + 1];
+  if (process.argv.includes('--routes-to') && routesTo) {
+    // One mode's build, for unionOfModes.
+    fs.writeFileSync(routesTo, JSON.stringify(await build()));
+    process.exit(0);
+  }
+  const routes = BUILD_MODES.length === 0 ? await build() : unionOfModes();
+  const text = `${JSON.stringify({ routes }, null, 1)}\n`;
   const OUTPUT = outputPath();
   if (process.argv.includes('--check')) {
     const current = fs.existsSync(OUTPUT) ? fs.readFileSync(OUTPUT, 'utf-8') : '';

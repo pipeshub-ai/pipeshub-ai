@@ -134,3 +134,25 @@ export function routeInventory(app: { _router?: { stack: Layer[] } } | Router): 
   out.handlers.sort((a, b) => key(a).localeCompare(key(b)) || a.name.localeCompare(b.name));
   return out;
 }
+
+export interface ModeRoute extends InventoryRoute {
+  modes: string[];
+}
+
+/**
+ * The routes of several builds, one per mode: a route served the same way (method, path and middleware) in several
+ * modes is listed once, with each mode that serves it in the order the builds are given.
+ */
+export function unionByMode(builds: readonly { mode: string; routes: readonly InventoryRoute[] }[]): ModeRoute[] {
+  const byKey = new Map<string, ModeRoute>();
+  for (const { mode, routes } of builds) {
+    for (const route of routes) {
+      const key = JSON.stringify([route.method, route.path, route.middleware]);
+      const known = byKey.get(key) ?? { ...route, middleware: [...route.middleware], modes: [] };
+      if (!known.modes.includes(mode)) known.modes.push(mode);
+      byKey.set(key, known);
+    }
+  }
+  const key = (r: InventoryRoute): string => `${r.path} ${r.method} ${r.middleware.join()}`;
+  return [...byKey.values()].sort((a, b) => key(a).localeCompare(key(b)));
+}
