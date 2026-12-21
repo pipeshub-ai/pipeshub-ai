@@ -342,6 +342,17 @@ class ScopeFilterTooLarge(ValueError):
     """A viewer's scope list is longer than a store can take in one query."""
 
 
+class FilterTooLarge(ValueError):
+    """A filter's list of values is longer than the store will take in one search; refused rather than cut short, as a
+    shorter list would leave out records the caller may read."""
+
+    def __init__(self, store: str, count: int, cap: int) -> None:
+        super().__init__(f"{store}: a filter lists {count} values; at most {cap} are sent in one search")
+        self.store = store
+        self.count = count
+        self.cap = cap
+
+
 class ScopeFilterUnsupported(ValueError):
     """A store cannot evaluate this filter exactly (Redis tags compare without case, so an id with capitals could meet another id)."""
 

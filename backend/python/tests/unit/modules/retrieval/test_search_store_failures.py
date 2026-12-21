@@ -5,6 +5,7 @@ the provider's ``query_nearest_points`` (and the embedding model) is faked, so
 these show what a caller sees when the store times out under load.
 """
 
+import logging
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,6 +17,7 @@ import app.modules.retrieval.retrieval_service as mod
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.retrieval_service import (
+    FILTER_TOO_LARGE_MESSAGE,
     SEARCH_INDEX_TIMEOUT_MESSAGE,
     SEARCH_INDEX_UNREACHABLE_MESSAGE,
     RetrievalService,
@@ -24,8 +26,10 @@ from app.services.graph_db.interface.graph_db_provider import (
     AccessCheck,
     AccessibleContainers,
 )
+from app.services.vector_db.filters import FilterTooLarge
 from app.services.vector_db.models import VectorDBCapabilities
 from app.services.vector_db.qdrant.errors import classify_qdrant_search_error
+from tests.support.log_capture import logged_line
 
 pytestmark = pytest.mark.asyncio
 
@@ -124,6 +128,37 @@ async def test_a_bad_request_is_not_retried_and_stays_a_server_error(service, mo
     assert result["status"] == Status.ERROR.value
     assert result["status_code"] == 500
     assert mock_vector_db_service.query_nearest_points.await_count == 1
+
+
+async def test_a_filter_too_large_for_the_store_is_a_422_that_says_to_narrow_it(service, mock_vector_db_service, caplog) -> None:
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=FilterTooLarge("OpenSearch", 250_000, 200_000))
+
+    with caplog.at_level(logging.WARNING, logger="test"):
+        result = await _search(service)
+
+    assert (result["status"], result["status_code"]) == (Status.INVALID_FILTER.value, 422)
+    assert result["message"] == FILTER_TOO_LARGE_MESSAGE
+    assert result["searchResults"] == []
+    assert mock_vector_db_service.query_nearest_points.await_count == 1
+    line = logged_line(caplog.records, logging.WARNING, "search.filter_too_large")
+    assert (line.store, line.values, line.cap) == ("OpenSearch", 250_000, 200_000)
+
+
+async def test_a_filter_too_large_in_one_collection_refuses_the_search_rather_than_answering_without_it(
+    service, mock_vector_db_service,
+) -> None:
+    service.collection_registry.resolve_for_query = AsyncMock(return_value=["records", "slack_records"])
+
+    async def _query(collection_name: str, requests: list) -> list[list]:
+        if collection_name == "slack_records":
+            raise FilterTooLarge("OpenSearch", 250_000, 200_000)
+        return [[_point()]]
+
+    mock_vector_db_service.query_nearest_points = AsyncMock(side_effect=_query)
+
+    result = await _search(service)
+
+    assert (result["status"], result["status_code"], result["searchResults"]) == (Status.INVALID_FILTER.value, 422, [])
 
 
 @pytest.mark.parametrize(("code", "message"), [

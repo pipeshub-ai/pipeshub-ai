@@ -5,12 +5,14 @@ requests."""
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
+from app.modules.retrieval import degraded_notice
 from app.modules.transformers.entity_vectorstore import (
     EntityFacetRequest,
     EntitySearchPass,
@@ -234,6 +236,40 @@ class TestFacetRequests:
             facet_requests=[EntityFacetRequest("record"), EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),))],
         )
         assert hits.full_facet_requests == frozenset({0})
+
+    async def test_a_facet_request_the_store_cut_short_is_reported_full(self) -> None:
+        """A request the store answered from part of its search (its time limit) may have left any point of its filter
+        unreturned, though it came back short of its limit: it counts as full, so a pending app's notice stays."""
+        db, store = await self._seeded()
+        answer = db.query_nearest_points
+
+        async def cut_first(collection_name: str, requests: list) -> list:
+            batch = await answer(collection_name, requests)
+            batch[0] = [replace(hit, degraded="timeout") for hit in batch[0][:1]]
+            return batch
+
+        with patch.object(db, "query_nearest_points", cut_first):
+            (hits,) = await store.search_entities_passes(
+                "Atlas", ORG, [EntitySearchPass(org_wide=True)], top_k=4,
+                facet_requests=[EntityFacetRequest("record"), EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),))],
+            )
+        assert hits.full_facet_requests == frozenset({0})
+
+    async def test_a_cut_that_left_a_request_no_hits_to_flag_counts_every_request_as_full(self) -> None:
+        """A store notes a cut with no hits to mark for the call, not for one request: every facet request may then
+        have been the one cut."""
+        db, store = await self._seeded()
+
+        async def cut_to_nothing(collection_name: str, requests: list) -> list:
+            degraded_notice.note("timeout")
+            return [[] for _ in requests]
+
+        with patch.object(db, "query_nearest_points", cut_to_nothing):
+            (hits,) = await store.search_entities_passes(
+                "Atlas", ORG, [EntitySearchPass(org_wide=True)], top_k=4,
+                facet_requests=[EntityFacetRequest("record"), EntityFacetRequest("record", (("recordType", ("WEBPAGE",)),))],
+            )
+        assert list(hits) == [] and hits.full_facet_requests == frozenset({0, 1})
 
     async def test_a_pass_with_no_request_reports_nothing_full(self) -> None:
         _, store = await self._seeded()
