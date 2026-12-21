@@ -1,4 +1,5 @@
 import { getCredentialRepository } from '../../../../src/libs/repositories/credential';
+import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import 'reflect-metadata';
 import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
 import { createMockQuery } from '../../../helpers/mock-mongo';
@@ -3042,6 +3043,56 @@ describe('UserAccountController', () => {
         expect(res.status.calledWith(200)).to.be.true;
         expect(res.send.firstCall.args[0].data).to.equal('password reset');
       }
+    });
+
+    it('announces user.password_reset.completed with the ids only', async () => {
+      fakeUsedResetLinks();
+      const req = resetLinkRequest('NewValidPass1!');
+      mockIamService.getUserById.resolves({
+        statusCode: 200,
+        data: { _id: 'u1', email: 'test@test.com', orgId: 'o1' },
+      });
+      sinon.stub(UserCredentials, 'findOne').resolves(null);
+      sinon.stub(UserCredentials.prototype, 'save').resolves({});
+      sinon.stub(UserActivities, 'create').resolves({} as any);
+      const seen: unknown[] = [];
+      const stop = onPlatformEvent('user.password_reset.completed', (e) => {
+        seen.push(e);
+      });
+      try {
+        await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
+      } finally {
+        stop();
+      }
+
+      expect(next.called, String(next.firstCall?.args[0])).to.equal(false);
+      expect(seen).to.have.length(1);
+      expect(Object.keys(seen[0] as object).sort()).to.deep.equal(['orgId', 'userId']);
+      expect(JSON.stringify(seen)).not.to.include('@');
+    });
+
+    it('announces the reset once the password is saved, even when recording the change fails after', async () => {
+      fakeUsedResetLinks();
+      const req = resetLinkRequest('NewValidPass1!');
+      mockIamService.getUserById.resolves({
+        statusCode: 200,
+        data: { _id: 'u1', email: 'test@test.com', orgId: 'o1' },
+      });
+      sinon.stub(UserCredentials, 'findOne').resolves(null);
+      sinon.stub(UserCredentials.prototype, 'save').resolves({});
+      sinon.stub(UserActivities, 'create').rejects(new Error('activity store down'));
+      const seen: unknown[] = [];
+      const stop = onPlatformEvent('user.password_reset.completed', (e) => {
+        seen.push(e);
+      });
+      try {
+        await withTokenOrg(controller).resetPasswordViaEmailLink(req, res, next);
+      } finally {
+        stop();
+      }
+
+      expect(next.called).to.equal(true);
+      expect(seen).to.have.length(1);
     });
   });
 

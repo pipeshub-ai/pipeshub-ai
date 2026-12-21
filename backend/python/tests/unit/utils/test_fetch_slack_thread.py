@@ -1621,7 +1621,7 @@ class TestAConnectedAppsLimit:
             patch("app.utils.chat_helpers.enrich_read_records_with_address_links", new_callable=AsyncMock),
             patch("app.utils.chat_helpers.keep_record_text_inside_connection", new_callable=AsyncMock),
             patch("app.agents.actions.knowledge_graph.ops.scope.ids_within_scope",
-                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids: set(ids))),
+                  AsyncMock(side_effect=lambda _s, _g, _k, _o, ids, **_: set(ids))),
         )
 
     @staticmethod
@@ -1695,14 +1695,14 @@ class TestAConnectedAppsLimit:
 
 @pytest.mark.asyncio
 class TestThePeopleScopeReachesTheLinks:
-    """The links named beside a thread's records keep to the turn's people; a read with no turn names none."""
+    """The links named beside a thread's records keep to the turn's people and dates; a read with no turn names none."""
 
     @pytest.mark.parametrize("scope_state", [None, _LIMITED_TURN])
     async def test_a_thread_read_passes_the_turns_people_on(self, scope_state):
         links, text, scoped = TestAConnectedAppsLimit._patched()
         gate = AsyncMock(return_value={"reply"})
         with links as mock_links, text as mock_text, scoped, \
-                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", gate), \
                 patch.object(fst, "_resolve_thread_record_group", AsyncMock(return_value={
                     "record_group_id": "trg", "connector_id": "c", "org_id": "org-1",
                 })), \
@@ -1746,7 +1746,7 @@ class TestThePeopleScopeReachesTheLinks:
         links, text, scoped = TestAConnectedAppsLimit._patched()
         gate = AsyncMock(return_value={"r-1"})
         with links as mock_links, text as mock_text, scoped, \
-                patch("app.agents.actions.knowledge_graph.ops.turn_people.ids_by_turn_people", gate), \
+                patch("app.agents.actions.knowledge_graph.ops.scope.ids_by_turn_filters", gate), \
                 patch.object(fst, "resolve_user_key", AsyncMock(return_value="ukey")), \
                 patch.object(fst, "user_can_access_node", AsyncMock(return_value=True)), \
                 patch("app.utils.chat_helpers.get_record", TestAConnectedAppsLimit._blob_read(hydrated)):

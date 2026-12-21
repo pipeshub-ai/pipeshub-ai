@@ -72,7 +72,7 @@ if [[ $EUID -ne 0 ]] && \
               PG_MEMORY_LIMIT PG_SHARED_BUFFERS PG_EFFECTIVE_CACHE_SIZE PG_SHM \
               NEO4J_HEAP_INITIAL NEO4J_HEAP_MAX NEO4J_PAGECACHE NEO4J_MEMORY_LIMIT NEO4J_MEMORY_RESERVATION \
               MONGO_GLIBC_TUNABLES MONGO_IMAGE_TAG MONGO_CACHE_GB MONGO_MEMORY_LIMIT MONGO_MEMORY_RESERVATION SANDBOX_DOCKER_IMAGE \
-              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE \
+              PIPESHUB_AGENT_HARNESS PIPESHUB_HARDENED PIPESHUB_BIND_ADDRESS PIPESHUB_SANDBOX_IMAGE OTEL_COLLECTOR_ENABLED \
               PIPESHUB_IMAGE_CAPABILITIES PIPESHUB_OFFLINE_BUNDLE PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG \
               PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW PIPESHUB_GVISOR \
               PIPESHUB_GVISOR_RELEASE PIPESHUB_GVISOR_BASE_URL PIPESHUB_GVISOR_BIN_DIR PIPESHUB_GVISOR_SHA512 \
@@ -157,6 +157,12 @@ PIPESHUB_COMPOSE_OVERRIDES="${PIPESHUB_COMPOSE_OVERRIDES:-$(_unquote "$(_saved_e
 # own because sourcing .env below would put the saved value back over an exported PIPESHUB_PG_METRICS.
 PG_METRICS_CHOICE="${PIPESHUB_PG_METRICS:-$(_unquote "$(_saved_env_val PIPESHUB_PG_METRICS)")}"
 case "$PG_METRICS_CHOICE" in ""|on|off) ;; *) die "PIPESHUB_PG_METRICS must be on or off, not '${PG_METRICS_CHOICE}'" ;; esac
+# The edge collector's switch as the caller gave it, kept for the same reason (sourcing .env would put the saved value back
+# over it) and saved below. Unset, the profile reads .env (as env_unquoted reads it) when it is derived, so a value
+# PIPESHUB_ENV_EXTRA writes counts.
+OTEL_CHOICE="${OTEL_COLLECTOR_ENABLED:-}"
+# Exported empty is no choice: unset, so a --reconfigure carries the saved value over instead of dropping it.
+[[ -n "$OTEL_CHOICE" ]] || unset OTEL_COLLECTOR_ENABLED
 # Compose reads COMPOSE_FILE from .env only when no -f is given; the installer names its files with -f, so the
 # engine steps read the admin's list here, before .env is sourced over the installer's own COMPOSE_FILE.
 SAVED_COMPOSE_FILE="$(_unquote "$(_saved_env_val COMPOSE_FILE)")"
@@ -1008,6 +1014,8 @@ opt_in_profiles() {
   done
   # The bundled local model server runs while the install is held to cpu (--ai-mode cpu).
   if [[ "$(ai_mode_floor)" == cpu ]] && ai_mode_uses_bundled_server; then echo "local-ai"; fi
+  # The edge collector's Compose profile: its one switch is OTEL_COLLECTOR_ENABLED=1.
+  if [[ "${OTEL_CHOICE:-$(env_unquoted OTEL_COLLECTOR_ENABLED)}" == 1 ]]; then echo otel; fi
   [[ "${PG_METRICS_CHOICE:-}" == off ]] && return 0
   if [[ ",${have}," == *,postgres,* || ",${have}," == *,postgres-metrics,* \
      || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
@@ -3278,7 +3286,7 @@ fi
 # Every profile of the Compose files: --stop and --uninstall enable them all, or a service of a profile left out (the
 # bundled model server, the sandbox broker, web search) keeps running and holding its memory, since Compose skips a
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
-ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai"
+ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
 
 if $FLAG_STOP; then
   header "Stopping PipesHub"
@@ -4706,6 +4714,7 @@ persist_env_var "COMPOSE_PROJECT_NAME" "$PROJECT_NAME"
 [[ -n "$(env_unquoted PG_MONITOR_PASSWORD)" ]] || persist_env_var PG_MONITOR_PASSWORD "'${PG_MONITOR_EXPORTED:-$(gen_secret 16)}'"
 # Written here, not in the wizard's .env, so that --reconfigure (which rewrites .env) and a reused .env both keep the choice.
 [[ -z "$PG_METRICS_CHOICE" ]] || persist_env_var PIPESHUB_PG_METRICS "$PG_METRICS_CHOICE"
+[[ -z "$OTEL_CHOICE" ]] || persist_env_var OTEL_COLLECTOR_ENABLED "$OTEL_CHOICE"
 
 # ==============================================================================
 # 14. DEPLOYMENT SUMMARY
@@ -6230,11 +6239,13 @@ should_pull_image() { # args: use_build flag_no_pull env_no_pull -> "true"|"fals
 }
 
 # Version and commit of the checkout, as build args for the image. The running
-# container has no git history, so they are read here, on the host. A value
-# already in the environment wins; a checkout without git leaves them empty.
+# container has no git history, so they are read here, on the host. The version
+# is the release tag on HEAD itself, empty for any other commit (the commit then
+# names the build). A value already in the environment wins; a checkout without
+# git leaves them empty.
 export_build_info() { # args: repo_root
   local repo_root="$1" tag
-  tag="$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+  tag="$(git -C "$repo_root" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   export APP_VERSION="${APP_VERSION:-${tag#v}}"
   export GIT_COMMIT="${GIT_COMMIT:-$(git -C "$repo_root" rev-parse HEAD 2>/dev/null || true)}"
 }

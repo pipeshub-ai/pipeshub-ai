@@ -306,7 +306,7 @@ describe('enterprise_search/validators/es_validators', () => {
           body: { query: 'hello', ...body, keywordSearchBudget: 'short' },
         })
         expect(result.success, JSON.stringify(result.error?.issues)).to.be.true
-        expect(result.data.body.keywordSearchBudget).to.equal('short')
+        expect((result.data as { body: { keywordSearchBudget: string } }).body.keywordSearchBudget).to.equal('short')
       })
     }
 

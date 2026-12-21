@@ -18,7 +18,10 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { expandedChatCommand } from '../utils/chat-command';
 import { RunLostError } from '../services/conversation/domain/errors';
-import { extendedTurnFor } from '../services/conversation/http/conversation-context';
+import {
+  extendedTurnFor,
+  readSessionOf,
+} from '../services/conversation/http/conversation-context';
 import { LeaseLostError } from '../services/conversation/turn/run-lease';
 import { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
@@ -55,7 +58,14 @@ import {
   writeConversationCreated,
   writeSseHead,
 } from '../utils/turn-stream';
-import { extractModelInfo, keepRunAlive, streamFrameOf } from '../utils/utils';
+import {
+  conversationForViewer,
+  extractModelInfo,
+  keepRunAlive,
+  streamFrameOf,
+} from '../utils/utils';
+import { connectionLimitOf, viewerOf } from '../utils/viewer-redaction';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
 
 const logger = Logger.getInstance({ service: 'First-send stream' });
 
@@ -209,6 +219,23 @@ export const firstSendStream = (
         extension: turns.streamFor(req, deps),
         question: turn.userRow,
         frame: streamFrameOf(req),
+        // Provenance (Author, Last modified by) is never stored, so the first answer's citations get the caller's as a
+        // fetch and a follow-up's final frame give them.
+        finalView: (saved, answerId) =>
+          conversationForViewer(
+            appConfig,
+            viewerOf(
+              userId,
+              orgId,
+              'user' in req ? connectionLimitOf(req.user) : undefined,
+            ),
+            saved,
+            {
+              freshIds: [answerId],
+              ...('user' in req && { identity: callerIdentityOf(req) }),
+              session: readSessionOf(req),
+            },
+          ),
       });
       live.pump = pump;
       if (live.lost) {
