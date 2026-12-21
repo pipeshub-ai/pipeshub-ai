@@ -340,6 +340,30 @@ class TestCitationRules:
         assert result.count(DISAGREEING_SOURCES_RULE) == 1
         assert result.lower().count("disagree") == DISAGREEING_SOURCES_RULE.lower().count("disagree")
 
+    def test_disagreeing_sources_rule_reaches_an_agent_with_only_connector_tools(self) -> None:
+        """An agent with live connector tools or an attached MCP server and no
+        knowledge answers from tool output, so it gets the rule too: once, in
+        the stable block, even when a turn brings attachments and with them the
+        citation rules."""
+        from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+        from app.agents.agent_loop.connected_sources import SOURCES_STATE_KEY
+
+        with patch(self._FA_PATCH, return_value=False):
+            tools_only = _build(make_context(agent_toolsets=[{"name": "jira-cloud"}]))
+            with_files = make_context(agent_toolsets=[{"name": "jira-cloud"}])
+            with_files.tool_state["attachments"] = [{"name": "doc.pdf"}]
+            files = _build(with_files)
+            no_sources = _build(make_context())
+            mcp_only = make_context()
+            mcp_only.tool_state[SOURCES_STATE_KEY] = {"mcp_docs": {"name": "Docs server"}}
+            mcp = _build(mcp_only)
+        assert tools_only.count(DISAGREEING_SOURCES_RULE) == 1
+        assert mcp.count(DISAGREEING_SOURCES_RULE) == 1
+        assert "## Citation Rules" not in tools_only
+        assert files.count(DISAGREEING_SOURCES_RULE) == 1
+        assert "## Citation Rules" in files
+        assert DISAGREEING_SOURCES_RULE not in no_sources
+
     def test_citation_rules_included_when_attachments_present(self) -> None:
         with patch(self._FA_PATCH, return_value=False):
             context = make_context()

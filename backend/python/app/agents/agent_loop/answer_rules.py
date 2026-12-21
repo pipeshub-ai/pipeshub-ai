@@ -25,10 +25,11 @@ ANSWER_COMPOSITION_RULES_ENV_VAR = "ANSWER_COMPOSITION_RULES"
 THOROUGH_RETRIEVAL_ENV_VAR = "THOROUGH_RETRIEVAL"
 MULTI_STEP_ANSWER_RULES_ENV_VAR = "MULTI_STEP_ANSWER_RULES"
 
-# Always on, unlike the switches above: sent with the citation rules of every
-# prompt that answers from sources. Upload or index times order uploads, not
-# documents, so only a stated supersession or the documents' own dates may
-# rank one value over another.
+# Always on, unlike the switches above: sent with every prompt that answers
+# from sources. It limits only the claim that one value is newer or replaces
+# another: upload or index times order uploads, not documents. Ranking which
+# value applies (ANSWER_COMPOSITION_RULES) may weigh scope and corroboration
+# too, but still states every value with its citation.
 DISAGREEING_SOURCES_RULE = (
     "When sources give different values for the same item (a figure, dose, date, count, ID "
     "or status), say that they disagree and give each value with its own citation; never "

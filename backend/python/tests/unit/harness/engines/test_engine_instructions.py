@@ -36,7 +36,10 @@ from tests.support.parity_cases.wave1_cases import load_cases, load_knowledge
 # notes/progress.md kept current), after a Codex child fetched 77 issues one by one and lost its work to a budget stop.
 # WP98-FU-4: TOOLS_AND_LONG_WORK's large results go through ph, which saves them under notes/tool-results/ itself (no
 # shell redirect); no live engine run has checked it yet (DEC-B made no model call).
-STAGE1_INSTRUCTIONS_SHA256 = "d54fa4efe2fe53fb2198feb3c52defdc326674bc79b6bab6270bfc29232d7960"
+# WS5: the citation sentence no longer says "not a superseded or older version you did not use"; it says to answer from
+# the current version and carries DISAGREEING_SOURCES_RULE (report each differing value, cited). Set by the coordinator's
+# ruling; no live engine run has checked it yet.
+STAGE1_INSTRUCTIONS_SHA256 = "75219706618122510a4fe113f26903b52a61b216dec574c808f25bd771414ed4"
 
 
 def test_sr_17_the_instructions_are_stage_1s_text_byte_for_byte() -> None:
@@ -146,6 +149,18 @@ def test_fixp2_b1_the_rest_of_the_directory_is_the_conversations_kept_workspace(
     assert "copy it under out/ as well only when the user wants it delivered" in files
     # Deliverables are still what out/ holds (CTL-6).
     assert "Write every deliverable file under out/" in files
+
+
+def test_ws5_the_engine_keeps_both_values_when_sources_disagree() -> None:
+    """An engine hand-off answers the user too. It may answer from the current version of a record, but when sources
+    give different values for the same item it says so and cites each: "not a superseded or older version you did not
+    use" read as permission to drop the other value."""
+    from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+    knowledge = ENGINE_TASK_INSTRUCTIONS.split("\n")[1]
+    assert DISAGREEING_SOURCES_RULE in knowledge
+    assert "superseded or older version you did not use" not in ENGINE_TASK_INSTRUCTIONS
+    assert "current version" in knowledge
 
 
 @pytest.mark.parametrize("text", [GIVEN_FACTS, CITATIONS_IN_ANSWER, DELIVERABLE_SOURCES])

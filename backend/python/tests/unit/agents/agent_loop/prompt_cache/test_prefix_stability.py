@@ -465,23 +465,27 @@ class TestAnswerRulesKeepThePrefixStable:
 
         assert stable.count(DISAGREEING_SOURCES_RULE) == 1
 
-    # The deep orchestrator is offered no final_answer tool, so with it on that
-    # mode gets no citation rules at all; that gap is older than this rule.
-    @pytest.mark.parametrize("mode", [m for m in _MODES if m != "deep"])
+    @pytest.mark.parametrize("mode", _MODES)
     async def test_disagreeing_sources_rule_moves_with_the_citation_rules(
         self, monkeypatch: pytest.MonkeyPatch, mode: str,
     ) -> None:
         """With the final_answer tool on, the citation rules live in its
-        schema, so the disagreement rule must go with them."""
+        schema, so the disagreement rule must go with them. The deep
+        orchestrator is offered no final_answer tool, so its prompt keeps them."""
         from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 
         _set_answer_rules(monkeypatch, on=False)
         monkeypatch.setenv("PIPESHUB_ENABLE_FINAL_ANSWER", "true")
         stable, _sections, tools = await _mode_request(mode, _QUESTIONS[0])
 
-        final_answer = next(t for t in tools if t["name"] == "final_answer")
-        assert DISAGREEING_SOURCES_RULE in json.dumps(final_answer, ensure_ascii=False)
-        assert DISAGREEING_SOURCES_RULE not in stable
+        final_answer = [t for t in tools if t["name"] == "final_answer"]
+        assert bool(final_answer) is (mode != "deep")
+        if final_answer:
+            assert DISAGREEING_SOURCES_RULE in json.dumps(final_answer[0], ensure_ascii=False)
+            assert DISAGREEING_SOURCES_RULE not in stable
+        else:
+            assert stable.count(DISAGREEING_SOURCES_RULE) == 1
+            assert "## Citation Rules" in stable
 
     async def test_enterprise_search_text_names_only_what_the_first_turn_can_call(
         self, monkeypatch: pytest.MonkeyPatch,

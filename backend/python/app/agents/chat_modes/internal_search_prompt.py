@@ -130,14 +130,16 @@ _RESOLVE_CONFLICTS = (
 
 # A looser mention in the same record (a weekday beside a dated deadline) was
 # being reported as a rival value, which reads as an unresolved contradiction;
-# a different person's value in the same thread or meeting is still a version.
+# a different person's value in the same thread or meeting is still a version,
+# and so is a second precise value in one record (a summary against its table).
 _SECOND_VALUE = (
     "Present a second value for what was asked only when another record, a different person "
-    "in the same thread, meeting or email, or an explicit revision within one record "
-    "(updated, corrected, replaced) states a different value for the same item and scope. "
-    "The same source's looser or partial mention elsewhere in the record — a day or time "
-    "without the date, another label in a table, a later aside — is not a rival version: "
-    "answer with the value the record states precisely and leave the other mention out."
+    "in the same thread, meeting or email, or a second precise statement within one record "
+    "(an explicit revision, or a summary and a table that disagree) gives a different value "
+    "for the same item and scope. Within one record, a looser or partial mention that fits "
+    "the precise value — a day or time without the date, a rounded figure, a later aside — is "
+    "not a rival version: answer with the precise value and leave that mention out. Two "
+    "precise values that differ in one record are both reported, each with where it appears."
 )
 
 

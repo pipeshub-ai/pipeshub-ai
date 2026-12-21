@@ -111,6 +111,9 @@ def _build_frontier_prompt(fixture_name: str) -> str:
 #   kb_with_full_record:   15,275 → 16,000  (FRONTIER 12,537 → 13,100)
 #   web_search_mode:       11,044 → 11,550  (FRONTIER  8,306 →  8,650)
 #   *_codegraph FRONTIER:  12,866 → 13,400
+# An agent with only connector or MCP tools now gets that rule on its own
+# ("## Sources That Disagree", +402 chars), since it has no Citation Rules:
+#   service_only:           9,133 →  9,500  (FRONTIER 6,395 → 6,650)
 # ---------------------------------------------------------------------------
 _MID_CHAR_CEILINGS: dict[str, int] = {
     "no_sources":            7_900,
@@ -121,7 +124,7 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_service_tools": 14_600,
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
-    "service_only":          8_750,
+    "service_only":          9_500,
     "lazy_with_pinned":     16_000,
     "kb_with_full_record":  16_000,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
@@ -174,7 +177,7 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_service_tools": 11_750,
     "run_code_no_web":       6_350,
     "composed_agents":      12_050,
-    "service_only":          6_150,
+    "service_only":          6_650,
     "lazy_with_pinned":     13_100,
     "kb_with_full_record":  13_100,
     # Both measured 11,894 on main (no worked traces, same gated section) → ~4%;

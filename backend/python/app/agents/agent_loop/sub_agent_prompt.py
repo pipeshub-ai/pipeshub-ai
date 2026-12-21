@@ -52,6 +52,8 @@ SUB_AGENT_EXECUTION_RULES = """\
   not summaries or excerpts. The calling agent cannot see the tool results you
   received; your response text is the ONLY thing it gets.
 - **Include ALL fields**: IDs, keys, URLs, names, dates, statuses, priorities.
+- **Keep every differing value**: when sources give different values for the same item,
+  report each with its source and Citation ID; never pick one.
 - **Date formatting**: render dates in human-readable form using the time zone from
   the Time context below (e.g. "April 28, 2026 at 3:45 PM IST"). Never output raw
   epoch numbers or ISO strings.

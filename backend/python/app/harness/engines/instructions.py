@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 from app.utils.output_language import build_output_language
 from harness_core.workspace.sync.storage_classes import TOOL_RESULTS_DIR
 
@@ -84,9 +85,10 @@ ENGINE_TASK_INSTRUCTIONS = (
     + " For facts the task does not give, use the PipesHub tools to read company knowledge. Search finds records and "
     "shows a few blocks of each; read the whole record with the fetch_record tool before you state its facts. Each block a knowledge tool returns is labelled "
     "[index|refN]. Cite a block by writing [source](refN) right after the sentence that uses it, with the refN "
-    "exactly as the tool wrote it. Cite only blocks whose text supports that sentence: not a superseded or older "
-    "version you did not use, not records you only looked at, not records that are merely related. Do not cite with "
-    "numbered footnotes, a list of sources, record titles or record ids. "
+    "exactly as the tool wrote it. Cite only blocks whose text supports that sentence: not records you only looked at, "
+    "not records that are merely related. Answer from the current version of a record. "
+    + DISAGREEING_SOURCES_RULE
+    + " Do not cite with numbered footnotes, a list of sources, record titles or record ids. "
     + CITATIONS_IN_ANSWER
     + "\nYour last message is the answer the user reads. Give what the task asks for, with every specific figure, "
     "date and name it asks for from the sources, each cited, and name each file you wrote by its file name (for "

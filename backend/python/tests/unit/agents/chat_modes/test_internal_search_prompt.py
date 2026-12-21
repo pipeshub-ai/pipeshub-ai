@@ -164,10 +164,19 @@ class TestSecondValue:
         """A question about what different people said needs each person's
         value, even when both are in one meeting or thread."""
         paragraph = _text(composition=True).split("\n\n")[-1]
-        allowed, excluded = paragraph.split(" The same source's looser or partial mention", 1)
+        allowed, excluded = paragraph.split(" Within one record, a looser or partial mention", 1)
         assert "a different person in the same thread, meeting or email" in allowed
         assert "is not a rival version" in excluded
         assert "a day or time without the date" in excluded
+
+    def test_a_record_that_contradicts_itself_keeps_both_values(self) -> None:
+        """A record whose summary says 250 mg and whose table says 375 mg has
+        two values for one item: both are reported with where each appears,
+        never one dropped as a looser mention."""
+        paragraph = _text(composition=True).split("\n\n")[-1]
+        assert "another label in a table" not in paragraph
+        assert "a summary and a table that disagree" in paragraph
+        assert "Two precise values that differ in one record are both reported, each with where it appears." in paragraph
 
 
 class TestBothOn:
