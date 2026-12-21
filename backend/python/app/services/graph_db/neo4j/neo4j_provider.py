@@ -1223,6 +1223,22 @@ _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
 _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
+# Keyset pages of ``get_documents_paginated`` whose index holds only some of the equality filters:
+# (label, filter fields in order) -> (index, hint, the index's properties before id). The ORDER BY names those properties and id, the order the
+# seek reads in, so a page stops at its limit and nothing is sorted; the filters left out of it are equalities, so the rows come in the same
+# order, and they are checked on the rows the seek reads. A page then costs the rows it reads up to its limit, at most the connector's records,
+# where the planner, left alone, took Record(orgId, id), read every record of the org and sorted the matches. With the index missing the page
+# is read without the hint: these reads always answer.
+_KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
+_KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
+    # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
+    # every match of the status on each page.
+    ("Record", ("connectorId", "indexingStatus", "orgId")): (
+        _UNSUPPORTED_PAGE_INDEX, _PARKED_BACKFILL_HINT, ("connectorId", "indexingStatus")),
+    # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
+    ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+}
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -3201,6 +3217,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
                 filters = {("parkedWhileOff" if k == "reason" else k): (True if k == "reason" else v) for k, v in filters.items()}
                 order_filters = {k: v for k, v in filters.items() if k != "orgId"}
+            partial_seek = _KEYSET_PARTIAL_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if partial_seek is not None:
+                order_filters = dict.fromkeys(partial_seek[2])
 
             where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
@@ -3228,7 +3247,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
-                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
+                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS; for a pair in _KEYSET_PARTIAL_SEEKS the names are that entry's constant property names)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
@@ -3245,11 +3264,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return f"""
             MATCH (n:{label  # vocabulary: closed (label and every property name in this statement matched _PAGED_NAME above: letters, digits and underscores)
             })
-            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
+            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS or _KEYSET_PARTIAL_SEEKS)
             }
             {where_cypher  # vocabulary: closed (where_cypher is 'WHERE ' followed by n.<key> = $fv_<key> for each filter key, and n.id > $after_key when after_key is set. The filter keys are property names the callers write as literals; every value is passed as a parameter, none reaches the text.)
             }
-            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
+            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key, or for each constant property name of the pair's entry in _KEYSET_PARTIAL_SEEKS, and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
             }
             SKIP $skip LIMIT $limit
             RETURN {return_expr  # vocabulary: closed (return_expr is 'n', or 'n.<field> AS <field>' for each return field; every name matched _PAGED_NAME above, every call site passes a literal list or a module constant, and an override of this method only forwards its own argument)
@@ -3264,6 +3283,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
                     statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
+            elif partial_seek is not None:
+                # A read that must answer: with the index missing or populating it runs without the hint, in the same order.
+                results = await self._execute_hinted(
+                    statement(partial_seek[1]), statement(""), parameters, transaction, index=partial_seek[0])
             else:
                 results = await self.client.execute_query(
                     statement(""),

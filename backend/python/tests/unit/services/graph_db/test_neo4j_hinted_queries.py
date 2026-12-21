@@ -315,6 +315,60 @@ class TestEverySeekIndexIsReadyByItsDefinition:
             assert m._HINTED_INDEX_DEFINITIONS.get(index) == (label, tuple(p.strip() for p in props.split(","))), f"{kind}: {index} is asked by name"
 
 
+class TestKeysetPagesOnAnIndexThatHoldsSomeOfTheFilters:
+    """A keyset page whose filters no index holds in full seeks the index that holds some of them and orders by that index's properties,
+    so the page stops at its limit: nothing is sorted, and the other filters are checked on the rows read."""
+
+    PAGES = (
+        ("indexingStatus", "USING INDEX SEEK n:Record(connectorId, indexingStatus, id)", "ORDER BY n.connectorId, n.indexingStatus, n.id ASC"),
+        ("parsingStatus", "USING INDEX SEEK n:Record(connectorId, id)", "ORDER BY n.connectorId, n.id ASC"),
+        ("extractionStatus", "USING INDEX SEEK n:Record(connectorId, id)", "ORDER BY n.connectorId, n.id ASC"),
+    )
+
+    @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
+    async def test_the_page_seeks_the_index_and_orders_by_its_properties(self, field: str, hint: str, order: str) -> None:
+        execute = AsyncMock(return_value=[{"id": "r2"}])
+        rows = await _provider(execute).get_documents_paginated(
+            "records", limit=5, filters={"connectorId": "c", field: "IN_PROGRESS", "orgId": "o"}, sort_field="_key", after_key="r1",
+            return_fields=["id"], raise_on_error=True)
+        assert [row["id"] for row in rows] == ["r2"] and execute.await_count == 1
+        query = execute.await_args.args[0]
+        assert hint in query and order in query
+        # Every filter and the cursor are still predicates, and each value is a parameter.
+        for predicate in ("n.connectorId = $fv_connectorId", f"n.{field} = $fv_{field}", "n.orgId = $fv_orgId", "n.id > $after_key"):
+            assert predicate in query, predicate
+        assert execute.await_args.kwargs["parameters"] == {
+            "skip": 0, "limit": 5, "fv_connectorId": "c", f"fv_{field}": "IN_PROGRESS", "fv_orgId": "o", "after_key": "r1"}
+        assert hinted_properties_without_a_seekable_predicate(query) == []
+
+    @pytest.mark.parametrize(("field", "hint", "order"), PAGES)
+    async def test_without_its_index_the_page_is_read_unhinted_in_the_same_order(self, field: str, hint: str, order: str) -> None:
+        execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"id": "r2"}]])
+        rows = await _provider(execute).get_documents_paginated(
+            "records", limit=5, filters={"connectorId": "c", field: "IN_PROGRESS", "orgId": "o"}, sort_field="_key", after_key="",
+            return_fields=["id"], raise_on_error=True)
+        assert [row["id"] for row in rows] == ["r2"]
+        hinted, unhinted = (call.args[0] for call in execute.await_args_list)
+        assert hint in hinted and "USING INDEX" not in unhinted
+        assert order in hinted and order in unhinted
+
+    async def test_an_offset_page_and_other_filters_are_read_as_before(self) -> None:
+        for kwargs in (
+            {"filters": {"connectorId": "c", "parsingStatus": "IN_PROGRESS", "orgId": "o"}, "skip": 5},          # no cursor
+            {"filters": {"connectorId": "c", "parsingStatus": "IN_PROGRESS"}, "sort_field": "_key", "after_key": "r1"},      # not a listed set
+        ):
+            execute = AsyncMock(return_value=[])
+            await _provider(execute).get_documents_paginated("records", limit=5, raise_on_error=True, **kwargs)
+            assert execute.await_count == 1 and "USING INDEX" not in execute.await_args.args[0]
+
+    def test_each_entry_orders_by_the_properties_of_its_hinted_index_and_filters_on_them(self) -> None:
+        for (label, fields), (index, hint, order) in neo4j_provider._KEYSET_PARTIAL_SEEKS.items():
+            var, hinted_label, props = _HINT.search(hint).groups()
+            assert hint.startswith("USING INDEX SEEK ") and (var, hinted_label) == ("n", label), index
+            assert tuple(p.strip() for p in props.split(",")) == (*order, "id"), index
+            assert set(order) <= set(fields), index
+
+
 class TestCodePathScopePending:
     async def test_the_per_org_check_names_the_code_file_index_and_falls_back_without_it(self) -> None:
         execute = AsyncMock(side_effect=[_error("Neo.ClientError.Schema.IndexNotFound"), [{"pending": False}]])
