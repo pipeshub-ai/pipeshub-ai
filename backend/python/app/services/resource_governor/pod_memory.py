@@ -607,8 +607,8 @@ class PodMemoryGuard:
         host_short = reading.used_bytes - reading.own
         if quiet and loaded and reclaimed and host_short > 0 and occupied - host_short + footprint + idle_headroom <= limit:
             # Only the host's shortfall stands in the way: the pod alone would hold the file. That is a wait for the host,
-            # not a pod that is full: it starts no five-minute timer, and the parse never runs alone past a short host.
-            self._note_waiting(key)
+            # not a pod that is full: it starts no five-minute timer, and the parse never runs alone past a short host. It
+            # takes no waiting place either: other parses would make way for it after the host has room again.
             self._log_warn("parse.refused_memory", reason="host_short", footprint_bytes=footprint)
             return Full(footprint, occupied, limit)
         if quiet and loaded and reclaimed:
@@ -759,6 +759,14 @@ class PodMemoryGuard:
                     if again is None:
                         return None
                     reading = again
+            if (
+                alone and reclaimed and host_short > 0
+                and occupied - host_short + extra_bytes + self._idle_headroom(reading.limit_bytes) <= reading.limit_bytes
+            ):
+                # Only the host's shortfall stands in the way: waiting for the host may help, so this is Full (the route answers
+                # a retryable 429), not FallbackDeclined, which lets the parse run anyway. No waiting place (see _decide).
+                self.refused["full"] += 1
+                return Full(extra_bytes, reading.used_bytes, reading.limit_bytes)
             if alone and reclaimed:  # a reclaim still running may free the room: Full (wait), not "waiting frees nothing"
                 # The parse runs anyway (waiting frees nothing), so the ledger carries it: a second parse is refused beside it.
                 with self._lock:

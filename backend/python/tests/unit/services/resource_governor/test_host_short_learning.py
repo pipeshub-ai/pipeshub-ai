@@ -184,3 +184,35 @@ async def test_the_guard_settles_on_the_pods_own_usage_so_a_recovered_host_admit
     view.used, view.own = 2 * GIB, None  # the host has room again while the first parse still runs
     assert isinstance(await guard.admit("pdf", 1, None), Ticket)
     first.release()
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_the_host_takes_no_place_in_line() -> None:
+    from app.services.resource_governor.pod_memory import Full, Ticket
+
+    # A request refused only for the host's shortfall keeps coming back for over a minute. Once the host has room, another
+    # request that fits is admitted: the first one held no place that would make it give way.
+    guard, view = _pod_guard(2560 * MIB, 2436 * MIB, 900 * MIB, 1450 * MIB)
+    clock = guard._clock
+    for _ in range(3):
+        assert isinstance(await guard.admit("pdf", 1, None, request_key="waiting-for-host"), Full)
+        clock.advance(35)
+    view.used, view.own = 900 * MIB, None  # the host has room again
+    assert isinstance(await guard.admit("pdf", 1, None, request_key="next"), Ticket)
+
+
+@pytest.mark.asyncio
+async def test_more_memory_only_the_host_lacks_is_a_wait_not_a_declined_fallback() -> None:
+    from app.services.resource_governor.pod_memory import FallbackDeclined, Full, Ticket
+
+    # A parse alone in an 8 GiB pod asks for 1 GiB more. The pod's own 2 GiB would hold it; the host's 5.5 GiB shortfall is
+    # all that stands in the way. Waiting for the host helps, so the answer is Full (retry later), and nothing is charged.
+    guard, view = _pod_guard(8 * GIB, 2 * GIB, 2 * GIB, 550 * MIB)
+    ticket = await guard.admit("pdf", 1, None)
+    assert isinstance(ticket, Ticket)
+    view.used = int(7.5 * GIB)
+    refused = await guard.extend(ticket, GIB)
+    assert isinstance(refused, Full) and not isinstance(refused, FallbackDeclined)
+    assert ticket.nbytes == 550 * MIB
+    assert guard.refused["fallback_declined"] == 0
+    ticket.release()

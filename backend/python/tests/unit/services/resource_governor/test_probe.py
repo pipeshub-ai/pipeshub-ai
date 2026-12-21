@@ -17,7 +17,7 @@ from app.services.resource_governor.probe import (
     BaselineMemoryTracker,
     SystemResourceProbe,
 )
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_not_logged, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -893,7 +893,7 @@ class TestHostMemoryShortfall:
             monkeypatch.setattr(probe_mod, "_PROC_MEMINFO", tmp_path / "gone")
             blind = sut.snapshot()
             assert blind.mem_host_short_bytes == 0  # nothing is added on a guess
-            assert events() == ["resource_governor.host_memory_short"]  # and no recovery is reported on one either
+            assert_not_logged(caplog.records, "resource_governor.host_memory_short_cleared")  # and no recovery on one either
             self._meminfo(tmp_path, monkeypatch, available_gib=20)
             sut.snapshot()
 
@@ -915,12 +915,14 @@ class TestHostMemoryShortfall:
             sut.snapshot()
             (tmp_path / "memory.current").unlink()
             sut.snapshot()
-            assert events() == ["resource_governor.host_memory_short"]
+            assert_not_logged(caplog.records, "resource_governor.host_memory_short_cleared")
             self._cgroup(tmp_path, limit_gib=27, used_gib=14)
             self._meminfo(tmp_path, monkeypatch, available_gib=20)
             sut.snapshot()
 
         assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short")
+        assert logged_line(caplog.records, logging.INFO, "resource_governor.host_memory_short_cleared")
 
     def test_a_peek_counts_the_shortfall_and_commits_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
