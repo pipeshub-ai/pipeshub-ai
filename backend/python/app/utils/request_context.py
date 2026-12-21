@@ -18,6 +18,11 @@ if TYPE_CHECKING:
     import httpx
 
 HEADER_REQUEST_ID = "x-request-id"
+# Which kind of client started the work, for logs only: web, mcp, sdk, api, slack or cli. Not
+# ``x-pipeshub-channel``, which Node's usage classification reads.
+HEADER_CHANNEL = "x-pipeshub-origin-channel"
+ENVELOPE_CHANNEL = "channel"
+CHANNELS = frozenset({"web", "mcp", "sdk", "api", "slack", "cli"})
 ENVELOPE_REQUEST_ID = "requestId"
 ENVELOPE_ORG_ID = "orgId"
 HEADER_ADMITTED_IN = "x-pipeshub-admitted-in"
@@ -47,6 +52,8 @@ class RequestContext:
     # The root of a long-lived detached task (spawn_detached), shared by everything it does:
     # a unit of work started under it (a sync) mints its own root instead of inheriting it.
     detached: bool = False
+    # The kind of client that started this chain (``CHANNELS``), as the gateway classified it.
+    channel: str | None = None
 
 
 _ctx: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
@@ -62,8 +69,21 @@ _admitted_in: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 CtxToken = contextvars.Token["Optional[RequestContext]"]
 
 
-def set_context(root_id: str) -> CtxToken:
-    return _ctx.set(RequestContext(root_id=root_id))
+def set_context(root_id: str, channel: str | None = None) -> CtxToken:
+    return _ctx.set(RequestContext(root_id=root_id, channel=known_channel(channel)))
+
+
+def known_channel(value: object) -> str | None:
+    """``value`` when it is one of ``CHANNELS``; anything else is dropped, never kept as sent."""
+    return value if isinstance(value, str) and value in CHANNELS else None
+
+
+def current_channel() -> str | None:
+    """The client channel that started the work in flight. Machine work has none: its ``sys-`` id says so."""
+    ctx = _ctx.get()
+    if ctx is None:
+        return None
+    return ctx.channel
 
 
 def bind_context(ctx: RequestContext) -> CtxToken:
@@ -165,6 +185,9 @@ def inject_request_headers(
     ctx = _ctx.get()
     if ctx is not None:
         out.setdefault(HEADER_REQUEST_ID, ctx.root_id)
+    channel = current_channel()
+    if channel is not None:
+        out.setdefault(HEADER_CHANNEL, channel)
     admitted_in = _admitted_in.get()
     if admitted_in is not None:
         out.setdefault(HEADER_ADMITTED_IN, admitted_in)
@@ -195,6 +218,8 @@ def inject_envelope(message: Dict[str, Any]) -> Dict[str, Any]:
         out.setdefault(ENVELOPE_REQUEST_ID, ctx.root_id)
         if ctx.org_id:
             out.setdefault(ENVELOPE_ORG_ID, ctx.org_id)
+        if ctx.channel is not None:
+            out.setdefault(ENVELOPE_CHANNEL, ctx.channel)
     if carried:
         outbound_carriers.inject(out, outbound_carriers.MESSAGE)
     return out
@@ -208,7 +233,9 @@ def context_from_envelope(message: Dict[str, Any]) -> RequestContext:
         outbound_carriers.accept_message(message)
     root_id = sanitize_root_id(_envelope_str(message, ENVELOPE_REQUEST_ID))
     org_id = sanitize_root_id(_envelope_str(message, ENVELOPE_ORG_ID))
-    return RequestContext(root_id=root_id or new_anon_root(), org_id=org_id)
+    return RequestContext(
+        root_id=root_id or new_anon_root(), org_id=org_id, channel=known_channel(message.get(ENVELOPE_CHANNEL))
+    )
 
 
 def _envelope_str(message: dict[str, Any], key: str) -> str | None:

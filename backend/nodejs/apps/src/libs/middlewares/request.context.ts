@@ -1,6 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import {
+  HEADER_CHANNEL,
   HEADER_MCP_RELAY,
+  knownChannel,
   newAnonRoot,
   runWithRequestContext,
   sanitizeRootId,
@@ -105,12 +107,15 @@ export const requestContextMiddleware = (
   res.setHeader('X-Request-Id', context.requestId);
   // Bind the id for the whole request so the Logger tags every line.
   const relay = req.headers[HEADER_MCP_RELAY];
+  // The channel another service passed on: logs only, usage classification (`client`) never reads it.
+  const originChannel = knownChannel(req.get(HEADER_CHANNEL));
   // Whoever registered an inbound context reader sees the headers that arrived.
   runWithInboundContext(req.headers, 'http', () =>
     runWithRequestContext(
       {
         rootId: context.requestId,
         client: context.client,
+        ...(originChannel ? { originChannel } : {}),
         ...(typeof relay === 'string' ? { mcpRelay: relay } : {}),
       },
       () => next(),
