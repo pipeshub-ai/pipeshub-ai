@@ -175,18 +175,21 @@ describe('the queue', () => {
 describe('sending what waits', () => {
   it('sends the next question only once the answer ahead of it has ended, one at a time, in order', () => {
     const slotId = streamingChat();
-    queueSend(slotId, { query: 'first', attachments: [FILE] });
+    queueSend(slotId, { query: 'first', attachments: [FILE], requestExtras: { extraField: ['a'] } });
     queueSend(slotId, { query: 'second' });
     renderHook(() => useSendWhenFree(slotId));
     expect(streamed.calls).toHaveLength(0);
 
     act(() => answerEnds(slotId));
     expect(streamed.calls.map((c) => c.query)).toEqual(['first']);
-    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE] });
+    // It goes out with the request fields it was queued with, whatever the chat shown has by then.
+    expect(streamed.calls[0].request).toEqual({ query: 'first', attachments: [FILE], requestExtras: { extraField: ['a'] } });
     expect(queries(slotId)).toEqual(['second']);
 
     act(() => answerEnds(slotId));
     expect(streamed.calls.map((c) => c.query)).toEqual(['first', 'second']);
+    // One queued without them reads them when it goes, as before.
+    expect(streamed.calls[1].request).not.toHaveProperty('requestExtras');
     expect(queueOf(slot(slotId))).toEqual([]);
   });
 

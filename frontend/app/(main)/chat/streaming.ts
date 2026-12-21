@@ -2909,6 +2909,8 @@ export async function streamRegenerateForSlot(
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
         filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
         ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),
