@@ -1,7 +1,7 @@
 """Child process of the table-structure endpoint: loads the structure model once and answers one table per frame.
 
 Run as ``python -m app.services.docling.table_structure_child``. It imports only the model library, numpy and
-OpenCV (inside ``main``), never the service, so it starts without the service's container or telemetry.
+OpenCV (inside ``main``), never the service, so it starts without the service's container or anything it sets up at start.
 
 Wire format, both directions: ``>II`` (header length, blob length), the JSON header, the blob. Frames go over a
 private copy of stdout; the process's own stdout is pointed at stderr so a library that prints cannot corrupt them.
