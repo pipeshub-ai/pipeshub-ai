@@ -479,7 +479,8 @@ class PartEdgeTest(unittest.TestCase):
                     gate.part_charts(ctx)
 
     def test_a_file_turned_into_a_symlink_runs_the_chart_and_hardening_parts(self) -> None:
-        # git reports the change as T (type change), a status a filter listing A, M, D or R leaves out.
+        # git reports the change as T (type change), a status a filter listing A, M, D or R leaves out. The chart part
+        # runs, and its scan fails on the link (chart_scan.regular_file).
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",  # noqa: E731
@@ -501,9 +502,46 @@ class PartEdgeTest(unittest.TestCase):
             with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
                 with self.assertRaisesRegex(gate.GateError, "charts ran"):
                     gate.part_charts(ctx)
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*eks.txt$"):
+                chart_scan.exceptions_for("eks", exceptions)
+            def tools(cmd: list[str], **_: object) -> subprocess.CompletedProcess:
+                if "--output" in cmd:  # trivy's report: the scan reaches the exception file only once there is one
+                    Path(cmd[cmd.index("--output") + 1]).write_text("{}")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(chart_scan, "run", side_effect=tools):
+                problems = chart_scan.scan_profile("eks", {}, repo / "out", repo, exceptions)
+            self.assertEqual(len(problems), 1)
+            self.assertRegex(problems[0], "not a regular file")
             with mock.patch.object(gate, "hardening_script", return_value=None):
                 with self.assertRaisesRegex(gate.GateError, "no workflow hardening check"):
                     gate.part_hardening(ctx)
+
+    def test_a_symlinked_profile_or_exception_file_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "real.json").write_text("{}")
+            (root / "real.txt").write_text("")
+            profiles = root / "profiles"
+            profiles.mkdir()
+            (profiles / "a.json").symlink_to(root / "real.json")
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*a.json$"):
+                chart_scan.load_profiles(profiles)
+            (profiles / "a.json").unlink()
+            (profiles / "a.json").write_text("{}")
+            self.assertEqual(sorted(chart_scan.load_profiles(profiles)), ["a"])
+            committed, overlay = root / "committed", root / "overlay"
+            committed.mkdir()
+            overlay.mkdir()
+            (overlay / "a.txt").symlink_to(root / "real.txt")
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*overlay/a.txt$"):
+                chart_scan.exceptions_for("a", committed, overlay)
+            (overlay / "a.txt").unlink()
+            (committed / "a.txt").symlink_to(root / "missing.txt")  # a dangling link is refused, not read as absent
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*committed/a.txt$"):
+                chart_scan.exceptions_for("a", committed, overlay)
+            (committed / "a.txt").unlink()
+            self.assertIsNone(chart_scan.exceptions_for("a", committed, overlay))
 
 
     def test_a_gate_input_turned_into_a_symlink_fails_its_part_before_a_tool_reads_it(self) -> None:

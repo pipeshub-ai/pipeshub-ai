@@ -59,6 +59,23 @@ class ScanError(Exception):
     pass
 
 
+def regular_file(path: Path) -> Path:
+    """A profile or exception file, refused unless it is a regular file: the rule of gate.py's gate_file. A symlink's
+    target can change outside the paths that run the chart part, which would change a render or what is accepted with
+    no scan of that change."""
+    if path.is_symlink() or not path.is_file():
+        raise ScanError(f"chart scan input is not a regular file: {path}")
+    return path
+
+
+def _present(path: Path) -> bool:
+    """Whether an optional profile or exception file is there; one that is there must be a regular file."""
+    if not path.is_symlink() and not path.exists():
+        return False
+    regular_file(path)
+    return True
+
+
 def overlay_required(overlay: Path = OVERLAY, marker: Path = OVERLAY_MARKER) -> tuple[str, ...]:
     """The overlay's own profiles that must stay in the scan, from overlay/required-profiles.txt (one name per line). An
     overlay directory without that file is an error, so deleting an overlay profile cannot shrink the scan unnoticed;
@@ -96,7 +113,7 @@ def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
         if not _NAME.match(name):
             raise ScanError(f"{path.name}: the profile name must be lower-case letters, digits and dashes")
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(regular_file(path).read_text(encoding="utf-8"))
         except ValueError as err:
             raise ScanError(f"{path.name}: not JSON ({err})") from err
         unknown = set(doc) - {"description", "values", "set", "inline_values", "values_tail"}
@@ -169,9 +186,9 @@ def exceptions_for(name: str, exceptions_dir: Path = EXCEPTIONS, overlay_excepti
     accept a finding that file does not list."""
     committed = exceptions_dir / f"{name}.txt"
     over = overlay_exceptions / f"{name}.txt" if overlay_exceptions is not None else None
-    if over is None or not over.is_file():
-        return committed if committed.is_file() else None
-    allowed = _exception_keys(committed) if committed.is_file() else None
+    if over is None or not _present(over):
+        return committed if _present(committed) else None
+    allowed = _exception_keys(committed) if _present(committed) else None
     if allowed is not None or (exceptions_dir / ".." / "chart-profiles" / f"{name}.json").resolve().is_file():
         extra = sorted(_exception_keys(over) - (allowed or set()))
         if extra:
