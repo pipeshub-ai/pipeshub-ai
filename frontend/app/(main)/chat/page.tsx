@@ -13,7 +13,7 @@ import { ChatTitleBar } from './components/chat-title-bar';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
 import { getAgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import { ConversationHeaderOverlay } from '@/config';
-import { useChatStore, ctxKeyFromAgent, movedSince, whereAsked } from '@/chat/store';
+import { useChatStore, ctxKeyFromAgent, movedSince, newProjectChatFields, whereAsked } from '@/chat/store';
 import { onLeaveChat, onNewChat } from './compare/compare-controller';
 import {
   applyConversationModelInfoToStore,
@@ -1090,7 +1090,7 @@ function ChatContent() {
             store.agentStreamTools === null ? null : [...store.agentStreamTools],
         });
       } else if (projectId) {
-        store.updateSlot(newSlotId, { projectId });
+        store.updateSlot(newSlotId, newProjectChatFields(projectId, store.onlyMeChatIn));
       }
     }
 

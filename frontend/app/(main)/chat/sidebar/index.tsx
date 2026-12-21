@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { Flex } from '@radix-ui/themes';
@@ -24,10 +24,28 @@ import { ProjectConversationsRail } from './project-conversations-sidebar';
 import { ChatItemSkeleton } from './chat-section-element';
 import { useSidebarConversations } from './use-sidebar-conversations';
 import { useOpenChatSeenMark } from '@/lib/harness-jobs/use-seen-marks';
-import { useShownProject } from '@/chat/hooks/use-open-in-project';
+import { PROJECT_VIEW_WAIT_MS, useShownProject } from '@/chat/hooks/use-open-in-project';
 import { useRailFocus } from './use-rail-focus';
 
 const OPENING_SKELETON_COUNT = 3;
+
+/** A click on a row of the project rail on screen: the address it goes to. */
+interface RailClick {
+  address: string;
+}
+
+/**
+ * An address's query, in one order, to compare a click's link with what Next draws. `orgId` is left out: a link may
+ * carry it and the app drop it from the address once read, and it does not change which chat or project opens.
+ */
+function searchKey(params: URLSearchParams | null): string {
+  if (!params) return '';
+  return [...params.entries()]
+    .filter(([k]) => k !== 'orgId')
+    .sort(([a, x], [b, y]) => (a === b ? x.localeCompare(y) : a.localeCompare(b)))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('&');
+}
 
 /**
  * The rail while the open waits to learn whether the project the address names may show: placeholder rows, announced
@@ -85,7 +103,37 @@ function ChatSidebarRoot() {
   // While this open waits to learn whether the project the address names may show (`waiting`), the rail is neutral:
   // nothing of that project, and no other list either.
   const opening = !agentId && !projectId && ((Boolean(addressProjectId) && waiting) || flagsPending);
-  const { listRef, neutralRef } = useRailFocus(conversationId);
+  // A click on a row of the project's rail on screen keeps that rail while the chat's open waits for its answers, as
+  // the main rail stays when a chat opens from it: no placeholder rows, no new rail, nothing drawn that was not on
+  // screen. The chat itself still waits (the page reads `useShownProject` too), and a refusal or the chat found
+  // elsewhere ends the hold in the plain view. Only that click's own address holds, and only for the wait: a notice,
+  // Back or a pasted link naming the project waits in the neutral state.
+  const [railShown, setRailShown] = useState<string | null>(null);
+  const [railClick, setRailClick] = useState<RailClick | null>(null);
+  const addressKey = searchKey(searchParams);
+  const clickHolds = railClick !== null && railClick.address === addressKey;
+  const held = opening && !flagsPending && addressProjectId !== null && railShown === addressProjectId && clickHolds;
+  const railProjectId = projectId ?? (held ? addressProjectId : null);
+  if (!agentId && railShown !== railProjectId) setRailShown(railProjectId);
+  // Its address reached and the wait over (or no wait: the chat on screen), the click holds nothing more.
+  if (railClick !== null && railClick.address === addressKey && !opening) setRailClick(null);
+  const noteRailClick = (e: React.MouseEvent) => {
+    if (!railShown || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const href = (e.target as Element | null)?.closest?.('a[href]')?.getAttribute('href') ?? '';
+    const query = href.indexOf('?');
+    if (query < 0) return;
+    const params = new URLSearchParams(href.slice(query + 1));
+    if (params.get('projectId') !== railShown || !params.get('conversationId')) return;
+    setRailClick({ address: searchKey(params) });
+  };
+  // A click holds no longer than the open waits.
+  useEffect(() => {
+    if (!railClick) return;
+    const timer = setTimeout(() => setRailClick((c) => (c === railClick ? null : c)), PROJECT_VIEW_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [railClick]);
+  const contentKey = agentId ? `agent:${agentId}` : railProjectId ? `project:${railProjectId}` : opening ? 'opening' : 'main';
+  const { listRef, neutralRef } = useRailFocus(conversationId, contentKey);
   // The main lists load where they show: not for an agent's or a project's chats, nor while the rail is neutral.
   useSidebarConversations(!agentId && !projectId && !opening);
   // `chatSlots` never changes while the app runs, so this hook runs on every render or on none.
@@ -152,7 +200,7 @@ function ChatSidebarRoot() {
       // The navigation rows stay put; only the lists below them scroll.
       pinned={isMain ? <StaticNavSection /> : undefined}
       footer={<ChatSidebarFooter />}
-      contentKey={agentId ? `agent:${agentId}` : projectId ? `project:${projectId}` : opening ? 'opening' : 'main'}
+      contentKey={contentKey}
       scrollEdgeDivider={isMain}
       secondaryPanel={secondaryPanel}
       onDismissSecondaryPanel={onDismissSecondaryPanel}
@@ -161,11 +209,11 @@ function ChatSidebarRoot() {
       onMobileClose={closeMobileSidebar}
     >
       {/* A plain block around the list, for keyboard focus (`useRailFocus`). */}
-      <div ref={listRef} data-chat-rail-list="">
+      <div ref={listRef} data-chat-rail-list="" data-rail-held={held ? '' : undefined} onClickCapture={noteRailClick}>
         {agentId ? (
           <AgentScopedChatSidebar agentId={agentId} />
-        ) : projectId ? (
-          <ProjectConversationsRail projectId={projectId} />
+        ) : railProjectId ? (
+          <ProjectConversationsRail projectId={railProjectId} held={held} />
         ) : opening ? (
           <RailOpening focusRef={neutralRef} />
         ) : (

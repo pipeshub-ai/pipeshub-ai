@@ -2021,6 +2021,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** With `projectId`: who can read the new chat, when its author chose; unset takes the project's setting. */
+  projectVisibility?: 'private' | 'project';
   /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
   noSources?: boolean;
   /**

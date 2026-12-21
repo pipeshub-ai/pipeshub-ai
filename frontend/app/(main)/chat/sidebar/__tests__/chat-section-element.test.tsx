@@ -230,6 +230,13 @@ describe('D10: the row this tab streams shows Needs you over its spinner (CJFIX-
     expect(screen.getByText('Needs you')).toBeTruthy();
   });
 
+  it('a new project chat still streaming links to itself in its project', () => {
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { convId: 'conv-new', projectId: 'p1' });
+    renderInTheme(<GeneratingTitleItem slotId={slotId} />);
+    expect(screen.getByRole('link').getAttribute('href')).toContain('?projectId=p1&conversationId=conv-new');
+  });
+
   it('a listed chat whose stream here holds an ask is Needs you before the server’s state says so', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { isStreaming: true, pendingApprovals: [ask] });

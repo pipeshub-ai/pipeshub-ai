@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Flex, Text } from '@radix-ui/themes';
+import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ChatStarIcon } from '@/app/components/ui/chat-star-icon';
@@ -10,7 +11,12 @@ import { SidebarBase, ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { useUserStore } from '@/lib/store/user-store';
-import { useChatStore } from '@/chat/store';
+import {
+  useChatStore,
+  type ProjectRail,
+  type ProjectRailLists,
+  type ProjectRailSection,
+} from '@/chat/store';
 import { isGoneError } from '@/lib/api/api-error';
 import { usePendingForSidebar } from './use-pending-for-sidebar';
 import {
@@ -88,43 +94,42 @@ function liveSharingOf(key: string): Map<string, LiveSharing> {
   return out;
 }
 
+/** The section the viewer's own chat is in: with people added, readable by the project, or theirs alone. */
+function ownChatSection(isShared: boolean | undefined, visibility: string | null | undefined): ProjectConversationSection {
+  if (isShared === true) return 'shared';
+  return visibility === 'project' ? 'project' : 'own';
+}
+
 /**
- * The section a listed chat shows in. The server files each row (`section` on the list request): the shared section
- * holds every project chat other people take part in or can read (shared with someone, someone else's, or readable by
- * the whole project), and "Your chats" the viewer's own private ones. What this tab has learnt since, from the chat's
- * open slot, refiles it by the same rule without a reload.
+ * The section a listed chat shows in. The server files each row (`section` on the list request, see
+ * `ProjectConversationSection`). What this tab has learnt since, from the chat's open slot, refiles the viewer's own
+ * chat by the same rule without a reload. Someone else's stays where the server put it: a slot does not say whether
+ * the viewer was added to it by name, and the server tells the rail when that changes.
  */
 function sectionOf(
   listedIn: ProjectConversationSection,
   conversation: Conversation,
   live?: LiveSharing,
 ): ProjectConversationSection {
-  if (!live) return listedIn;
-  const isShared = live.isShared ?? conversation.isShared;
-  const visibility = live.projectVisibility ?? conversation.projectVisibility;
-  return isShared === true || conversation.isOwner === false || visibility === 'project' ? 'shared' : 'own';
+  if (!live || conversation.isOwner === false) return listedIn;
+  return ownChatSection(live.isShared ?? conversation.isShared, live.projectVisibility ?? conversation.projectVisibility);
 }
 
-const SECTIONS: readonly ProjectConversationSection[] = ['shared', 'own'];
+const SECTIONS: readonly ProjectConversationSection[] = ['shared', 'project', 'own'];
 
-/** One section's rows, as many pages of it as were loaded. */
-interface SectionList {
-  rows: ProjectConversationRow[];
-  page: number;
-  totalPages: number;
-}
+const NO_LIST: ProjectRailSection = { rows: [], page: 0, totalPages: 0 };
+const NO_LISTS: ProjectRailLists = { shared: NO_LIST, project: NO_LIST, own: NO_LIST };
 
-type RailLists = Record<ProjectConversationSection, SectionList>;
-
-const NO_LISTS: RailLists = {
-  shared: { rows: [], page: 0, totalPages: 0 },
-  own: { rows: [], page: 0, totalPages: 0 },
-};
-
-function sectionListOf(result: ProjectConversationsResult, page: number, read: number): SectionList {
+function sectionListOf(
+  result: ProjectConversationsResult,
+  page: number,
+  read: number,
+  userId: string | null,
+  projectId: string,
+): ProjectRailSection {
   return {
     // A rename made here may be newer than what this read found; the rail is not reloaded after it.
-    rows: withHeldTitlesBy(result.conversations, read, (row) => row._id),
+    rows: withHeldTitlesBy(result.conversations, read, (row) => row._id).map((row) => toConversation(row, userId, projectId)),
     page,
     totalPages: result.pagination?.totalPages ?? page,
   };
@@ -134,10 +139,16 @@ function sectionListOf(result: ProjectConversationsResult, page: number, read: n
 const MAX_RELOADED_PAGES = Math.floor(100 / SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE);
 
 /** A section's first `pages` pages, read as one: what a reload returns for a section "More" had opened. */
-function reloadedListOf(result: ProjectConversationsResult, pages: number, read: number): SectionList {
+function reloadedListOf(
+  result: ProjectConversationsResult,
+  pages: number,
+  read: number,
+  userId: string | null,
+  projectId: string,
+): ProjectRailSection {
   const totalCount = result.pagination?.totalCount;
   return {
-    ...sectionListOf(result, pages, read),
+    ...sectionListOf(result, pages, read, userId, projectId),
     ...(typeof totalCount === 'number' && {
       totalPages: Math.ceil(totalCount / SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE),
     }),
@@ -160,7 +171,7 @@ const TIME_GROUP_I18N: Record<TimeGroupKey, string> = {
  */
 function toConversation(
   row: ProjectConversationRow,
-  currentUserId: string,
+  currentUserId: string | null,
   projectId: string,
 ): Conversation {
   return {
@@ -174,6 +185,7 @@ function toConversation(
     status: row.status,
     isOwner: row.userId === currentUserId || row.initiator === currentUserId,
     projectId: row.sessionType === 'agent' ? undefined : projectId,
+    agentKey: row.sessionType === 'agent' ? row.agentKey : undefined,
     projectVisibility: row.projectVisibility,
     ...chatExtension.conversationFields(row, { ownerFromAccess: true }),
   };
@@ -183,17 +195,6 @@ interface ProjectConversationsSidebarProps {
   projectId: string;
 }
 
-interface ProjectRailCache {
-  projectId: string;
-  userId: string | null;
-  lists: RailLists;
-  loadedAt: number;
-  /** `conversationsVersion` and `projectsVersion` at the load: a bump since means the rows are behind. */
-  versions: string;
-}
-
-/** The last project rail shown, so coming back to that project lists its chats at once. One project, one person. */
-let projectRailCache: ProjectRailCache | null = null;
 /** Loads numbered as they start, and the one whose rows the rail has: a load older than that is dropped when it lands. */
 let projectRailLoads = 0;
 let projectRailShownLoad = 0;
@@ -205,9 +206,17 @@ function cachedReadOver(projectId: string): ReadonlyMap<string, string> {
   return kept && kept.projectId === projectId && kept.userId === getCurrentUserId() ? kept.slots : new Map();
 }
 
-function cachedProjectRail(projectId: string): ProjectRailCache | null {
-  const cache = projectRailCache;
-  return cache && cache.projectId === projectId && cache.userId === getCurrentUserId() ? cache : null;
+/** The rail the store keeps, when it is this project's and this person's. */
+function keptRail(rail: ProjectRail | null, projectId: string): ProjectRail | null {
+  return rail && rail.projectId === projectId && rail.userId === getCurrentUserId() ? rail : null;
+}
+
+const cachedProjectRail = (projectId: string): ProjectRail | null => keptRail(useChatStore.getState().projectRail, projectId);
+
+/** The project's rail goes: deleted, or no longer this person's to open. */
+function dropProjectRail(projectId: string): void {
+  const { projectRail, setProjectRail } = useChatStore.getState();
+  if (projectRail?.projectId === projectId) setProjectRail(null);
 }
 
 /**
@@ -223,7 +232,14 @@ function cachedProjectRail(projectId: string): ProjectRailCache | null {
  */
 export const ProjectConversationsRail = React.memo(function ProjectConversationsRail({
   projectId,
-}: ProjectConversationsSidebarProps) {
+  held = false,
+}: ProjectConversationsSidebarProps & {
+  /**
+   * The chat page keeps this rail on screen while a new open of a chat in the project waits for its answers
+   * (`chat/sidebar/index.tsx`): it goes on drawing the project it drew, not placeholders, until this open's own answer.
+   */
+  held?: boolean;
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -233,9 +249,8 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const closeMobile = useMobileSidebarStore((s) => s.close);
   const isMobile = useIsBelowDesktop();
   const today = useLocalDay();
-  const currentUserId = useUserStore((s) => s.profile?.userId ?? '');
-  // Until the viewer is known every chat would read as someone else's and file under the shared section.
-  const viewerKnown = currentUserId !== '';
+  // Until the viewer is known nothing is drawn as theirs.
+  const viewerKnown = useUserStore((s) => (s.profile?.userId ?? '') !== '');
 
   const conversationsVersion = useChatStore((s) => s.conversationsVersion);
   const projectsVersion = useChatStore((s) => s.projectsVersion);
@@ -250,8 +265,14 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const openDetail = useOpenProjectDetail(onChatPage ? projectId : null);
   const pageDetail = useProjectDetail(onChatPage ? null : projectId);
   const projectDetail = onChatPage ? openDetail : pageDetail;
-  const { project, unavailable: projectUnavailable, gone: projectGone } = projectDetail;
-  const [lists, setLists] = useState<RailLists>(() => cachedProjectRail(projectId)?.lists ?? NO_LISTS);
+  const { project: answered, unavailable: projectUnavailable, gone: projectGone } = projectDetail;
+  // The project this rail last drew, for a hold: only while nothing says otherwise (no refusal, no failure).
+  const [lastDrawn, setLastDrawn] = useState(answered);
+  if (answered && answered !== lastDrawn) setLastDrawn(answered);
+  const lastFits = lastDrawn !== null && lastDrawn._id === projectId;
+  const project = answered ?? (held && lastFits && !projectUnavailable && !projectGone ? lastDrawn : null);
+  // In the store, so what this tab learns of a chat (a rename, a new message, a delete) reaches its row here too.
+  const lists = useChatStore((s) => keptRail(s.projectRail, projectId)?.lists) ?? NO_LISTS;
   const [isLoading, setIsLoading] = useState(() => !cachedProjectRail(projectId));
   // What the open slots of chats said when a read after an event about them landed: the read is newer than that, so
   // the slot's sharing no longer refiles the chat until the slot says something else. Kept with the cached rows.
@@ -264,10 +285,8 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const hasError = !gone && (conversationsFailed || projectUnavailable);
   // Another project in the same rail: its own cached rows, or a skeleton, never the last project's.
   if (shownProjectId !== projectId) {
-    const cached = cachedProjectRail(projectId);
     setShownProjectId(projectId);
-    setLists(cached?.lists ?? NO_LISTS);
-    setIsLoading(!cached);
+    setIsLoading(!cachedProjectRail(projectId));
     setReadOverSlots(cachedReadOver(projectId));
     setConversationsFailed(false);
     setListGone(false);
@@ -296,7 +315,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     try {
       // Each section asks for its own first page, so one never pushes the other out of view.
       // The row shows its own "Failed to load"; the chat page owns the one toast.
-      const [shared, own] = await Promise.all(
+      const answers = await Promise.all(
         SECTIONS.map((section, i) =>
           ProjectApi.listConversations(
             projectId,
@@ -308,35 +327,29 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       // Two loads out at once can land in either order: the older one landing last would put back older rows.
       if (getCurrentUserId() !== userId || loadNo < projectRailShownLoad) return false;
       projectRailShownLoad = loadNo;
+      // The rail has moved on to another project, whose rows the store has now.
+      if (shownProject.current !== projectId) return false;
       const state = useChatStore.getState();
-      const stillShown = shownProject.current === projectId;
-      const loaded: RailLists = {
-        shared: reloadedListOf(shared, pagesOpen[0], read),
-        own: reloadedListOf(own, pagesOpen[1], read),
-      };
-      projectRailCache = {
+      const [shared, project, own] = answers.map((answer, i) => reloadedListOf(answer, pagesOpen[i], read, userId, projectId));
+      state.setProjectRail({
         projectId,
         userId,
-        lists: loaded,
+        lists: { shared, project, own },
         loadedAt: Date.now(),
         versions: `${state.conversationsVersion}:${state.projectsVersion}`,
-      };
-      if (!stillShown) return false;
-      setLists(loaded);
+      });
       setListGone(false);
       return true;
     } catch (error) {
       if (getCurrentUserId() !== userId || shownProject.current !== projectId || loadNo < projectRailShownLoad) return false;
       if (isGoneError(error)) {
-        if (projectRailCache?.projectId === projectId) projectRailCache = null;
+        dropProjectRail(projectId);
         // Reads asked before this answer say nothing newer: only one asked after it can show the project again.
         projectRailShownLoad = ++projectRailLoads;
         setIsLoading(false);
         setListGone(true);
-        setLists(NO_LISTS);
       } else if (!shown) {
         setConversationsFailed(true);
-        setLists(NO_LISTS);
       }
       return false;
     } finally {
@@ -367,22 +380,22 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
         // A reload landed while this was out and started the pages over: this page belongs to the list it replaced.
         if (!now || getCurrentUserId() !== userId || projectRailShownLoad !== shownLoad) return;
         if (now.lists[section].page !== current.page) return;
-        const page = sectionListOf(next, current.page + 1, read);
-        const have = new Set(now.lists[section].rows.map((row) => row._id));
-        const extended: RailLists = {
-          ...now.lists,
-          [section]: { ...page, rows: [...now.lists[section].rows, ...page.rows.filter((row) => !have.has(row._id))] },
-        };
-        projectRailCache = { ...now, lists: extended };
-        if (shownProject.current === projectId) setLists(extended);
+        const page = sectionListOf(next, current.page + 1, read, userId, projectId);
+        const have = new Set(now.lists[section].rows.map((row) => row.id));
+        useChatStore.getState().setProjectRail({
+          ...now,
+          lists: {
+            ...now.lists,
+            [section]: { ...page, rows: [...now.lists[section].rows, ...page.rows.filter((row) => !have.has(row.id))] },
+          },
+        });
       } catch (error) {
         // Deleted, or no longer theirs to open: gone, as a reload says it.
         if (isGoneError(error) && getCurrentUserId() === userId && projectRailShownLoad === shownLoad && shownProject.current === projectId) {
-          if (projectRailCache?.projectId === projectId) projectRailCache = null;
+          dropProjectRail(projectId);
           // As in `load`: a reload asked before this answer does not show the project again.
           projectRailShownLoad = ++projectRailLoads;
           setListGone(true);
-          setLists(NO_LISTS);
         }
         // Otherwise the request already told the user why; "More" stays, so a click asks again.
       } finally {
@@ -455,35 +468,42 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     }
   };
 
+  /** The + on Your chats: a new chat that goes under that heading, so nobody else can read it, whatever the setting. */
+  const handleNewOwnChat = () => {
+    handleNewProjectChat();
+    useChatStore.setState({ onlyMeChatIn: projectId });
+  };
+
   const handleSelectConversation = () => {
     if (isMobile) closeMobile();
   };
+  // As in the main sidebar, the shared section may offer to start a chat with others, here in this project.
+  const sharedStart = chatSlots.useSharedChatsStart?.({ projectId, openNewChat: handleNewProjectChat }) ?? null;
 
-  // Both sections' rows, each chat once: one in both lists (it moved between their loads) keeps its shared place.
+  // Every section's rows, each chat once: one in two lists (it moved between their loads) keeps the first place.
   // A section's own rows are already distinct (`loadMore` adds only new ones).
   const listed = useMemo(() => {
-    const inShared = new Set(lists.shared.rows.map((row) => row._id));
-    const listedIn = (section: ProjectConversationSection) => (row: ProjectConversationRow) => ({ row, listedIn: section });
-    return [
-      ...lists.shared.rows.map(listedIn('shared')),
-      ...lists.own.rows.filter((row) => !inShared.has(row._id)).map(listedIn('own')),
-    ];
+    const seen = new Set<string>();
+    return SECTIONS.flatMap((listedIn) =>
+      lists[listedIn].rows.flatMap((conversation) => {
+        if (seen.has(conversation.id)) return [];
+        seen.add(conversation.id);
+        return [{ id: conversation.id, conversation, listedIn }];
+      }),
+    );
   }, [lists]);
-  const convIds = useMemo(() => new Set(listed.map(({ row }) => row._id)), [listed]);
+  const convIds = useMemo(() => new Set(listed.map(({ id }) => id)), [listed]);
+  // A chat still being written has no row yet: it goes where its row will, by what its author chose or, with no
+  // choice, by the project's setting, which the server applies.
   const pendingProjectChats = usePendingForSidebar(convIds, { projectId });
-
-  const rows = chatSlots.useVisibleConversations(
-    useMemo(
-      () =>
-        listed.map(({ row, listedIn }) => ({
-          row,
-          listedIn,
-          id: row._id,
-          conversation: toConversation(row, currentUserId, projectId),
-        })),
-      [listed, currentUserId, projectId],
+  const setting = project?.chatSharing === 'members' ? 'project' : 'private';
+  const pendingSections = useChatStore(
+    useShallow((s) =>
+      pendingProjectChats.map((p) => ownChatSection(s.slots[p.slotId]?.isShared, s.slots[p.slotId]?.projectVisibility ?? setting)),
     ),
   );
+
+  const rows = chatSlots.useVisibleConversations(listed);
   // A chat open here moves as soon as its slot learns it was shared, unshared or opened to the project.
   const liveKey = useChatStore((s) => liveSharingKey(s.slots, convIds));
   const live = useMemo(() => {
@@ -494,20 +514,16 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     }
     return sharing;
   }, [liveKey, readOverSlots]);
-  // An agent chat's slot says whether it can be continued privately, not whether it is shared: its row decides.
-  const placed = rows.map((entry) => ({
-    ...entry,
-    section: sectionOf(entry.listedIn, entry.conversation, entry.row.sessionType === 'agent' ? undefined : live.get(entry.id)),
-  }));
-  const sharedRows = placed.filter((entry) => entry.section === 'shared');
-  const ownRows = placed.filter((entry) => entry.section === 'own');
-  const groupsOf = (list: typeof placed) =>
-    getNonEmptyGroups(groupByTime(list, ({ row }) => row.lastActivityAt, { now: today }));
-  const sharedGroups = groupsOf(sharedRows);
-  const ownGroups = groupsOf(ownRows);
-  const hasMore = (section: ProjectConversationSection) => lists[section].page < lists[section].totalPages;
-  const renderGroups = (groups: typeof ownGroups) =>
-    groups.map(([label, groupRows]) => (
+  const rowsIn = (section: ProjectConversationSection) =>
+    rows.filter(
+      // An agent chat's slot says whether it can be continued privately, not whether it is shared: its row decides.
+      ({ id, conversation, listedIn }) =>
+        sectionOf(listedIn, conversation, conversation.agentKey ? undefined : live.get(id)) === section,
+    );
+  const renderGroups = (section: ProjectConversationSection) =>
+    getNonEmptyGroups(
+      groupByTime(rowsIn(section), ({ conversation }) => conversation.lastActivityAt, { now: today }),
+    ).map(([label, groupRows]) => (
       <Flex direction="column" key={label}>
         <Flex align="center" style={{ height: 28, padding: '0 var(--space-3)' }}>
           <Text size="1" style={{ color: 'var(--slate-11)' }}>
@@ -515,19 +531,49 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
           </Text>
         </Flex>
         <Flex direction="column" gap="1">
-          {groupRows.map(({ row, conversation }) => (
+          {groupRows.map(({ id, conversation }) => (
             <ChatSectionElement
-              key={row._id}
+              key={id}
               conversation={conversation}
-              isActive={currentConversationId === row._id}
+              isActive={currentConversationId === id}
               onClick={handleSelectConversation}
-              agentId={row.sessionType === 'agent' ? row.agentKey : undefined}
-              projectId={row.sessionType === 'agent' ? undefined : projectId}
+              agentId={conversation.agentKey}
+              projectId={conversation.projectId}
             />
           ))}
         </Flex>
       </Flex>
     ));
+
+  /** A section with its heading: one with nothing in it shows only when it has words for that. */
+  const renderSection = (
+    section: ProjectConversationSection,
+    title: string,
+    { onAdd, addAriaLabel, emptyText }: { onAdd?: () => void; addAriaLabel?: string; emptyText?: string } = {},
+  ) => {
+    const groups = renderGroups(section);
+    const pending = pendingProjectChats.filter((_, i) => pendingSections[i] === section);
+    const hasMore = lists[section].page < lists[section].totalPages;
+    const isEmpty = groups.length === 0 && pending.length === 0 && !hasMore;
+    if (isEmpty && !emptyText) return null;
+    return (
+      <Flex direction="column" gap="2" role="group" aria-label={title}>
+        <ChatSectionHeader title={title} size="rail" onAdd={onAdd} addAriaLabel={addAriaLabel} />
+        <Flex direction="column">
+          {isEmpty && (
+            <Text size="1" weight="medium" style={{ padding: '0 var(--space-3)', color: 'var(--text-secondary)' }}>
+              {emptyText}
+            </Text>
+          )}
+          {pending.map((p) => (
+            <GeneratingTitleItem key={p.slotId} slotId={p.slotId} />
+          ))}
+          {groups}
+          {hasMore && <MoreButton onClick={() => loadMore(section)} />}
+        </Flex>
+      </Flex>
+    );
+  };
 
   const backItem = (
     <SidebarItem
@@ -604,35 +650,21 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
               <ChatItemSkeleton key={i} />
             ))}
           </Flex>
-        ) : rows.length === 0 && pendingProjectChats.length === 0 && !hasMore('shared') && !hasMore('own') ? (
-          <Text size="1" style={{ padding: 'var(--space-2) var(--space-3)', color: 'var(--slate-11)' }}>
-            {t('chat.projects.noChats')}
-          </Text>
         ) : (
-          // Two sections, as in the main rail; a section with no chat in it is not shown.
+          // Group chats, as in the main rail, only when it has a chat or can start one; then the chats read through the
+          // project, when there are any; Your chats always, with a + for a chat only the viewer can see.
           <Flex direction="column" gap="4">
-            {(sharedGroups.length > 0 || hasMore('shared')) && (
-              <Flex direction="column" gap="2" role="group" aria-label={t('chat.sharedChats')}>
-                <ChatSectionHeader title={t('chat.sharedChats')} size="rail" />
-                <Flex direction="column">
-                  {renderGroups(sharedGroups)}
-                  {hasMore('shared') && <MoreButton onClick={() => loadMore('shared')} />}
-                </Flex>
-              </Flex>
-            )}
-            {(ownGroups.length > 0 || pendingProjectChats.length > 0 || hasMore('own')) && (
-              <Flex direction="column" gap="2" role="group" aria-label={t('chat.yourChats')}>
-                <ChatSectionHeader title={t('chat.yourChats')} size="rail" />
-                <Flex direction="column">
-                  {/* A chat still being written is the viewer's own, with nobody else in it yet. */}
-                  {pendingProjectChats.map((p) => (
-                    <GeneratingTitleItem key={p.slotId} slotId={p.slotId} />
-                  ))}
-                  {renderGroups(ownGroups)}
-                  {hasMore('own') && <MoreButton onClick={() => loadMore('own')} />}
-                </Flex>
-              </Flex>
-            )}
+            {renderSection('shared', t('chat.sharedChats'), {
+              onAdd: sharedStart?.onAdd,
+              addAriaLabel: sharedStart?.addLabel,
+              emptyText: sharedStart?.emptyText,
+            })}
+            {renderSection('project', t('chat.projects.sharedWithProject'))}
+            {renderSection('own', t('chat.yourChats'), {
+              onAdd: handleNewOwnChat,
+              addAriaLabel: t('chat.projects.newOnlyYouChat'),
+              emptyText: t('chat.yourChatsEmpty'),
+            })}
           </Flex>
         )}
       </Flex>
@@ -657,6 +689,8 @@ export function ProjectConversationsSidebar({ projectId }: ProjectConversationsS
   const closeMobile = useMobileSidebarStore((s) => s.close);
   const isMobileOpen = useMobileSidebarStore((s) => s.isOpen);
   const isMobile = useIsBelowDesktop();
+  // As in the chat page's rail: what others do in the listed chats reaches their rows. Never changes while the app runs.
+  chatSlots.useRailEffects?.();
   return (
     <SidebarBase
       header={<ChatSidebarHeader />}

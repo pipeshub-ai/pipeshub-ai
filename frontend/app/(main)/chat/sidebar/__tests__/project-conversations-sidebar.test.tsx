@@ -93,7 +93,7 @@ describe('project sidebar', () => {
   it('shows no "Failed to load" for a project just deleted or left in this tab', async () => {
     renderSidebar();
     expect(await screen.findByText('Launch plan')).toBeTruthy();
-    await waitFor(() => expect(screen.getByText('chat.projects.noChats')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('chat.yourChatsEmpty')).toBeTruthy());
 
     // What ProjectApi.remove and ProjectApi.leave write, while the page moves away.
     act(() => writeSwrKey(projectDetailKey('p1'), null));

@@ -696,6 +696,8 @@ export interface ChatResponseExtension {
 export interface ChatRowOptions {
   conversation: Conversation;
   agentId?: string;
+  /** Set in a project's list: a chat closed by its row's action goes back to that project. */
+  projectId?: string;
   ownerMenu: ReactNode;
   isHovered: boolean;
   /** The row's chat is the one open in the page. */
@@ -727,6 +729,13 @@ export interface QueueListExtension {
   rowTags(item: QueuedSend, opts: { paired: boolean; files: ReactNode }): ReactNode;
 }
 
+/** The project whose sidebar offers to start a chat with others. */
+export interface SharedChatsStartProject {
+  projectId: string;
+  /** Opens a new chat in the project, as the sidebar's own "New chat" does. */
+  openNewChat(): void;
+}
+
 /** How the rail's Shared chats section offers to start a chat with others. */
 export interface SharedChatsStart {
   /** The heading's +. */
@@ -745,8 +754,11 @@ export interface ChatSlots {
    * sets that have no rail effects leave it out.
    */
   useRailEffects?(): void;
-  /** Unset or `null`: Shared chats shows only while it has a chat, with no +. */
-  useSharedChatsStart?(): SharedChatsStart | null;
+  /**
+   * Unset or `null`: Shared chats shows only while it has a chat, with no +. In a project's sidebar it gets that
+   * project, and `openNewChat` opens a new chat in it, where the chat it starts goes.
+   */
+  useSharedChatsStart?(project?: SharedChatsStartProject): SharedChatsStart | null;
   /**
    * Drawn at the end of a rail list's "More": the mark of the loaded chats it hides. Unset: the rail draws the strongest
    * of their row marks.

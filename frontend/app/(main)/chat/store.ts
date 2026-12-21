@@ -36,6 +36,7 @@ import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import type { ProjectSummary } from './project-types';
+import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
 import { chatExtension } from '@/config';
 import { useCompareStore } from './compare/compare-store';
@@ -553,6 +554,13 @@ interface ChatState {
   projectsLoadedAt: number | null;
   /** `projectId` currently open in the workspace (`/chat?projectId=…`), or null. */
   activeProjectId: string | null;
+  /** The last project rail shown: kept after it leaves, so coming back to that project lists its chats at once. */
+  projectRail: ProjectRail | null;
+  /**
+   * The project whose next new chat only its author can see, whatever the project's setting: the + on Your chats asked
+   * for it. Gone once another chat, or another project, is on screen.
+   */
+  onlyMeChatIn: string | null;
 
   /** When set, agent sidebar lists + streaming prepends apply to this agent */
   agentSidebarAgentId: string | null;
@@ -830,6 +838,7 @@ interface ChatState {
   upsertProjectInList: (project: ProjectSummary) => void;
   removeProjectFromList: (projectId: string) => void;
   bumpProjectsVersion: () => void;
+  setProjectRail: (rail: ProjectRail | null) => void;
   setActiveProjectId: (projectId: string | null) => void;
   /** Open `open` could not learn which project the chat is in: its history or check failed. */
   chatProjectNotLearnt: (conversationId: string, open: number) => void;
@@ -1043,10 +1052,57 @@ export interface MoreChatsList {
 type RailList = 'conversations' | 'sharedConversations' | 'agentConversations' | 'agentSharedConversations';
 const RAIL_LISTS: RailList[] = ['conversations', 'sharedConversations', 'agentConversations', 'agentSharedConversations'];
 
+/** One section of a project's rail, as many pages of it as were loaded. */
+export interface ProjectRailSection {
+  rows: Conversation[];
+  page: number;
+  totalPages: number;
+}
+
+export type ProjectRailLists = Record<ProjectConversationSection, ProjectRailSection>;
+
+/** The last project rail shown: one project's chats, one person's. */
+export interface ProjectRail {
+  projectId: string;
+  userId: string | null;
+  lists: ProjectRailLists;
+  loadedAt: number;
+  /** `conversationsVersion` and `projectsVersion` at the load: a bump since means the rows are behind. */
+  versions: string;
+}
+
+const NO_RAIL_ROWS: Conversation[] = [];
+
+/** Every chat the project rail holds, whichever section it is in. */
+export function projectRailRows(rail: ProjectRail | null | undefined): Conversation[] {
+  return rail ? Object.values(rail.lists).flatMap((list) => list.rows) : NO_RAIL_ROWS;
+}
+
+/** Apply `change` to each section of the project rail; the same object back when nothing changed. */
+function patchProjectRail(rail: ProjectRail | null, change: (rows: Conversation[]) => Conversation[]): ProjectRail | null {
+  if (!rail) return rail;
+  let changed = false;
+  const patched = (list: ProjectRailSection): ProjectRailSection => {
+    const rows = change(list.rows);
+    if (rows.length === list.rows.length && rows.every((row, i) => row === list.rows[i])) return list;
+    changed = true;
+    return { ...list, rows };
+  };
+  const lists = { shared: patched(rail.lists.shared), project: patched(rail.lists.project), own: patched(rail.lists.own) };
+  return changed ? { ...rail, lists } : rail;
+}
+
+/** Slot fields of a new chat in `projectId`; `onlyMeChatIn` as the store had it before the slot was made active. */
+export function newProjectChatFields(projectId: string, onlyMeChatIn: string | null): Partial<ChatSlot> {
+  return { projectId, ...(onlyMeChatIn === projectId ? { projectVisibility: 'private' as const } : {}) };
+}
+
 /** A row and its place in each rail list, so Undo after an archive puts it back without a reload. */
 export interface RailRowsSnapshot {
   conversationId: string;
   places: Array<{ list: RailList; index: number; row: Conversation }>;
+  /** Its place in a project's rail. */
+  projectPlace?: { projectId: string; section: ProjectConversationSection; index: number; row: Conversation };
   /** Whose the agent's lists were when the row left them. */
   agentId: string | null;
 }
@@ -1138,6 +1194,8 @@ const initialState = {
   projectsVersion: 0,
   projectsLoadedAt: null as number | null,
   activeProjectId: null as string | null,
+  projectRail: null as ProjectRail | null,
+  onlyMeChatIn: null as string | null,
 
   agentSidebarAgentId: null as string | null,
   agentConversations: [] as Conversation[],
@@ -1344,6 +1402,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!existing) return state;
       return {
         activeSlotId: slotId,
+        onlyMeChatIn: null,
         slots: {
           ...state.slots,
           [slotId]: { ...existing, lastAccessedAt: Date.now() },
@@ -1433,7 +1492,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingCodingEngine: (choice) => set({ pendingCodingEngine: choice }),
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
-  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null }),
+  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null }),
 
   // ── Sidebar actions ──────────────────────────────────────────────
 
@@ -1867,7 +1926,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   moveConversationToTop: (conversationId, activity) =>
     set((state) => {
       const time = getConversationLastActivityMs;
-      const listed = [...state.conversations, ...state.sharedConversations, ...state.agentConversations];
+      const listed = [
+        ...state.conversations,
+        ...state.sharedConversations,
+        ...state.agentConversations,
+        ...projectRailRows(state.projectRail),
+      ];
       const [own] = listed.filter((c) => c.id === conversationId).sort((a, b) => time(b) - time(a));
       if (!own) return state;
       let at = own.lastActivityAt;
@@ -1894,12 +1958,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         conversations: toTop(state.conversations),
         sharedConversations: toTop(state.sharedConversations),
         agentConversations: toTop(state.agentConversations),
+        projectRail: patchProjectRail(state.projectRail, toTop),
         moreChats: patchMoreChatsRows(state.moreChats, (rows) => rows.map(touch)),
       };
       if (
         next.conversations === state.conversations &&
         next.sharedConversations === state.sharedConversations &&
         next.agentConversations === state.agentConversations &&
+        next.projectRail === state.projectRail &&
         next.moreChats === state.moreChats
       ) {
         return state;
@@ -1941,6 +2007,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       sharedConversations: state.sharedConversations.filter((c) => c.id !== conversationId),
       agentConversations: state.agentConversations.filter((c) => c.id !== conversationId),
       agentSharedConversations: state.agentSharedConversations.filter((c) => c.id !== conversationId),
+      projectRail: patchProjectRail(state.projectRail, (rows) => rows.filter((c) => c.id !== conversationId)),
       moreChats: patchMoreChatsRows(state.moreChats, (rows) => rows.filter((c) => c.id !== conversationId)),
       ...(forgetUnread ? { unreadConversationIds: withoutId(state.unreadConversationIds, conversationId) } : {}),
     }));
@@ -1954,12 +2021,30 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const index = state[list].findIndex((c) => c.id === conversationId);
       return index < 0 ? [] : [{ list, index, row: state[list][index] }];
     });
-    return { conversationId, places, agentId: state.agentConversationsAgentId };
+    const { projectRail: rail } = state;
+    const section = rail
+      ? (Object.keys(rail.lists) as ProjectConversationSection[]).find((s) => rail.lists[s].rows.some((c) => c.id === conversationId))
+      : undefined;
+    const rows = rail && section ? rail.lists[section].rows : NO_RAIL_ROWS;
+    const index = rows.findIndex((c) => c.id === conversationId);
+    return {
+      conversationId,
+      places,
+      ...(rail && section ? { projectPlace: { projectId: rail.projectId, section, index, row: rows[index] } } : {}),
+      agentId: state.agentConversationsAgentId,
+    };
   },
 
-  restoreRailRows: ({ conversationId, places, agentId }) =>
+  restoreRailRows: ({ conversationId, places, projectPlace, agentId }) =>
     set((state) => {
-      const patch: Partial<Record<RailList, Conversation[]>> = {};
+      const patch: Partial<Record<RailList, Conversation[]> & Pick<ChatState, 'projectRail'>> = {};
+      const { projectRail: rail } = state;
+      if (projectPlace && rail?.projectId === projectPlace.projectId && !projectRailRows(rail).some((c) => c.id === conversationId)) {
+        const list = rail.lists[projectPlace.section];
+        const rows = [...list.rows];
+        rows.splice(Math.min(projectPlace.index, rows.length), 0, projectPlace.row);
+        patch.projectRail = { ...rail, lists: { ...rail.lists, [projectPlace.section]: { ...list, rows } } };
+      }
       for (const { list, index, row } of places) {
         const agentList = list === 'agentConversations' || list === 'agentSharedConversations';
         if ((agentList && state.agentConversationsAgentId !== agentId) || state[list].some((c) => c.id === conversationId)) {
@@ -2031,6 +2116,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       agentSharedConversations: state.agentSharedConversations.map((c) =>
         c.id === conversationId ? { ...c, title: newTitle } : c
       ),
+      projectRail: patchProjectRail(state.projectRail, (rows) =>
+        rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
+      ),
       moreChats: patchMoreChatsRows(state.moreChats, (rows) =>
         rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
       ),
@@ -2069,6 +2157,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       isAgentConversationsLoading: false,
       isAgentMoreChatsPanelOpen: false,
       agentMoreChatsPagination: null,
+      projectRail: null,
       projects: [],
       projectsError: null,
       isProjectsLoading: false,
@@ -2099,7 +2188,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
   bumpProjectsVersion: () =>
     set((state) => ({ projectsVersion: state.projectsVersion + 1 })),
 
-  setActiveProjectId: (projectId) => set({ activeProjectId: projectId }),
+  setProjectRail: (rail) => set({ projectRail: rail }),
+
+  setActiveProjectId: (projectId) =>
+    set((state) => ({
+      activeProjectId: projectId,
+      // Not on null: the address names the new chat's project a moment before the page shows it.
+      ...(projectId !== null && projectId !== state.onlyMeChatIn ? { onlyMeChatIn: null } : {}),
+    })),
 
   chatProjectNotLearnt: (conversationId, open) =>
     set((state) => {
@@ -2536,7 +2632,7 @@ if (typeof window !== 'undefined') {
     'isConversationsLoading', 'conversationsError', 'pagination',
     'pendingConversations', 'isMoreChatsPanelOpen', 'moreChatsSectionType', 'moreChats',
     'agentSidebarAgentId', 'agentConversations', 'agentConversationsPagination',
-    'isAgentConversationsLoading', 'agentConversationsError', 'isAgentMoreChatsPanelOpen', 'agentMoreChatsPagination',
+    'projectRail', 'isAgentConversationsLoading', 'agentConversationsError', 'isAgentMoreChatsPanelOpen', 'agentMoreChatsPagination',
     'agentStreamTools',
     'agentToolCatalogFullNames',
     'agentChatConnectors',

@@ -98,6 +98,17 @@ class RailFocus {
     if (el) this.tryRestore();
   };
 
+  /**
+   * The rail's list swapped for another (a kept project rail giving way to the main lists on a refusal): focus taken
+   * away with the old one goes to the open chat's row in the new one, or its first control, as after the neutral state.
+   */
+  contentSwapped() {
+    if (!this.focusInRail || !focusLost() || this.neutral) return;
+    this.restore = this.conversationId;
+    this.waitingOn = null;
+    this.tryRestore();
+  }
+
   neutralRef = (el: HTMLElement | null) => {
     if (el) {
       this.neutral = el;
@@ -124,9 +135,10 @@ class RailFocus {
  * - focus the person has moved elsewhere since, and focus that was never in the rail, are left where they are.
  *
  * `listRef` goes on an element around the rail's list, `neutralRef` on the neutral state's own element, which must be
- * focusable (`tabIndex={-1}`).
+ * focusable (`tabIndex={-1}`). `contentKey` names what the list shows; when it changes, focus lost with the old list
+ * goes to the new one's open chat row, as above.
  */
-export function useRailFocus(conversationId: string | null): {
+export function useRailFocus(conversationId: string | null, contentKey?: string): {
   listRef: (el: HTMLElement | null) => void;
   neutralRef: (el: HTMLElement | null) => void;
 } {
@@ -145,6 +157,10 @@ export function useRailFocus(conversationId: string | null): {
       focus.stop();
     };
   }, [focus]);
+
+  useLayoutEffect(() => {
+    focus.contentSwapped();
+  }, [focus, contentKey]);
 
   // Every draw of the rail: the neutral state may have given way to the list that holds the row.
   useLayoutEffect(() => {

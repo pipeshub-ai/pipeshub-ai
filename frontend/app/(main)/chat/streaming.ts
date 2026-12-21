@@ -1435,6 +1435,8 @@ export async function streamMessageForSlot(
     lastDurableRun: null,
     routePending: true,
     streamingAssistantId: pendingAssistantId,
+    // A new project chat's author chose who can read it: its row and label say so from here on.
+    ...(request.projectId && request.projectVisibility ? { projectVisibility: request.projectVisibility } : {}),
     ...session?.startFields,
     threadAgentId: request.agentId ?? slot.threadAgentId ?? null,
     // `request.agentStreamTools` is `undefined` when every tool is

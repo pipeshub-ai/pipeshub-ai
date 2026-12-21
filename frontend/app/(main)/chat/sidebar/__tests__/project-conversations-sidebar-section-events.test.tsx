@@ -129,17 +129,21 @@ let projectId = '';
 const renderRail = () => render(<Theme><ProjectConversationsSidebar projectId={projectId} /></Theme>);
 
 const sharedSection = () => screen.queryByRole('group', { name: 'chat.sharedChats' });
+const projectSection = () => screen.queryByRole('group', { name: 'chat.projects.sharedWithProject' });
 const yourSection = () => screen.queryByRole('group', { name: 'chat.yourChats' });
 const titlesIn = (section: HTMLElement | null) =>
   section ? within(section).queryAllByTestId('row').map((el) => el.textContent) : [];
 const more = (section: HTMLElement | null) => (section ? within(section).queryByRole('button', { name: 'common.more' }) : null);
 
-type Section = 'shared' | 'own';
+type Section = 'shared' | 'project' | 'own';
 type ListParams = { page: number; limit: number; section?: Section };
 
 /** The server's rule for `section`, read from the rows as they are when the request comes. */
-const serverSectionOf = (r: ProjectConversationRow): Section =>
-  r.userId === ME && !r.isShared && r.projectVisibility !== 'project' ? 'own' : 'shared';
+const serverSectionOf = (r: ProjectConversationRow): Section => {
+  if (r.userId === ME) return r.isShared ? 'shared' : r.projectVisibility === 'project' ? 'project' : 'own';
+  // Someone else's: listed because the project can read it, or because this person was added to it.
+  return r.projectVisibility === 'project' ? 'project' : 'shared';
+};
 
 /** The server's rows: a test changes one in place, as a change made elsewhere does. */
 function serve(rows: ProjectConversationRow[]) {
@@ -200,7 +204,7 @@ afterEach(() => {
 });
 
 describe('project rail: a chat changed section somewhere else', () => {
-  it('moves a chat that is not open here to the shared section, and the sections\' totals follow', async () => {
+  it('moves a chat that is not open here to the project\'s section, and the sections\' totals follow', async () => {
     const rows = world();
     serve(rows);
     renderRail();
@@ -214,18 +218,18 @@ describe('project rail: a chat changed section somewhere else', () => {
     rows[0]!.projectVisibility = 'project';
     await serverSends({ conversationId: 'Mine 1', projectId });
 
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Mine 1']));
     expect(titlesIn(yourSection())).not.toContain('Mine 1');
     expect(titlesIn(yourSection())).toHaveLength(PAGE);
     // Ten of mine left: no next page any more.
     expect(more(yourSection())).toBeNull();
     // One read of each section's first page.
-    expect(listCalls() - before).toBe(2);
+    expect(listCalls() - before).toBe(3);
 
     // Shared with nobody again and private: back under Your chats.
     rows[0]!.projectVisibility = 'private';
     await serverSends({ conversationId: 'Mine 1', projectId });
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Already shared']));
+    await waitFor(() => expect(projectSection()).toBeNull());
     expect(titlesIn(yourSection())).toContain('Mine 1');
     expect(more(yourSection())).not.toBeNull();
   });
@@ -276,8 +280,9 @@ describe('project rail: a chat changed section somewhere else', () => {
     }
     await settle();
 
-    expect(listCalls() - before).toBe(2);
-    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Mine 2', 'Already shared']);
+    expect(listCalls() - before).toBe(3);
+    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(projectSection())).toEqual(['Mine 2']);
   });
 
   it('reads once more after a read that was already out when an event came, never more', async () => {
@@ -297,20 +302,20 @@ describe('project rail: a chat changed section somewhere else', () => {
     const before = listCalls();
     await serverSends({ conversationId: 'Mine 1', projectId });
     await settle();
-    expect(listCalls() - before).toBe(2);
+    expect(listCalls() - before).toBe(3);
 
     // Changed after that read began: it may have read the chat as it was.
     rows[0]!.isShared = true;
     await serverSends({ conversationId: 'Mine 1', projectId });
     await serverSends({ conversationId: 'Mine 1', projectId });
     await settle();
-    expect(listCalls() - before).toBe(2);
+    expect(listCalls() - before).toBe(3);
 
     await act(async () => release());
-    await waitFor(() => expect(listCalls() - before).toBe(4));
+    await waitFor(() => expect(listCalls() - before).toBe(6));
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
     await settle();
-    expect(listCalls() - before).toBe(4);
+    expect(listCalls() - before).toBe(6);
   });
 
   it('stops listening once the rail is gone', async () => {
@@ -333,21 +338,21 @@ describe('project rail: a chat changed section somewhere else', () => {
     // Made readable by the project on the owner's phone; this tab's slot still says private.
     rows[0]!.projectVisibility = 'project';
     await serverSends({ conversationId: 'Mine 1', projectId });
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Mine 1']));
     expect(titlesIn(yourSection())).not.toContain('Mine 1');
 
     // It stays there: nothing that renders the rail again brings the older slot back.
     await settle();
     act(() => useChatStore.getState().updateSlot(slotId, { isOwner: true }));
     await settle();
-    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(projectSection())).toEqual(['Mine 1']);
 
     // Made private again here: the slot says what it said before, and the server's event for this change refiles it.
     act(() => useChatStore.getState().updateSlot(slotId, { projectVisibility: 'private' }));
     rows[0]!.projectVisibility = 'private';
     await serverSends({ conversationId: 'Mine 1', projectId });
     await waitFor(() => expect(titlesIn(yourSection())).toContain('Mine 1'));
-    expect(titlesIn(sharedSection())).toEqual(['Already shared']);
+    expect(projectSection()).toBeNull();
   });
 
   it('keeps the chat where the read after the event put it when the rail is shown again from its cache', async () => {
@@ -386,7 +391,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     rows[0]!.isShared = true;
     await socketEmits('connect');
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
-    expect(listCalls() - before).toBe(2);
+    expect(listCalls() - before).toBe(3);
 
     // A burst of events around a reconnect reads once.
     await socketEmits('disconnect');
@@ -394,7 +399,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     await serverSends({ conversationId: 'Mine 2', projectId });
     await serverSends({ conversationId: 'Mine 3', projectId });
     await settle();
-    expect(listCalls() - before).toBe(4);
+    expect(listCalls() - before).toBe(6);
   });
 
   it('stops listening for reconnects once the rail is gone', async () => {
@@ -420,14 +425,14 @@ describe('project rail: a chat changed section somewhere else', () => {
     // Made readable by the project on the owner's phone; the event reached no socket of this tab.
     rows[0]!.projectVisibility = 'project';
     await socketEmits('connect');
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Mine 1']));
     expect(titlesIn(yourSection())).not.toContain('Mine 1');
-    expect(listCalls() - before, 'one read of both sections').toBe(2);
+    expect(listCalls() - before, 'one read of every section').toBe(3);
 
     // It stays there.
     act(() => useChatStore.getState().updateSlot(slotId, { isOwner: true }));
     await settle();
-    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(projectSection())).toEqual(['Mine 1']);
   });
 
   it('an event landing before the reconnect read starts still lets that read win over every older slot', async () => {
@@ -442,15 +447,15 @@ describe('project rail: a chat changed section somewhere else', () => {
     rows[0]!.projectVisibility = 'project';
     await socketEmits('connect');
     await serverSends({ conversationId: 'Mine 2', projectId });
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
+    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Mine 1']));
 
     act(() => useChatStore.getState().updateSlot(slotId, { isOwner: true }));
     await settle();
-    expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']);
+    expect(titlesIn(projectSection())).toEqual(['Mine 1']);
     expect(titlesIn(yourSection())).not.toContain('Mine 1');
   });
 
-  it('a socket not yet connected when the rail began listening reads both sections once on its first connect: a change before it reached nobody', async () => {
+  it('a socket not yet connected when the rail began listening reads the sections once on its first connect: a change before it reached nobody', async () => {
     fakeSocket.connected = false;
     const rows = world();
     serve(rows);
@@ -462,9 +467,9 @@ describe('project rail: a chat changed section somewhere else', () => {
     fakeSocket.connected = true;
     await socketEmits('connect');
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
-    expect(listCalls() - before).toBe(2);
+    expect(listCalls() - before).toBe(3);
     await socketEmits('connect');
     await settle();
-    expect(listCalls() - before, 'only the first connect').toBe(2);
+    expect(listCalls() - before, 'only the first connect').toBe(3);
   });
 });

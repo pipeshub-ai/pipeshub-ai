@@ -20,10 +20,12 @@ const h = vi.hoisted(() => ({
   archiveConversation: vi.fn(),
   restoreConversation: vi.fn(),
   renameConversation: vi.fn(),
+  deleteConversation: vi.fn(),
+  router: { push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() },
 }));
 
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn(), prefetch: vi.fn() }),
+  useRouter: () => h.router,
   useSearchParams: () => new URLSearchParams(''),
   usePathname: () => '/chat/',
 }));
@@ -41,6 +43,7 @@ vi.mock('@/chat/api', async (importActual) => ({
     archiveConversation: h.archiveConversation,
     restoreConversation: h.restoreConversation,
     renameConversation: h.renameConversation,
+    deleteConversation: h.deleteConversation,
   },
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
@@ -74,7 +77,7 @@ function row(id: string, title: string, isShared: boolean) {
   };
 }
 
-const ROWS = { shared: [row('c-shared', 'Launch review', true)], own: [row('c-own', 'Draft notes', false)] };
+const ROWS = { shared: [row('c-shared', 'Launch review', true)], project: [], own: [row('c-own', 'Draft notes', false)] };
 
 let projectNo = 0;
 let projectId = '';
@@ -106,17 +109,20 @@ beforeEach(() => {
   useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
   projectId = `p-menus-${++projectNo}`;
   h.get.mockResolvedValue({ _id: projectId, name: 'Launch plan', color: '#f00' });
-  h.listConversations.mockImplementation((_p: string, params: { section: 'shared' | 'own' }) =>
+  h.listConversations.mockImplementation((_p: string, params: { section: keyof typeof ROWS }) =>
     Promise.resolve({
       conversations: ROWS[params.section],
       pagination: { page: 1, limit: 10, totalCount: 1, totalPages: 1 },
     }),
   );
-  for (const fn of [h.setConversationProject, h.archiveConversation, h.restoreConversation, h.renameConversation]) {
+  for (const fn of [h.setConversationProject, h.archiveConversation, h.restoreConversation, h.renameConversation, h.deleteConversation]) {
     fn.mockResolvedValue(undefined);
   }
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  window.history.replaceState(null, '', '/');
+});
 
 const renderRail = () => renderInTheme(<ProjectConversationsSidebar projectId={projectId} />);
 
@@ -174,5 +180,35 @@ describe('the project rail with its real rows', () => {
 
     await waitFor(() => expect(h.archiveConversation).toHaveBeenCalledWith('c-shared'));
     expect(h.archiveConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refused archive brings the row back where it was', async () => {
+    let refuse: () => void = () => {};
+    h.archiveConversation.mockReturnValue(new Promise<void>((_resolve, reject) => (refuse = () => reject(new Error('500')))));
+    renderRail();
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Launch review' })).toBeTruthy());
+
+    await choose('Launch review', 'Archive');
+    expect(screen.queryByRole('link', { name: 'Launch review' })).toBeNull();
+
+    await act(async () => refuse());
+    expect(within(section(testI18n.t('chat.sharedChats'))).getByRole('link', { name: 'Launch review' })).toBeTruthy();
+  });
+
+  it.each(['Archive', 'Delete'])('%s of the chat open in the page goes back to the project', async (action) => {
+    window.history.replaceState(null, '', `/chat/?projectId=${projectId}&conversationId=c-own`);
+    renderRail();
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Draft notes' })).toBeTruthy());
+
+    await choose('Draft notes', action);
+    if (action === 'Delete') {
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'DELETE' } });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      });
+    }
+
+    await waitFor(() => expect(h.router.replace).toHaveBeenCalledWith(`/chat/?projectId=${projectId}`));
   });
 });

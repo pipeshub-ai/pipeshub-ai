@@ -62,10 +62,11 @@ export interface ProjectConversationRow {
 }
 
 /**
- * One section of the project's chat list: `own` is the caller's chats with nobody else in them that the project
- * cannot read; `shared` is every other chat the caller can see in the project.
+ * One section of the project's chat list. `shared`: chats with other people that the caller is in, their own with
+ * people added or someone else's they were added to. `project`: chats they read only because the project can, their own
+ * with nobody added included. `own`: their own that nobody else can read.
  */
-export type ProjectConversationSection = 'shared' | 'own';
+export type ProjectConversationSection = 'shared' | 'project' | 'own';
 
 export interface ProjectConversationsResult {
   conversations: ProjectConversationRow[];

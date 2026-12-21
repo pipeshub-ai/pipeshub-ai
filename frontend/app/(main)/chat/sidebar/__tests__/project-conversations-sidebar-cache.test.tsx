@@ -42,11 +42,11 @@ vi.mock('@/lib/store/mobile-sidebar-store', () => ({
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/project-api')>()),
-  // Every chat here is in "Your chats": `h.listConversations` answers that section, and the shared one is empty.
+  // Every chat here is in "Your chats": `h.listConversations` answers that section, and the others are empty.
   ProjectApi: {
     get: h.get,
     listConversations: (projectId: string, params?: { section?: string }, options?: unknown) =>
-      params?.section === 'shared'
+      params?.section !== 'own'
         ? Promise.resolve({ conversations: [], pagination: { page: 1, limit: 10, totalCount: 0, totalPages: 1 } })
         : h.listConversations(projectId, params, options),
   },

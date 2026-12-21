@@ -384,7 +384,7 @@ function answerProject(a: ProjectAnswer, ms: number) {
 }
 
 // ── The DOM watch ──
-interface Frame { t: number; mode: string; search: string; name: boolean; id: boolean; secretChat: boolean; messages: boolean; rail: boolean; focus: string }
+interface Frame { t: number; mode: string; search: string; name: boolean; id: boolean; secretChat: boolean; messages: boolean; rail: boolean; held: boolean; focus: string }
 /** Where keyboard focus is: `body` (lost), `row:<chat>` (a rail row's link), `rail` (elsewhere in the rail), or `page`. */
 function focusOf(): string {
   const a = document.activeElement;
@@ -410,6 +410,8 @@ function snapshot(): Frame {
     secretChat: html.includes('Secret plan chat'),
     messages: html.includes('You get 25 days a year.'),
     rail: (side?.getAttribute('data-key') ?? '').startsWith('project:'),
+    // The rail on screen kept through a click on one of its rows while that open waits (`chat/sidebar/index.tsx`).
+    held: document.querySelector('[data-rail-held]') !== null,
     focus: focusOf(),
   };
 }
@@ -468,6 +470,20 @@ function nameOutsideView(): string[] {
     .filter((f) => (f.name || f.secretChat) && !(f.rail && f.mode === `project:${P}`))
     .map((f) => `${Math.round(f.t)}ms ${f.mode} ${f.search}`);
 }
+
+/**
+ * Frames from `from` that, by `before`, draw more than a rail click's hold may: anything but P's rail kept as it was
+ * (held), with none of the chat's messages, once the address names `conv`.
+ */
+function beyondHold(from: number, before: number, conv: string): string[] {
+  return frames
+    .slice(from)
+    .filter((f) => f.t < before && f.search.includes(`conversationId=${conv}`))
+    .filter((f) => f.mode !== `project:${P}` || !f.held || f.messages)
+    .map((f) => `${Math.round(f.t)}ms ${f.mode} held=${f.held} messages=${f.messages}`);
+}
+/** The rail's own element: the same one before and after a hold means it was kept, not drawn again. */
+const railElement = () => document.querySelector('[data-chat-rail-list] > *');
 
 afterEach(() => {
   observer?.disconnect();
@@ -761,7 +777,7 @@ describe('a failed read of the project (500) grants nothing and is not read as a
 
 // ── 4. Inside the app: a project's own list, a new chat, a move ──
 describe('opening a chat from inside its project keeps the project view', () => {
-  it("a row of the project's rail: a neutral rail and no messages until this open's own answers, then the project's view", { timeout: 20000 }, async () => {
+  it("a row of the project's rail: the rail stays as it was, no messages until this open's own answers, then the project's view", { timeout: 20000 }, async () => {
     fetchConversation.mockImplementation((id: string) =>
       later(id === 'conv-1' ? 300 : 0, () => ({ ...detail(P), conversation: { ...detail(P).conversation, id } })),
     );
@@ -771,15 +787,17 @@ describe('opening a chat from inside its project keeps the project view', () => 
     expect(frames.at(-1)!.rail).toBe(true);
     const mark = frames.length;
     net.calls.length = 0;
+    const rail = railElement();
     const clickAt = performance.now() - t0;
     await clickRow('conv-1', 600);
     const after = frames.slice(mark);
-    // Until the chat's history answers (300 ms), nothing of the project, no other list, no messages.
-    const early = after.filter((f) => f.t < clickAt + 250);
-    expect(early.length).toBeGreaterThan(0);
-    expect(early.filter((f) => f.mode !== 'opening' || f.name || f.secretChat || f.messages).map((f) => `${Math.round(f.t - clickAt)}ms ${f.mode}`)).toEqual([]);
-    expect(after.filter((f) => f.mode === 'main')).toEqual([]);
+    // Until the chat's history answers (300 ms): the rail as it was on screen, kept, and none of the chat's messages.
+    expect(after.filter((f) => f.t < clickAt + 250 && f.held).length).toBeGreaterThan(0);
+    expect(beyondHold(mark, clickAt + 250, 'conv-1')).toEqual([]);
+    expect(after.filter((f) => f.mode === 'main' || f.mode === 'opening')).toEqual([]);
+    expect(railElement()).toBe(rail);
     expect(after.at(-1)!.mode).toBe(`project:${P}`);
+    expect(after.at(-1)!.held).toBe(false);
     expect(after.at(-1)!.messages).toBe(true);
     expect(sharedProjectReads()).toHaveLength(1);
     expect(window.location.search).toBe(`?projectId=${P}&conversationId=conv-1`);
@@ -1810,7 +1828,7 @@ describe('a link or Back to an address this open rewrote itself earlier is a new
   });
 });
 
-describe('a rail click shows nothing of the project until this open’s own answers', () => {
+describe('a rail click keeps the rail on screen, and nothing more, until this open’s own answers', () => {
   beforeEach(() => {
     world.convProject = { 'conv-1': P, 'conv-2': P };
     world.convMs = {};
@@ -1826,18 +1844,21 @@ describe('a rail click shows nothing of the project until this open’s own answ
       .filter((f) => f.t < before && (f.rail || f.name || f.secretChat || f.messages))
       .map((f) => `${Math.round(f.t)}ms ${f.mode} ${f.search}`);
 
-  it('a click in P’s rail while its home’s answer is still out: neutral until the chat’s history says where it is', { timeout: 20000 }, async () => {
+  it('a click in P’s rail while its home’s answer is still out: the rail stays, still with nothing of P, until the chat’s history says where it is', { timeout: 20000 }, async () => {
     world.projMs[P] = 300;
     await open(`projectId=${P}`, 400);
     world.convMs['conv-2'] = 1200;
     const mark = frames.length;
     const clickAt = performance.now() - t0;
     await clickRow('conv-2', 1600);
-    expect(ofP(mark, clickAt + 1100)).toEqual([]);
+    // The chat is not drawn before its history says where it is; the rail shows only what this open was told yes for.
+    expect(frames.slice(mark).filter((f) => f.t < clickAt + 1100 && f.messages)).toEqual([]);
+    expect(frames.slice(mark).some((f) => f.held)).toBe(true);
+    expect(beyondHold(mark, clickAt + 1100, 'conv-2')).toEqual([]);
     expect(frames.at(-1)!.mode).toBe(`project:${P}`);
   });
 
-  it('a click in P’s rail once its home was told yes: still neutral until this open’s own answers', { timeout: 20000 }, async () => {
+  it('a click in P’s rail once its home was told yes: the rail stays as it was, no messages until this open’s own answers', { timeout: 20000 }, async () => {
     await open(`projectId=${P}`, 300);
     expect(frames.at(-1)!.name).toBe(true);
     world.convMs['conv-2'] = 1200;
@@ -1845,20 +1866,78 @@ describe('a rail click shows nothing of the project until this open’s own answ
     const mark = frames.length;
     const clickAt = performance.now() - t0;
     await clickRow('conv-2', 1600);
-    expect(ofP(mark, clickAt + 1100)).toEqual([]);
-    expect(frames.slice(mark).filter((f) => f.mode === 'main')).toEqual([]);
+    expect(frames.slice(mark).some((f) => f.held && f.name)).toBe(true);
+    expect(beyondHold(mark, clickAt + 1100, 'conv-2')).toEqual([]);
+    expect(frames.slice(mark).filter((f) => f.mode === 'main' || f.mode === 'opening')).toEqual([]);
     expect(frames.at(-1)!.mode).toBe(`project:${P}`);
     expect(sharedProjectReads()).toHaveLength(1);
   });
 
-  it('a click in P’s rail on a chat opened before: neutral until its check answers, never its cached messages', { timeout: 20000 }, async () => {
+  it('a click in P’s rail on a chat opened before: the rail stays until its check answers, never its cached messages', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=conv-2`, 400);
     await clickRow('conv-1', 400);
     world.convMs['conv-2'] = 600;
     const mark = frames.length;
     const clickAt = performance.now() - t0;
     await clickRow('conv-2', 1000);
-    expect(ofP(mark, clickAt + 500)).toEqual([]);
+    expect(frames.slice(mark).some((f) => f.held)).toBe(true);
+    expect(beyondHold(mark, clickAt + 500, 'conv-2')).toEqual([]);
+    expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+  });
+
+  it('its history never answers: the rail is kept for the wait at most, then the plain view', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    world.convMs['conv-2'] = 'hang';
+    const mark = frames.length;
+    const clickAt = performance.now() - t0;
+    await clickRow('conv-2', PROJECT_VIEW_WAIT_MS + 600);
+    const after = frames.slice(mark);
+    expect(after.some((f) => f.held)).toBe(true);
+    expect(after.filter((f) => f.held && f.t > clickAt + PROJECT_VIEW_WAIT_MS + 200)).toEqual([]);
+    expect(beyondHold(mark, clickAt + PROJECT_VIEW_WAIT_MS - 100, 'conv-2')).toEqual([]);
+    expect(after.at(-1)!.mode).toBe('main');
+    expect(after.at(-1)!.name || after.at(-1)!.secretChat).toBe(false);
+  });
+
+  it('removed from P, then a click in its rail: only the rail already on screen, no read of its chats, then the plain view once refused', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    expect(frames.at(-1)!.secretChat).toBe(true);
+    world.access[P] = 403;
+    world.projMs[P] = 200;
+    const lists = calls('project.listConversations').length;
+    const mark = frames.length;
+    await clickRow('conv-2', 800);
+    const after = frames.slice(mark);
+    expect(after.some((f) => f.held)).toBe(true);
+    expect(after.filter((f) => f.messages)).toEqual([]);
+    expect(calls('project.listConversations')).toHaveLength(lists);
+    expect(after.at(-1)!.mode).toBe('main');
+    expect(after.at(-1)!.name || after.at(-1)!.secretChat).toBe(false);
+  });
+
+  it('a row whose link carries orgId, dropped from the address once drawn: still the same click, the rail kept', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    world.convMs['conv-2'] = 600;
+    const link = document.querySelector<HTMLAnchorElement>(`[data-testid="sidebar"] a[href*="conversationId=conv-2"]`)!;
+    // As a link can carry the org; the address Next draws has none.
+    link.setAttribute('href', `${link.getAttribute('href')}&orgId=org-1`);
+    const mark = frames.length;
+    const clickAt = performance.now() - t0;
+    await clickRow('conv-2', 1000);
+    expect(window.location.search).not.toContain('orgId');
+    expect(frames.slice(mark).some((f) => f.held)).toBe(true);
+    expect(beyondHold(mark, clickAt + 500, 'conv-2')).toEqual([]);
+    expect(frames.slice(mark).filter((f) => f.mode === 'opening' || f.mode === 'main')).toEqual([]);
+    expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+  });
+
+  it('a link naming P (not a click in its rail) still waits in the neutral state, the rail on screen or not', { timeout: 20000 }, async () => {
+    await open(`projectId=${P}&conversationId=conv-1`, 400);
+    world.convMs['conv-2'] = 300;
+    const mark = frames.length;
+    await go(`projectId=${P}&conversationId=conv-2`, 900);
+    expect(frames.slice(mark).some((f) => f.mode === 'opening')).toBe(true);
+    expect(frames.slice(mark).filter((f) => f.held)).toEqual([]);
     expect(frames.at(-1)!.mode).toBe(`project:${P}`);
   });
 });
@@ -2034,7 +2113,7 @@ describe('a click that navigates nowhere keeps no rail for a later open', () => 
     expect(drawnOf(mark)).toEqual([]);
   });
 
-  it('a member, the chat opened from a notice (its address names a message): a click on its row is a navigation, neutral while it loads, then the rail', { timeout: 20000 }, async () => {
+  it('a member, the chat opened from a notice (its address names a message): a click on its row is a navigation, the rail kept while it loads, then its view', { timeout: 20000 }, async () => {
     world.lists = { [P]: ['conv-1', 'conv-2'] };
     rows.real = true;
     await open(`projectId=${P}&conversationId=conv-1&messageId=m-1`, 700);
@@ -2045,8 +2124,9 @@ describe('a click that navigates nowhere keeps no rail for a later open', () => 
     const clickAt = performance.now() - t0;
     await clickRow('conv-1', 1200);
     const after = frames.slice(mark);
-    expect(after.filter((f) => f.t < clickAt + 250 && (f.rail || f.name || f.messages))).toEqual([]);
-    expect(after.filter((f) => f.mode === 'main')).toEqual([]);
+    // The row's address is not the notice's (no message named): a new open, the rail kept while it waits.
+    expect(after.filter((f) => f.t < clickAt + 250 && !f.search.includes('messageId') && (f.messages || !f.held))).toEqual([]);
+    expect(after.filter((f) => f.mode === 'main' || f.mode === 'opening')).toEqual([]);
     expect(after.at(-1)!.mode).toBe(`project:${P}`);
   });
 });
@@ -2247,7 +2327,7 @@ describe('keyboard focus through a rail click', () => {
   }
   const focusAfter = (from: number) => frames.slice(from).map((f) => `${f.mode} ${f.focus}`);
 
-  it('a member: focus stays in the rail while it is neutral, then is on the clicked chat’s row in the project’s view', { timeout: 20000 }, async () => {
+  it('a member: focus stays on the clicked row while the rail is kept, and there in the project’s view', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=conv-1`, 400);
     expect(frames.at(-1)!.mode).toBe(`project:${P}`);
     world.convMs['conv-2'] = 300;
@@ -2255,18 +2335,19 @@ describe('keyboard focus through a rail click', () => {
     enterOnRow('conv-2');
     await settle(900);
     const after = frames.slice(mark);
-    expect(after.some((f) => f.mode === 'opening')).toBe(true);
+    expect(after.some((f) => f.held)).toBe(true);
+    expect(after.filter((f) => f.mode === 'opening')).toEqual([]);
     expect(focusAfter(mark).filter((f) => f.endsWith(' body') || f.endsWith(' page'))).toEqual([]);
-    expect(after.filter((f) => f.mode === 'opening' && f.focus !== 'rail').map((f) => `${Math.round(f.t)}ms ${f.focus}`)).toEqual([]);
+    expect(after.filter((f) => f.held && f.focus !== 'row:conv-2').map((f) => `${Math.round(f.t)}ms ${f.focus}`)).toEqual([]);
     expect(frames.at(-1)!.mode).toBe(`project:${P}`);
     expect(document.activeElement).toBe(rowLink('conv-2'));
   });
 
-  it('the neutral rail is a busy status named as loading, its placeholder rows hidden from assistive technology', { timeout: 20000 }, async () => {
+  it('the neutral rail (a link naming the project) is a busy status named as loading, its placeholder rows hidden from assistive technology', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=conv-1`, 400);
     world.convMs['conv-2'] = 'hang';
-    enterOnRow('conv-2');
-    await settle(200);
+    act(() => rowLink('conv-2')!.focus());
+    await go(`projectId=${P}&conversationId=conv-2`, 200);
     expect(frames.at(-1)!.mode).toBe('opening');
     const status = document.querySelector('[data-testid="sidebar"] [role="status"]');
     expect(status).not.toBeNull();
@@ -2278,19 +2359,20 @@ describe('keyboard focus through a rail click', () => {
     }
   });
 
-  it('removed from the project meanwhile: focus stays in the rail through the neutral state and the plain view', { timeout: 20000 }, async () => {
+  it('removed from the project meanwhile: focus stays in the rail through the kept rail and the plain view', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=conv-1`, 400);
     world.access[P] = 403;
     world.projMs[P] = 200;
     const mark = frames.length;
     enterOnRow('conv-2');
     await settle(800);
-    expect(frames.slice(mark).some((f) => f.mode === 'opening')).toBe(true);
+    expect(frames.slice(mark).some((f) => f.held)).toBe(true);
+    expect(frames.slice(mark).filter((f) => f.messages)).toEqual([]);
     expect(focusAfter(mark).filter((f) => f.endsWith(' body') || f.endsWith(' page'))).toEqual([]);
     expect(frames.at(-1)!.mode).toBe('main');
   });
 
-  it('focus moved elsewhere while neutral stays where the person put it', { timeout: 20000 }, async () => {
+  it('focus moved elsewhere while the rail is kept stays where the person put it', { timeout: 20000 }, async () => {
     await open(`projectId=${P}&conversationId=conv-1`, 400);
     world.convMs['conv-2'] = 400;
     const elsewhere = document.createElement('button');
@@ -2298,7 +2380,7 @@ describe('keyboard focus through a rail click', () => {
     try {
       enterOnRow('conv-2');
       await settle(100);
-      expect(frames.at(-1)!.mode).toBe('opening');
+      expect(frames.at(-1)!.held).toBe(true);
       act(() => elsewhere.focus());
       await settle(800);
       expect(frames.at(-1)!.mode).toBe(`project:${P}`);
