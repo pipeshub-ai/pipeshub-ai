@@ -316,3 +316,15 @@ class TestLoopFailures:
         failures.failed(exc, retry_in_s=1)
         (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
         assert line.levelno == logging.ERROR and "redis went away" in log_record_fields(line)["error_message"]
+
+    def test_the_escalated_failure_never_quotes_a_payload(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = _validation_error()
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.WARNING, include_error_text=False)
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.consecutive = failures.ERROR_EVERY - 1
+        failures._last = time.monotonic()
+        failures.failed(exc, retry_in_s=1)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        fields = log_record_fields(line)
+        assert line.levelno == logging.ERROR and line.exc_text  # the stack's frames stay
+        assert SEEDED not in " ".join([str(fields), line.exc_text])

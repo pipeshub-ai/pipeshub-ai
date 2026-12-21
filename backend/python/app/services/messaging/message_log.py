@@ -243,5 +243,6 @@ class LoopFailures:
             log_event(self.logger, "consumer.loop_failed", level=level, error_class=classify_error(exc),
                       error_type=type(exc).__name__, **fields)
             return
-        log_failure(self.logger, "consumer.loop_failed", exc, level=level, stacklevel=2, **fields)
+        log_failure(self.logger, "consumer.loop_failed", exc, level=level, include_error_text=not _quotes_input(exc),
+                    stacklevel=2, **fields)
 
