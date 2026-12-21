@@ -198,6 +198,17 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(f"unclaimed harness file: {self.AREA}/test_c.py", done.stderr)
 
+    def test_a_harness_file_is_looked_for_in_this_tree_not_the_callers_repository(self) -> None:
+        self.write(f"{self.AREA}/test_c.py", "def test_four(): pass\n")
+        self.commit()
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], env=inv.git_env(), check=True)
+
+            done = self.check(GIT_DIR=f"{other}/.git", GIT_WORK_TREE=other)
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unclaimed harness file", done.stderr)
+
     def test_a_map_that_does_not_load_fails(self) -> None:
         for broken in ("{", '{"components": [{"id": "WRK"}]}'):
             with self.subTest(broken):

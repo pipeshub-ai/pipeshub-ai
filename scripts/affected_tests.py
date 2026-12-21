@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness_test_inventory import ROOT, glob_to_regex, load_components, walk  # noqa: E402
+from harness_test_inventory import ROOT, git_env, glob_to_regex, load_components, walk  # noqa: E402
 
 BASE = os.environ.get("AFFECTED_TESTS_BASE", "origin/main")
 LANE = os.environ.get("PXH_LANE", "")
@@ -341,7 +341,7 @@ def unclaimed_harness_files(cwd: Path = ROOT) -> list[str]:
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True, text=True).stdout
 
 
 def default_range(cwd: Path = ROOT, base: str = BASE) -> str:
