@@ -27,6 +27,7 @@ from app.embedding_main import (
     EncodeGate,
     EncodePriority,
     ModelManager,
+    ModelMissingOffline,
     _compute_expected_total_bytes,
     _format_embedding_vector,
     _local_model_in_use,
@@ -514,7 +515,7 @@ class TestModelManager:
                     "app.embedding_main.asyncio.to_thread",
                     side_effect=_passthrough_to_thread,
                 ):
-                    with pytest.raises(RuntimeError, match=r"python -m app\.ai_mode\.prefetch remote-model$"):
+                    with pytest.raises(ModelMissingOffline, match=r"python -m app\.ai_mode\.prefetch remote-model$"):
                         await manager.get_model("remote-model")
         # Offline means no download attempt at all, not one that fails.
         mock_download.assert_not_called()
@@ -689,6 +690,23 @@ class TestEmbeddingServerEdgeCases:
         assert response.status_code == 500
         assert response.json()["detail"] == "Failed to generate embeddings"
         assert "input text" not in response.text
+
+    def test_create_embeddings_for_a_model_missing_offline_answers_how_to_fetch_it(self, client) -> None:
+        from app.ai_mode.prefetch import missing_model_message
+
+        test_client, mock_manager = client
+        message = missing_model_message(DEFAULT_EMBEDDING_MODEL)
+        mock_manager.encode = AsyncMock(side_effect=ModelMissingOffline(message))
+
+        response = test_client.post(
+            "/v1/embeddings",
+            json={"model": DEFAULT_EMBEDDING_MODEL, "input": "hello"},
+        )
+
+        # Not a 503: the embedding clients retry that, and a retry cannot succeed until the model is fetched.
+        assert response.status_code == 500
+        assert response.json()["detail"] == message
+        assert "python -m app.ai_mode.prefetch" in response.json()["detail"]
 
     def test_lifespan_continues_when_warmup_fails(self):
         mock_manager = MagicMock(spec=ModelManager)

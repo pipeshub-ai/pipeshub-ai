@@ -512,6 +512,11 @@ class EncodeAbandoned(Exception):
     """The caller left before its vectors were wanted; nobody will read the result."""
 
 
+class ModelMissingOffline(RuntimeError):
+    """The model is not in the cache and hub downloads are off. Its text is ``missing_model_message``: the model's
+    name and the command that fetches it, never the input, so it is safe to answer with."""
+
+
 # The longest an encode waits for its member tokens; a wait is always bounded.
 # How long an encode that holds an encode slot waits for its member tokens before it answers 429. Short on purpose:
 # the wait is spent holding an encode slot and a model lease, so a long one would let bulk requests queued for tokens
@@ -1206,7 +1211,7 @@ class ModelManager:
                             status.status = "failed"
                             status.error = message
                             status.updated_at = time.time()
-                        raise RuntimeError(message) from local_exc
+                        raise ModelMissingOffline(message) from local_exc
                     logger.info(
                         "Model '%s' not found in local cache; downloading from Hub",
                         model_name,
@@ -1823,6 +1828,10 @@ async def create_embeddings(
             detail="Embedding capacity is busy; retry shortly.",
             headers={"Retry-After": str(EMBED_BACKPRESSURE_RETRY_AFTER_SECONDS)},
         ) from None
+    except ModelMissingOffline as exc:
+        # Already logged where the load failed (ai_mode.model_missing). Still a 500, not a 503: clients retry a 503,
+        # and no retry helps until an operator fetches the model. The answer says how.
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Embedding failed for model=%s", request.model)
         raise HTTPException(
