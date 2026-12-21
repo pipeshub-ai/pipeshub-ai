@@ -794,9 +794,8 @@ class ResourceGovernor:
         )
 
     def _note_idle(self, snapshot: ResourceSnapshot) -> None:
-        used = snapshot.mem_working_set_raw_bytes
-        if used is None:
-            used = snapshot.mem_working_set_bytes
+        # Not the host's shortfall: a record refused against an idle figure that held it would be refused for good.
+        used = snapshot.mem_own_bytes
         if used is not None and (self._idle_bytes is None or used < self._idle_bytes):
             self._idle_bytes = used
 

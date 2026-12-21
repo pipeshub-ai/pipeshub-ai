@@ -155,6 +155,12 @@ def fake_network(monkeypatch: pytest.MonkeyPatch, gitlab: FakeGitLab) -> None:
 
 
 @pytest.fixture(autouse=True)
+def git_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake GitLab serves REST and GraphQL only: file dates take the per-file path (git off), as these behaviours describe."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")
+
+
+@pytest.fixture(autouse=True)
 def sdk_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """python-gitlab's rate-limit and retry waits, recorded instead of slept."""
     import gitlab.utils as gitlab_utils
@@ -236,3 +242,9 @@ def deletion_clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     clock.advance = lambda seconds: setattr(clock, "offset_ms", clock.offset_ms + int(seconds * 1000))
     monkeypatch.setattr(deletions.SYSTEM_CLOCK, "now_ms", lambda: int(time.time() * 1000) + clock.offset_ms)
     return clock
+
+
+@pytest.fixture(autouse=True)
+def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")
