@@ -686,7 +686,7 @@ async def generate_grep_command_via_llm(
     """
     from app.agent_loop_lib.transport.opik_tracing import build_langchain_opik_callbacks
     from app.modules.agents.privacy.ledger import CallKind, model_call_scope
-    from app.utils.streaming import _apply_structured_output, answer_error_class
+    from app.utils.streaming import _apply_structured_output, _model_call_level, answer_error_class
 
     messages = [
         SystemMessage(content=_GREP_GENERATION_SYSTEM_PROMPT),
@@ -722,7 +722,7 @@ async def generate_grep_command_via_llm(
         except Exception as exc:
             log_failure(
                 logger_instance, "grep_generation.failed", exc, include_error_text=False,
-                error_class=answer_error_class(exc), attempt=attempt,
+                error_class=answer_error_class(exc), level=_model_call_level(exc), attempt=attempt,
             )
             continue
         _report_llm_usage(response, on_llm_usage, logger_instance)

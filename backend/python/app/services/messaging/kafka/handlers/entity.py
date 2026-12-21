@@ -274,7 +274,7 @@ class EntityEventService(BaseEventService):
             return True
 
         except Exception as e:
-            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="send_sync_event")
+            error_class.log_failure(self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="send_sync_event")
             return False
 
     # ORG EVENTS
@@ -968,7 +968,8 @@ class EntityEventService(BaseEventService):
                     )
                 except Exception as e:
                     error_class.log_failure(
-                        self.logger, "entity_event.step_failed", e, step="erase_skill_author", target_user_id=user_id,
+                        self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="erase_skill_author",
+                        target_user_id=user_id,
                     )
                     skills_failed = e
             if payload.get("userId"):
@@ -1149,7 +1150,10 @@ class EntityEventService(BaseEventService):
         try:
             await remove_personal_oauth_apps(resolve_config_service(self.app_container, org_id), org_id, user_id)
         except Exception as e:
-            error_class.log_failure(self.logger, "entity_event.step_failed", e, step="remove_personal_oauth_apps", target_user_id=user_id)
+            error_class.log_failure(
+                self.logger, "entity_event.step_failed", e, level=logging.WARNING, step="remove_personal_oauth_apps",
+                target_user_id=user_id,
+            )
             raise
         self.logger.info("Removed the deleted user's personal OAuth apps")
 

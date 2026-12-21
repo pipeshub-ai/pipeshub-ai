@@ -197,3 +197,23 @@ async def test_a_kept_api_toolset_credential_of_a_deleted_user_is_logged_not_rai
     await svc._remove_api_toolset_data("org-1", "u-1")
     failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
     assert len(failed) == 1 and failed[0].error_class == "unavailable" and failed[0].step == "remove_api_toolset_data"
+
+
+async def test_a_step_whose_failure_redelivers_the_event_is_a_warning(caplog: pytest.LogCaptureFixture, monkeypatch) -> None:
+    # The consumer's dead-letter line is the ERROR; each attempt before it is not a page.
+    import app.edition_config
+    import app.utils.oauth_config
+
+    monkeypatch.setattr(app.edition_config, "resolve_config_service", lambda *_a: MagicMock())
+    monkeypatch.setattr(app.utils.oauth_config, "remove_personal_oauth_apps", AsyncMock(side_effect=RuntimeError("bug")))
+    svc = _service(AsyncMock())
+    with pytest.raises(RuntimeError):
+        await svc._remove_personal_oauth_apps("org-1", "u-1")
+    svc.app_container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("bug"))
+    assert await svc._handle_sync_event("connectorStart", {"connectorId": "c-1"}) is False
+
+    failed = [r for r in caplog.records if r.name == LOGGER_NAME and r.getMessage() == "entity_event.step_failed"]
+    assert [(r.step, r.error_class, r.levelno) for r in failed] == [
+        ("remove_personal_oauth_apps", "internal", logging.WARNING),
+        ("send_sync_event", "internal", logging.WARNING),
+    ]
