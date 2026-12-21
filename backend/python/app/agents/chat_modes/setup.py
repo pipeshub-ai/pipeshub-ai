@@ -954,8 +954,10 @@ def _split_across_joiner(request: str, words: frozenset[str], spellings: list[st
 
     for i, j in zip(joiner_positions(canonical), joiner_positions(raw)):
         left, right = words & set(canonical[:i]), words & set(canonical[i + 1:])
-        if (left and left < right) or (right and right < left):
-            continue  # one side only restates part of the other ("…Board Pack, especially the third quarter")
+        if (left and left < right) or (right and right < left) or (left >= words and not right):
+            # One side only restates part of the other ("…Board Pack, especially the third quarter"), or the title is
+            # named whole before the joiner and only elaborated after it ("the Q3 results, especially the quarter").
+            continue
         if left and right and left != right:
             return True
         raw_left, raw_right = set(raw[:j]), set(raw[j + 1:])

@@ -521,6 +521,7 @@ def test_two_titles_a_quarter_makes_alike_asked_for_as_two_get_no_read(request_t
 @pytest.mark.parametrize("request_text", [
     "Summarize the Q3 results", "Summarize the Q3 results, especially the results.",
     "Summarize the Q3 results, especially the third quarter.",
+    "Summarize the Q3 results, especially the quarter.", "Summarize the Q3 results and note the quarter.",
     "Summarize the Q3 results and note the results.",  # a word repeated after the joiner is not a second title
 ])
 @pytest.mark.parametrize("order", ["9A1B", "9B1A"])
