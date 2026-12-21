@@ -1342,6 +1342,59 @@ def test_an_identity_check_that_cannot_read_the_database_raises(world, monkeypat
         repo.is_incarnation(incarnation)
 
 
+def test_the_status_a_commit_answers_with_never_kicks_or_stamps_a_replacement(world, monkeypatch):
+    _pushed(world, KEY)
+    world.registry.instances["c2"] = {"createdBy": "u1", "name": "shop", "status": None, "isActive": True}
+    real = local_repos._status
+    replacements = []
+
+    async def replaced_first(request, repo, **kw):
+        # Replaced after the commit's own checks, before its reply's status is read: published, with a sync to start.
+        replacements.append(_replace(KEY, 1))
+        return await real(request, repo, **kw)
+
+    monkeypatch.setattr(local_repos, "_status", replaced_first)
+    before = len(world.submitted)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 404, r.text
+    assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
+    assert "kickedAt" not in replacements[0].meta()
+
+
+def test_a_commit_whose_repository_goes_while_its_metadata_is_read_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+
+    def removed(self, incarnation):
+        raise FileNotFoundError(str(self.dir))
+
+    monkeypatch.setattr(store.Repo, "meta_of", removed)
+    assert world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={}).status_code == 404
+
+
+def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    (repo.dir / "repo.json").unlink()  # a removal half made: the database is still there to read
+    with pytest.raises(FileNotFoundError):
+        repo.current_incarnation()
+    assert not repo.is_incarnation(incarnation)
+
+
+def test_a_publication_call_bound_to_a_removed_repository_is_not_told_of_the_replacement(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    told = []
+    # What request_commit hands over once its transaction is done, here after the key was registered again.
+    repo._attach(1, lambda: told.append(True), incarnation)
+    for n in range(2):
+        replacement.store([{"path": f"z{n}.py", "sha256": sha(f"z = {n}\n"), "content": f"z = {n}\n"}])
+        replacement.commit()
+    assert told == []
+
+
 def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
     import asyncio
 

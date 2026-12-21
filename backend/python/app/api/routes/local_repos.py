@@ -360,13 +360,14 @@ def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEv
     return kick
 
 
-async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
-    """The repository's status. ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
+async def _status(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False,
+                  incarnation: str | None = None) -> dict[str, Any]:
+    """The repository's status; with ``incarnation``, of that repository only (404 once another stands under the key, which is not kicked). ``commit`` is the state of the build that publishes the pushed files; while one is pending or has failed the
     legacy ``state`` says so (``syncing``, ``failed``), never ``ready`` or ``stuck``, so a client that polls ``state`` keeps polling."""
     # The build's progress is read first: a build that publishes while the sync's state is being computed leaves the commit still pending here,
     # so the answer is never "ready" for the generation before the one just published.
-    commit = await _guarded(repo.commit_status)
-    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files)
+    commit = await _guarded(repo.commit_status) if incarnation is None else await _guarded(repo.commit_status_of, incarnation)
+    out = await _status_of_sync(request, repo, with_limits=with_limits, failed_files=failed_files, incarnation=incarnation)
     out["commit"] = commit
     if commit["epoch"] > commit["committedEpoch"]:
         if commit["state"] == "failed":
@@ -377,9 +378,12 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
     return out
 
 
-async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False) -> dict[str, Any]:
+async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bool = False, failed_files: bool = False,
+                          incarnation: str | None = None) -> dict[str, Any]:
     org_id, user_id = _caller(request)
-    meta = await _guarded(repo.meta)
+    meta = await _guarded(repo.meta) if incarnation is None else await _guarded(repo.meta_of, incarnation)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
     file_count = await _guarded(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
     out: dict[str, Any] = {
@@ -411,7 +415,7 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
         running = dispatcher is not None and await dispatcher.is_running(meta["connectorId"])
         now = get_epoch_timestamp_in_ms()
         if now - int(meta.get("kickedAt", 0)) > REKICK_AFTER_MS and not running:
-            await _kick(request, repo, meta["connectorId"])
+            await _kick(request, repo, meta["connectorId"], incarnation)
         if not running and now - committed_at > STUCK_AFTER_MS:
             out["state"] = "stuck"
             out["error"] = "the sync of this repository did not start; the files are stored. Check that the connectors service is running, then commit again."
@@ -610,7 +614,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # not save_meta: a repository deleted while the commit waited stays deleted
     if not await asyncio.to_thread(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
-    meta = await asyncio.to_thread(repo.meta_of, incarnation)
+    meta = await _guarded(repo.meta_of, incarnation)
     if meta is None:
         raise HTTPException(status_code=404, detail="Repository not found")
     try:
@@ -619,7 +623,7 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
         raise HTTPException(status_code=404, detail="Repository not found") from None
     if meta.get("connectorId") and published and once.claim():
         await _kick(request, repo, meta["connectorId"], incarnation)  # a build still running is picked up by the status poll once it has published
-    reply = await _status(request, repo)
+    reply = await _status(request, repo, incarnation=incarnation)
     if not await asyncio.to_thread(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
         raise HTTPException(status_code=404, detail="Repository not found")
     return JSONResponse(status_code=202, content=reply)

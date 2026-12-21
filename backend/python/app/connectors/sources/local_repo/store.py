@@ -1347,10 +1347,13 @@ class Repo:
                 raise
             return run
 
-    def _attach(self, epoch: int, on_published: Callable[[], None] | None) -> None:
+    def _attach(self, epoch: int, on_published: Callable[[], None] | None, incarnation: str | None = None) -> None:
         """Make sure a worker will build ``epoch`` and, with ``on_published``, that the call is made once it is published. A worker that has decided
         to end (``finished``) is waited for and a new one started: the worker's last look at the queue and its retirement are one step under
-        ``run.guard``, so every epoch queued before that step is built by it and every one after finds it finished."""
+        ``run.guard``, so every epoch queued before that step is built by it and every one after finds it finished. With ``incarnation``, the
+        call is dropped, and no worker started, once that repository is gone: a build of a replacement never publishes this epoch."""
+        if incarnation is not None and not self._still(incarnation):
+            return
         while True:
             run = self._start_build()
             current = None
@@ -1359,11 +1362,23 @@ class Repo:
             with run.guard:
                 if run.incarnation is not None and current is not None and run.incarnation != current:
                     run.finished = True  # a worker of the repository that was removed: it ends with its own failure, and this epoch gets a worker of its own
+                if incarnation is not None and current is not None and current != incarnation:
+                    return  # replaced since the check above
                 if not run.finished:
                     if on_published is not None:
                         run.on_published.append((epoch, on_published))
                     return
             run.done.wait()
+
+    def _still(self, incarnation: str) -> bool:
+        """Whether ``incarnation`` still stands under the key: False once removed or replaced, True when that cannot be read (the worker's own
+        open reports it)."""
+        try:
+            return self.current_incarnation() == incarnation
+        except FileNotFoundError:
+            return False
+        except Exception:
+            return True
 
     def request_commit(self, on_published: Callable[[], None] | None = None, *, incarnation: str | None = None) -> dict[str, Any]:
         """Ask for what is staged to be published, and return at once with the epoch to wait for.
@@ -1391,7 +1406,10 @@ class Repo:
                 if ManifestDB.get_meta(conn, "commit_state") in (None, "idle", "failed"):
                     ManifestDB.set_meta(conn, "commit_state", "queued")
                     ManifestDB.set_meta(conn, "commit_reason", "")
-        self._attach(epoch, on_published)
+        if expected is None:
+            self._attach(epoch, on_published)
+        else:
+            self._attach(epoch, on_published, incarnation)
         queued = {"state": "queued", "epoch": epoch, "committedEpoch": 0, "reason": None, "heartbeatAt": None, "progress": {"done": 0, "total": 0}}
         try:
             out = self._status_of_a_repository_that_may_be_going(incarnation)
@@ -1434,11 +1452,15 @@ class Repo:
             if db is None:
                 raise FileNotFoundError(str(self.dir))
             with db.read() as conn:
-                return ManifestDB.get_meta(conn, "incarnation")
+                incarnation = ManifestDB.get_meta(conn, "incarnation")
         except sqlite3.Error:
             if self.exists():
                 raise
             raise FileNotFoundError(str(self.dir)) from None
+        # A removal deletes files in listing order: its registration can be gone while the database is still read.
+        if not self.exists():
+            raise FileNotFoundError(str(self.dir))
+        return incarnation
 
     def ensure_incarnation(self) -> str | None:
         """``current_incarnation`` for a caller about to commit: a registered repository that has no database yet gets it now (its first commit
