@@ -165,23 +165,23 @@ def _described(describe: Describe, exc: Exception) -> tuple[str | int | None, st
         return None, "internal", {}, True
 
 
-def _named(statement: Callable[[], Mapping[str, object]]) -> Mapping[str, object]:
+def _named(describe_statement: Callable[[], Mapping[str, object]]) -> Mapping[str, object]:
     try:
-        return statement()
+        return describe_statement()
     except Exception:
         return {}  # a statement that cannot be described costs its fields, not the record
 
 
 def query_ended(
     logger: logging.Logger, backend: str, op: str, started: float, exc: Exception | None = None, /, *,
-    describe: Describe, skip: tuple[str, ...], statement: Callable[[], Mapping[str, object]] | None = None, **fields: object,
+    describe: Describe, skip: tuple[str, ...], describe_statement: Callable[[], Mapping[str, object]] | None = None, **fields: object,
 ) -> None:
     """``db.query.failed`` when ``exc`` is set, ``db.query.slow`` when the call took at least :func:`slow_query_ms`.
 
     ``[file:line]`` and ``caller`` are the first frame outside ``skip`` past :data:`FORWARDERS` (the provider method that made the
     call), else
     :data:`CALLER_FRAME`. A failure is stamped on ``exc`` (class, hidden text) for the handler's ``log_failure``; an exception an
-    inner call already recorded writes nothing. ``statement`` gives the fields that name the statement, and is called only when
+    inner call already recorded writes nothing. ``describe_statement`` gives the fields that name the statement, and is called only when
     the record is written. Never raises.
     """
     try:
@@ -203,8 +203,8 @@ def query_ended(
             fields.update(code=code, error_class=cls, error_type=type(exc).__name__, outcome="failure")
         if not logger.isEnabledFor(level):
             return
-        if statement is not None:
-            fields.update(_named(statement))
+        if describe_statement is not None:
+            fields.update(_named(describe_statement))
         here = sys._getframe(1)
         caller = _first_outside(here, skip) or CALLER_FRAME.get()
         where = caller or _first_outside(here, ()) or here  # no caller: the client's own line, not this module's
@@ -286,7 +286,7 @@ def query_logged(
             try:
                 result = await method(self, *args, **kwargs)
             except Exception as e:
-                query_ended(self.logger, backend, op, started, e, describe=describe, skip=skip, statement=statement_of(args, kwargs, {}))
+                query_ended(self.logger, backend, op, started, e, describe=describe, skip=skip, describe_statement=statement_of(args, kwargs, {}))
                 raise
             finally:
                 _server_ms.reset(token)
@@ -294,7 +294,7 @@ def query_logged(
             threshold = slow_query_ms()
             if threshold and (time.perf_counter() - started) * 1000 >= threshold:
                 extra: dict[str, object] = {"server_ms": sum(holder)} if holder else {}
-                query_ended(self.logger, backend, op, started, describe=describe, skip=skip, statement=statement_of(args, kwargs, facts), **extra)
+                query_ended(self.logger, backend, op, started, describe=describe, skip=skip, describe_statement=statement_of(args, kwargs, facts), **extra)
             return result
         return run
     return wrap
