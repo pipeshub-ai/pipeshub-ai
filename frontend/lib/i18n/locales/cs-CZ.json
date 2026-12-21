@@ -7425,7 +7425,7 @@
     "systemPromptLabel": "Systémový prompt",
     "startMessageLabel": "Úvodní zpráva",
     "modelSection": "Model",
-    "toolsetsSection": "Sady nástrojů",
+    "toolsetsSection": "Akce",
     "mcpServersSection": "MCP servery",
     "skillsSection": "Dovednosti",
     "noSkillsAvailable": "Nejsou k dispozici žádné dovednosti",

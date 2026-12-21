@@ -8,7 +8,8 @@ import multer from 'multer'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { envGuard } from '../../helpers/env-guard'
-import { ErrorMiddleware } from '../../../src/libs/middlewares/error.middleware'
+import { ErrorMiddleware, SAML_HANDOFF_COOKIE_NAME } from '../../../src/libs/middlewares/error.middleware'
+import { SAML_HANDOFF_COOKIE } from '../../../src/ee/modules/auth/routes/saml.routes'
 import {
   BadRequestError,
   UnauthorizedError,
@@ -39,6 +40,7 @@ import { ConnectionError } from '../../../src/libs/errors/database.errors'
 import { handleBackendError, SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../src/libs/services/logger.service'
+import { refusal } from '../../../src/libs/services/audit'
 import { MongoNetworkError, MongoServerSelectionError } from 'mongodb'
 
 // ---------------------------------------------------------------------------
@@ -187,7 +189,7 @@ describe('ErrorMiddleware', () => {
       it(`logs a ${String(error.statusCode)} at warn, without a stack, and still answers it`, () => {
         const res = createMockResponse()
 
-        handler(error, createMockRequest(), res, createMockNext())
+        handler(error, createMockRequest({ headers: { authorization: 'Bearer refused-token' } }), res, createMockNext())
 
         expect(loggerWarnStub.calledOnce).to.be.true
         expect(loggerErrorStub.called).to.be.false
@@ -233,8 +235,66 @@ describe('ErrorMiddleware', () => {
         [new NotFoundError('x'), 'not_found'],
         [new ServiceUnavailableError('x'), 'unavailable'],
       ]
-      for (const [error] of cases) handler(error, createMockRequest(), createMockResponse(), createMockNext())
+      const withToken = () => createMockRequest({ headers: { authorization: 'Bearer refused-token' } })
+      for (const [error] of cases) handler(error, withToken(), createMockResponse(), createMockNext())
       expect(loggerWarnStub.getCalls().map((call) => call.args[1].error_class)).to.deep.equal(cases.map(([, cls]) => cls))
+    })
+
+    // The probe every MCP client sends before it starts OAuth: answered 401 as intended, nothing was refused.
+    it('logs a 401 for a request that sent no credential at info, with the same class, and still answers it', () => {
+      const error = new UnauthorizedError('No token provided')
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      const info = (ErrorMiddleware as any).logger.info as sinon.SinonStub
+      expect(loggerWarnStub.called).to.be.false
+      expect(loggerErrorStub.called).to.be.false
+      expect(info.calledOnce).to.be.true
+      expect(info.firstCall.args[0]).to.equal('http.request.error')
+      expect(info.firstCall.args[1]).to.include({
+        status: 401,
+        error_class: 'auth_expired',
+        error_type: 'UnauthorizedError',
+        outcome: 'failure',
+        error,
+      })
+      expect(res.status.calledWith(401)).to.be.true
+      expect(res.json.firstCall.args[0].error.message).to.equal('No token provided')
+    })
+
+    for (const [label, error, headers] of [
+      ['a refused bearer token', new UnauthorizedError('Invalid token'), { authorization: 'Bearer refused-token' }],
+      ['a refused sign-in session token', new UnauthorizedError('Invalid session'), { 'x-session-token': 'ended' }],
+      ['a wrong submitted credential without any header', new WrongCredentialError('Wrong sign-in code'), {}],
+      ['a sign-in step sent without its session, which an audit event names', refusal(new UnauthorizedError('Invalid session token'), 'no_session'), {}],
+      ['a refused sign-in handoff cookie', new UnauthorizedError('Invalid or expired sign-in code'), { cookie: `theme=dark; ${SAML_HANDOFF_COOKIE_NAME}=spent` }],
+      ['a 403 without any header', new ForbiddenError('Access denied'), {}],
+    ] as [string, Error, Record<string, string>][]) {
+      it(`keeps ${label} at warn`, () => {
+        handler(error, createMockRequest({ headers }), createMockResponse(), createMockNext())
+
+        expect(loggerWarnStub.calledOnce).to.be.true
+        expect(((ErrorMiddleware as any).logger.info as sinon.SinonStub).called).to.be.false
+      })
+    }
+
+    // The name is matched exactly: a cookie that only contains it, or carries it as a value, is not the credential.
+    for (const cookie of [
+      'theme=dark; sidebar=open',
+      `x_${SAML_HANDOFF_COOKIE_NAME}=1; ${SAML_HANDOFF_COOKIE_NAME}_old=1`,
+      `last=${SAML_HANDOFF_COOKIE_NAME}`,
+    ]) {
+      it(`keeps a 401 with no credential at info when its only cookies are "${cookie}"`, () => {
+        handler(new UnauthorizedError('No token provided'), createMockRequest({ headers: { cookie } }), createMockResponse(), createMockNext())
+
+        expect(((ErrorMiddleware as any).logger.info as sinon.SinonStub).calledOnce).to.be.true
+        expect(loggerWarnStub.called).to.be.false
+      })
+    }
+
+    it('names the handoff cookie as the route that sets it does', () => {
+      expect(SAML_HANDOFF_COOKIE_NAME).to.equal(SAML_HANDOFF_COOKIE)
     })
 
     it('logs an error that is not ours at error', () => {

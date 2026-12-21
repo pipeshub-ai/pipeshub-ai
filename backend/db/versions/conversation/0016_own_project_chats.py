@@ -1,4 +1,4 @@
-"""conversation: a person's own chats in one project, and a project's chats others may read, newest first, for the two sections of a project's list"""
+"""conversation: a person's own chats in one project, and a project's chats others may read, newest first, for the sections of a project's list"""
 from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 

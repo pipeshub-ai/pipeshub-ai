@@ -7198,7 +7198,7 @@
     "systemPromptLabel": "시스템 프롬프트",
     "startMessageLabel": "시작 메시지",
     "modelSection": "모델",
-    "toolsetsSection": "툴셋",
+    "toolsetsSection": "액션",
     "mcpServersSection": "MCP 서버",
     "skillsSection": "스킬",
     "noSkillsAvailable": "사용 가능한 스킬이 없습니다",

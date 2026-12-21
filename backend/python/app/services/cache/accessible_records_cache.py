@@ -271,9 +271,14 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         return f"{self._namespaced_prefix()}:kb:{org_id}:{kb_id}"
 
     def _app_connector_key(self, org_id: str, connector_id: str) -> str:
-        # ``c``: the entry holds an app-level connector's candidates by record id (``_get_all_virtual_ids_for_connector``), which each
-        # request verifies and decides; an entry of an earlier form is never read as one.
-        return f"{self._namespaced_prefix()}:capp:c:{org_id}:{connector_id}"
+        return f"{self._namespaced_prefix()}:capp:{org_id}:{connector_id}"
+
+    def _legacy_app_connector_keys(self, org_id: str, connector_id: str) -> tuple[str, str]:
+        """The keys an app-level connector's map was cached under by earlier versions (its members, then its candidates). Nothing reads
+        them now; invalidation still deletes them, so a worker of an earlier version that runs beside this one never serves a stale one.
+        shortcut: kept for one release, then dropped with the readers it guards against."""
+        prefix = self._namespaced_prefix()
+        return f"{prefix}:capp:m:{org_id}:{connector_id}", f"{prefix}:capp:c:{org_id}:{connector_id}"
 
     def _user_connector_key(self, org_id: str, connector_id: str) -> str:
         return f"{self._namespaced_prefix()}:cusr:{org_id}:{connector_id}"
@@ -451,6 +456,7 @@ class AccessibleRecordsCache(IAccessibleRecordsCache):
         await self._delete(
             self._connector_epoch_key(org_id, connector_id),
             self._app_connector_key(org_id, connector_id),
+            *self._legacy_app_connector_keys(org_id, connector_id),
             self._user_connector_key(org_id, connector_id),
         )
         await self._publish("c", org_id, connector_id)

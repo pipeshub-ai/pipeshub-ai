@@ -7249,7 +7249,7 @@
     "systemPromptLabel": "System prompt",
     "startMessageLabel": "Start message",
     "modelSection": "Model",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Actions",
     "mcpServersSection": "MCP servers",
     "skillsSection": "Skills",
     "noSkillsAvailable": "No skills available",

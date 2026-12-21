@@ -96,7 +96,7 @@ class DeclaredMemoryReader:
     def observe(self, sample: MemorySample) -> None:
         self._sample = sample
         snap = sample.snapshot
-        resident = _resident_gb(snap)
+        resident = _own_gb(snap)
         if resident is None:
             return
         if not any(sample.in_use.values()):
@@ -143,12 +143,18 @@ class DeclaredMemoryReader:
         sample = self._sample
         if sample is None or self._idle_gb is None:
             return None
-        resident = _resident_gb(sample.snapshot)
+        resident = _own_gb(sample.snapshot)
         if resident is None:
             return None
         workers = max(1, sample.worker_count)
         reserved = workers * sum(sample.in_use.get(p, 0) * declared_gb(p) for p in INDEX_POOLS)
         return observed_ratio(max(0.0, resident - self._idle_gb), reserved, declared_unlanded_gb)
+
+
+def _own_gb(snap: ResourceSnapshot) -> float | None:
+    """What the records and the idle footprint are learned from: the host's shortfall is room, not memory they hold."""
+    own = snap.mem_own_bytes
+    return None if own is None else own / _GIB
 
 
 def _resident_gb(snap: ResourceSnapshot) -> float | None:

@@ -226,6 +226,15 @@ class TestFinalize:
         graph.update_node.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_the_idle_write_is_not_stored_when_no_app_matched(self) -> None:
+        graph = AsyncMock()
+        graph.get_document = AsyncMock(return_value={"status": AppStatus.SYNCING.value})
+        graph.update_node = AsyncMock(return_value=False)
+        with patch("app.services.cache.invalidation_hooks.notify_principals_changed", AsyncMock()):
+            stored = await sync_runner._write_idle(graph, LOG, "c1", None, None, {"status": AppStatus.IDLE.value})
+        assert stored is False
+
+    @pytest.mark.asyncio
     async def test_the_idle_retry_gives_up_after_its_attempts(self) -> None:
         graph = AsyncMock()
         graph.get_document = AsyncMock(side_effect=ConnectionError("graph down"))

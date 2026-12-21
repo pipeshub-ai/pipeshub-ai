@@ -7337,7 +7337,7 @@
     "systemPromptLabel": "Prompt di sistema",
     "startMessageLabel": "Messaggio iniziale",
     "modelSection": "Modello",
-    "toolsetsSection": "Set di strumenti",
+    "toolsetsSection": "Azioni",
     "mcpServersSection": "Server MCP",
     "skillsSection": "Skill",
     "noSkillsAvailable": "Nessuna skill disponibile",
