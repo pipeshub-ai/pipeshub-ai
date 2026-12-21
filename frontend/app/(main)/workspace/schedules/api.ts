@@ -236,7 +236,7 @@ export const SchedulesApi = {
       });
       const firing = toFiring(data);
       if (firing === null) throw new Error('Unexpected firing');
-      if (firing.status !== 'refused' && firing.status !== 'skipped') recordStep('runSchedule');
+      if (firing.status === 'admitted') recordStep('runSchedule');
       return firing;
     }, true),
 

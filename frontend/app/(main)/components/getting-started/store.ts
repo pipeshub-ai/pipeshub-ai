@@ -50,6 +50,8 @@ interface State {
   guide: string | null;
   /** The step that ticked last, until the card has shown it: a tick can happen where the rail has no card. */
   fresh: string | null;
+  /** Steps done before the card was decided: applied if the person gets it. */
+  early: string[];
   seen: () => void;
   hydrate: (userId: string) => void;
   save: (progress: Progress) => void;
@@ -62,11 +64,18 @@ export const useGettingStartedStore = create<State>()((set, get) => ({
   progress: null,
   guide: null,
   fresh: null,
+  early: [],
   seen: () => set({ fresh: null }),
   hydrate: (userId) => {
     // What is in memory is newer than storage when a write failed.
     if (get().userId === userId && get().progress) return;
-    set({ userId, progress: read(userId) });
+    const progress = read(userId);
+    set({ userId, progress });
+    const { early, mark } = get();
+    if (progress && early.length > 0) {
+      set({ early: [] });
+      mark(...early);
+    }
   },
   save: (progress) => {
     const { userId } = get();
@@ -76,10 +85,13 @@ export const useGettingStartedStore = create<State>()((set, get) => ({
     } catch {
       // Private mode: the ticks last this page only.
     }
-    set({ progress });
+    const { early, mark } = get();
+    set({ progress, early: [] });
+    if (early.length > 0) mark(...early);
   },
   mark: (...steps) => {
     const { progress, save, guide } = get();
+    if (!progress) set((s) => ({ early: [...s.early, ...steps] }));
     if (!progress?.on) return;
     // Doing what a bubble is about ends it, also when the step is being done a second time.
     const redone =

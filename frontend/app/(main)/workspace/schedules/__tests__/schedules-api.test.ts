@@ -171,10 +171,10 @@ describe('SchedulesApi', () => {
     expect(keys[0]).not.toBe(keys[1]);
   });
 
-  it.each([['admitted', 1], ['refused', 0], ['skipped', 0]])('ticks Getting started for a %s run %i times', async (status, times) => {
+  it.each([['admitted', 1], ['refused', 0], ['skipped', 0], ['pending', 0]])('ticks Getting started for a %s run %i times', async (status, times) => {
     post.mockResolvedValue({ data: { id: 'f1', kind: 'manual', slotAt: '2026-10-06T10:00:00.000Z', status } });
     await SchedulesApi.runNow('sch-1');
-    expect(recordStep).toHaveBeenCalledTimes(times as number);
+    expect(vi.mocked(recordStep).mock.calls).toEqual(times ? [['runSchedule']] : []);
   });
 
   it('SA-4: pause, resume, delete and firings use their routes quietly', async () => {

@@ -18,7 +18,7 @@ import {
   selectSkillsEnabled,
 } from '@/lib/store/feature-flags-store';
 import { useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { SWR_POLICY } from '@/lib/api/swr-cache';
+import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { GOALS, GOAL_PAGES, GUIDES, STEPS, pageOf, type GoalId, type Step } from './steps';
 import { useGettingStartedStore, type GuideId } from './store';
 
@@ -108,7 +108,7 @@ export function GettingStartedCard() {
 
   const needsConnector = on && !progress.done.includes('connector');
   const { data: connectors } = useSWR(
-    needsConnector ? ['getting-started/connectors', isAdmin] : null,
+    needsConnector ? [SWR_NS.teamConnectorLists, 'getting-started', isAdmin] : null,
     () =>
       ConnectorsApi.getActiveConnectors(isAdmin ? 'team' : 'personal', 1, 20, {
         suppressErrorToast: true,
@@ -259,6 +259,10 @@ export function GettingStartedCard() {
           size="1"
           width="300px"
           onOpenAutoFocus={(e) => {
+            if (peek.current) e.preventDefault();
+          }}
+          // Nor may it pull focus back to the rail when it puts itself away.
+          onCloseAutoFocus={(e) => {
             if (peek.current) e.preventDefault();
           }}
           // Pointing at it or using it keeps it up.

@@ -66,6 +66,7 @@ beforeEach(() => {
     userId: null,
     progress: null,
     guide: null,
+    early: [],
   });
   api.fetchConversations.mockReset().mockResolvedValue(chats(0));
   api.getActiveConnectors.mockReset().mockResolvedValue({ connectors: [] });
@@ -183,6 +184,16 @@ describe('Getting started', () => {
     localStorage.setItem(KEY, JSON.stringify({ on: true, ...stored }));
     useGettingStartedStore.getState().hydrate('u1');
     expect(useGettingStartedStore.getState().progress).toBeNull();
+  });
+
+  it('keeps what was done before it knew whether to show', async () => {
+    let answer: (value: unknown) => void = () => {};
+    api.fetchConversations.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    mount();
+    recordStep('createProject');
+    expect(saved()).toBeNull();
+    answer(chats(0));
+    await waitFor(() => expect(saved()?.done).toContain('createProject'));
   });
 
   it('opens on the goal of the page the first time there', async () => {
