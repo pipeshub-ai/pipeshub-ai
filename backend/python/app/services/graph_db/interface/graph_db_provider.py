@@ -3109,6 +3109,14 @@ class IGraphDBProvider(ABC):
 
         A record whose document a concurrent delete removes while this reads is left out, as if it had none.
 
+        The pair contract: each ``(doc, hrev)`` returned is one that a single write stored together, never the document of one
+        write with the revision of another, whatever commits while this reads. A compare-and-set computed from a mixed pair would
+        pass and drop the events of the write it did not see, and a derive would stamp values from an older document as current.
+        A store that cannot read two values of one item in one snapshot keeps them in one value (Neo4j: ``hBin``, see
+        ``record_history.neo4j_bytes``). ``connectorId`` is not part of the pair: it may stamp a write, never decide a
+        compare-and-set, a derive or an access check. Reads that feed a compare-and-set go to the leader: a stale read refused
+        twice reads as a gone record.
+
         Raises:
             ValueError: more than ``MAX_HISTORY_IDS`` ids.
             UnreadableHistoryError: a stored document in a form this code does not read (``record_history``).
