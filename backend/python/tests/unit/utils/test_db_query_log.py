@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import types
 from typing import TYPE_CHECKING
 
@@ -258,8 +257,10 @@ class TestSlow:
         heavy = f"MATCH (n:Record {{orgId: $org}})\n  WHERE n.owner = '{SECRET}' AND n.size > 1234567 AND n.kind IN ['a', 'b'] RETURN n"
 
         async def behaviour() -> str:
-            dql.note_server_ms(700, rows=42, database="neo4j", query_type="r", available_ms=650, absent=None)
-            dql.note_server_ms(1, rows=0)  # a retry's faster run does not replace the facts of the slow one
+            dql.note_statement_facts(700, rows=42, database="neo4j", query_type="r", available_ms=650, absent=None)
+            dql.note_server_ms(700)
+            dql.note_statement_facts(1, rows=0)  # a retry's faster run does not replace the facts of the slow one
+            dql.note_server_ms(1)
             return "rows"
 
         _clock(monkeypatch, 0.0, 0.9, 0.9)
@@ -286,12 +287,18 @@ class TestSlow:
         assert dql.statement_template("MATCH (n:`batch 0x1F 'x' 7`) RETURN 7") == "MATCH (n:`batch 0x1F 'x' 7`) RETURN ?"
 
     def test_a_malformed_statement_is_read_once(self) -> None:
-        """A comment that never closes runs to the end in one match, and no more than SCAN_CHARS are read: a rejected statement
-        must not hold the event loop while its failure is logged."""
-        started = time.perf_counter()
-        assert dql.statement_template("RETURN 1 " + "/*x " * 200_000) == "RETURN ?"
-        assert dql.statement_template("RETURN 'a' " + "'x " * 200_000).startswith("RETURN ? ")
-        assert time.perf_counter() - started < 1.0
+        """A comment that never closes is one match to the end of the text, and no more than SCAN_CHARS are read: a rejected
+        statement must not hold the event loop while its failure is logged."""
+        unclosed = "/*x " * 50
+        assert dql._TOKEN.match(unclosed).end() == len(unclosed), "one match to the end, not one scan from every /*"
+        assert dql.statement_template("RETURN 1 " + unclosed * 4_000) == "RETURN ?"
+        beyond = "RETURN 'a' " + " " * dql.SCAN_CHARS + "'never read'"
+        assert dql.statement_template(beyond) == "RETURN ?"
+        # A string still open where the reading stops (or never closed) is a string to its end: its start must not survive.
+        assert dql.statement_template(f"RETURN '{SECRET}" + "x" * dql.SCAN_CHARS + "'") == "RETURN ?"
+        assert dql.statement_template(f'RETURN 1, "{SECRET} \\') == "RETURN ?, ?"
+        escaped = "'" + "\\'" * 50
+        assert dql._TOKEN.match(escaped).end() == len(escaped), "an open string is one match too"
 
     def test_a_record_its_level_suppresses_reads_no_statement(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture

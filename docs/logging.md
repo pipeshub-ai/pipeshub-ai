@@ -893,7 +893,7 @@ which every Postgres graph provider runs through) write one record per call that
   are those of the run the server spent longest on. `server_ms`
   against `duration_ms` tells a heavy statement from a wait for a pooled connection or the event loop. `db.query.failed`
   carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). Comments are left out of the template, a name in backticks is kept as written, and
-  only the first 20,000 characters of a statement are read. It is a text rule, not a parser: a value the code writes into
+  only the first 20,000 characters of a statement are read (a quote still open there takes the rest with it). It is a text rule, not a parser: a value the code writes into
   a label or property name is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
   alone; `DB_SLOW_QUERY_PARAMETERS=true` adds the bound values as `parameters` and is off by default. Neo4j Community
   writes no query log and has no metrics endpoint, so this record is the statement-level view of it: lock wait, CPU,

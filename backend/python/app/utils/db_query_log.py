@@ -61,10 +61,11 @@ PARAMETER_CHARS = 200
 SCAN_CHARS = 20_000
 # One pass from the left, each alternative read whole: a backtick-quoted name (kept as written, numbers and quotes in it
 # included), a quoted string and a number (each "?"), a comment (dropped, so an apostrophe in one is not a quote). A
-# comment that never closes runs to the end in one match: nothing is scanned twice.
+# string, name or comment that never closes runs to the end in one match, so no alternative can fail after it has started:
+# nothing is scanned twice, and what follows an open quote is taken for the string it may be.
 _TOKEN = re.compile(
-    r"""(?P<name>`(?:[^`]|``)*`)"""
-    r"""|(?P<text>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*["])"""
+    r"""(?P<name>`(?:[^`]|``)*(?:`|\Z))"""
+    r"""|(?P<text>'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:["]|\\?\Z))"""
     r"""|(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))"""
     r"""|(?P<number>(?<![\w$])-?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?!\w))""",
     re.DOTALL,
@@ -82,8 +83,8 @@ def statement_template(text: str) -> str:
     length) and white space is single, so one statement built with different values has one template. ``$name`` parameters
     and backtick-quoted names stay as written. Comments are left out. Only the first :data:`SCAN_CHARS` characters are read.
 
-    It is a text rule, not a parser: a value written into a name (a label or property built from data) or after an
-    unterminated quote is not recognised as a literal and stays."""
+    A quote that never closes, or closes beyond what is read, takes the rest of the text with it. It is a text rule, not a
+    parser: a value written into a name (a label or property built from data) is not recognised as a literal and stays."""
     return _LIST.sub("[?..]", " ".join(_TOKEN.sub(_without_value, text[:SCAN_CHARS]).split()))
 
 
@@ -245,18 +246,21 @@ _server_ms: ContextVar[list[int] | None] = ContextVar("db_query_server_ms", defa
 _facts: ContextVar[dict[str, object] | None] = ContextVar("db_query_facts", default=None)
 
 
-def note_server_ms(ms: int, /, **facts: object) -> None:
-    """Called by a client with the server-side time of one statement it ran for the call being timed, and whatever else the
-    server's summary says of it (``rows``, ``database``, ``query_type``, ...; ``None`` values are left out)."""
+def note_server_ms(ms: int) -> None:
+    """Called by a client with the server-side time of one statement it ran for the call being timed."""
     holder = _server_ms.get()
-    if holder is None:
-        return
-    ms = max(0, int(ms))
-    kept = _facts.get()
-    if kept is not None and facts and ms >= max(holder, default=0):
+    if holder is not None:
+        holder.append(max(0, int(ms)))
+
+
+def note_statement_facts(ms: int, /, **facts: object) -> None:
+    """Called by a client, before :func:`note_server_ms`, with what else the server's summary says of the statement it ran
+    (``rows``, ``database``, ``query_type``, ...; ``None`` values are left out). The facts of the run the server spent longest
+    on are the ones the record carries."""
+    holder, kept = _server_ms.get(), _facts.get()
+    if holder is not None and kept is not None and max(0, int(ms)) >= max(holder, default=0):
         kept.clear()
         kept.update({k: v for k, v in facts.items() if v is not None})
-    holder.append(ms)
 
 
 def _argument(method: Callable[..., object], names: tuple[str, ...]) -> tuple[str, int] | None:

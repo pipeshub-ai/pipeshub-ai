@@ -1009,11 +1009,13 @@ class Neo4jClient:
         try:
             server_ms = _server_ms(read)
             if server_ms is not None:       # a summary that gives no time notes nothing: an unknown time is not 0 ms
-                # With what else the summary says about the statement, for the slow-query record.
-                note_server_ms(
+                # What else the summary says about the statement, for the slow-query record.
+                from app.utils.db_query_log import note_statement_facts
+                note_statement_facts(
                     int(server_ms), rows=len(rows), database=getattr(read, "database", None), query_type=getattr(read, "query_type", None),
                     available_ms=getattr(read, "result_available_after", None),
                 )
+                note_server_ms(int(server_ms))
         except Exception as e:
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,
                                     backend="neo4j", op="server_ms", include_error_text=False)
