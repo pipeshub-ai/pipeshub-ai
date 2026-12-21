@@ -335,9 +335,11 @@ def unclaimed(paths: Sequence[str], components: list[dict]) -> list[str]:
     return [p for p in paths if not (claimed(p) or fail_safe(p) or docs_only(p) or _suite_support(p))]
 
 
-def unclaimed_harness_files(cwd: Path = ROOT) -> list[str]:
+def unclaimed_harness_files(cwd: Path = ROOT, untracked: bool = False) -> list[str]:
+    """Tracked harness files no component claims; with ``untracked``, new files git does not ignore as well."""
     components = load_components(cwd)["components"]
-    return unclaimed(git("ls-files", *UNCLAIMED_AREAS, cwd=cwd).split(), components)
+    extra = ("--cached", "--others", "--exclude-standard") if untracked else ()
+    return unclaimed(sorted(set(git("ls-files", *extra, "--", *UNCLAIMED_AREAS, cwd=cwd).split())), components)
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:

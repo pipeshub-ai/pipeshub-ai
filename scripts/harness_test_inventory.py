@@ -3,9 +3,9 @@
 
     scripts/harness_test_inventory.py                 # write docs/test-plan/generated/inventory.{json,md}
                                                       # (git ignores them; do not commit them)
-    scripts/harness_test_inventory.py --check         # non-zero if a harness file is unclaimed (affected_tests.py
-                                                      # --unclaimed), the gap totals (gap_totals.py) are stale, or
-                                                      # an inventory file is committed
+    scripts/harness_test_inventory.py --check         # non-zero if a harness file, staged or not, is unclaimed
+                                                      # (affected_tests.py --unclaimed), the gap totals
+                                                      # (gap_totals.py) are stale, or an inventory file is committed
     scripts/harness_test_inventory.py --component ADM # print one component's tests
 
 The component map is data: docs/test-plan/data/components.json gives each component's source and test
@@ -445,26 +445,21 @@ def render_md(inv: dict) -> str:
 
 def committed_inventory(root: Path = ROOT) -> list[str]:
     """Inventory files git tracks. None should be: every pull request that adds a test would rewrite them."""
-    return _git_files(root, "--", *(f"{OUT_DIR.relative_to(ROOT)}/{name}" for name in OUTPUTS))
+    rel = OUT_DIR.relative_to(ROOT)
+    out = subprocess.run(["git", "ls-files", "-z", "--", *(f"{rel}/{name}" for name in OUTPUTS)], cwd=root,
+                         check=True, capture_output=True, text=True).stdout
+    return sorted(p for p in out.split("\0") if p)
 
 
-def unclaimed_harness_files(root: Path = ROOT) -> list[str]:
-    """Harness files no component claims, a new file not staged yet included."""
+def check(root: Path = ROOT) -> int:
+    """The rules a pull request must keep. The inventory is written on demand, so a local copy is never read here."""
     import affected_tests  # imports this module, so not at the top
 
-    files = _git_files(root, "--cached", "--others", "--exclude-standard", "--", *affected_tests.UNCLAIMED_AREAS)
-    return affected_tests.unclaimed(files, load_components(root)["components"])
-
-
-def _git_files(root: Path, *args: str) -> list[str]:
-    out = subprocess.run(["git", "ls-files", "-z", *args], cwd=root, check=True, capture_output=True, text=True).stdout
-    return sorted({p for p in out.split("\0") if p})
-
-
-def check() -> int:
-    """The rules a pull request must keep. The inventory itself is not one: it is written on demand and not read here."""
-    problems = [f"unclaimed harness file: {p} (claim it in {COMPONENTS.relative_to(ROOT)})" for p in unclaimed_harness_files()]
-    problems += [f"committed inventory: {p} is generated on demand (run: git rm --cached {p})" for p in committed_inventory()]
+    # A new file counts before it is staged: the inventory this check used to compare listed it from the disk.
+    problems = [f"unclaimed harness file: {p} (claim it in {COMPONENTS.relative_to(ROOT)})"
+                for p in affected_tests.unclaimed_harness_files(root, untracked=True)]
+    problems += [f"committed inventory: {p} is generated on demand (run: git rm --cached {p})"
+                 for p in committed_inventory(root)]
     for problem in problems:
         print(problem, file=sys.stderr)
     return 1 if gap_totals.main(["--check"]) or problems else 0
