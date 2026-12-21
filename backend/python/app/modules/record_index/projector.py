@@ -5,8 +5,9 @@ Per connector, each run either walks every record by key (the full pass) or read
 watermark (the feed):
 
 - the full pass runs for a connector with no watermark (first run, upgrade, an emptied index), after a projection epoch
-  bump, after a key's epoch moved (re-projected with ``repair``), and to finish a pass a run left unfinished. A record
-  written before the store bumped ``attrRev`` has no ``changedAt``, so only this pass ever finds it;
+  bump, after a key's epoch moved or the key joined or left the catalog (re-projected with ``repair``), and to finish
+  a pass a run left unfinished. A record written before the store bumped ``attrRev`` has no ``changedAt``, so only
+  this pass ever finds it;
 - the feed reads by ``(changedAt, key)`` from ``FEED_OVERLAP_MS`` before the watermark: a write whose transaction
   committed after a later one is read on the next run.
 
@@ -36,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from app.core.org_context import for_org, spawn_detached, spawn_in_request, system
 from app.modules.attributes.coverage import BUILDING, INDEXED, STALE
 from app.modules.attributes.governance import NoGovernanceStore
+from app.modules.attributes.keys import ANY_SOURCE, ORG_SCOPE
 from app.modules.record_index.projection import core_row, project_record, type_row_of
 from app.services.graph_db import attr_rev
 from app.services.graph_db.deletion_log import (
@@ -146,7 +148,18 @@ class _Catalog:
 
 
 def _connector_epochs(definitions: Iterable[AttributeDefinition], connector_id: str) -> dict[str, int]:
-    return {d.key: d.key_epoch for d in definitions if d.connector_id == connector_id}
+    """The epochs of every key whose values can sit on the connector's records: its own, and the pack, core and org keys
+    every source shares. Another connector's keys are left out, so their changes start no pass here."""
+    scopes = (connector_id, ANY_SOURCE, ORG_SCOPE)
+    return {d.key: d.key_epoch for d in definitions if d.connector_id in scopes}
+
+
+def _moved_keys(saved: Mapping[str, int] | None, now: Mapping[str, int]) -> list[str]:
+    """Keys whose projection may differ from what documents hold: an epoch that moved, and a key added to or removed
+    from the catalog since the epochs were saved (a key that comes back finds records still holding its values)."""
+    if saved is None:
+        return []
+    return sorted(k for k in saved.keys() | now.keys() if saved.get(k) != now.get(k))
 
 
 def _rev(raw: object) -> int:
@@ -217,8 +230,7 @@ class RecordIndexProjector:
             log_event(logger, "record_index.project.reset", correlation_id=cid, connector_id=connector_id,
                       store=self._store)
             held = {}
-        moved_keys = sorted(k for k, e in catalog.epochs.items()
-                            if held.get("key_epochs") is not None and e != held["key_epochs"].get(k, e))
+        moved_keys = _moved_keys(held.get("key_epochs"), catalog.epochs)
         full = held.get("full")
         needs_full = (held.get("watermark") is None or held.get("epoch") != epoch or bool(moved_keys)
                       or (full is not None and not full.get("done")))
@@ -461,8 +473,9 @@ class RecordIndexProjector:
             prior.clear()
             out = dict(current)
             for key in catalog.epochs:
-                if key in moved and current.get(key) != STALE:
-                    prior[key] = current.get(key, INDEXED)
+                if key in moved and key in current and current[key] != STALE:
+                    # A key with no coverage is left without: put back as indexed it would claim a pass never run.
+                    prior[key] = current[key]
                     out[key] = STALE
                 elif first and current.get(key) == INDEXED:
                     prior[key] = INDEXED
