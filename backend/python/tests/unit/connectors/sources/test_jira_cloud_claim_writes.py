@@ -13,17 +13,21 @@ from app.models import entities
 from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import coverage as cov
 from app.services.graph_db import attr_rev
+from tests.unit.connectors.sources import test_jira_cloud_restricted_comments as rc
 from tests.unit.connectors.sources.test_jira_cloud_connector import _make_mock_response
 from tests.unit.connectors.sources.test_jira_cloud_custom_attributes import (
     FIELD_LIST,
     _connector,
 )
 
+READ_AT = 1_705_708_800_000  # the `updated` of rc._issue
 
-def _ticket(key: str, values: dict[str, Any] | None, updated: int = 1_700_000_000_000) -> TicketRecord:
+
+def _ticket(key: str, values: dict[str, Any] | None, updated: int = 1_700_000_000_000, stored: int | None = None) -> TicketRecord:
     return TicketRecord(id=key, org_id="org-cov-1", record_name="Issue", external_record_id=f"ext-{key}", version=1,
                         origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA, connector_id="conn-jira-cov",
-                        record_type=RecordType.TICKET, source_attributes=values, source_updated_at=updated)
+                        record_type=RecordType.TICKET, source_attributes=values, updated_at=updated,
+                        source_updated_at=updated if stored is None else stored)
 
 
 @pytest.fixture
@@ -41,9 +45,11 @@ async def _loaded() -> Any:  # noqa: ANN401
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-async def test_chunk_one_is_written_for_the_batch_at_the_version_the_upsert_recorded() -> None:
+async def test_chunk_one_is_written_for_the_batch_at_the_version_jira_gave_the_read() -> None:
+    # t1 is stored as changed (its held-back time) until the claim write lands: the stamp is still the read's.
     connector = await _loaded()
-    await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8}), _ticket("t2", None)])
+    await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8}, stored=5),
+                                             _ticket("t2", None)])
     write = connector.data_entities_processor.data_store_provider.write_claim_chunk
     write.assert_awaited_once()
     connector_id, chunk, keys, reads = write.await_args.args
@@ -63,12 +69,113 @@ async def test_nothing_is_written_while_the_release_does_not_write_claims(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("claims_on")
-async def test_a_failed_chunk_write_is_logged_and_the_sync_goes_on(caplog: pytest.LogCaptureFixture) -> None:
+async def test_a_failed_chunk_write_leaves_the_issue_changed_and_on_the_retry_list(caplog: pytest.LogCaptureFixture) -> None:
     connector = await _loaded()
     connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
-    await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8})])
+    connector._settle_after_dependents["ext-t1"] = 1_700_000_000_000
+    await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8}, stored=5)])
     assert any(r.getMessage() == "jira.claims.chunk_failed" for r in caplog.records)
     assert "down" not in caplog.text
+    assert "ext-t1" not in connector._settle_after_dependents
+    assert "ext-t1" in connector._issues_to_retry
+    assert connector._claims_unwritten
+
+
+def _claims_connector() -> Any:  # noqa: ANN401
+    connector = rc._connector()
+    connector._attribute_fields_read = True
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=rc._stored_ticket(1))
+    return connector
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_an_issue_takes_the_time_of_its_read_only_after_its_chunk_one_claims_are_written() -> None:
+    """No comment or file follows it, yet the issue is stored as changed: the read's time is stored only after the claim
+    write, so a write that never lands (a failure, a crash) leaves the next sync reading it again."""
+    connector = _claims_connector()
+    records, _ = await rc._build(connector, rc._issue([]))
+    assert len(records) == 1
+    assert rc._ticket(records).source_updated_at == 1 and connector._settle_after_dependents == {"100": READ_AT}
+    order: list[str] = []
+    dep = connector.data_entities_processor
+    dep.on_new_records, dep.on_record_content_update = AsyncMock(), AsyncMock()
+    dep.on_record_metadata_update = AsyncMock(side_effect=lambda r: order.append(f"settle:{r.source_updated_at}"))
+    dep.data_store_provider.write_claim_chunk = AsyncMock(side_effect=lambda *a: order.append(f"claims:{a[3][0].read_at}"))
+    await connector._process_new_records(records, "PROJ", {"new_count": 0, "updated_count": 0})
+    assert order == [f"claims:{READ_AT}", f"settle:{READ_AT}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_an_issue_whose_claim_write_failed_keeps_its_stored_time_and_is_read_again() -> None:
+    connector = _claims_connector()
+    records, _ = await rc._build(connector, rc._issue([]))
+    dep = connector.data_entities_processor
+    dep.on_new_records, dep.on_record_content_update, dep.on_record_metadata_update = AsyncMock(), AsyncMock(), AsyncMock()
+    dep.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
+    await connector._process_new_records(records, "PROJ", {"new_count": 0, "updated_count": 0})
+    dep.on_record_metadata_update.assert_not_awaited()
+    assert "100" in connector._issues_to_retry
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("stored_values", [{"conn-1/customfield_1": "a"}, None])
+async def test_a_sync_that_could_not_read_the_field_list_leaves_the_issue_changed_and_on_the_retry_list(
+        stored_values: dict | None) -> None:
+    """That sync asked Jira for no values, so no chunk-1 claims follow the upsert. Stored at this read's time, the issue
+    would be skipped as unchanged by the next sync, which can read the values, until it changed again in Jira."""
+    connector = rc._connector()
+    assert not connector._attribute_fields_read
+    stored = rc._stored_ticket(1)
+    stored.source_attributes = stored_values
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+    records, _ = await rc._build(connector, rc._issue([]))
+    assert rc._ticket(records).source_updated_at == 1
+    assert "100" in connector._issues_to_retry and not connector._settle_after_dependents
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_the_retried_issue_is_read_as_changed_and_its_chunk_one_written_at_its_version() -> None:
+    """The next sync, with the field list read, finds the held-back time and writes chunk 1 at the version Jira gives."""
+    connector = rc._connector()
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=rc._stored_ticket(1))
+    records, _ = await rc._build(connector, rc._issue([]))
+    connector._attribute_fields_read = True
+    connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+        return_value=rc._stored_ticket(rc._ticket(records).source_updated_at))
+    records, _ = await rc._build(connector, rc._issue([]))
+    dep = connector.data_entities_processor
+    dep.on_new_records, dep.on_record_content_update, dep.on_record_metadata_update = AsyncMock(), AsyncMock(), AsyncMock()
+    dep.data_store_provider.write_claim_chunk = AsyncMock()
+    await connector._process_new_records(records, "PROJ", {"new_count": 0, "updated_count": 0})
+    assert [r.read_at for r in dep.data_store_provider.write_claim_chunk.await_args.args[3]] == [READ_AT]
+    assert dep.on_record_metadata_update.await_args.args[0].source_updated_at == READ_AT
+
+
+@pytest.mark.asyncio
+async def test_without_claims_an_issue_with_no_dependents_takes_the_time_of_its_read_at_once() -> None:
+    connector = _claims_connector()
+    records, _ = await rc._build(connector, rc._issue([]))
+    assert rc._ticket(records).source_updated_at == READ_AT and not connector._settle_after_dependents
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claims", [True, False])
+async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_that_writes_its_claims(
+        monkeypatch: pytest.MonkeyPatch, claims: bool) -> None:
+    """A reindex writes no claims: storing its read's time would make them stale and the next sync skip the issue."""
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", claims)
+    connector = rc._connector()
+    rc._stored_below(connector, {})
+    rc._reindexable(connector, rc._issue([]))
+    stored = rc._stored_issue().model_copy(update={"source_attributes": {"conn-1/customfield_1": "a"}})
+    result = await connector._check_and_fetch_updated_issue(stored, {})
+    assert result is not None
+    assert result[0].source_updated_at == (1 if claims else READ_AT)
 
 
 def test_in_claims_mode_the_upsert_records_the_source_version_and_leaves_the_map_to_the_claim_writer(
@@ -77,6 +184,15 @@ def test_in_claims_mode_the_upsert_records_the_source_version_and_leaves_the_map
     monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
     base = _ticket("t1", {"k": 1}, updated=42).to_arango_base_record()
     assert "sourceAttributes" not in base
+    assert base["sourceVersion"] == 42
+
+
+@pytest.mark.usefixtures("claims_on")
+def test_an_issue_stored_as_changed_records_the_version_of_its_read_so_its_older_values_read_as_stale() -> None:
+    """Held back to its last complete read (5) until its claims are written, the issue's core fields are still those of
+    this read (42). A ``sourceVersion`` of 5 would make values read at 5 look current."""
+    base = _ticket("t1", {"k": 1}, updated=42, stored=5).to_arango_base_record()
+    assert base["sourceLastModifiedTimestamp"] == 5
     assert base["sourceVersion"] == 42
 
 
@@ -93,6 +209,21 @@ async def test_chunk_one_is_indexed_only_after_a_full_read_of_every_project(full
     await connector._record_attribute_coverage([(_Group(), None)], {"full_sync_project_ids": full, "failed_project_keys": failed})
     stored = await cov.CoverageStore(connector.config_service).load("org-cov-1", "conn-jira-cov")
     assert set(stored.values()) == {state}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("claims_on")
+async def test_chunk_one_stays_building_after_a_full_read_whose_claim_write_failed() -> None:
+    connector = await _loaded()
+    connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=ConnectionError("down"))
+    await connector._write_values_chunk_one([_ticket("t1", {"conn-jira-cov/customfield_10016": 8})])
+
+    class _Group:
+        external_group_id = "P1"
+
+    await connector._record_attribute_coverage([(_Group(), None)], {"full_sync_project_ids": {"P1"}, "failed_project_keys": []})
+    stored = await cov.CoverageStore(connector.config_service).load("org-cov-1", "conn-jira-cov")
+    assert set(stored.values()) == {cov.BUILDING}
 
 
 @pytest.mark.usefixtures("claims_on")
