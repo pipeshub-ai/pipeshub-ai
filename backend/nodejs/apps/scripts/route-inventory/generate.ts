@@ -13,9 +13,19 @@
 import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
+import { prepareRoutesOfThisBuild } from './routes-of-this-build';
 import { recordMountPaths, routeInventory } from './walk';
 
-const OUTPUT = path.resolve(__dirname, '../../../../../integration-tests/helper/node_routes.json');
+const SUITE = path.resolve(__dirname, '../../../../../integration-tests');
+/** helper/node_routes.json, or the suite extension's copy when a build has one (helper/suite_extensions.py). */
+function outputPath(): string {
+  const extensions = fs
+    .readdirSync(SUITE, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(SUITE, entry.name, 'suite_extensions')))
+    .map((entry) => path.join(SUITE, entry.name, 'suite_extensions', 'node_routes.json'));
+  if (extensions.length > 1) throw new Error(`more than one suite extension: ${extensions.join(', ')}`);
+  return extensions[0] ?? path.join(SUITE, 'helper', 'node_routes.json');
+}
 // Every switch that adds routes, on: the inventory lists what an install can serve.
 const SWITCHES_ON: Record<string, string> = {
   AGENT_HARNESS_WORKER_ENABLED: 'true',
@@ -107,6 +117,7 @@ async function build(): Promise<string> {
     },
   });
   await plugins.buildPluginRoutes();
+  await prepareRoutesOfThisBuild(stub);
   (instance.configureRoutes as () => void).call(view);
   const { routes, handlers } = routeInventory(instance.app as never);
   const unknown = handlers.filter((h) => !(h.name in SERVES_NO_ROUTE));
@@ -121,6 +132,7 @@ async function build(): Promise<string> {
 
 async function main(): Promise<void> {
   const text = await build();
+  const OUTPUT = outputPath();
   if (process.argv.includes('--check')) {
     const current = fs.existsSync(OUTPUT) ? fs.readFileSync(OUTPUT, 'utf-8') : '';
     if (current !== text) {
