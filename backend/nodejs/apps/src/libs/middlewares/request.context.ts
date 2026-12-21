@@ -1,11 +1,17 @@
-import { Request, Response, NextFunction } from "express";
+import { Request, Response, NextFunction } from 'express';
 import {
+  HEADER_CHANNEL,
   HEADER_MCP_RELAY,
+  knownChannel,
   newAnonRoot,
   runWithRequestContext,
   sanitizeRootId,
-} from "../context/request-context";
-import { Logger } from "../services/logger.service";
+  withoutUserId,
+} from '../context/request-context';
+import { runWithInboundContext } from '../context/inbound-readers';
+import type { CallerClient } from '../platform-events/events';
+import { Logger } from '../services/logger.service';
+import { classifyCaller } from '../utils/request-client.utils';
 
 /**
  * Interface for the request context object.
@@ -14,6 +20,8 @@ interface RequestContext {
   requestId: string;
   correlationId?: string;
   timestamp: number;
+  /** What kind of client sent the request, from its headers. */
+  client: CallerClient;
   headers: {
     userAgent: string;
     clientIp?: string;
@@ -40,16 +48,16 @@ declare global {
   }
 }
 
-
 const resolveRequestId = (raw: string | undefined): string => {
-  const sanitized = sanitizeRootId(raw);
+  // The legacy rewrite runs before the length cap, which would otherwise cut a hashed id's random part.
+  const sanitized = sanitizeRootId(raw ? withoutUserId(raw) : raw);
   if (raw && sanitized !== raw) {
-    Logger.getInstance().debug("Sanitized client-supplied x-request-id", {
+    Logger.getInstance().debug('Sanitized client-supplied x-request-id', {
       rawLength: raw.length,
-      sanitized: sanitized ?? "(empty, regenerated)",
+      sanitized: sanitized ?? '(empty, regenerated)',
     });
   }
-  return sanitized || newAnonRoot();
+  return sanitized ?? newAnonRoot();
 };
 
 /**
@@ -59,19 +67,20 @@ const resolveRequestId = (raw: string | undefined): string => {
  */
 const createRequestContext = (req: Request): RequestContext => {
   const headers = {
-    userAgent: req.get("user-agent") || "unknown",
+    userAgent: req.get('user-agent') || 'unknown',
     clientIp: req.ip || undefined,
-    correlationId: req.get("X-Correlation-ID") || undefined,
-    requestId: resolveRequestId(req.get("X-Request-ID")),
-    origin: req.get("origin") || undefined,
-    referer: req.get("referer") || undefined,
-    language: req.get("accept-language") || undefined,
+    correlationId: req.get('X-Correlation-ID') || undefined,
+    requestId: resolveRequestId(req.get('X-Request-ID')),
+    origin: req.get('origin') || undefined,
+    referer: req.get('referer') || undefined,
+    language: req.get('accept-language') || undefined,
   };
 
   return {
     requestId: headers.requestId,
     correlationId: headers.correlationId,
     timestamp: Date.now(),
+    client: classifyCaller(req.headers),
     headers,
     meta: {
       path: req.path,
@@ -91,17 +100,25 @@ const createRequestContext = (req: Request): RequestContext => {
 export const requestContextMiddleware = (
   req: Request,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
 ): void => {
-  req.context = createRequestContext(req);
-  res.setHeader('X-Request-Id', req.context.requestId);
+  const context = createRequestContext(req);
+  req.context = context;
+  res.setHeader('X-Request-Id', context.requestId);
   // Bind the id for the whole request so the Logger tags every line.
   const relay = req.headers[HEADER_MCP_RELAY];
-  runWithRequestContext(
-    {
-      rootId: req.context.requestId,
-      ...(typeof relay === 'string' ? { mcpRelay: relay } : {}),
-    },
-    () => next(),
+  // The channel another service passed on: logs only, usage classification (`client`) never reads it.
+  const originChannel = knownChannel(req.get(HEADER_CHANNEL));
+  // Whoever registered an inbound context reader sees the headers that arrived.
+  runWithInboundContext(req.headers, 'http', () =>
+    runWithRequestContext(
+      {
+        rootId: context.requestId,
+        client: context.client,
+        ...(originChannel ? { originChannel } : {}),
+        ...(typeof relay === 'string' ? { mcpRelay: relay } : {}),
+      },
+      () => next(),
+    ),
   );
 };

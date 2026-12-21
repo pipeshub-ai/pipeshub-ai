@@ -67,6 +67,7 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
 
       # Security settings - allow override with custom secret

@@ -809,7 +809,8 @@
     "redo": "Znovu",
     "discard": "Zahodit",
     "showDetails": "Zobrazit podrobnosti",
-    "clearAll": "Vymazat vše"
+    "clearAll": "Vymazat vše",
+    "discardChanges": "Zahodit změny"
   },
   "units": {
     "bytes": "bajtů",
@@ -2597,7 +2598,8 @@
         "pending": "Čeká na přijetí",
         "expired": "Vypršela",
         "deactivated": "Deaktivován",
-        "blocked": "Blokován"
+        "blocked": "Blokován",
+        "inactive": "Neaktivní"
       },
       "invite": {
         "title": "Pozvat uživatele",
@@ -5576,6 +5578,8 @@
         "apiToken": "API token",
         "credentialsHeading": "Přihlašovací údaje (volitelné)",
         "credentialsHint": "Přidejte je teď, nebo se přihlaste později na stránce serveru.",
+        "credentialsHeadingRequired": "Přihlašovací údaje",
+        "credentialsHintRequired": "Bez nich server nelze uložit.",
         "multiEnvIncomplete": "Vyplňte všechny požadované proměnné prostředí, nebo je všechny ponechte prázdné a připojte se později.",
         "oauthPairRequired": "Zadejte ID klienta i tajný klíč klienta, nebo ponechte obě pole prázdná.",
         "timeoutsHeading": "Časové limity",
@@ -5816,6 +5820,12 @@
         "addedSignIn": "{{name}} je přidán. Přihlaste se k němu v seznamu, abyste mohli používat jeho nástroje.",
         "emptyBuilder": "Zatím žádné MCP servery. Přidejte jeden a dejte tomuto agentovi nástroje z aplikací jako Linear, Slack nebo GitHub.",
         "noAddedMatch": "Žádný z vašich serverů neodpovídá."
+      },
+      "authModes": {
+        "none": "Bez ověření",
+        "apiToken": "API token",
+        "oauth": "OAuth 2.0",
+        "headers": "Vlastní hlavička"
       }
     },
     "bots": {
@@ -6367,7 +6377,20 @@
         "title": "Vyhledávání na webu zatím není nastaveno.",
         "description": "Vyberte níže poskytovatele a zapněte ho. Do té doby nikdo ve vaší organizaci nemůže v chatu vyhledávat na webu."
       },
-      "loadError": "Nastavení vyhledávání na webu se nepodařilo načíst."
+      "loadError": "Nastavení vyhledávání na webu se nepodařilo načíst.",
+      "providersHeading": "Poskytovatelé vyhledávání na webu",
+      "providersSubtitle": "Nastavte libovolné poskytovatele a pak jednoho zvolte jako výchozího",
+      "providerDescriptions": {
+        "duckduckgo": "Zdarma, bez klíče API",
+        "serper": "Rychlé API pro vyhledávání Google s velkorysým bezplatným tarifem",
+        "tavily": "Vyhledávací API optimalizované pro AI",
+        "exa": "Neuronové API pro vyhledávání na webu",
+        "brave": "Nezávislý webový index s vlastním API",
+        "searxng": "Metavyhledávač na vlastním serveru, bez klíče API",
+        "firecrawl": "Vyhledává a čte stránky, včetně webů s množstvím JavaScriptu",
+        "keenable": "API pro vyhledávání na webu; funguje bez klíče, s klíčem se zvýší limity požadavků",
+        "crawl4ai": "Čtečka stránek na vlastním serveru pro weby s množstvím JavaScriptu"
+      }
     },
     "profile": {
       "subtitle": "Zde spravujete všechny údaje svého osobního profilu",
@@ -12252,5 +12275,17 @@
       "hideDetails": "Skrýt podrobnosti",
       "showDetails": "Zobrazit podrobnosti"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",
+    "whatsNew": "Co je nového",
+    "howToUpgrade": "Jak aktualizovat",
+    "hideSteps": "Skrýt postup",
+    "comparePlans": "Porovnat plány",
+    "composeSteps": "Nejprve zálohujte data. Potom spusťte tento příkaz ve složce, kde je install.sh:",
+    "copy": "Kopírovat",
+    "copied": "Zkopírováno",
+    "otherInstalls": "Instalovali jste jinak, například přes Helm? Postupujte podle pokynů k aktualizaci v poznámkách k vydání.",
+    "dismiss": "Zavřít"
   }
 }
