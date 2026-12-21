@@ -667,5 +667,11 @@ NOT_SERVED: tuple[NotServed, ...] = suite_extensions.add_rows(
 # Every row, served or not: the inventory checks each NOT_SERVED entry against these.
 LISTED_NODE_ADMIN_ROUTES = NODE_ADMIN_ROUTES
 NODE_ADMIN_ROUTES = tuple(row for row in NODE_ADMIN_ROUTES if row.key not in {entry.key for entry in NOT_SERVED})
+
+
+def served(calls: tuple[tuple[Any, ...], ...]) -> tuple[tuple[Any, ...], ...]:
+    """The (method, path, ...) calls a live test makes, without the routes NOT_SERVED lists."""
+    unserved = {entry.key for entry in NOT_SERVED}
+    return tuple(call for call in calls if (call[0], call[1]) not in unserved)
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))

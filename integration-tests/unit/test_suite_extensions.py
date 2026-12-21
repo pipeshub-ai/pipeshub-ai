@@ -134,6 +134,8 @@ def test_an_extension_takes_out_a_row_its_build_does_not_serve(monkeypatch: pyte
     assert ("PATCH", _UNSERVED) not in {row.key for row in table.NODE_ADMIN_ROUTES}
     assert ("PATCH", _UNSERVED) in {row.key for row in table.LISTED_NODE_ADMIN_ROUTES}
     assert len(table.LISTED_NODE_ADMIN_ROUTES) == len(table.NODE_ADMIN_ROUTES) + 1
+    # The live suite's own lists of calls leave the route out too.
+    assert table.served((("PATCH", _UNSERVED, {}), ("GET", _UNSERVED))) == (("GET", _UNSERVED),)
 
 
 def test_without_an_extension_every_row_is_served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

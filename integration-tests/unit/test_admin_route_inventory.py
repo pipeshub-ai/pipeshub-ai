@@ -232,6 +232,91 @@ def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Pat
     ]
 
 
+# Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read
+# must read as served. Every router here is mounted at /api/v1/other, and the second case also somewhere unread.
+_MAY_SERVE = {
+    "a root route of a router whose mount is unread": ("POST", "/api/v1/orgAuthConfig", """
+        export function createOrgAuthRouter() {
+          const router = Router();
+          router.post('/', handler);
+          return router;
+        }
+    """),
+    "a router mounted at one read prefix and one unread one": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/value', handler);
+          return router;
+        }
+        export function mount(app) {
+          app.use('/api/v1/other', createSettingsRouter());
+          app.use(settingsPrefix(), createSettingsRouter());
+        }
+    """),
+    "a path given as a name that is not a string constant": ("PATCH", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          const routePath = '/value';
+          router.patch(routePath, handler);
+          return router;
+        }
+    """),
+    "a path given as a string constant": ("PATCH", "/api/v1/settings/value", """
+        export const VALUE_PATH = '/settings/value';
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch(VALUE_PATH, handler);
+          return router;
+        }
+    """),
+    "a route added by a helper outside any router factory": ("GET", "/api/v1/settings/value", """
+        export function addValueRoute(router) {
+          router.get('/value', handler);
+        }
+    """),
+    "a route for every method": ("PUT", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.all('/value', handler);
+          return router;
+        }
+    """),
+    "a path parameter where the route has a fixed segment": ("DELETE", "/api/v1/settings/value", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.delete('/settings/:key', handler);
+          return router;
+        }
+    """),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MAY_SERVE))
+def test_what_the_reader_cannot_pin_to_a_mount_reads_as_served(tmp_path: Path, case: str) -> None:
+    method, path, body = _MAY_SERVE[case]
+    _write(tmp_path, "routes.ts", body)
+    assert routes_serving(method, path, tmp_path) == [str(tmp_path / "routes.ts")]
+
+
+def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/settings', createSettingsRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.patch('/', handler);
+          router.patch('/:key/value', handler);
+          return router;
+        }
+    """)
+    assert routes_serving("PATCH", "/api/v1/settings", tmp_path)
+    assert routes_serving("PATCH", "/api/v1/settings/:id/value", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/other", tmp_path)
+    assert not routes_serving("PATCH", "/api/v1/settings/a/b/value", tmp_path)
+    assert not routes_serving("GET", "/api/v1/settings", tmp_path)
+
+
 def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
     gone = AdminRoute("PATCH", "/api/v1/configurationManager/no-such-route")
     monkeypatch.setattr(sys.modules[__name__], "NODE_ADMIN_ROUTES", NODE_ADMIN_ROUTES + (gone,))
@@ -753,7 +838,8 @@ def test_the_unit_test_check_finds_only_tests_that_are_there(tmp_path: Path) -> 
 def test_an_admin_probe_of_the_sso_settings_skips_while_sso_is_not_licensed() -> None:
     """requireSamlAvailable answers the admin 403 after the admin check on a stack
     whose licence leaves SSO out; that is the feature being off, not a refusal."""
-    rows = [r for r in NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
+    # Every listed row: a build that does not serve these routes still keeps the rule for the table's rows.
+    rows = [r for r in LISTED_NODE_ADMIN_ROUTES if r.path.endswith("/authConfig/sso")]
     assert {r.method for r in rows} == {"GET", "POST"}
     source = (NODE_SRC / "ee/modules/auth/routes/saml.routes.ts").read_text(encoding="utf-8")
     not_available = re.search(r"SAML_NOT_AVAILABLE =\s*'([^']+)'", source)

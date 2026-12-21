@@ -22,6 +22,7 @@ does not mark which routes need an admin, so it cannot answer the question.
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -301,33 +302,100 @@ def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
     return routes
 
 
+# Any route a router registers, every method included (``all``).
+_ANY_ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|all)\s*\(")
+_MOUNT_CALL = re.compile(r"\b(?:app\.use|ctx\.useRouter)\(")
+_FACTORY_NAME = re.compile(r"\b(create\w+Router)\b")
+
+
+def _unread_mounts(sources: list[Path], constants: dict[str, str]) -> set[str]:
+    """Router factories mounted at least once at a prefix that cannot be read: a mount whose first argument is not a
+    string or a string constant names them, or a plug-in mounts their module at a constant this tree gives no one value."""
+    unread: set[str] = set()
+    for path in sources:
+        text = path.read_text(encoding="utf-8")
+        if "app.use(" not in text and "ctx.useRouter(" not in text:
+            continue
+        imported = {name.strip(): module for names, module in _IMPORT.findall(text) for name in names.split(",")}
+        for match in _MOUNT_CALL.finditer(text):
+            line = text[text.rfind("\n", 0, match.start()) + 1:match.start()].lstrip()
+            if line.startswith(("*", "//", "/*")):
+                continue
+            args = _call_arguments(text, match.end() - 1)
+            literal = _STRING.match(args[0]) if args else None
+            if literal is not None or (args and args[0] in constants):
+                continue
+            unread.update(_FACTORY_NAME.findall(",".join(args)))
+            module = imported.get(args[0]) if match.group(0).startswith("ctx") and args else None
+            routes_module = (path.parent / f"{module}.ts") if module else None
+            if routes_module is not None and routes_module.is_file():
+                unread.update(_FACTORY.findall(routes_module.read_text(encoding="utf-8")))
+    for factory, own in _handoffs(sources):
+        if own in unread:
+            unread.add(factory)
+    return unread
+
+
+def _segments(path: str) -> list[str]:
+    return [part for part in path.split("/") if part]
+
+
+def _same_segments(route: list[str], path: list[str]) -> bool:
+    """A route's segments against a path's, where a parameter or wildcard on either side matches any one segment."""
+    def wild(part: str) -> bool:
+        return part.startswith((":", "{")) or "*" in part or "(" in part
+    return len(route) == len(path) and all(a == b or wild(a) or wild(b) for a, b in zip(route, path))
+
+
+@functools.lru_cache(maxsize=8)
+def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] | None, str], ...]:
+    """(method, own path or None if unread, the read prefixes it is pinned to or None, source) of every route."""
+    sources = _sources(node_src)
+    constants = _path_constants(sources)
+    mounts = router_mounts(node_src)
+    unread = _unread_mounts(sources, constants)
+    replaced = replaced_router_factories(node_src)
+    index = []
+    for source in sources:
+        text = _strip_comments(source.read_text(encoding="utf-8"))
+        spans = _factory_spans(text)
+        # Text ahead of the first factory belongs to none: a helper that adds routes to a router it is handed.
+        for factory, start, end in [(None, 0, spans[0][1] if spans else len(text)), *spans]:
+            if factory in replaced:
+                continue
+            pinned = frozenset(mounts[factory]) if factory and factory not in unread and mounts.get(factory) else None
+            for match in _ANY_ROUTE_CALL.finditer(text, start, end):
+                args = _call_arguments(text, match.end() - 1)
+                literal = _STRING.match(args[0]) if args else None
+                own = literal.group(2) if literal else constants.get(args[0]) if args else None
+                index.append((match.group(1), own, pinned, _source(source)))
+    return tuple(index)
+
+
 def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
     """The source files with a route, admin-gated or not, that may answer ``method path``.
 
-    A router whose mount prefix is read matches the full path. One whose prefix cannot be read matches when the
-    route's own path ends ``path``, so an unread mount reads as served, never as gone.
+    A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
+    ``path``. Any other route (its router has an unread mount or none, it is added outside a router factory, or its
+    path is a name that is not a string constant) matches when it could be ``path`` under some prefix: its path is
+    ``/``, ``path`` ends with it, or it cannot be read. A parameter segment on either side matches any segment. What
+    the reader cannot pin down reads as served, never as gone.
     """
-    mounts = router_mounts(node_src)
-    replaced = replaced_router_factories(node_src)
-    found: list[str] = []
-    for source in _sources(node_src):
-        text = _strip_comments(source.read_text(encoding="utf-8"))
-        for factory, start, end in _factory_spans(text):
-            if factory in replaced:
-                continue
-            prefixes = mounts.get(factory, set())
-            for match in _ROUTE_CALL.finditer(text, start, end):
-                args = _call_arguments(text, match.end() - 1) if match.group(1).upper() == method else []
-                literal = _STRING.match(args[0]) if args else None
-                if literal is None:
-                    continue
-                own = _join("", literal.group(2))
-                if (path in {_join(prefix, own) for prefix in prefixes}) if prefixes else (
-                    own != "/" and path.endswith(own)
-                ):
-                    found.append(_source(source))
-                    break
-    return sorted(set(found))
+    wanted = _segments(path)
+    found: set[str] = set()
+    for verb, own, pinned, source in _route_index(node_src):
+        if verb not in ("all", method.lower()):
+            continue
+        if own is None:
+            found.add(source)
+        elif pinned is not None:
+            if any(_same_segments(_segments(_join(prefix, own)), wanted) for prefix in pinned):
+                found.add(source)
+        else:
+            route = _segments(own)
+            if len(route) <= len(wanted) and _same_segments(route, wanted[len(wanted) - len(route):]):
+                found.add(source)
+    return sorted(found)
 
 
 # Calls that ask whether the caller is an org admin in the Python services.
