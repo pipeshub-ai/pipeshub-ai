@@ -11056,6 +11056,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             WHERE ((size($source_ids) = 0 AND coalesce(app.isHidden, false) = false)
                    OR app.id IN $source_ids)
               AND NOT app.id IN $exclude_app_ids
+              // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+              AND {cypher_app_served("app")}
               // The request org's apps only (cypher_app_in_org: for an unstamped app, linked to that org alone),
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__

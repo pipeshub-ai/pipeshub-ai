@@ -31411,6 +31411,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER (LENGTH(@source_ids) == 0 AND NOT_NULL(app.isHidden, false) == false)
                     OR app._key IN @source_ids
                 FILTER app._key NOT IN @exclude_app_ids
+                // Only a connector the gate serves (not deleting, not hidden while off), so hidden ones take no search slots
+                FILTER {aql_app_served("app")}
                 COLLECT key = app._key INTO grouped KEEP app
                 LET a = grouped[0].app
                 RETURN {{

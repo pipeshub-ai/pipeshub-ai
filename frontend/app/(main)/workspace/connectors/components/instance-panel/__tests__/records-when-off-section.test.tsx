@@ -1,6 +1,7 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
 const update = vi.fn();
@@ -45,6 +46,29 @@ describe('RecordsWhenOffSection', () => {
     await waitFor(() => expect(update).toHaveBeenCalledWith(instance._key, 'hide'));
     await waitFor(() => expect(useConnectorsStore.getState().selectedInstance?.recordsWhenOff).toBe('hide'));
     expect(useConnectorsStore.getState().instances[0].recordsWhenOff).toBe('hide');
+  });
+
+  it('updates the connector in the active list too, so a refresh of another connector keeps the saved choice', async () => {
+    const instance = makeInstance({ scope: 'personal', recordsWhenOff: 'keep' });
+    useConnectorsStore.setState({ instances: [instance], activeConnectors: [instance], selectedInstance: instance });
+    update.mockResolvedValue({ success: true });
+    renderInTheme(<RecordsWhenOffSection instance={instance} />);
+
+    fireEvent.click(hide());
+
+    await waitFor(() => expect(useConnectorsStore.getState().activeConnectors[0].recordsWhenOff).toBe('hide'));
+  });
+
+  it('shows a choice changed elsewhere without being mounted again', () => {
+    const { rerender } = renderInTheme(
+      <RecordsWhenOffSection instance={makeInstance({ scope: 'team', recordsWhenOff: 'keep' })} />,
+    );
+    rerender(
+      <Theme>
+        <RecordsWhenOffSection instance={makeInstance({ scope: 'team', recordsWhenOff: 'hide' })} />
+      </Theme>,
+    );
+    expect(hide().getAttribute('data-state')).toBe('checked');
   });
 
   it('goes back to the stored choice and says so when the save fails', async () => {

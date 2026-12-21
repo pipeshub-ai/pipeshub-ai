@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, RadioGroup, Text } from '@radix-ui/themes';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
@@ -16,6 +16,7 @@ function patchStore(connectorId: string, recordsWhenOff: RecordsWhenOff) {
     i && i._key === connectorId ? { ...i, recordsWhenOff } : i;
   useConnectorsStore.setState((s) => ({
     instances: s.instances.map(patch),
+    activeConnectors: s.activeConnectors.map(patch),
     selectedInstance: patch(s.selectedInstance),
   }));
 }
@@ -34,6 +35,10 @@ export function RecordsWhenOffSection({ instance }: { instance: ConnectorInstanc
   const [value, setValue] = useState<RecordsWhenOff>(stored);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  // A change from elsewhere (another tab's save, a refresh) shows here; not while a save of ours is in flight.
+  useEffect(() => {
+    if (!saving) setValue(stored);
+  }, [stored, saving]);
   const k = (key: string, o?: Record<string, unknown>) => t(`workspace.connectors.settingsTab.recordsWhenOff.${key}`, o);
 
   const choose = async (next: RecordsWhenOff) => {

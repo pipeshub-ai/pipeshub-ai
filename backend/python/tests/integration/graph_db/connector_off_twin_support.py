@@ -128,6 +128,8 @@ class World:
             "filter_accessible_virtual_record_ids": named(await g.filter_accessible_virtual_record_ids(vrids, uid, org), by_vrid),
             "record_with_details": details,
             "search_containers": named((await g.get_accessible_containers(uid, org)).app_ids, by_app),
+            # Entity search's own app list: a hidden connector there takes the bounded candidate slots of a served one.
+            "entity_search_apps": named((a["id"] for a in ((await g.get_entity_access_context(uid, org)) or {}).get("apps") or ()), by_app),
         }
 
 

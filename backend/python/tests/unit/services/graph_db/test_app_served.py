@@ -61,3 +61,15 @@ def test_every_arm_of_every_gate_tests_the_served_clause() -> None:
         assert aql_app_served(var) in aql
     gated = _GATE_SQL[_GATE_SQL.index("ga AS MATERIALIZED"):_GATE_SQL.index("SELECT 'grantee'")]
     assert sql_app_served("a") in gated
+
+
+def test_entity_search_lists_only_served_apps_on_every_store() -> None:
+    """Entity search builds its own app list (bounded candidate passes per app); a hidden connector there would take the
+    slots of a served one. Each store's list applies the served clause (behaviour: the twin's ``entity_search_apps``)."""
+    import inspect
+
+    from app.services.graph_db.postgres.entity_access import EntityAccessMixin
+
+    assert 'cypher_app_served("app")' in inspect.getsource(Neo4jProvider.get_entity_access_context)
+    assert 'aql_app_served("app")' in inspect.getsource(ArangoHTTPProvider.get_entity_access_context)
+    assert 'sql_app_served("a")' in inspect.getsource(EntityAccessMixin.get_entity_access_context)

@@ -303,8 +303,9 @@ async def test_the_setting_takes_exactly_the_toggles_scope(scopes: list[str]) ->
 
     async def admitted(path: str, method: str) -> bool:
         from app.api.middlewares.auth import AuthRejected
+        from app.connectors.api.router import require_connector_not_locked
 
-        checks = _route_scope_checks(path, method)
+        checks = [c for c in _route_scope_checks(path, method) if c is not require_connector_not_locked]  # scopes only
         assert checks, path
         try:
             for check in checks:
@@ -352,3 +353,84 @@ def test_an_instance_reports_its_setting_with_absent_as_keep() -> None:
     build = registry._build_connector_info
     assert build("Drive", meta, instance_data={"_key": "c1"})[RECORDS_WHEN_OFF] == "keep"
     assert build("Drive", meta, instance_data={"_key": "c1", RECORDS_WHEN_OFF: "hide"})[RECORDS_WHEN_OFF] == "hide"
+
+
+def test_the_setting_is_refused_while_the_connector_is_locked() -> None:
+    """A connector write: refused (409) while a sync holds the connector or it is being deleted, as the other writes are."""
+    from app.connectors.api.router import require_connector_not_locked
+
+    assert require_connector_not_locked in _route_scope_checks("/api/v1/connectors/{connector_id}/records-when-off", "PUT")
+
+
+@pytest.mark.asyncio
+async def test_an_admin_off_that_would_mark_a_locked_connector_is_refused_and_writes_nothing() -> None:
+    with pytest.raises(HTTPException) as caught:
+        await _toggle_notified({"type": "sync", "enabled": False}, isActive=False, isLocked=True, status="SYNCING")
+    assert caught.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_a_retried_admin_off_of_a_locked_connector_already_marked_still_succeeds() -> None:
+    result, request, _ = await _toggle_notified({"type": "sync", "enabled": False}, isActive=False, isLocked=True,
+                                                status="SYNCING", adminOffAt=5)
+    assert result["changed"] is False
+    request.app.state.connector_registry.update_connector_instance.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_event_that_restores_the_marker_drops_the_caches_again() -> None:
+    """The off committed and the caches were dropped; the event failed and the revert put the marker back, so a read
+    between the two that cached the hidden state is dropped too."""
+    from app.connectors.api.router import toggle_connector_instance
+    from tests.unit.connectors.api import test_router_toggle_desired_state as h
+
+    request, graph = h._request({"type": "sync", "enabled": False}), h._graph()
+    request.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)           # the revert applies
+    registry = request.app.state.connector_registry
+    registry.get_connector_instance = AsyncMock(return_value=h._instance(isActive=True))
+    registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
+    with patch(_NOTIFY, new_callable=AsyncMock) as notify, patch(h._BETA_PATCH, new_callable=AsyncMock), \
+         patch(h._EVICT_PATCH, new_callable=AsyncMock), patch(h._CONFIG_PATCH, return_value=AsyncMock()), \
+         patch(h._FILTERS_PATCH, new_callable=AsyncMock), patch(h._INIT_PATCH, new_callable=AsyncMock), \
+         pytest.raises(HTTPException):
+        await toggle_connector_instance("c1", request, graph_provider=graph)
+    assert graph.update_node_fields_if_match.await_args.args[2][ADMIN_OFF_AT] is None    # restored as it was
+    assert notify.await_count == 2
+
+
+def _init_world(update: AsyncMock) -> tuple[MagicMock, MagicMock, AsyncMock]:
+    connector = MagicMock()
+    connector.init = AsyncMock(return_value=True)
+    connector.test_connection_and_access = AsyncMock(return_value=True)
+    connector.last_action_items = None
+    registry = AsyncMock()
+    registry.update_connector_instance = update
+    container = MagicMock()
+    container.connectors_map = {}
+    return connector, container, registry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("update", [AsyncMock(return_value=None), AsyncMock(side_effect=RuntimeError("store down"))],
+                         ids=["not_written", "store_failed"])
+async def test_a_sign_in_whose_clear_is_not_recorded_fails_and_keeps_no_connector(update: AsyncMock) -> None:
+    """Kept with the clear unwritten, the next enable would reuse it and never clear the revoked time: the records of a
+    hide-when-off connector would stay hidden after a passed connection test."""
+    from app.connectors.api.router import _build_and_store_connector
+
+    connector, container, registry = _init_world(update)
+    with patch("app.connectors.api.router.get_document_or_503", AsyncMock(return_value={"_key": "c1", "orgId": "o1", "scope": "team"})), \
+         patch("app.connectors.api.router.ConnectorFactory.create_connector", AsyncMock(return_value=connector)), \
+         patch("app.connectors.api.router.resolve_config_service", MagicMock()), \
+         patch("app.connectors.api.router.build_graph_data_store", MagicMock()), \
+         patch("app.connectors.api.router.get_data_entities_processor_cls", MagicMock()), \
+         patch("app.connectors.api.router.dispose_connector", new_callable=AsyncMock) as dispose, \
+         patch(_NOTIFY, new_callable=AsyncMock) as notify, pytest.raises(HTTPException) as caught:
+        await _build_and_store_connector(container, "c1", "Drive", registry, AsyncMock(), "u1", "o1",
+                                         is_admin=True, logger=logging.getLogger("t"))
+    assert caught.value.status_code == 500                                  # a store failure, never blamed on the source
+    assert registry.update_connector_instance.await_args.kwargs["raise_on_error"] is True
+    assert "c1" not in container.connectors_map
+    dispose.assert_awaited_once_with(connector)
+    notify.assert_not_awaited()

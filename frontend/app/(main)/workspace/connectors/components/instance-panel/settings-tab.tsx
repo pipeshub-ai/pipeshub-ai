@@ -226,7 +226,8 @@ export function SettingsTab({
 
       {/* ── What its records do while it is off ── */}
       <SectionCard title={t('workspace.connectors.settingsTab.recordsWhenOff.title')}>
-        <RecordsWhenOffSection key={`${instance._key}-${instance.recordsWhenOff ?? 'keep'}`} instance={instance} />
+        {/* Keyed by connector only: a save must not remount it and drop keyboard focus from the chosen option. */}
+        <RecordsWhenOffSection key={instance._key} instance={instance} />
       </SectionCard>
 
       {onRequestRemoveConnector ? (

@@ -9775,25 +9775,39 @@ async def _build_and_store_connector(
                 detail=action_failed("connect to this connector")
             ) from test_error
 
-        # Success! Store connector in container
         logger.info(f"✅ Successfully initialized and tested {connector_type} connector")
-        if not hasattr(container, 'connectors_map'):
-            container.connectors_map = {}
-        container.connectors_map[connector_id] = connector
-
-        # The connection test passed: any revoked credentials were replaced, so they no longer hide its records.
+        # The connection test passed: any revoked credentials were replaced, so they no longer hide its records. Recorded
+        # before the connector is kept: kept with the write failed, the next enable would reuse it and never clear the mark.
         updates: dict[str, Any] = {"isAuthenticated": True, CREDENTIALS_REVOKED_AT: None}
         if isinstance(connector.last_action_items, list):
             # The connection test found something for the admin before any sync has run.
             updates[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(connector.last_action_items)
-        if await connector_registry.update_connector_instance(
-            connector_id=connector_id,
-            updates=updates,
-            user_id=user_id,
-            org_id=org_id,
-            is_admin=is_admin
-        ):
-            await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+        try:
+            recorded = await connector_registry.update_connector_instance(
+                connector_id=connector_id,
+                updates=updates,
+                user_id=user_id,
+                org_id=org_id,
+                is_admin=is_admin,
+                raise_on_error=True,
+            )
+        except Exception:
+            with contextlib.suppress(Exception):
+                await dispose_connector(connector)
+            raise  # a store failure, not the source's: answered below as any other
+        if not recorded:
+            with contextlib.suppress(Exception):
+                await dispose_connector(connector)
+            logger.error("connector.init.state_not_recorded connector_id=%s", connector_id)
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail=action_failed("connect to this connector"),
+            )
+        await notify_connector_permissions_changed(connector_id, org_id)  # the revoked time is cleared: the gate's input moved
+
+        if not hasattr(container, 'connectors_map'):
+            container.connectors_map = {}
+        container.connectors_map[connector_id] = connector
 
         return connector
 
@@ -9820,7 +9834,7 @@ async def _mark_admin_off(
 
 
 # The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
-@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))])
+@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
 async def update_connector_records_when_off(
     connector_id: str,
     request: Request,
@@ -10011,6 +10025,8 @@ async def toggle_connector_instance(
         if target_status == current_status:
             if toggle_type == "sync" and not target_status and not for_config_save and instance.get(ADMIN_OFF_AT) is None:
                 # Off already (a configuration save, revoked credentials) and now turned off by an admin: the off is theirs.
+                # A write, so a running sync's lock refuses it as it refuses any change; a retry that writes nothing is not.
+                _check_connector_not_locked(instance)
                 await _mark_admin_off(connector_registry, connector_id, user_id, org_id, is_admin=is_admin)
             # Already in the requested state, e.g. a retry of a request that landed:
             # no write, no event, so no second sync or cleanup.
@@ -10221,6 +10237,8 @@ async def toggle_connector_instance(
                     logger=logger,
                     toggle_seq=toggle_seq if target_status else None,
                 )
+                if reverted and ADMIN_OFF_AT in owner_updates:
+                    await notify_connector_permissions_changed(connector_id, org_id)  # the marker is back as it was
                 if reverted and target_status:
                     await evict_cached_connector(container, connector_id, logger)
                     if toggle_seq is not None:
