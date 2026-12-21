@@ -78,6 +78,9 @@ KB_ROLE_PRIORITY: dict[str, int] = {
 # against a cycle, not a product limit: a cascade that stopped at 20 left
 # anything deeper behind.
 CONTAINMENT_MAX_DEPTH = 1000
+# A Knowledge listing's date window (``created_at``/``updated_at``, ``{"gte", "lte"}``) holding this key true bounds records only:
+# apps, record groups and folders are listed whatever their own dates, so an old folder with new files in it can still be opened.
+KH_DATES_RECORDS_ONLY = "recordsOnly"
 
 # Folders ``list_user_knowledge_bases`` returns per collection, the first by id;
 # ``foldersTruncated`` says more exist; browsing the collection pages through

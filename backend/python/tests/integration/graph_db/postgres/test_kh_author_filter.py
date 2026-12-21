@@ -60,6 +60,21 @@ async def test_author_ids_lists_p1_k1(kit: cases.Kit) -> None:
     await cases.check_author_ids_lists_p1_k1(kit)
 
 
+async def test_dates_hold_records_not_containers(kit: cases.Kit) -> None:
+    """A chat turn's dates bound records only: an old folder with a new file in it still opens onto that file."""
+    await cases.check_dates_hold_records_not_containers(kit)
+
+
+async def test_a_dated_listing_keeps_one_clock(kit: cases.Kit) -> None:
+    """A dated listing of a Collection filters, prints and sorts each row by the same date, under a chat turn's dates and a call's own."""
+    await cases.check_dated_listing_keeps_one_clock(kit)
+
+
+async def test_linked_records_keep_to_the_dates(kit: cases.Kit) -> None:
+    """A chat turn's dates hold the opened record's linked records in the store's read, before its cut."""
+    await cases.check_linked_records_keep_to_the_dates(kit)
+
+
 async def test_record_rows_carry_people(kit: cases.Kit) -> None:
     await cases.check_record_rows_carry_people(kit)
 

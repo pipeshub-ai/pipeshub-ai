@@ -97,6 +97,84 @@ def test_a_field_made_plain_reaches_v1_only_after_the_swap() -> None:
     assert _v1_keys(config) == {"j-1/x": False, "j-1/y": False}
 
 
+class _Interleaved(_Config):
+    """Runs ``between`` once, in the save under test: right after its first pointer swap, with ``on_pointer_read`` right
+    after its first pointer read, or with ``on_v1_write`` right before its first v1 write."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.between: Any = None
+        self.on_pointer_read = False
+        self.on_v1_write = False
+
+    async def _fire(self) -> None:
+        between, self.between = self.between, None
+        if between is not None:
+            await between()
+
+    async def compare_and_set_config(self, key: str, expected: Any, value: Any) -> bool:  # noqa: ANN401
+        swapped = await super().compare_and_set_config(key, expected, value)
+        if swapped and not self.on_pointer_read and not self.on_v1_write:
+            await self._fire()
+        return swapped
+
+    async def set_config(self, key: str, value: Any, **kw: Any) -> bool:  # noqa: ANN401
+        if self.on_v1_write and key.startswith(CATALOG_ROOT):
+            self.on_v1_write = False
+            await self._fire()
+        return await super().set_config(key, value, **kw)
+
+    async def get_config(self, key: str, default: Any = None, use_cache: bool = True, **kw: Any) -> Any:  # noqa: ANN401
+        value = await super().get_config(key, default, use_cache, **kw)
+        if self.on_pointer_read and key.endswith("/pointer"):
+            self.on_pointer_read = False
+            await self._fire()
+        return value
+
+
+def test_a_save_that_opened_a_field_does_not_reopen_it_in_v1_after_a_later_save_closed_it() -> None:
+    config = _Interleaved()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")]))  # type: ignore[arg-type]
+
+    async def close_x() -> None:
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")])  # type: ignore[arg-type]
+
+    config.between = close_x
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+    assert _v2(config) == {"j-1/x": True, "j-1/y": False}
+    assert _v1_keys(config) == {"j-1/y": False}
+
+
+def test_an_unchanged_save_does_not_reopen_in_v1_a_field_a_concurrent_save_closed() -> None:
+    config = _Interleaved()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+
+    async def close_x() -> None:
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")])  # type: ignore[arg-type]
+
+    config.between, config.on_pointer_read = close_x, True
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+    assert _v2(config) == {"j-1/x": True, "j-1/y": False}
+    assert _v1_keys(config) == {"j-1/y": False}
+
+
+@pytest.mark.parametrize("moment", ["on_pointer_read", "on_v1_write"])
+def test_a_save_that_dies_before_its_swap_does_not_reopen_in_v1_a_field_a_concurrent_save_closed(moment: str) -> None:
+    config = _Interleaved()
+    asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x"), _d("y")]))  # type: ignore[arg-type]
+
+    async def close_x_then_kill_the_first_save() -> None:
+        await GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", row_only=True), _d("y")])  # type: ignore[arg-type]
+        config.crash_on_swap = True
+
+    config.between = close_x_then_kill_the_first_save
+    setattr(config, moment, True)
+    with pytest.raises(RuntimeError, match="process died"):
+        asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", label="Renamed"), _d("y")]))  # type: ignore[arg-type]
+    assert _v2(config) == {"j-1/x": True, "j-1/y": False}
+    assert _v1_keys(config) == {"j-1/y": False}
+
+
 # ---- the pointer stays bounded whatever the key count and churn ------------------------------------------------
 
 def _pointer(config: _Config) -> dict[str, Any]:
@@ -197,6 +275,7 @@ def test_a_save_over_a_generation_with_missing_pages_raises_and_keeps_the_pointe
     pointers_before = {k: json.dumps(config.values[k], sort_keys=True) for k in pointer_keys}
     for key in [k for k in config.values if k.startswith(V2_ROOT) and "/g/" in k]:
         del config.values[key]
+    # Another process's store: this one has the generation cached from its own save.
     with pytest.raises(CatalogUnreadable):
-        asyncio.run(store.save_scope("org", "j-1", [_d("x", label="Renamed")]))
+        asyncio.run(GenerationalCatalogStore(config).save_scope("org", "j-1", [_d("x", label="Renamed")]))  # type: ignore[arg-type]
     assert {k: json.dumps(config.values[k], sort_keys=True) for k in pointer_keys} == pointers_before

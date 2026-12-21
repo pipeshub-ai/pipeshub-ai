@@ -27,7 +27,9 @@ from neo4j import (
 from neo4j.exceptions import (
     ClientError,
     ConnectionAcquisitionTimeoutError,
+    ForbiddenOnReadOnlyDatabase,
     Neo4jError,
+    NotALeader,
     ServiceUnavailable,
     SessionExpired,
     TransientError,
@@ -111,6 +113,11 @@ def lost_to_a_delete(error: BaseException) -> bool:
             and (error.message or "").startswith("Unable to load "))
 
 
+def is_leader_switch(error: BaseException) -> bool:
+    """The cluster is electing a new leader: the member refused the statement before running it."""
+    return isinstance(error, (NotALeader, ForbiddenOnReadOnlyDatabase))
+
+
 async def _until_no_conflict(run: Callable[[], Awaitable[_T]]) -> _T:
     """Run a statement that commits on its own, sending it again while it loses
     a conflict: nothing of it landed. In an explicit transaction the conflict
@@ -171,7 +178,7 @@ def describe_neo4j_error(error: Exception) -> tuple[str | None, str, dict[str, o
         cls = "timeout"
     elif isinstance(gql_status, str) and gql_status.startswith("22"):
         cls = "bad_request"  # a data exception: a value the caller passed (the code may still say Statement.SyntaxError)
-    elif _is_pool_exhausted(error) or (
+    elif _is_pool_exhausted(error) or is_leader_switch(error) or (
             isinstance(code, str) and code.startswith("Neo.TransientError.")):
         cls = "unavailable"
     else:
