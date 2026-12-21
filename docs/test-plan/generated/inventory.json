@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4640,
- "claimedTests": 51041,
+ "claimedTests": 51043,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -24708,14 +24708,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 713,
-   "tests": 7131,
+   "tests": 7133,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 632
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6776
+    "unit": 6778
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -25763,7 +25763,7 @@
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-project.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 52
+     "tests": 53
     },
     {
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu-requests.test.tsx",
@@ -25775,7 +25775,7 @@
      "path": "frontend/app/(main)/chat/components/__tests__/mention-menu.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 30
     },
     {
      "path": "frontend/app/(main)/chat/components/__tests__/mobile-query-options-sheet-project.test.tsx",
