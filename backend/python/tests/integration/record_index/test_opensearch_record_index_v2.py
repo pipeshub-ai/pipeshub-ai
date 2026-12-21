@@ -100,6 +100,16 @@ async def test_an_index_of_that_name_with_a_text_fence_is_refused_without_raisin
         await client.indices.delete(index=name)
 
 
+async def test_an_index_never_created_holds_nothing_and_its_purge_removes_nothing(opensearch_service: OpenSearchService,  # noqa: F811
+                                                                                 monkeypatch) -> None:
+    """Org erase reaches the writer whether or not the projector ever created the index."""
+    monkeypatch.setattr(os_index, "INDEX", f"record_index_v2_absent_{uuid.uuid4().hex[:6]}")
+    writer = opensearch_service.record_index_writer()
+    assert await writer.purge("o1", None) == 0 and await writer.purge("o1", "c1") == 0
+    assert await writer.collect_tombstones("o1", "c1", deleted_before_ms=1, limit=10) == 0
+    assert not await writer.holds_any("o1", None) and await writer.versions("o1", "c1", after=None, limit=10) == []
+
+
 async def test_a_fence_at_the_top_of_the_range_is_compared_as_a_long(writer: IndexWriterV2) -> None:
     """2**63 - 1 and 2**63 - 2 differ only past a double's precision: a comparison as double would call them equal."""
     org = uuid.uuid4().hex[:24]

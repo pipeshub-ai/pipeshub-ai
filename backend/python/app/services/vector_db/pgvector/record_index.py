@@ -104,7 +104,8 @@ _READ = (f"/* pipeshub:record_index_v2.read */ SELECT record_id, connector_id, f
          f"attr_present, part, scope FROM {TABLE} WHERE org_id = $1 AND record_id = ANY($2::text[])")
 _VERSIONS = (f"/* pipeshub:record_index_v2.versions */ SELECT record_id, fence, doc_hash, tombstone FROM {TABLE} "
              "WHERE org_id = $1 AND connector_id = $2 AND record_id > $3 ORDER BY record_id LIMIT $4")
-_HOLDS = f"/* pipeshub:record_index_v2.holds_any */ SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE org_id = $1 AND connector_id = $2)"
+_HOLDS = (f"/* pipeshub:record_index_v2.holds_any */ SELECT EXISTS (SELECT 1 FROM {TABLE} WHERE org_id = $1 "
+          "AND ($2::text IS NULL OR connector_id = $2))")
 _PURGE = (f"/* pipeshub:record_index_v2.purge */ DELETE FROM {TABLE} WHERE org_id = $1 AND record_id IN "
           f"(SELECT record_id FROM {TABLE} WHERE org_id = $1 AND ($2::text IS NULL OR connector_id = $2) LIMIT $3)")
 _COLLECT = (f"/* pipeshub:record_index_v2.collect */ DELETE FROM {TABLE} WHERE org_id = $1 AND record_id IN "
@@ -310,7 +311,7 @@ class PgRecordIndexWriter(IndexWriterV2):
             rows = await self._db.run(page, custom_plan=True)
         return [VersionRow(r["record_id"], int(r["fence"]), r["doc_hash"] or "", bool(r["tombstone"])) for r in rows]
 
-    async def holds_any(self, org_id: str, connector_id: str) -> bool:
+    async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
         async def holds(tx: Tx) -> bool:
             return bool(await tx.fetchval(_HOLDS, org_id, connector_id))
 

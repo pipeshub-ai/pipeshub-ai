@@ -260,11 +260,16 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
         partial purge as complete. Conflicts get another pass; failures, a timeout or conflicts on every pass raise."""
         removed = 0
         for attempt in range(1, OS_PURGE_PASSES + 1):
-            # It sees what the last refresh made searchable: refresh first, or documents written just before would stay.
-            await self._refresh()
-            extra = {} if limit is None else {"max_docs": limit - removed}
-            done = await self._client().delete_by_query(index=INDEX, body={"query": query}, refresh=True,
-                                                        conflicts="proceed", wait_for_completion=True, **extra)
+            # The index exists only once the projector ran, and org erase calls this whether or not it did: an index
+            # never created (or dropped) holds nothing to delete.
+            try:
+                # It sees what the last refresh made searchable: refresh first, or documents written just before would stay.
+                await self._refresh()
+                extra = {} if limit is None else {"max_docs": limit - removed}
+                done = await self._client().delete_by_query(index=INDEX, body={"query": query}, refresh=True,
+                                                            conflicts="proceed", wait_for_completion=True, **extra)
+            except NotFoundError:
+                return removed
             removed += int(done.get("deleted", 0))
             conflicts = int(done.get("version_conflicts", 0))
             if done.get("failures") or done.get("timed_out"):
@@ -293,7 +298,10 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
         if after is None:
             # A listing starts from what the last refresh made searchable: refresh once at its start so a document
             # written just before is listed.
-            await self._refresh()
+            try:
+                await self._refresh()
+            except NotFoundError:
+                return []
         body: dict[str, Any] = {"query": _org_query(org_id, connector_id), "size": int(limit),
                                 "sort": [{RECORD_ID_FIELD: "asc"}],
                                 "_source": [RECORD_ID_FIELD, FENCE_FIELD, DOC_HASH_FIELD, TOMBSTONE_FIELD]}
@@ -303,7 +311,7 @@ class OpenSearchRecordIndexWriter(IndexWriterV2):
         return [VersionRow(h["_source"][RECORD_ID_FIELD], int(h["_source"][FENCE_FIELD]), h["_source"].get(DOC_HASH_FIELD) or "",
                            bool(h["_source"].get(TOMBSTONE_FIELD))) for h in hits]
 
-    async def holds_any(self, org_id: str, connector_id: str) -> bool:
+    async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
         # False sends the connector to a full pass, so a document written since the last refresh must count.
         try:
             await self._refresh()

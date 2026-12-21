@@ -7,9 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from opensearchpy.exceptions import NotFoundError
 
 from app.modules.record_index.memory_writer import InMemoryIndexWriter
 from app.services.vector_db.collections import CollectionType
+from app.services.vector_db.opensearch.record_index import OpenSearchRecordIndexWriter
 from app.services.vector_db.org_delete import count_org_vectors, delete_org_vectors
 from app.services.vector_db.record_index import WriteOutcome, stale_marker_scope
 from app.services.vector_db.strategy import (
@@ -202,3 +204,31 @@ async def test_the_orgs_projected_documents_are_purged_and_another_orgs_stay() -
     await delete_org_vectors(MagicMock(), A, registry, vectors, None)
     assert await writer.read(A, ["r1", "r2"]) == {}
     assert set(await writer.read(B, ["r3"])) == {"r3"}
+
+
+async def test_projected_documents_left_behind_count_as_a_residue() -> None:
+    vectors, registry = Vectors(), _registry("shared", ["shared"])
+    vectors.points["shared"] = {A: 0, B: 0}
+    writer = InMemoryIndexWriter()
+    await writer.upsert_attributes_fenced([doc(A, "r1", rev=1)], insert_scope=stale_marker_scope, repair=False)
+    vectors.record_index_writer = lambda: writer  # type: ignore[method-assign]
+    assert await count_org_vectors(A, registry, vectors, None) == 1
+    assert await count_org_vectors(B, registry, vectors, None) == 0
+    await writer.purge(A, None)
+    assert await count_org_vectors(A, registry, vectors, None) == 0
+
+
+async def test_an_opensearch_erase_succeeds_when_the_projector_never_created_its_index() -> None:
+    """The projector creates the index only once it runs; org erase reaches the writer whether or not it did."""
+    missing = NotFoundError(404, "index_not_found_exception", {})
+    client = MagicMock()
+    client.indices.refresh = AsyncMock(side_effect=missing)
+    client.delete_by_query = AsyncMock(side_effect=missing)
+    client.search = AsyncMock(side_effect=missing)
+    writer = OpenSearchRecordIndexWriter(lambda: client)
+    vectors, registry = Vectors(), _registry("shared", ["shared"])
+    vectors.record_index_writer = lambda: writer  # type: ignore[method-assign]
+    await delete_org_vectors(MagicMock(), A, registry, vectors, None)
+    assert await count_org_vectors(A, registry, vectors, None) == 0
+    assert await writer.collect_tombstones(A, "c1", deleted_before_ms=1, limit=10) == 0
+    assert await writer.versions(A, "c1", after=None, limit=10) == []

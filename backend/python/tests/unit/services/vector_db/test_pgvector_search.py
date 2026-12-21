@@ -401,7 +401,9 @@ def test_the_statements_the_search_builds_from_parts_are_exactly_these() -> None
     # conditions and the scope filter's condition in its two forms, admitting and deferring: fixed text, every value a ``$n``)
     assert found == {("dense.py", "exact_sql"): 1, ("dense.py", "index_sql"): 1, ("dense.py", "bounded_sql"): 1, ("dense.py", "count_sql"): 4,
                      ("lexical.py", "lexical_sql"): 1, ("scope_filter.py", "predicate"): 2, ("sql_filters.py", "_match"): 3,
-                     ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1}, found
+                     ("visibility.py", "admitted"): 1, ("visibility.py", "probe"): 1,
+                     # the record index writer's statements, each its table's constant name and fixed text
+                     ("record_index.py", "<module>"): 8}, found
 
 
 @pytest.mark.asyncio

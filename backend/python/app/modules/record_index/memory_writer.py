@@ -111,8 +111,9 @@ class InMemoryIndexWriter(IndexWriterV2):
         return [VersionRow(rid, int(d[FENCE_FIELD]), str(d[DOC_HASH_FIELD] or ""), bool(d[TOMBSTONE_FIELD]))
                 for rid, d in rows[:limit]]
 
-    async def holds_any(self, org_id: str, connector_id: str) -> bool:
-        return any(org == org_id and d.get("connectorId") == connector_id for (org, _), d in self._docs.items())
+    async def holds_any(self, org_id: str, connector_id: str | None) -> bool:
+        return any(org == org_id and (connector_id is None or d.get("connectorId") == connector_id)
+                   for (org, _), d in self._docs.items())
 
     def write_scope(self, org_id: str, record_ids: Sequence[str], payload: Mapping[str, Any]) -> None:
         """A scope writer's write: scope fields of existing documents only."""
