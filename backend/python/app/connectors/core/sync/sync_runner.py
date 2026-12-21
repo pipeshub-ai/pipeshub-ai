@@ -68,9 +68,11 @@ from app.connectors.core.sync.run_context import (
 )
 from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
 from app.connectors.core.sync.sync_coordinator import (
+    SYNC_RUN_POD,
     SyncCoordinator,
     SyncLease,
     _now_ms,
+    this_pod,
 )
 from app.core.org_context import for_org, spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
@@ -303,6 +305,7 @@ async def write_app_status(
     if run_started:
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
         payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
+        payload[SYNC_RUN_POD] = this_pod()
     elif status in _RUNNING_STATUSES:
         payload.update(heartbeat_fields())
     try:

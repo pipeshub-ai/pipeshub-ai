@@ -243,6 +243,8 @@ app_schema = {
             "syncHeartbeatClock": {"type": ["string", "null"]},
             "syncHeartbeatSeen": {"type": ["number", "null"]},
             "syncHeartbeatSeenAt": {"type": ["number", "null"]},
+            # The pod (host name) whose connectors process started the run a running row shows (app.connectors.core.sync.sync_coordinator).
+            "syncRunPod": {"type": ["string", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
@@ -379,9 +381,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + syncRunPod); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 10
+APP_SCHEMA_GENERATION = 11
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

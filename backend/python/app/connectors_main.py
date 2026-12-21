@@ -72,10 +72,12 @@ from app.connectors.core.sync.resume_claim import (
     uncorrected_pod_clock_start,
 )
 from app.connectors.core.sync.sync_coordinator import (
+    SYNC_RUN_POD,
     connector_processes,
     executor_identity,
     get_coordinator,
     process_identity,
+    run_left_by_this_pod,
     set_coordinator,
 )
 from app.connectors.core.sync.sync_dispatcher import (
@@ -346,6 +348,15 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
             # otherwise this would reset a sync running elsewhere to IDLE, and the
             # start guard would then read IDLE and let a second one begin.
             if connector_processes(max_connector_workers()) > 1 or sync_executor_enabled():
+                # A run this pod's earlier process started died with it: repaired now, not after the stale window, while
+                # its document still shows that run (a sync that started since keeps it).
+                workers, executor = max_connector_workers(), sync_executor_enabled()
+                left_here = [doc for doc in stuck if doc.get("id") and run_left_by_this_pod(doc, workers=workers, sync_executor=executor)]
+                if left_here:
+                    now = coordination_now_ms()
+                    gone = [doc["id"] for doc in left_here if await repair_stale_sync(graph_provider, doc["id"], doc, now)]
+                    logger.warning("Startup sweep: marked failed the syncs this pod's previous process left running", extra={"repaired": len(gone)})
+                    stuck = [doc for doc in stuck if doc not in left_here]
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
                 await _note_pod_heartbeats(graph_provider, stuck, coordination_now_ms())
@@ -353,7 +364,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
                     "were repaired",
-                    extra={"repaired": len(repaired), "left_running": len(stuck_keys) - len(repaired)},
+                    extra={"repaired": len(repaired), "left_running": len(stuck) - len(repaired)},
                 )
                 return
         if coordinator is not None:
@@ -418,7 +429,9 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
 
 
 _RUNNING_STATUSES = [AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value]
-_STALE_CHECK_FIELDS = ["id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT]
+_STALE_CHECK_FIELDS = [
+    "id", "status", "orgId", "updatedAtTimestamp", ConnectorStateKeys.LAST_SYNC_STARTED_AT, HB_CLOCK, HB_SEEN_VALUE, HB_SEEN_AT, SYNC_RUN_POD,
+]
 
 
 async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict], now_ms: int) -> None:

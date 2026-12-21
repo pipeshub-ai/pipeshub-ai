@@ -106,6 +106,24 @@ def app_max_replicas() -> int:
     return max(_replica_count("PIPESHUB_APP_MAX_REPLICAS"), _replica_count("PIPESHUB_APP_MAX_PODS"))
 
 
+# On a running row: the pod (host name) whose connectors process started the run it shows. Written with the run's start.
+SYNC_RUN_POD = "syncRunPod"
+
+
+def this_pod() -> str:
+    return os.getenv("HOSTNAME") or socket.gethostname()
+
+
+def run_left_by_this_pod(doc: dict, *, workers: int, sync_executor: bool) -> bool:
+    """The run a running row shows was started in this pod, by a connectors process that is gone: this pod runs one such process
+    (``workers``), and the caller has already found that this one is not running it (it was restarted after a crash). A one-pod
+    release counts a rollout's surge pod, so without this a restarted container would leave its own dead run for the stale window.
+    A row with no pod (started by a process on an earlier version) is not taken. Not with the sync executor: its runs are not
+    this pod's."""
+    pod = doc.get(SYNC_RUN_POD)
+    return bool(pod) and pod == this_pod() and workers == 1 and not sync_executor
+
+
 def connector_processes(workers: int) -> int:
     """How many connectors processes may run at once: ``workers`` in each replica. More than one means a sync can be
     running in another process, where this one cannot see it."""

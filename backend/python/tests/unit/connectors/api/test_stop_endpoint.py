@@ -287,6 +287,33 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert "another worker may be running this sync" in body["message"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("max_pods", ["", "2"])
+    async def test_a_run_this_pods_previous_process_started_is_marked_failed_at_once(self, max_pods: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One worker in this pod, and it is not running the sync: the process that started it in this pod is gone. Also for a
+        one-pod release, which counts a rollout's surge pod."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        monkeypatch.setenv("PIPESHUB_APP_MAX_PODS", max_pods)
+        if max_pods:
+            monkeypatch.setenv("PIPESHUB_APP_MAX_REPLICAS", "1")
+        doc = {**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: this_pod()}
+        gp = _graph(doc)
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        assert body["status"] == AppStatus.IDLE.value
+        assert "had stopped" in body["message"]
+        assert gp.update_node_fields_if_match.await_args.args[3][ConnectorStateKeys.LAST_SYNC_STARTED_AT] == 1000
+
+    @pytest.mark.asyncio
+    async def test_a_run_another_pod_started_with_a_recent_heartbeat_is_left_running(self) -> None:
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
+
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: "app-other-pod"})
+        body, _, _ = await _call(gp)
+        assert body["status"] == AppStatus.SYNCING.value
+        gp.update_node_fields_if_match.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_a_stale_full_sync_stopped_owes_a_full_sync_but_asks_for_no_resync(self) -> None:
         """The person asked to stop: the cleanup a full sync owes stays, but no sync is queued to start again."""
         doc = {**self._doc(heartbeat_age_ms=31 * 60_000), "status": AppStatus.FULL_SYNCING.value}

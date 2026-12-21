@@ -179,6 +179,7 @@ from app.connectors.core.registry.sync_field_validation import (
 )
 from app.connectors.core.sync.sync_coordinator import (
     connector_processes,
+    run_left_by_this_pod,
     get_coordinator,
 )
 from app.connectors.core.sync.sync_dispatcher import get_dispatcher
@@ -6529,18 +6530,24 @@ async def stop_connector_sync(
             ):
                 # The stop was sent above, to this worker only. A running sync moves its
                 # heartbeat every minute, so a status with none for the stale window is left by a worker that died, and
-                # is repaired while the document still shows that run.
+                # is repaired while the document still shows that run. So is a run this pod's previous process started.
                 now = get_epoch_timestamp_in_ms()
+                left_here = run_left_by_this_pod(app_doc, workers=max_connector_workers(), sync_executor=sync_executor_enabled())
                 # Not owing a resync: the person asked to stop, and the flag was cleared above.
-                if sync_progress_is_stale(app_doc, now, logger) and await repair_stale_sync(
+                if (left_here or sync_progress_is_stale(app_doc, now, logger)) and await repair_stale_sync(
                     graph_provider, connector_id, app_doc, now, owe_resync=False,
                 ):
-                    logger.warning("Repaired a sync status with no progress for the stale window", extra={"connector_id": connector_id})
+                    logger.warning(
+                        "Repaired a sync status left by a process that is gone", extra={"connector_id": connector_id, "left_by_this_pod": left_here},
+                    )
                     return {
                         "success": True,
                         "stopped": False,
                         "status": AppStatus.IDLE.value,
-                        "message": "The sync had made no progress for a long time and was marked failed.",
+                        "message": (
+                            "The process running this sync had stopped; the sync was marked failed." if left_here
+                            else "The sync had made no progress for a long time and was marked failed."
+                        ),
                     }
                 logger.info("Stop sent; the sync may be running in another worker", extra={"connector_id": connector_id})
                 message = "Stop sent, but another worker may be running this sync, and this one cannot stop it there."
