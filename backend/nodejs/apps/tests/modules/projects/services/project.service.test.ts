@@ -1045,6 +1045,8 @@ describe('ProjectService', () => {
       // The chats the write took, read back by its own stamp for the access-version bump.
       const reads = sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: chatId }]) } as never);
       const bumps = stubAclBumps();
+      // The project-wide write changed that one chat.
+      bumps.chat.onFirstCall().returns(Promise.resolve({ modifiedCount: 1 }));
 
       await ProjectService.softDelete(ORG_ID, OWNER_ID, project._id.toString());
 
