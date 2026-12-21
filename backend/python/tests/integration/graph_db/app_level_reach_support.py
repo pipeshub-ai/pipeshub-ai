@@ -17,8 +17,8 @@ REACHED = ("inS", "f", "att", "rev", "gone", f"x{DEPTH}")
 # No hierarchy parent and no record group: only a grant on it admits it. ``gorph`` is granted to the viewer, ``orph`` is not.
 GRANTED_ALONE = "gorph"
 # Never admitted: no edge at all, under a group that is not under A, under a deleted group, deleted, a placeholder, only a hierarchy child of a
-# declared group, one hop past DEPTH, of another org.
-DENIED = ("orph", "sib", "underdel", "delrec", "ph", "inG", f"x{DEPTH + 1}", "foreign")
+# declared group, one hop past DEPTH, of another org; ``gph`` is a placeholder under S the viewer holds a grant on.
+DENIED = ("orph", "sib", "underdel", "delrec", "ph", "gph", "inG", f"x{DEPTH + 1}", "foreign")
 # Removed from under S (``rev``) and deleted (``gone``) between the two reads: admitted by the first only.
 CHANGED = ("rev", "gone")
 # A group deleted at the source (kept for the trash): set after the load, the world model has no such field. Whether the walk goes through it is
@@ -28,7 +28,7 @@ DELETED_AT_SOURCE = "Dsg"
 
 def world() -> World:
     chain = [Node(f"C{i}", "group", connector="A", parents=(Parent(f"C{i - 1}" if i > 1 else "A"),)) for i in range(1, DEPTH + 1)]
-    return World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"),), grants=(Grant(VIEWER, GRANTED_ALONE),), nodes=(
+    return World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"),), grants=(Grant(VIEWER, GRANTED_ALONE), Grant(VIEWER, "gph")), nodes=(
         Node("A", "app", model="APP_LEVEL"),
         Node("m", "record", connector="A", rule="RESTRICTED", belongs=("A",)),
         Node("S", "group", connector="A", rule="RESTRICTED", parents=(Parent("A"),), belongs=("A",)),
@@ -51,6 +51,7 @@ def world() -> World:
         Node("underdel", "record", connector="A", rule="RESTRICTED", parents=(Parent("Dg"),)),
         Node("delrec", "record", connector="A", rule="RESTRICTED", parents=(Parent("S"),), deleted=True),
         Node("ph", "record", connector="A", rule="RESTRICTED", parents=(Parent("S"),), placeholder=True),
+        Node("gph", "record", connector="A", parents=(Parent("S"),), placeholder=True),
         Node("G", "group", connector="A", model="RECORD_GROUP_LEVEL", rule="RESTRICTED", parents=(Parent("A"),)),
         Node("inG", "record", connector="A", rule="RESTRICTED", parents=(Parent("G"),)),
         Node("inGb", "record", connector="A", rule="RESTRICTED", parents=(Parent("G"),), belongs=("G",)),

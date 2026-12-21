@@ -759,7 +759,7 @@ FOR kh_k IN @keys
         FILTER kh_rp._to == record._id AND kh_rp.relationshipType IN {_HIERARCHY_AQL} RETURN kh_rp._from)
     LET kh_grouped = LENGTH(FOR kh_rg IN {CollectionNames.BELONGS_TO.value} FILTER kh_rg._from == record._id
         AND IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", kh_rg._to) LIMIT 1 RETURN 1) > 0
-    RETURN {{key: record._key, parents: kh_parents, onlyByGrant: NOT {_AQL_APP_PLAIN} OR (LENGTH(kh_parents) == 0 AND NOT kh_grouped)}}
+    RETURN {{key: record._key, parents: kh_parents, plain: {_AQL_APP_PLAIN}, onlyByGrant: NOT {_AQL_APP_PLAIN} OR (LENGTH(kh_parents) == 0 AND NOT kh_grouped)}}
 """
 # The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``_app_reach``); fewer are asked of
 # check_access in one call, which costs less than reading the hierarchy.
@@ -30593,7 +30593,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                         reach = await self._app_reach(connector_id)
 
                         def reached(row: dict) -> bool:
-                            return any(p in reach for p in facts.get(str(row["recordId"]), {}).get("parents") or ())
+                            fact = facts.get(str(row["recordId"]), {})
+                            return bool(fact.get("plain")) and any(p in reach for p in fact.get("parents") or ())
                         members += [r for r in rest if reached(r)]
                         rest = [r for r in rest if not reached(r)]
                 results = members + await self._admitted_rows(answer.get("userKey"), org_id, rest, access=access)
