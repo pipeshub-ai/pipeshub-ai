@@ -1,4 +1,10 @@
-import express, { Express, NextFunction, Request, RequestHandler, Response } from 'express';
+import express, {
+  Express,
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+} from 'express';
 import { servesNoRoute } from '../../../libs/http/serving-router';
 import { Container } from 'inversify';
 import { HttpError } from '../../../libs/errors/http.errors';
