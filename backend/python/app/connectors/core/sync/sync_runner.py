@@ -41,7 +41,11 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
-from app.connectors.core.sync.failing_streak import mail_failing_streak, next_streak
+from app.connectors.core.sync.failing_streak import (
+    MAIL_AFTER_FAILED_SYNCS,
+    mail_failing_streak,
+    next_streak,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
@@ -535,7 +539,7 @@ async def _finalize(
         )
         # The run's connector even when another owns its disposal; `connector` is only for that.
         sender = notice_connector or connector
-        if written and streak and sender is not None:
+        if written and streak and streak >= MAIL_AFTER_FAILED_SYNCS and sender is not None:
             async def notice() -> None:
                 if not await _deleting_or_gone(graph_provider, connector_id):
                     await mail_failing_streak(sender, streak, logger)

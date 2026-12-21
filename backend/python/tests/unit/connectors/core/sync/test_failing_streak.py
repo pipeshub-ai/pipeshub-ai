@@ -153,13 +153,14 @@ async def test_a_count_read_that_never_returns_leaves_the_stored_count() -> None
         await asyncio.sleep(30)
 
     graph = MagicMock()
-    graph.get_document = stuck
+    graph.get_document = AsyncMock(side_effect=stuck)
     with patch.object(sync_runner, "_NOTICE_TIMEOUT_S", 0.01):
         streak = await asyncio.wait_for(
             sync_runner._failed_syncs_in_a_row(graph, LOG, "c1", SyncRunOutcome.FAILED), 5,
         )
 
     assert streak is None
+    graph.get_document.assert_awaited_once()
 
 
 @pytest.mark.asyncio
