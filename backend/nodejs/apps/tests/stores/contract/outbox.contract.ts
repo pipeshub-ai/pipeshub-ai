@@ -12,6 +12,7 @@ import type {
 import type { MailLogRepository } from '../../../src/libs/repositories/mail-log';
 import type { UnitOfWork } from '../../../src/libs/repositories/uow';
 import { onOutboxAppended } from '../../../src/libs/repositories/outbox/wake';
+import { runWithRequestContext } from '../../../src/libs/context/request-context';
 
 export interface OutboxFixture {
   repo: OutboxRepository;
@@ -95,6 +96,24 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     it('a committed unit of work keeps it', async () => {
       await fx.uow.run((tx) => repo.append(ev({ key: 'kept' }), tx));
       expect((await fx.allRows()).map((r) => r.key)).to.deep.equal(['kept']);
+    });
+  });
+
+  it('append and appendMany store the id of the request that wrote the row, and keep one the row already names', async () => {
+    await runWithRequestContext({ rootId: 'web-abc' }, async () => {
+      await repo.append(ev({ key: 'one' }));
+      await repo.appendMany([
+        ev({ key: 'many' }),
+        ev({ key: 'bare', headers: undefined }),
+        ev({ key: 'named', headers: { 'x-request-id': 'web-first' } }),
+      ]);
+    });
+    const byKey = Object.fromEntries((await fx.allRows()).map((r) => [r.key, r.headers]));
+    expect(byKey).to.deep.equal({
+      one: { eventType: 'userAdded', 'x-request-id': 'web-abc' },
+      many: { eventType: 'userAdded', 'x-request-id': 'web-abc' },
+      bare: { 'x-request-id': 'web-abc' },
+      named: { 'x-request-id': 'web-first' },
     });
   });
 

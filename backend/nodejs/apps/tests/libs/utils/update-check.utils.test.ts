@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
+  upgradeTag,
   UpdateChecker,
   isNewer,
   parseRelease,
@@ -95,6 +96,15 @@ describe('update-check.utils', () => {
       now = Date.parse('2026-12-18T00:00:00Z')
     })
 
+    it('keeps a slim image on slim images when naming the tag to upgrade to', async () => {
+      expect(upgradeTag('1.4.0', { PIPESHUB_IMAGE_VARIANT: 'slim' })).to.equal('1.4.0-slim')
+      for (const variant of [undefined, '', 'full']) {
+        expect(upgradeTag('1.4.0', { PIPESHUB_IMAGE_VARIANT: variant })).to.equal('1.4.0')
+      }
+      const checker = new UpdateChecker(sinon.stub().resolves(release('v1.4.0')), clock, { PIPESHUB_IMAGE_VARIANT: 'slim' })
+      expect((await checker.status('1.3.0')).upgradeTag).to.equal('1.4.0-slim')
+    })
+
     it('reports an update and asks GitHub once a day', async () => {
       const fetch = sinon.stub().resolves(release('v1.4.0'))
       const checker = new UpdateChecker(fetch, clock, {})
@@ -102,6 +112,7 @@ describe('update-check.utils', () => {
       expect(first).to.include({ enabled: true, current: '1.3.0', updateAvailable: true })
       expect(first.latest?.version).to.equal('1.4.0')
       expect(first.checkedAt).to.equal('2026-12-18T00:00:00.000Z')
+      expect(first.upgradeTag).to.equal('1.4.0')
 
       now += 23 * HOUR
       await checker.status('1.3.0')
@@ -120,7 +131,7 @@ describe('update-check.utils', () => {
     it('sends nothing when UPDATE_CHECK is off', async () => {
       const fetch = sinon.stub().resolves(release('v1.4.0'))
       const status = await new UpdateChecker(fetch, clock, { UPDATE_CHECK: 'off' }).status('1.3.0')
-      expect(status).to.deep.equal({ enabled: false, current: '1.3.0', latest: null, updateAvailable: false, checkedAt: null })
+      expect(status).to.deep.equal({ enabled: false, current: '1.3.0', latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null })
       expect(fetch.called).to.equal(false)
     })
 
