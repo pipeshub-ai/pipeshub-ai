@@ -50,7 +50,6 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     CountryToRegionMapper,
     MicrosoftRegion,
     SharePointConnector,
-    SharePointSubscriptionManager,
 )
 from app.models.entities import (
     RecordType,
@@ -1106,43 +1105,6 @@ class TestCountryToRegionMapperExtended:
         codes = CountryToRegionMapper.get_all_country_codes()
         assert "US" in codes
         assert "IN" in codes
-
-
-# ===========================================================================
-# SharePointSubscriptionManager
-# ===========================================================================
-
-class TestSharePointSubscriptionManager:
-    @pytest.mark.asyncio
-    async def test_create_site_subscription_success(self):
-        client = MagicMock()
-        result_mock = MagicMock()
-        result_mock.id = "sub-1"
-        client.subscriptions = MagicMock()
-        client.subscriptions.post = AsyncMock(return_value=result_mock)
-        mgr = SharePointSubscriptionManager(client, logging.getLogger("test"))
-        result = await mgr.create_site_subscription("site-1", "https://webhook.com")
-        assert result == "sub-1"
-
-    @pytest.mark.asyncio
-    async def test_create_site_subscription_failure(self):
-        client = MagicMock()
-        client.subscriptions = MagicMock()
-        client.subscriptions.post = AsyncMock(side_effect=Exception("error"))
-        mgr = SharePointSubscriptionManager(client, logging.getLogger("test"))
-        result = await mgr.create_site_subscription("site-1", "https://webhook.com")
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_create_drive_subscription_success(self):
-        client = MagicMock()
-        result_mock = MagicMock()
-        result_mock.id = "sub-2"
-        client.subscriptions = MagicMock()
-        client.subscriptions.post = AsyncMock(return_value=result_mock)
-        mgr = SharePointSubscriptionManager(client, logging.getLogger("test"))
-        result = await mgr.create_drive_subscription("site-1", "drive-1", "https://webhook.com")
-        assert result == "sub-2"
 
 
 # ===========================================================================

@@ -503,6 +503,12 @@ config:
   # While on, an admin can reveal them from a signed-in session and API tokens never can.
   # Off, every caller allowed to read the config gets the stored values, API tokens included.
   hideSecretConfig: true
+  # READ_ONLY_SOURCES: true hides the agent toolsets and MCP catalog servers that can write to Box or SharePoint,
+  # and runs stop using any already set up. The connectors only read either way.
+  readOnlySources: false
+  # SHAREPOINT_PERMISSION_RESCAN_HOURS: hours between full re-reads of SharePoint permissions when the app has no
+  # Microsoft Graph Sites.FullControl.All. Empty means 24.
+  sharepointPermissionRescanHours: ""
   # NOTE: with the Kafka broker, per-partition ordering means only one
   # message per partition is processed at a time — actual concurrency is
   # also capped by the record-events topic's partition count, regardless

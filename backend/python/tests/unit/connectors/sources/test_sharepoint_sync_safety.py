@@ -4,6 +4,7 @@ retry rather than pass a failure off as an empty answer."""
 
 import asyncio
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,8 +12,12 @@ import httpx
 import pytest
 from azure.core.exceptions import ClientAuthenticationError
 
-from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    PERMISSION_MODEL_SYNC_POINT_KEY,
+    PERMISSION_MODEL_VERSION,
+    PERMISSION_RESCAN_SYNC_POINT_KEY,
+)
 from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
     ContainerTracker,
 )
@@ -28,13 +33,17 @@ from app.connectors.sources.microsoft.sharepoint_online.everyone_groups import (
 )
 from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
     GRAPH_PERMISSION,
+    PERMISSION_RESCAN_HOURS_ENV,
     graph_sites_fullcontrol_missing,
+    permission_rescan_due,
+    permission_rescan_hours,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
     SyncHealth,
 )
 from app.models.entities import AppUser
+from app.services.notification.types import NotificationSeverity
 
 
 class TestSyncHealth:
@@ -334,7 +343,8 @@ def _permission_connector(permissions: object) -> object:
 
 
 class TestMissingGraphPermission:
-    async def test_the_connection_test_names_the_missing_graph_permission(self) -> None:
+    async def test_the_connection_test_passes_without_the_graph_permission(self) -> None:
+        """A read-only app (no Sites.FullControl.All) is a supported setup: the re-scan keeps access right."""
         connector = _permission_connector(_GraphError(403))
         connector.client.sites.get = AsyncMock()
 
@@ -344,24 +354,169 @@ class TestMissingGraphPermission:
         connector._sharepoint_rest_pages = rest_pages
         connector.sharepoint_domain = "https://contoso.sharepoint.com"
 
-        with pytest.raises(ConnectorInitError, match=GRAPH_PERMISSION):
-            await connector.test_connection_and_access()
+        assert await connector.test_connection_and_access() is True
 
     async def test_the_admin_is_told_once_while_it_stays_missing(self) -> None:
         connector = _permission_connector(_GraphError(403))
 
-        await connector._report_missing_graph_permission()
-        await connector._report_missing_graph_permission()
+        assert await connector._report_missing_graph_permission() is True
+        assert await connector._report_missing_graph_permission() is True
 
         connector.notify.assert_awaited_once()
-        assert "Sites.FullControl.All" in connector.notify.await_args.kwargs["title"]
+        sent = connector.notify.await_args.kwargs
+        assert sent["severity"] is NotificationSeverity.INFO
+        assert GRAPH_PERMISSION in sent["message"]
+        assert "24 hours" in sent["message"]
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
         connector = _permission_connector(_GraphError(429))
 
-        await connector._report_missing_graph_permission()
+        assert await connector._report_missing_graph_permission() is None
 
         connector.notify.assert_not_awaited()
+
+
+_HOUR_MS = 3_600_000
+
+
+class TestPermissionRescan:
+    """Without Graph Sites.FullControl.All, delta does not report a change to who can open an item with its own
+    permissions; every item's permissions are read again once the interval has passed."""
+
+    @pytest.mark.parametrize(("graph_missing", "hours_ago", "due"), [
+        (False, None, False),
+        (False, 1000, False),
+        (True, None, True),
+        (True, 23, False),
+        (True, 24, True),
+        (None, None, True),
+        (None, 25, True),
+        (None, 1, False),
+    ])
+    def test_due_only_when_delta_cannot_be_trusted_and_the_interval_passed(
+        self, graph_missing: bool | None, hours_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        now = 1_800_000_000_000
+        last = None if hours_ago is None else now - hours_ago * _HOUR_MS
+        assert permission_rescan_due(graph_missing=graph_missing, last_rescan_at_ms=last, now_ms=now) is due
+
+    @pytest.mark.parametrize(("value", "hours"), [
+        ("6", 6.0), ("0", 0.0), ("", 24.0), ("abc", 24.0), ("-1", 24.0), ("inf", 24.0), ("nan", 24.0),
+    ])
+    def test_the_interval_falls_back_to_a_day(self, value: str, hours: float, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(PERMISSION_RESCAN_HOURS_ENV, value)
+        assert permission_rescan_hours() == hours
+
+    @staticmethod
+    def _connector(rescanned_hours_ago: int | None, stored_at: object = None) -> object:
+        connector = _permission_connector(_GraphError(403))
+        stored: dict = {PERMISSION_MODEL_SYNC_POINT_KEY: {"version": PERMISSION_MODEL_VERSION}}
+        if rescanned_hours_ago is not None:
+            now = int(datetime.now(timezone.utc).timestamp() * 1000)
+            stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": now - rescanned_hours_ago * _HOUR_MS}
+        if stored_at is not None:
+            stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": stored_at}
+
+        async def read(key: str) -> dict:
+            return stored.get(key, {})
+
+        async def update(key: str, sync_point_data: dict) -> None:
+            stored[key] = sync_point_data
+
+        connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=update)
+        connector.stored = stored
+        return connector
+
+    @pytest.mark.parametrize(("graph_missing", "hours_ago", "due"), [
+        (True, 25, True), (True, 1, False), (False, 25, False), (None, None, True),
+    ])
+    async def test_a_run_reads_everything_when_the_rescan_is_due(
+        self, graph_missing: bool | None, hours_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        assert await self._connector(hours_ago)._full_read_due(graph_missing=graph_missing) is due
+
+    async def test_an_unreadable_rescan_time_reads_everything(self) -> None:
+        assert await self._connector(None, stored_at="yesterday")._full_read_due(graph_missing=True) is True
+
+    async def test_an_old_permission_model_reads_everything_even_with_the_permission(self) -> None:
+        connector = self._connector(1)
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": PERMISSION_MODEL_VERSION - 1}
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_complete_full_read_starts_the_next_interval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        connector = self._connector(30)
+        assert await connector._full_read_due(graph_missing=True) is True
+
+        await connector._record_full_read()
+
+        assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION}
+        assert await connector._full_read_due(graph_missing=True) is False
+
+    @pytest.mark.parametrize(("hours_ago", "reflected"), [(25, True), (1, False)])
+    async def test_a_sharing_change_delta_does_not_report_shows_after_the_interval(
+        self, hours_ago: int, reflected: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Alice is removed from a uniquely shared file and Bob added. Without the Graph permission, delta from the
+        library's token reports nothing; once the interval has passed, the run lists the library in full and the
+        file is written with the access the source has now."""
+        from app.connectors.core.registry.filters import FilterCollection
+        from app.connectors.sources.microsoft.sharepoint_online.connector import (
+            DRIVE_CHECKPOINT,
+        )
+        from app.models.permission import EntityType, Permission, PermissionType
+        from tests.unit.connectors.sources.test_sharepoint_connector_workflow import (
+            _make_connector,
+            _make_mock_drive_item,
+            _mock_drive_root,
+        )
+
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        connector, dep, *_ = _make_connector()
+        connector.sharepoint_domain = "https://contoso.sharepoint.com"
+        connector.msgraph_client = MagicMock()
+        _mock_drive_root(connector)
+        connector.indexing_filters = FilterCollection()
+        graph = _graph_client("site", _GraphError(403))
+        connector.client.sites = graph.sites
+        connector.rate_limiter = asyncio.Semaphore(1)
+        now = int(datetime.now(timezone.utc).timestamp() * 1000)
+        token = "https://graph.microsoft.com/v1.0/sites/s/drives/drive-1/root/delta?token=abc"
+        stored = {
+            PERMISSION_MODEL_SYNC_POINT_KEY: {"version": PERMISSION_MODEL_VERSION},
+            PERMISSION_RESCAN_SYNC_POINT_KEY: {"at": now - hours_ago * _HOUR_MS},
+        }
+
+        async def read(key: str) -> dict:
+            return stored.get(key) or {"deltaLink": token}
+
+        connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=AsyncMock())
+        dep.get_all_active_users = AsyncMock(return_value=[])
+        source_access = {"item-1": [Permission(email="bob@contoso.com", type=PermissionType.READ, entity_type=EntityType.USER)]}
+
+        async def process(item: object, *_args: object, **_kwargs: object) -> MagicMock:
+            update = MagicMock(is_deleted=False, permissions_known=True)
+            update.record.indexing_status = None
+            update.new_permissions = source_access[item.id]
+            return update
+
+        connector._process_drive_item = AsyncMock(side_effect=process)
+
+        async def delta(url: str) -> dict:
+            items = [] if url == token else [_make_mock_drive_item("item-1", "plan.docx")]
+            return {"drive_items": items, "next_link": None, "delta_link": token}
+
+        connector.msgraph_client.get_delta_response_sharepoint = AsyncMock(side_effect=delta)
+
+        connector._rewrite_all_items = await connector._full_read_due(graph_missing=await graph_sites_fullcontrol_missing(
+            connector.client, connector.rate_limiter
+        ))
+        written = [r async for r in connector._process_drive_delta("site-1", "drive-1") if r is not DRIVE_CHECKPOINT]
+
+        emails = [p.email for _record, permissions, _update in written for p in permissions]
+        assert emails == (["bob@contoso.com"] if reflected else [])
 
 
 class TestTokenFailure:

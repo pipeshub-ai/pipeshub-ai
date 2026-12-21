@@ -908,6 +908,7 @@ async def test_sharepoint_a_completed_run_keeps_items_marked_while_the_deleted_a
     from unittest.mock import patch
 
     from app.connectors.sources.microsoft.sharepoint_online.connector import (
+        PERMISSION_MODEL_SYNC_POINT_KEY,
         PERMISSION_MODEL_VERSION,
     )
 
@@ -922,7 +923,8 @@ async def test_sharepoint_a_completed_run_keeps_items_marked_while_the_deleted_a
     versions: list[int] = []
     c.drive_delta_sync_point = MagicMock(
         read_sync_point=AsyncMock(return_value=None),
-        update_sync_point=AsyncMock(side_effect=lambda key, sync_point_data: versions.append(sync_point_data["version"])),
+        update_sync_point=AsyncMock(side_effect=lambda key, sync_point_data: key == PERMISSION_MODEL_SYNC_POINT_KEY
+                                    and versions.append(sync_point_data["version"])),
     )
     real_sync_users = c._sync_users
 

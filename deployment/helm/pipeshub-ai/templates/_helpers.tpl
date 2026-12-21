@@ -2172,6 +2172,12 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ .Values.config.logFormat | default "text" | quote }}
             - name: HIDE_SECRET_CONFIG
               value: {{ .Values.config.hideSecretConfig | quote }}
+            - name: READ_ONLY_SOURCES
+              value: {{ .Values.config.readOnlySources | default false | quote }}
+{{- if ne (toString .Values.config.sharepointPermissionRescanHours) "" }}
+            - name: SHAREPOINT_PERMISSION_RESCAN_HOURS
+              value: {{ .Values.config.sharepointPermissionRescanHours | quote }}
+{{- end }}
 {{- if ne (toString .Values.telemetry.collection.enabled) "" }}
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}

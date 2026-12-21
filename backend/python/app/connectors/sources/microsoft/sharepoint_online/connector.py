@@ -36,7 +36,6 @@ from msgraph.generated.models.drive_item import DriveItem
 from msgraph.generated.models.list_item import ListItem
 from msgraph.generated.models.site import Site
 from msgraph.generated.models.site_page import SitePage
-from msgraph.generated.models.subscription import Subscription
 
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -168,6 +167,8 @@ from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
 from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
     GRAPH_PERMISSION,
     graph_sites_fullcontrol_missing,
+    permission_rescan_due,
+    permission_rescan_hours,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -313,6 +314,8 @@ PERMISSION_MODEL_SYNC_POINT_KEY = "sharepoint-permission-model"
 SITES_SYNC_POINT_KEY = "sharepoint-known-sites"
 INACTIVE_USERS_SYNC_POINT_KEY = "sharepoint-inactive-users"
 GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
+# When a run last read every item's permissions in full (epoch ms), for the re-scan (permission_rescan_due).
+PERMISSION_RESCAN_SYNC_POINT_KEY = "sharepoint-permission-rescan"
 FILTERED_SITES_SYNC_POINT_KEY = "sharepoint-filtered-out-sites"
 GRAPH_NOT_FOUND = HTTPStatus.NOT_FOUND
 # Graph's answers to a read by ids that name no item: 404, or 400 for text that is not an id at all.
@@ -4394,19 +4397,17 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 # A held run writes what it finds, where the filter would leave some of it out. Before any write, so
                 # the next run that applies the filter removes that in full: delta does not report it again.
                 await forget_applied_scope(self.config_service, self.connector_id, filter_key=self.folder_scope_filter)
-            model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
+            try:
+                graph_missing = await self._report_missing_graph_permission()
+            except Exception as e:
+                # A check of the app's permissions must not stop the sync it is about; delta is then not trusted.
+                graph_missing = None
+                self.logger.warning(f"⚠️ Could not check the app's Microsoft Graph permissions: {e}")
             # Only a run that reads the source's access rewrites every item: an unlicensed one keeps using its delta
             # links, and the first licensed run lists in full once and stamps the version.
             self._rewrite_all_items = (
-                int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION
-                and not await self._copies_no_source_access()
+                await self._full_read_due(graph_missing=graph_missing) and not await self._copies_no_source_access()
             )
-
-            try:
-                await self._report_missing_graph_permission()
-            except Exception as e:
-                # A warning about the app's permissions must not stop the sync it is about.
-                self.logger.warning(f"⚠️ Could not check the app's Microsoft Graph permissions: {e}")
             await self._sync_users()
             # The saved marker, read now: a listing that admits and withdraws nobody never reads it, and deleted_pending
             # would stay at its default while the items still withhold grants.
@@ -4504,9 +4505,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # Checked again: a licence that lapsed partway left items unread.
             if (self._health.complete and self._rewrite_all_items and not withheld
                     and not await self._copies_no_source_access()):
-                await self.drive_delta_sync_point.update_sync_point(
-                    PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
-                )
+                await self._record_full_read()
 
             duration = datetime.now() - start_time
             self.last_sync_summary = {
@@ -4578,44 +4577,62 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 raise
             self.logger.error(f"❌ SharePoint connection test failed: {sanitize_azure_error(e)}")
             return False
-        if await graph_sites_fullcontrol_missing(self.client, self.rate_limiter):
-            self.logger.error(
-                f"❌ SharePoint connection test failed: the app lacks the Microsoft Graph application permission "
-                f"{GRAPH_PERMISSION}; without it changes to who can open uniquely shared items are not reported"
-            )
-            raise ConnectorInitError(
-                f"The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}. Without it, "
-                "Microsoft does not report changes to who can open items that have their own permissions. "
-                "Grant it in the app registration with admin consent."
-            )
         return True
 
-    async def _report_missing_graph_permission(self) -> None:
-        """Tells the admin once, when the app is found without Graph Sites.FullControl.All, and again only
-        after it was granted and later removed."""
+    async def _report_missing_graph_permission(self) -> bool | None:
+        """Whether the app lacks Graph Sites.FullControl.All (None: not told). Tells the admin once, when it is
+        found without it, and again only after it was granted and later removed."""
         missing = await graph_sites_fullcontrol_missing(self.client, self.rate_limiter)
         if missing is None:
-            return
+            return None
         known = await self.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY)
         if bool((known or {}).get("missing")) == missing:
-            return
+            return missing
         await self.drive_delta_sync_point.update_sync_point(
             GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing}
         )
         if missing:
-            self.logger.error(f"❌ The app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}")
+            hours = f"{permission_rescan_hours():g}"
+            self.logger.info(f"The app has no Microsoft Graph {GRAPH_PERMISSION}; permissions are re-read every {hours} hours")
             await self.notify(
                 type=NotificationType.CONNECTOR_WARNING,
-                severity=NotificationSeverity.WARNING,
-                title=f"SharePoint: grant Microsoft Graph {GRAPH_PERMISSION}",
+                severity=NotificationSeverity.INFO,
+                title=f"SharePoint: permission changes are re-read every {hours} hours",
                 message=(
-                    f"The SharePoint app lacks the Microsoft Graph application permission {GRAPH_PERMISSION}. "
-                    "Without it, Microsoft does not report when someone is added to or removed from an item that "
-                    "has its own permissions, so PipesHub keeps that item's old access. Grant the permission "
-                    "with admin consent."
+                    f"The SharePoint app does not have the Microsoft Graph application permission {GRAPH_PERMISSION}, "
+                    "so Microsoft does not report when someone is added to or removed from an item that has its own "
+                    f"permissions. PipesHub reads every item's permissions again every {hours} hours instead, so such "
+                    "a change shows in PipesHub within that time. This is expected for a read-only app. Granting the "
+                    "permission makes these changes show at the next sync."
                 ),
                 recipient_user_ids=[self.created_by],
             )
+        return missing
+
+    async def _full_read_due(self, *, graph_missing: bool | None) -> bool:
+        """Whether this run lists every library in full and reads every item's permissions: the stored records
+        predate the permission model, or delta may have left out a change to who can open an item and the
+        re-scan interval has passed. A rescan time that cannot be read counts as none."""
+        model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
+        if int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION:
+            return True
+        rescan = await self.drive_delta_sync_point.read_sync_point(PERMISSION_RESCAN_SYNC_POINT_KEY)
+        at = (rescan or {}).get("at")
+        last = at if isinstance(at, int) and not isinstance(at, bool) else None
+        return permission_rescan_due(
+            graph_missing=graph_missing, last_rescan_at_ms=last, now_ms=int(datetime.now(timezone.utc).timestamp() * 1000)
+        )
+
+    async def _record_full_read(self) -> None:
+        """After a complete run that read every item: the stored records follow the permission model, and the
+        re-scan interval starts again."""
+        await self.drive_delta_sync_point.update_sync_point(
+            PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
+        )
+        await self.drive_delta_sync_point.update_sync_point(
+            PERMISSION_RESCAN_SYNC_POINT_KEY,
+            sync_point_data={"at": int(datetime.now(timezone.utc).timestamp() * 1000)},
+        )
 
     async def stream_record(self, record: Record) -> StreamingResponse:
         """Stream record content (file or page) from SharePoint."""
@@ -5763,116 +5780,6 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             scope,
             created_by,
         )
-
-# Subscription manager for webhook handling
-class SharePointSubscriptionManager:
-    """Manages webhook subscriptions for SharePoint change notifications."""
-
-    def __init__(self, msgraph_client: MSGraphClient, logger: Logger) -> None:
-        self.client = msgraph_client
-        self.logger = logger
-        self.subscriptions: Dict[str, str] = {}
-
-    async def create_site_subscription(self, site_id: str, notification_url: str) -> Optional[str]:
-        """Create a subscription for SharePoint site changes."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription = Subscription(
-                change_type="updated",
-                notification_url=notification_url,
-                resource=f"sites/{site_id}",
-                expiration_date_time=expiration_datetime,
-                client_state="SharePointConnector"
-            )
-
-            result = await self.client.subscriptions.post(subscription)
-
-            if result and result.id:
-                self.subscriptions[f"sites/{site_id}"] = result.id
-                self.logger.info(f"Created subscription {result.id} for site {site_id}")
-                return result.id
-
-            return None
-
-        except Exception as e:
-            self.logger.error(f"❌ Error creating subscription for site {site_id}: {e}")
-            return None
-
-    async def create_drive_subscription(self, site_id: str, drive_id: str, notification_url: str) -> Optional[str]:
-        """Create a subscription for document library changes."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription = Subscription(
-                change_type="updated",
-                notification_url=notification_url,
-                resource=f"sites/{site_id}/drives/{drive_id}/root",
-                expiration_date_time=expiration_datetime,
-                client_state="SharePointConnector"
-            )
-
-            result = await self.client.subscriptions.post(subscription)
-
-            if result and result.id:
-                resource_key = f"sites/{site_id}/drives/{drive_id}"
-                self.subscriptions[resource_key] = result.id
-                self.logger.info(f"Created subscription {result.id} for drive {drive_id}")
-                return result.id
-
-            return None
-
-        except Exception as e:
-            self.logger.error(f"❌ Error creating subscription for drive {drive_id}: {e}")
-            return None
-
-    async def renew_subscription(self, subscription_id: str) -> bool:
-        """Renew an existing subscription."""
-        try:
-            expiration_datetime = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
-
-            subscription_update = Subscription(
-                expiration_date_time=expiration_datetime
-            )
-
-            await self.client.subscriptions.by_subscription_id(subscription_id).patch(subscription_update)
-            self.logger.info(f"Renewed subscription {subscription_id}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error renewing subscription {subscription_id}: {e}")
-            return False
-
-    async def delete_subscription(self, subscription_id: str) -> bool:
-        """Delete a subscription."""
-        try:
-            await self.client.subscriptions.by_subscription_id(subscription_id).delete()
-
-            # Remove from tracking
-            resource = next((k for k, v in self.subscriptions.items() if v == subscription_id), None)
-            if resource:
-                del self.subscriptions[resource]
-
-            self.logger.info(f"Deleted subscription {subscription_id}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"❌ Error deleting subscription {subscription_id}: {e}")
-            return False
-
-    async def cleanup_subscriptions(self) -> None:
-        """Clean up all subscriptions during shutdown."""
-        try:
-            self.logger.info("Cleaning up SharePoint subscriptions")
-
-            for subscription_id in list(self.subscriptions.values()):
-                await self.delete_subscription(subscription_id)
-
-            self.subscriptions.clear()
-            self.logger.info("SharePoint subscription cleanup completed")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during subscription cleanup: {e}")
 
 
 def _person_label(user: dict[str, str]) -> str:

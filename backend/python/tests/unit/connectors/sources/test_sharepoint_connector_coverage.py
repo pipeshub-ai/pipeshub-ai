@@ -312,7 +312,8 @@ class TestSharePointTestConnection:
         c._sharepoint_rest_pages = _rest_pages({"results": []})
         result = await c.test_connection_and_access()
         assert result is True
-        c.client.sites.by_site_id.return_value.permissions.get.assert_awaited_once()
+        # Graph Sites.FullControl.All is optional (a read-only app re-reads permissions), so it is not checked here.
+        c.client.sites.by_site_id.return_value.permissions.get.assert_not_awaited()
         assert c._sharepoint_rest_pages.calls == [
             "https://contoso.sharepoint.com/_api/web/roleassignments?$top=1"
         ]

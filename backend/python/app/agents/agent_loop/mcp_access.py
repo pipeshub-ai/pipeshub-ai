@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.agents.agent_loop.mcp_liveness import mcp_liveness
+from app.agents.read_only_sources import mcp_template_blocked
 from app.harness.credentials.sources import owner_scoped
 from app.harness.credentials.tool_credentials import REF_KEY, scope_of
 from app.modules.agents.chat_extension import get_chat_extension
@@ -83,6 +84,10 @@ class MCPAccessResolver:
                 logger.debug(
                     "MCPAccessResolver: no resolved config for instance %s, skipping", instance_id,
                 )
+                continue
+            if mcp_template_blocked(config["instance"].get("typeId")):
+                logger.info("MCPAccessResolver: instance %s writes to a source and READ_ONLY_SOURCES is on, skipping",
+                            instance_id)
                 continue
             if not extension.mcp_server_allowed(context, config["instance"]):
                 logger.debug("MCPAccessResolver: instance %s is not allowed in this run, skipping", instance_id)

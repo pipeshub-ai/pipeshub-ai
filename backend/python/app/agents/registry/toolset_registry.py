@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from app.agents.read_only_sources import toolset_blocked, toolset_module_blocked
 from app.agents.registry.tool_descriptors import PARAMETER_CONSTRAINTS
 from app.connectors.core.registry.tool_builder import (
     ToolDefinition,
@@ -219,6 +220,9 @@ class ToolsetRegistry:
                 return False
 
             normalized_name = self._normalize_toolset_name(toolset_name)
+            if toolset_blocked(normalized_name):
+                logger.info(f"Toolset {toolset_name} not registered: READ_ONLY_SOURCES is on")
+                return False
             discovered_tools = self._discover_tools_from_class(toolset_class)
 
             category_value = category = metadata.get('category', 'app')
@@ -439,7 +443,9 @@ class ToolsetRegistry:
         """Auto-discover toolsets from action files"""
         from app.modules.agents.chat_extension import get_chat_extension
 
-        self.discover_toolsets([*STANDARD_TOOLSET_MODULES, *get_chat_extension().toolset_modules()])
+        modules = [*STANDARD_TOOLSET_MODULES, *get_chat_extension().toolset_modules()]
+        # Not imported at all, so their tools never reach any registry.
+        self.discover_toolsets([m for m in modules if not toolset_module_blocked(m)])
         logger.info(f"Auto-discovered {len(self._toolsets)} toolsets with in-memory registry")
 
     def get_toolset_metadata(self, toolset_name: str, serialize: bool = True) -> dict[str, Any] | None:
