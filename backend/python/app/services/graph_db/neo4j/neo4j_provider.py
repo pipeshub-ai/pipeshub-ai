@@ -624,7 +624,6 @@ def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
-_APP_VERIFY_CHUNK = 10000  # cached candidates of an app-level app read again by id in one statement
 # check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a record ``r`` of the app ``$connectorId`` with the request's orgId, which
 # the user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
 _CYPHER_APP_MEMBER = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
@@ -10695,13 +10694,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     WHERE {matches}
                     {inherits}
                     WITH DISTINCT r
-                    RETURN r.virtualRecordId AS virtualId, r.id AS recordId
+                    RETURN r.virtualRecordId AS virtualId, r.id AS recordId{member}
                     """
+                # Of an app-level app, as in the whole read: a member is kept as read, and only the others are asked of check_access.
+                member = f", {_CYPHER_APP_MEMBER} AS member" if decide else ""
                 pinned = {**parameters, "vrids": virtual_record_ids, "seeds": seeds}
                 rows = await self._execute_hinted(reached(_VRID_COPIES_HINT), reached(""), pinned, None,
                                                   index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING)
-                pairs = [(r["virtualId"], r["recordId"]) for r in rows or []]
-                return smallest_per_virtual_id(await decide(pairs) if decide else pairs)
+                if decide is None:
+                    return smallest_per_virtual_id((r["virtualId"], r["recordId"]) for r in rows or [])
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                kept = [(r["virtualId"], r["recordId"]) for r in rows or [] if r.get("member") and trusted]
+                asked = [(r["virtualId"], r["recordId"]) for r in rows or [] if not (r.get("member") and trusted)]
+                return smallest_per_virtual_id([*kept, *await decide(asked)])
             if decide is not None:
                 # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
                 # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others
@@ -11209,78 +11214,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         return _virtual_id_map(results)
 
-    async def _get_all_virtual_ids_for_connector(self, connector_id: str, virtual_record_ids: list[str] | None = None, *,
-                                                 org_id: str) -> dict[str, str]:
-        """The candidates of an app-level-permission connector, ``{recordId: virtualRecordId}``: its indexed, live records with the
-        request's ``orgId``, every copy of a virtual record id included; with ``virtual_record_ids``, those of these ids only, read by
-        them. The cached map, independent of user: each request verifies them again and decides them (``_decide_app_candidates``).
-        Only valid for connectors declaring `PermissionModel.APP_LEVEL`.
-        """
-        kept = """r.orgId = $orgId
-          AND (r.indexingStatus = $completedStatus OR r.hasIndexedCopy = true)
-          AND (r.isDeleted IS NULL OR r.isDeleted = false OR NOT r.isDeleted IN [true, false])
-          AND r.virtualRecordId IS NOT NULL
-          AND r.id IS NOT NULL"""
-        parameters = {"connectorId": connector_id, "orgId": org_id, "completedStatus": ProgressStatus.COMPLETED.value}
-        if virtual_record_ids is not None:
-            def pinned(hint: str) -> str:
-                return f"""
-                UNWIND $vrids AS v
-                MATCH (r:Record {{virtualRecordId: v}})
-                {hint}
-                WHERE r.connectorId = $connectorId AND {kept}
-                RETURN collect(DISTINCT [r.id, r.virtualRecordId]) AS pairs
-                """
-            results = await self._execute_hinted(
-                pinned(_VRID_COPIES_HINT), pinned(""), {**parameters, "vrids": virtual_record_ids}, None,
-                index=_VRID_COPIES_INDEX, warning=_VRID_COPIES_HINT_WARNING,
-            )
-        else:
-            query = f"""
-            MATCH (r:Record {{connectorId: $connectorId}})
-            WHERE {kept}
-            RETURN collect([r.id, r.virtualRecordId]) AS pairs
-            """
-            results = await self.client.execute_query(query, parameters=parameters, plain=True)
-        return {str(p[0]): str(p[1]) for p in ((results[0].get("pairs") if results else None) or []) if p and p[0] and p[1]}
-
     async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
         """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``) is admitted as read, without asking check_access.
         Extension point: a subclass may require every candidate of a connector to be checked."""
         return True
-
-    async def _decide_app_candidates(self, user_id: str, org_id: str, connector_id: str, candidates: Mapping[str, str],
-                                     pinned: list[str] | None = None) -> dict[str, str]:
-        """What ``check_access`` admits the user of an app-level connector's cached candidates (``{recordId: virtualRecordId}``; of
-        ``pinned`` alone when given): the smallest admitted, indexed record of each virtual record id. The candidates are read again by id,
-        in set statements, so one deleted, given another orgId or no longer indexed since it was cached is dropped, and whether each is a
-        member is decided now; only those that are not members are asked of check_access. A record added since is not listed until the
-        entry is refreshed."""
-        wanted = None if pinned is None else set(pinned)
-        ids = sorted(r for r, v in candidates.items() if wanted is None or v in wanted)
-        if not ids:
-            return {}
-        user = await self._asking_user(user_id, org_id, raise_on_error=True)
-        user_key = (user or {}).get("id") or (user or {}).get("_key")
-        if not user_key:
-            return {}
-        trusted = await self._app_members_need_no_check(org_id, connector_id)
-        query = f"""
-        UNWIND $ids AS rid
-        MATCH (r:Record {{id: rid}})
-        WHERE r.connectorId = $connectorId AND r.orgId = $orgId AND {cypher_searchable_record("r")} AND {cypher_live_record("r")}
-          AND r.virtualRecordId IS NOT NULL
-        RETURN collect([r.virtualRecordId, r.id, {_CYPHER_APP_MEMBER}]) AS rows
-        """
-        members: list[tuple[str, str]] = []
-        others: list[tuple[str, str]] = []
-        for start in range(0, len(ids), _APP_VERIFY_CHUNK):
-            result = await self.client.execute_query(query, parameters={
-                "ids": ids[start:start + _APP_VERIFY_CHUNK], "connectorId": connector_id, "orgId": org_id,
-                "completedStatus": ProgressStatus.COMPLETED.value}, plain=True)
-            for vrid, rid, member in (result[0].get("rows") if result else None) or []:
-                (members if member and trusted else others).append((vrid, rid))
-        return smallest_per_virtual_id([*members, *await self._admitted_payloads(user_key, org_id)(others)])
 
     async def _get_connector_virtual_ids_cached(
         self,
@@ -11292,7 +11229,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         raise_on_error: bool = False,
         pinned: list[str] | None = None,
     ) -> dict[str, str]:
-        """One connector's map, through the cache appropriate to its ACL model.
+        """One connector's map, through the cache appropriate to its ACL model; an app-level connector's is always read live.
 
         Only valid for an unfiltered request: the cached maps carry no metadata
         filter or time range, so the caller must have ruled both out.
@@ -11300,19 +11237,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """
         cache = self.accessible_records_cache
         try:
+            if permission_model == PermissionModel.APP_LEVEL.value:
+                # Not cached: the read keeps its members as read and asks check_access of the rest, so it is exact and a cached
+                # copy would have to be read again in full to stay so.
+                return await self._get_virtual_ids_for_connector(
+                    user_id, org_id, connector_id, None, raise_on_error=True,
+                    **({} if pinned is None else {"virtual_record_ids": pinned}))
             if pinned is not None:
-                if permission_model == PermissionModel.APP_LEVEL.value:
-                    cached = await cache.peek_app_connector(org_id, connector_id)
-                    return await self._decide_app_candidates(user_id, org_id, connector_id, cached if cached is not None else
-                                                             await self._get_all_virtual_ids_for_connector(connector_id, pinned, org_id=org_id), pinned)
                 return await _cut_or_read(cache.peek_user_connector(org_id, connector_id, user_id), lambda: self._get_virtual_ids_for_connector(
                     user_id, org_id, connector_id, None, raise_on_error=True, virtual_record_ids=pinned), pinned)
-            if permission_model == PermissionModel.APP_LEVEL.value:
-                return await self._decide_app_candidates(user_id, org_id, connector_id, await self.accessible_records_cache.get_or_compute_app_connector(
-                    org_id,
-                    connector_id,
-                    lambda: self._get_all_virtual_ids_for_connector(connector_id, org_id=org_id),
-                ))
             return await self.accessible_records_cache.get_or_compute_user_connector(
                 org_id,
                 connector_id,

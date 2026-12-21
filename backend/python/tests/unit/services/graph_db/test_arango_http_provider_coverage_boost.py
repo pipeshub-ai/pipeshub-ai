@@ -347,15 +347,14 @@ class TestGetAccessibleVirtualRecordIds:
 class TestGetAllVirtualIdsForConnector:
     @pytest.mark.asyncio
     async def test_success_builds_mapping(self, provider):
-        # One row: whether the app-level arm ran, the user's key, and the pairs.
-        provider.execute_query = AsyncMock(return_value=[{"appWide": False, "userKey": "k1", "rows": [
+        provider.execute_query = AsyncMock(return_value=[
             {"virtualRecordId": "v1", "recordId": "r1"},
             {"virtualRecordId": "v2", "recordId": "r2"},
             # Filtered by truthiness checks:
             {"virtualRecordId": None, "recordId": "rX"},
             {"virtualRecordId": "v3", "recordId": None},
             None,
-        ]}])
+        ])
         result = await provider._get_virtual_ids_for_connector("u1", "org1", "c1")
         assert result == {"v1": "r1", "v2": "r2"}
 

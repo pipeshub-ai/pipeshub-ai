@@ -30402,13 +30402,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ))"""
             else:
                 bind_vars["vrids"] = virtual_record_ids
-                # Each id read by the (virtualRecordId, orgId) index: left to the planner, the connector's index scans the connector.
+                # Of an app-level app, as in the whole read: each row says whether it is a member, kept as read without asking check_access.
+                pinned_kept = kept_rows(row_limit_clause, f", member: appWide AND {_AQL_APP_MEMBER}")
+                # Each id read by the (virtualRecordId, orgId) index (its prefix): left to the planner, the connector's index scans the
+                # connector. The orgId filter stays the app-level arm's alone, as the whole read's walk applies none.
                 pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
                 walk = f"""LET seedIds = {seeds}
             LET allPairs = (
                 FOR v IN @vrids
                     FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
-                        FILTER record.virtualRecordId == v AND record.orgId == @orgId
+                        FILTER record.virtualRecordId == v
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
                             FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
@@ -30416,7 +30419,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                                 LIMIT 1
                                 RETURN 1
                         ) > 0
-                        {kept}
+                        {pinned_kept}
             )"""
             query = f"""
             LET userDoc = FIRST(
@@ -30485,7 +30488,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
 
             // Domain, "anyone" and link shares grant no access, so no path reads them.
             {walk}
-            RETURN {{appWide, userKey: userDoc._key, rows: APPEND((
+            // One row per record, each saying whether the app-level arm ran and whose read it is: the client reads them in cursor batches.
+            FOR row IN APPEND((
                 FILTER appWide
                 FOR pair IN allPairs
                     FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
@@ -30495,19 +30499,20 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR pair IN allPairs
                     FILTER pair != null AND pair.virtualRecordId != null AND pair.recordId != null
                     {_AQL_DATED_RETURN if with_dates else _AQL_DEDUPED_RETURN}
-            ))}}
+            ))
+                RETURN MERGE(row, {{appWide, userKey: userDoc._key}})
             """
 
             query_start = time.time()
             try:
-                answer = (await self.execute_query(query, bind_vars=bind_vars) or [{}])[0] or {}
+                results = [r for r in await self.execute_query(query, bind_vars=bind_vars) or [] if r]
             except Exception as refused:
                 # The forced index was dropped after its name was found: read without the hint, look the index up again later.
                 if not pin_hint or getattr(refused, "error_num", None) != self._FORCED_HINT_REFUSED:
                     raise
                 self._forget_records_index(_PINNED_INDEX_FIELDS)
-                answer = (await self.execute_query(query.replace(pin_hint, ""), bind_vars=bind_vars) or [{}])[0] or {}
-            results = answer.get("rows") or []
+                results = [r for r in await self.execute_query(query.replace(pin_hint, ""), bind_vars=bind_vars) or [] if r]
+            answer = results[0] if results else {}
             if answer.get("appWide"):
                 # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its members are admitted as read,
                 # and check_access decides the other candidates, so the read is what the check admits.
