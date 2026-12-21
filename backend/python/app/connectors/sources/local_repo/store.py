@@ -1365,19 +1365,26 @@ class Repo:
                     return
             run.done.wait()
 
-    def request_commit(self, on_published: Callable[[], None] | None = None) -> dict[str, Any]:
+    def request_commit(self, on_published: Callable[[], None] | None = None, *, incarnation: str | None = None) -> dict[str, Any]:
         """Ask for what is staged to be published, and return at once with the epoch to wait for.
 
         A commit gets the next epoch when rows changed since the build that is running took its snapshot (``change_seq`` beyond the snapshot's),
         else it joins the build that is running; on an idle repository it always asks for a new generation. The build runs in the background
         (``_run_builds``) and is resumable: its state is in the database. ``on_published`` is called, from the build's thread, when that build has
-        published what it was asked for (a caller that waited and saw it published has nothing to wait for; one that did not is told then)."""
+        published what it was asked for (a caller that waited and saw it published has nothing to wait for; one that did not is told then).
+        With ``incarnation``, the commit is queued only on that repository: ``FileNotFoundError``, and nothing queued, once another stands under the
+        key (``on_published`` would otherwise be told of a build of the replacement)."""
+        expected = incarnation
         with self._lock:
+            if expected is not None and not self.is_incarnation(expected):
+                raise FileNotFoundError(str(self.dir))
             db = self._db(create=True)
             self._ensure_generation()
             with db.tx() as conn:
                 get = lambda k, d="0": int(ManifestDB.get_meta(conn, k, d) or d)  # noqa: E731
                 incarnation = ManifestDB.get_meta(conn, "incarnation")
+                if expected is not None and incarnation != expected:
+                    raise FileNotFoundError(str(self.dir))
                 requested, done = get("commit_epoch"), get("committed_epoch")
                 epoch = requested if requested > done and get("change_seq") <= get("snapshot_seq", "-1") else requested + 1
                 ManifestDB.set_meta(conn, "commit_epoch", epoch)
@@ -1419,9 +1426,45 @@ class Repo:
         """``commit_status`` of the repository ``incarnation`` names; ``FileNotFoundError`` once it was removed (another may stand under the key)."""
         return self._status_of_a_repository_that_may_be_going(incarnation)
 
+    def current_incarnation(self) -> str | None:
+        """Which repository stands under the key now; ``FileNotFoundError`` when none does. A database that cannot be read raises: unlike the
+        workers' best-effort ``_incarnation``, an unreadable one is not taken for another repository."""
+        try:
+            db = self._db()
+            if db is None:
+                raise FileNotFoundError(str(self.dir))
+            with db.read() as conn:
+                return ManifestDB.get_meta(conn, "incarnation")
+        except sqlite3.Error:
+            if self.exists():
+                raise
+            raise FileNotFoundError(str(self.dir)) from None
+
+    def ensure_incarnation(self) -> str | None:
+        """``current_incarnation`` for a caller about to commit: a registered repository that has no database yet gets it now (its first commit
+        would make it), so its commit is bound like any other. ``FileNotFoundError`` when none is registered; a removed one is not made again."""
+        with self._lock:
+            if not self.exists():
+                raise FileNotFoundError(str(self.dir))
+            self._db(create=True)
+            return self.current_incarnation()
+
     def is_incarnation(self, incarnation: str | None) -> bool:
-        """Whether the repository under this key is still the one ``incarnation`` names (None names whichever is there)."""
-        return incarnation is None or self._incarnation(self._db()) == incarnation
+        """Whether the repository under this key is still the one ``incarnation`` names (None names whichever is there); False once it was
+        removed, even while the removal is half made."""
+        if incarnation is None:
+            return True
+        try:
+            return self.current_incarnation() == incarnation
+        except FileNotFoundError:
+            return False
+
+    def meta_of(self, incarnation: str | None) -> dict[str, Any] | None:
+        """``meta`` of the repository ``incarnation`` names, read under the repository lock with the check; None once another stands under the key."""
+        with self._lock:
+            if not self.exists() or not self.is_incarnation(incarnation):
+                return None
+            return self.meta()
 
     def wait_commit(self, epoch: int, timeout: float | None = None, incarnation: str | None = None) -> bool:
         """Wait until ``epoch`` is published; True when it is. A build that failed raises the error that stopped it. A caller is woken when its epoch
@@ -1429,6 +1472,8 @@ class Repo:
         repository registered again under the key after this one was removed is this one's removal: its epochs never publish this call's files."""
         with _builds_guard:
             run = _builds.get(str(self.dir))
+        if run is not None and None not in (run.incarnation, incarnation) and run.incarnation != incarnation:
+            run = None  # a build of the repository registered in this one's place: it never publishes this call's epoch, and its end is not this one's
         published = False
         if run is not None:
             end = None if timeout is None else _monotonic() + timeout

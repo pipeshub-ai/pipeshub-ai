@@ -317,16 +317,19 @@ async def _guarded(fn: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
         raise
 
 
-async def _kick(request: Request, repo: store.Repo, connector_id: str) -> None:
-    await _kick_org(_caller(request)[0], repo, connector_id)
+async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
+    await _kick_org(_caller(request)[0], repo, connector_id, incarnation)
 
 
-async def _kick_org(org_id: str, repo: store.Repo, connector_id: str) -> None:
+async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
+    """Start a sync of ``connector_id`` and stamp the kick; with ``incarnation``, the stamp lands only on that repository, never on one
+    registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
-    await asyncio.to_thread(repo.update_meta, kickedAt=get_epoch_timestamp_in_ms())  # not save_meta: a repository deleted meanwhile stays deleted
+    # not save_meta: a repository deleted meanwhile stays deleted
+    await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
 
 
 class _Kick:
@@ -343,14 +346,16 @@ class _Kick:
             return not taken
 
 
-def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick) -> Callable[[], None]:
+def _kick_when_published(org_id: str, repo: store.Repo, loop: asyncio.AbstractEventLoop, once: _Kick,
+                         incarnation: str | None = None) -> Callable[[], None]:
     """What the build's thread runs once it has published: the sync is started from here, so a push that was answered before its build finished (a large
     repository) does not wait for a status poll or the schedule. The thread hands the work to the service's own loop."""
     def kick() -> None:
-        connector_id = repo.meta().get("connectorId")
+        # The connector of the repository that published: one registered under the key since then is not kicked by this push.
+        connector_id = (repo.meta_of(incarnation) or {}).get("connectorId")
         if not connector_id or loop.is_closed() or not once.claim():
             return
-        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id), loop).result(timeout=60)
+        asyncio.run_coroutine_threadsafe(_kick_org(org_id, repo, connector_id, incarnation), loop).result(timeout=60)
 
     return kick
 
@@ -590,12 +595,13 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     repo = _existing(request, repo_key)
     org_id, _ = _caller(request)
     once = _Kick()
-    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once))
+    # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
+    # than queue a commit on it, write its counts on it, take its epochs for this push's publication, kick its connector or report its status.
+    incarnation = await _guarded(repo.ensure_incarnation)
+    status = await _guarded(repo.request_commit, _kick_when_published(org_id, repo, asyncio.get_running_loop(), once, incarnation),
+                            incarnation=incarnation)
     # A small repository is published before this call returns; a large one is not waited for (the proxy times out at 120 s): the reply carries
     # the epoch and the client polls ``commit`` in the status until ``committedEpoch`` reaches it.
-    # The repository that accepted the commit: one removed and registered again under the key meanwhile is another, and this call answers 404
-    # rather than write its counts on it, take its epochs for this push's publication or report its status.
-    incarnation = status["incarnation"]
     try:
         await asyncio.to_thread(repo.wait_commit, status["requestedEpoch"], COMMIT_WAIT_SECONDS, incarnation)  # this call's own epoch, not a later one another commit queued
     except Exception:  # the failure is in the status; this reply says the commit was accepted (the build has logged it once, with its trace)
@@ -604,13 +610,15 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # not save_meta: a repository deleted while the commit waited stays deleted
     if not await asyncio.to_thread(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
-    meta = await asyncio.to_thread(repo.meta)
+    meta = await asyncio.to_thread(repo.meta_of, incarnation)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="Repository not found")
     try:
         published = (await asyncio.to_thread(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Repository not found") from None
     if meta.get("connectorId") and published and once.claim():
-        await _kick(request, repo, meta["connectorId"])  # a build still running is picked up by the status poll once it has published
+        await _kick(request, repo, meta["connectorId"], incarnation)  # a build still running is picked up by the status poll once it has published
     reply = await _status(request, repo)
     if not await asyncio.to_thread(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
         raise HTTPException(status_code=404, detail="Repository not found")

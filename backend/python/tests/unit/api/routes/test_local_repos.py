@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -763,9 +765,9 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
     seen = []
     real = store.Repo.request_commit
 
-    def spy(self, on_published=None):
+    def spy(self, on_published=None, **kw):
         seen.append(on_published)
-        return real(self, on_published)
+        return real(self, on_published, **kw)
 
     monkeypatch.setattr(store.Repo, "request_commit", spy)
     world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
@@ -1244,6 +1246,100 @@ def test_the_wait_for_a_commit_ends_with_its_repository_not_with_the_one_registe
     assert not repo.update_meta(incarnation=status["incarnation"], clientExcluded={"mine": 3})
     assert repo.meta()["clientExcluded"] == {"theirs": 1}
     assert repo.update_meta(clientExcluded={"any": 1})  # without one, whichever repository stands under the key
+
+
+def test_a_published_kick_after_the_repository_was_replaced_kicks_and_stamps_nothing_of_the_replacement(world):
+    import asyncio
+
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    loop = asyncio.new_event_loop()
+    try:
+        before = len(world.submitted)
+        # What the build's thread runs once the original repository has published, after the replacement registered.
+        local_repos._kick_when_published("org1", repo, loop, local_repos._Kick(), incarnation)()
+        assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
+        assert "kickedAt" not in replacement.meta()
+        loop.run_until_complete(local_repos._kick_org("org1", repo, "c1", incarnation))
+        assert "kickedAt" not in replacement.meta()
+    finally:
+        loop.close()
+
+
+def test_the_first_commit_of_a_registered_repository_is_bound_to_it_and_a_removed_one_is_not_made_again(world):
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    repo = store.Repo("org1", "u1", KEY)
+    first = repo.ensure_incarnation()
+    assert first and repo.ensure_incarnation() == first == repo.request_commit(incarnation=first)["incarnation"]
+    repo.destroy()
+    with pytest.raises(FileNotFoundError):
+        repo.ensure_incarnation()
+    assert not repo.dir.exists()
+
+
+def test_a_commit_is_queued_only_on_the_repository_the_call_named(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    before = replacement.commit_status()
+    with pytest.raises(FileNotFoundError):
+        repo.request_commit(incarnation=incarnation)
+    assert replacement.commit_status()["epoch"] == before["epoch"]
+
+
+def test_a_commit_whose_repository_is_replaced_before_it_is_queued_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+    real = store.Repo.request_commit
+
+    def replaced_first(self, on_published=None, *, incarnation=None):
+        _replace(KEY, 0)
+        return real(self, on_published, incarnation=incarnation)
+
+    monkeypatch.setattr(store.Repo, "request_commit", replaced_first)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"mine": 3}})
+    assert r.status_code == 404, r.text
+    assert store.Repo("org1", "u1", KEY).meta()["clientExcluded"] == {"theirs": 1}
+
+
+def test_a_wait_bound_to_a_removed_repository_ends_at_once_while_the_replacement_builds(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    status = repo.request_commit()
+    repo.wait_commit(status["requestedEpoch"], 30, status["incarnation"])
+    replacement = _replace(KEY, 0)
+    release = threading.Event()
+    real = store.Repo._run_builds
+
+    def held(self, run):
+        release.wait(30)
+        return real(self, run)
+
+    try:
+        with patch.object(store.Repo, "_run_builds", held):
+            replacement.store([{"path": "z.py", "sha256": sha("z = 1\n"), "content": "z = 1\n"}])
+            replacement.request_commit()  # its build is held running
+            started = time.monotonic()
+            with pytest.raises(FileNotFoundError):
+                repo.wait_commit(status["requestedEpoch"] + 5, None, status["incarnation"])
+            assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_an_identity_check_that_cannot_read_the_database_raises(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+
+    def unreadable(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store.ManifestDB, "read", unreadable)
+    with pytest.raises(sqlite3.OperationalError):
+        repo.is_incarnation(incarnation)
 
 
 def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):
