@@ -19,6 +19,9 @@ from fastapi.responses import StreamingResponse
 from app.config.constants.arangodb import MimeTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.connector.stream_purpose import is_streaming_for_indexing
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    ReindexSuperseded,
+)
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
     mark_connector_paused,
@@ -197,6 +200,8 @@ class StreamingHelper:
                 try:
                     await c.data_entities_processor.on_new_records(updated_pairs)
                     self.logger.info("Updated %s GitHub records in DB that changed at source", len(updated_pairs))
+                except ReindexSuperseded:
+                    raise  # a newer sync ran: the caller requeues what is left as that sync stored it
                 except Exception as e:
                     write_failure = e
 
@@ -222,6 +227,10 @@ class StreamingHelper:
                         self.logger.info("Published reindex events for %s GitHub records", len(reindexable))
                     except NotImplementedError as e:
                         self.logger.warning("Cannot reindex records — to_kafka_record not implemented: %s", e)
+                    except Exception as e:
+                        if write_failure is None:
+                            raise
+                        raise e from write_failure  # both failed: the log and the caller see both
                 if skipped_untyped:
                     self.logger.warning("Skipped reindex for %s records that are not properly typed", skipped_untyped)
                 if skipped_folders:

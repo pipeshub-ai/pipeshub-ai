@@ -352,14 +352,37 @@ class TestMarkdownProse:
     def test_nested_and_escaped_parentheses_stay_in_the_destination(self, body: str, address: str) -> None:
         assert address in markdown_prose(body)
 
+    def test_short_tails_that_fail_leave_a_later_destination_whole(self) -> None:
+        body = ("[a](" + "(" * 33 + " ") * 3 + "x" * 5000 + " [spec](https://docs.example.com/a`b`c)"
+        assert "https://docs.example.com/a`b`c" in markdown_prose(body)
+
+    def test_a_label_around_a_link_is_no_label(self) -> None:
+        # A link holds no other link: the outer "](" closes nothing, so its backticks are code.
+        assert "PROJ-1" not in markdown_prose("[a [b](x) c](/y`PROJ-1`)")
+        assert "PROJ-1" not in markdown_prose("[a \\![b](x) c](/y`PROJ-1`)")
+        # The labels closed do not count against a link that follows.
+        assert "https://x.example/a`b`c" in markdown_prose("[a [b](x) c](/y) [d](https://x.example/a`b`c)")
+
+    def test_a_link_around_an_image_keeps_its_destination(self) -> None:
+        prose = markdown_prose("[![build](https://x.example/i`1`.svg)](https://x.example/a`b`c)")
+        assert "https://x.example/i`1`.svg" in prose and "https://x.example/a`b`c" in prose
+
     def test_unbalanced_parentheses_end_no_destination(self) -> None:
         assert "PROJ-1" not in markdown_prose("[a](https://x.example/a(b`PROJ-1` c)")
 
     @pytest.mark.parametrize("spaces", [64, 256, 4096])
     def test_a_link_tail_of_spaces_that_never_closes_is_read_once(self, spaces: int) -> None:
-        started = time.process_time()
-        assert "x" in markdown_prose("[x](" + " " * spaces + "x")
-        assert time.process_time() - started < 0.5
+        # The control is the same text with its ")": read once either way.
+        def cost(body: str) -> float:
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                assert "x" in markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        unclosed = "[x](" + " " * spaces + "x"
+        assert cost(unclosed) < 10 * cost(unclosed + ")") + 0.05
 
     def test_an_autolink_keeps_its_address_as_written(self) -> None:
         related = mentions_in(markdown_prose("See <https://docs.example.com/spec%20v2> and `<https://x.example/y>`"))
@@ -372,7 +395,7 @@ class TestMarkdownProse:
 
     @pytest.mark.parametrize(
         "unit",
-        ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "[a](", '[a](x "', "[a] a](b(", "[a](x", "[", "[[a](b(c"],
+        ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "[a](", '[a](x "', "[a a](b(", "[a](x", "[", "[[a](b(c"],
     )
     def test_unclosed_raw_html_and_link_tails_below_the_limit_cost_linear_time(self, unit: str) -> None:
         # The control is the same marker at a quarter of the limit: linear time grows four-fold, a scan that runs to

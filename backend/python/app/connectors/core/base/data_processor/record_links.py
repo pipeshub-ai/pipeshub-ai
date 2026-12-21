@@ -17,7 +17,7 @@ normaliser, so the two agree on what counts as one address.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
@@ -267,9 +267,9 @@ _ASCII_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 _MAX_DESTINATION_DEPTH = 32
 
 
-def _raw_destination_end(src: str, at: int, end: int) -> int | None:
+def _raw_destination_end(src: str, at: int, end: int) -> tuple[bool, int]:
     """Where a raw destination that starts at ``at`` ends: at a space, a control character or a ")" that closes nothing.
-    Parentheses must balance; a backslash before ASCII punctuation escapes it. None when they do not balance."""
+    Parentheses must balance (the first value says whether they do); a backslash before ASCII punctuation escapes it."""
     depth = 0
     while at < end:
         if run := _RAW_DESTINATION_RUN.match(src, at, end):
@@ -281,14 +281,14 @@ def _raw_destination_end(src: str, at: int, end: int) -> int | None:
         elif char == "(":
             depth += 1
             if depth > _MAX_DESTINATION_DEPTH:
-                return None
+                break
             at += 1
         elif char == ")" and depth > 0:
             depth -= 1
             at += 1
         else:
             break
-    return at if depth == 0 else None
+    return depth == 0, at
 
 
 def _link_tail_end(src: str, pos: int, end: int) -> tuple[int | None, int]:
@@ -300,10 +300,9 @@ def _link_tail_end(src: str, pos: int, end: int) -> tuple[int | None, int]:
             return None, at
         at = pointed.end()
     else:
-        raw = _raw_destination_end(src, at, end)
-        if raw is None:
-            return None, end
-        at = raw
+        balanced, at = _raw_destination_end(src, at, end)
+        if not balanced:
+            return None, at
     spaced = _LINK_SPACE.match(src, at, end).end()
     if spaced > at and (title := _LINK_TITLE.match(src, spaced, end)):
         spaced = _LINK_SPACE.match(src, title.end(), end).end()
@@ -311,20 +310,35 @@ def _link_tail_end(src: str, pos: int, end: int) -> tuple[int | None, int]:
     return (at + 1 if at < end and src[at] == ")" else None), at
 
 
-def _scan_of(state: StateInline) -> dict[str, int]:
-    """Per inline text: the link labels still open, and how much more text the link tails may read. Each tail read is
-    charged, so a body of "](" that never close costs at most a few passes over the text however they are arranged."""
-    if state.env.get("_links_of") is not state.src:
-        state.env["_links_of"] = state.src
-        state.env["_links"] = {"open": 0, "budget": 2 * len(state.src) + 4096}
-    return state.env["_links"]
+@dataclass
+class _LinkScan:
+    """One inline text's link labels: whether each "[" still open is an image's, and the index below which a link's no
+    longer counts, since a link formed after it (CommonMark: a link holds no other link, but may hold an image)."""
+
+    src: str
+    budget: int  # how much more text the link tails may read, so tails that never close cost a few passes at most
+    images: list[bool] = field(default_factory=list)
+    inactive_below: int = 0
+
+
+def _scan_of(state: StateInline) -> _LinkScan:
+    scan = state.env.get("_links")
+    if scan is None or scan.src is not state.src:
+        scan = state.env["_links"] = _LinkScan(state.src, 2 * len(state.src) + 4096)
+    return scan
 
 
 def _link_label_open(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
-    """Counts an unescaped "[" outside code (an escaped one and code spans are consumed before it is reached); it stays
+    """Notes an unescaped "[" outside code (an escaped one and code spans are consumed before it is reached); it stays
     text."""
-    if not silent and state.src[state.pos] == "[":
-        _scan_of(state)["open"] += 1
+    src, pos = state.src, state.pos
+    if not silent and src[pos] == "[":
+        # "![" opens an image, unless the "!" is itself escaped.
+        image = pos > 0 and src[pos - 1] == "!"
+        at = pos - 2
+        while image and at >= 0 and src[at] == "\\":
+            at -= 1
+        _scan_of(state).images.append(image and (pos - 2 - at) % 2 == 0)
     return False
 
 
@@ -336,15 +350,19 @@ def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001
     if src[pos] != "]" or silent:
         return False
     scan = _scan_of(state)
-    if scan["open"] == 0:
+    if not scan.images:
         return False
-    scan["open"] -= 1
-    if not src.startswith("](", pos) or scan["budget"] <= 0:
+    image = scan.images.pop()
+    active = image or len(scan.images) >= scan.inactive_below
+    scan.inactive_below = min(scan.inactive_below, len(scan.images))
+    if not active or not src.startswith("](", pos) or scan.budget <= 0:
         return False
     tail_end, read_to = _link_tail_end(src, pos, state.posMax)
-    scan["budget"] -= read_to - pos
+    scan.budget -= read_to - pos
     if tail_end is None:
         return False
+    if not image:
+        scan.inactive_below = len(scan.images)
     state.pending += src[pos:tail_end]
     state.pos = tail_end
     return True
