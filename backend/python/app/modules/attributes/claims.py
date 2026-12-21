@@ -149,7 +149,7 @@ async def write_claims(
             outcome.cas_retries += 1
         if before_round is not None:
             await before_round(pending)
-        nodes = await graph.get_nodes_by_field_in(collection, "_key", pending, raise_on_error=True)
+        nodes = await graph.get_nodes_to_compare_and_set(collection, pending)
         by_key = {k: n for n in nodes if (k := node_key(n)) is not None}
         rows: list[tuple[str, Mapping[str, Any], Any]] = []
         for key in pending:

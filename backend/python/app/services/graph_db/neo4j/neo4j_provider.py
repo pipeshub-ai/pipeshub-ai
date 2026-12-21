@@ -6920,6 +6920,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return [r["id"] for r in rows or []]
 
+    async def get_nodes_to_compare_and_set(self, collection: str, keys: Sequence[str]) -> list[dict]:
+        """See :meth:`IGraphDBProvider.get_nodes_to_compare_and_set`. Under read committed a read takes no lock and reads
+        a node's properties one at a time, so a commit landing during it hands back fields of two versions (a new
+        ``attrRev`` beside the claims it replaced). Taking each node's write lock first, in id order, waits out a commit
+        in flight and holds off the next until the read ends."""
+        if not keys:
+            return []
+        rows = await self.client.execute_query(
+            f"""
+            UNWIND $keys AS k
+            MATCH (n:{self._quoted(collection_to_label(collection))} {{id: k}})
+            SET n.{_MATCH_LOCK} = true
+            REMOVE n.{_MATCH_LOCK}
+            RETURN n {{.*}} AS n
+            """,
+            parameters={"keys": sorted(set(keys))},
+            plain=True,
+        )
+        return [self._neo4j_to_arango_node(r["n"], collection, in_place=True) for r in rows or []]
+
     async def compare_and_set_nodes(
         self,
         collection: str,
@@ -14825,18 +14845,21 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                                     op="delete_connector_sync_edges", connector_id=connector_id)
             return (0, False)
 
-    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int) -> list[dict[str, Any]]:
-        """See :meth:`IGraphDBProvider.read_deletion_log`."""
+    async def read_deletion_log(self, org_id: str, *, since_ms: int, limit: int,
+                                after_row: str | None = None) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.read_deletion_log`: keyset on (deletedAt, elementId); ``rowId`` is the row's
+        ``elementId``. The range on ``deletedAt`` stays a plain ``>=`` so ``deletion_log_at`` still serves it."""
         rows = await self.client.execute_query(
             f"""
             MATCH (d:{_DELETION_LOG_LABEL})
             WHERE d.orgId = $org_id AND d.deletedAt >= $since
+              AND ($after IS NULL OR d.deletedAt > $since OR elementId(d) > $after)
             RETURN d.orgId AS orgId, d.scope AS scope, d.coll AS coll, d.connectorId AS connectorId, d.nodeId AS nodeId,
-                   d.deletedAt AS deletedAt
+                   d.deletedAt AS deletedAt, elementId(d) AS rowId
             ORDER BY d.deletedAt, elementId(d)
             LIMIT $limit
             """,
-            parameters={"org_id": org_id, "since": int(since_ms), "limit": int(limit)},
+            parameters={"org_id": org_id, "since": int(since_ms), "limit": int(limit), "after": after_row},
         )
         return [dict(r) for r in rows]
 

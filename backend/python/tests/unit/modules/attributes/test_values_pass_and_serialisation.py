@@ -88,7 +88,7 @@ class _Graph:
         self.nodes = nodes
         self.reads = 0
 
-    async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
+    async def get_nodes_to_compare_and_set(self, collection: str, values: list[str]) -> list[dict]:
         self.reads += 1
         return [dict(self.nodes[k]) for k in values if k in self.nodes]
 

@@ -32,6 +32,7 @@ from app.models.entities import RecordType, TicketRecord
 from app.modules.attributes import claims
 from app.modules.attributes.claims import (
     ClaimWriteConflict,
+    ClaimWriteOutcome,
     decode_map,
     encode_map,
     write_claims,
@@ -332,14 +333,17 @@ def _adding(name: str, value: object) -> Callable[[str, dict], dict]:
     return mutate
 
 
-async def _until_written(provider: object, key: str, mutate, writer: str) -> None:
-    """As a job does: a write that gave up after its retries is run again later."""
+async def _until_written(provider: object, key: str, mutate, writer: str) -> ClaimWriteOutcome:
+    """As a job does: a write that gave up after its retries is run again later. Only a write is success: a read that did not
+    find the record (``missing``) or a mutation that changed nothing (``unchanged``) would leave the claim out silently."""
     for _ in range(20):
         try:
-            await write_claims(provider, RECORDS, [key], mutate, writer=writer)
-            return
+            outcome = await write_claims(provider, RECORDS, [key], mutate, writer=writer)
         except ClaimWriteConflict:
             await asyncio.sleep(random.uniform(0.01, 0.05))
+            continue
+        assert outcome.written == [key], (writer, outcome)
+        return outcome
     raise AssertionError("never written")
 
 
@@ -350,9 +354,10 @@ async def test_racing_claim_writers_lose_no_update(graph) -> None:
         key = await _new_record(provider, org)
         names = [f"{org}/f{trial}_{i}" for i in range(WRITERS)]
         order = rng.sample(names, len(names))
-        await asyncio.gather(*(_until_written(provider, key, _adding(n, i), f"w{i}") for i, n in enumerate(order)))
-        attrs = decode_map(await _record(provider, key), claims.SOURCE_ATTRIBUTES)
-        assert sorted(attrs) == sorted(names), (SEED, trial)
+        outcomes = await asyncio.gather(*(_until_written(provider, key, _adding(n, i), f"w{i}") for i, n in enumerate(order)))
+        node = await _record(provider, key)
+        attrs = decode_map(node, claims.SOURCE_ATTRIBUTES)
+        assert sorted(attrs) == sorted(names), (SEED, trial, node.get("attrRev"), outcomes)
 
 
 async def test_the_connector_upsert_racing_a_claim_writer_loses_neither(graph) -> None:
@@ -364,10 +369,74 @@ async def test_the_connector_upsert_racing_a_claim_writer_loses_neither(graph) -
         writes = [_until_written(provider, key, _adding(f"{org}/k{i}", i), f"w{i}") for i in range(3)]
         tasks = upserts + writes
         rng.shuffle(tasks)
-        await asyncio.gather(*tasks)
+        results = await asyncio.gather(*tasks)
         node = await _record(provider, key)
-        assert sorted(decode_map(node, claims.SOURCE_ATTRIBUTES)) == sorted(f"{org}/k{i}" for i in range(3)), (SEED, trial)
+        outcomes = [r for r in results if isinstance(r, ClaimWriteOutcome)]
+        assert sorted(decode_map(node, claims.SOURCE_ATTRIBUTES)) == sorted(f"{org}/k{i}" for i in range(3)), (
+            SEED, trial, node.get("attrRev"), outcomes)
         assert node["recordName"].startswith(f"name-{trial}-")
+
+
+async def test_a_read_to_compare_and_set_never_returns_half_of_a_write(graph) -> None:
+    # Each write adds one claim and moves attrRev by one, so a whole node holds one claim per step past the first.
+    # Neo4j's plain read takes no lock: one landing during a commit saw the new attrRev beside the old claims, and a
+    # writer that merged into those claims passed the check on that attrRev and dropped the claim the commit added.
+    provider, org = graph
+    key = await _new_record(provider, org)
+    base = (await _record(provider, key))["attrRev"]
+    writing = True
+    torn: list[tuple[int, int]] = []
+
+    async def write(i: int) -> None:
+        for j in range(20):
+            await _until_written(provider, key, _adding(f"{org}/r{i}_{j}", j), f"w{i}")
+
+    async def read() -> None:
+        while writing:
+            for node in await provider.get_nodes_to_compare_and_set(RECORDS, [key]):
+                if len(decode_map(node, claims.SOURCE_ATTRIBUTES)) != node["attrRev"] - base:
+                    torn.append((len(decode_map(node, claims.SOURCE_ATTRIBUTES)), node["attrRev"] - base))
+
+    readers = [asyncio.create_task(read()) for _ in range(4)]
+    try:
+        await asyncio.gather(*(write(i) for i in range(4)))
+    finally:
+        writing = False
+        await asyncio.gather(*readers)
+    node = await _record(provider, key)
+    assert (len(decode_map(node, claims.SOURCE_ATTRIBUTES)), node["attrRev"] - base) == (80, 80)
+    assert torn == [], torn[:5]
+
+
+async def test_a_claim_writer_reading_while_another_write_holds_the_record_loses_neither(graph) -> None:
+    # The read lands while a write of the record is open; whichever version it returns, it returns whole, and Neo4j's
+    # waits for the open write (its plain read would run past it, and one landing during the commit reads half of it).
+    provider, org = graph
+    key = await _new_record(provider, org)
+    before = await _record(provider, key)
+    held = await provider.begin_transaction([], [RECORDS], explicit=True)
+    try:
+        assert await provider.update_node(
+            key, RECORDS, {claims.SOURCE_ATTRIBUTES: encode_map({f"{org}/held": 1})}, transaction=held)
+        read = asyncio.create_task(provider.get_nodes_to_compare_and_set(RECORDS, [key]))
+        writer = asyncio.create_task(_until_written(provider, key, _adding(f"{org}/after", 2), "w"))
+        await asyncio.sleep(1.0)
+        if isinstance(provider, Neo4jProvider):
+            assert not read.done()
+    except BaseException:
+        await provider.rollback_transaction(held)
+        raise
+    await provider.commit_transaction(held)
+    (seen,) = await read
+    # the claim writer may take the node before this read once the held write commits
+    rev = before["attrRev"]
+    whole = {(rev, ()), (rev + 1, (f"{org}/held",)), (rev + 2, tuple(sorted([f"{org}/after", f"{org}/held"])))}
+    assert (seen["attrRev"], tuple(sorted(decode_map(seen, claims.SOURCE_ATTRIBUTES)))) in whole
+    if isinstance(provider, Neo4jProvider):
+        assert seen["attrRev"] > rev
+    await writer
+    node = await _record(provider, key)
+    assert sorted(decode_map(node, claims.SOURCE_ATTRIBUTES)) == sorted([f"{org}/held", f"{org}/after"])
 
 
 class _WriterLandsBetween:

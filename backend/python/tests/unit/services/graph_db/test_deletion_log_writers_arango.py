@@ -258,7 +258,8 @@ def test_the_log_fragment_inserts_a_row_of_every_field_into_the_log(collection: 
     fragment = _provider_module()._aql_log_removed(collection)
     assert re.search(r"INSERT\s*\{[^}]*\}\s*INTO\s+" + DELETION_LOG, fragment)
     row = re.search(r"INSERT\s*\{([^}]*)\}", fragment).group(1)
-    assert [f for f in ROW_FIELDS if not re.search(rf"\b{f}\s*:", row)] == []
+    # rowId is the row's own key, which the store assigns
+    assert [f for f in ROW_FIELDS if f != "rowId" and not re.search(rf"\b{f}\s*:", row)] == []
     assert f"coll: '{collection}'" in row and "scope: 'node'" in row and "deletedAt: DATE_NOW()" in row
     assert ("connectorId: gone._key" if collection == "apps" else "connectorId: gone.connectorId") in row
 

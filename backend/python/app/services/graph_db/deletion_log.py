@@ -37,5 +37,7 @@ TOMBSTONE_TTL_S = 86_400
 #: week and drops the ghosts a lost row left. Kept by time, not watermark, until that reader exists.
 RETENTION_S = 7 * 86_400
 
-#: The fields of a row as ``IGraphDBProvider.read_deletion_log`` returns it.
-ROW_FIELDS = ("orgId", "scope", "coll", "connectorId", "nodeId", "deletedAt")
+#: The fields of a row as ``IGraphDBProvider.read_deletion_log`` returns it. ``rowId`` breaks ties between rows of one
+#: ``deletedAt`` (a statement that deletes many nodes stamps them all alike), so a reader can page through them: ArangoDB
+#: ``_key``, Neo4j ``elementId``, PostgreSQL the row's identity.
+ROW_FIELDS = ("orgId", "scope", "coll", "connectorId", "nodeId", "deletedAt", "rowId")

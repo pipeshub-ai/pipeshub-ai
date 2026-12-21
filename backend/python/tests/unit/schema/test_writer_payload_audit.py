@@ -696,6 +696,9 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
     # may delete; no caller payload, nothing kept (the statement otherwise deletes)
     'hard_delete_agent',
+    # get_nodes_to_compare_and_set: only the matchLock flag, set and removed in the statement that reads, so the read waits out a commit
+    # in flight; no caller payload, nothing kept
+    'get_nodes_to_compare_and_set',
     # reap_stale_external_app_relations: sets each flagged user-app edge's isExternalUser to the value it already holds (true), only to take
     # the edge's write lock before the grants are read, then deletes the stale edges and the people they stranded; no caller payload
     'reap_stale_external_app_relations',
