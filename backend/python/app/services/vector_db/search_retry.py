@@ -32,13 +32,13 @@ import os
 import time
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.db.errors import TooManyConnections
 from app.modules.retrieval import degraded_notice
 from app.services.vector_db.models import SearchFailureKind
 from app.services.vector_db.traffic import VectorLane, lane_of, transient_failure_kind
-from app.telemetry.modules.vector_search_metrics import record_search_retry
 from app.utils.error_class import OUR_BUGS, retry_later
-from app.utils.request_deadline import seconds_left
+from app.utils.request_deadline import deadline_after, seconds_left
 from app.utils.retry import retry_async
 from app.utils.stage_timer import span
 
@@ -177,7 +177,9 @@ async def _query_with_retry(
         attempts += 1
         until = started + _first_attempt_seconds(budget) if attempts == 1 else deadline
         # an attempt that is cut off or fails says nothing about the answer: only the one that answered reports what its store noted
-        with degraded_notice.held() as noted:
+        # The attempt's end is the deadline the store reads (seconds_left), so a store that bounds its query by it answers, flagged as
+        # partial if it must, before wait_for gives up on it.
+        with degraded_notice.held() as noted, deadline_after(max(0.0, until - time.monotonic())):
             call = service.query_nearest_points(collection_name=collection_name, requests=requests)
             results = await asyncio.wait_for(call, timeout=max(0.0, until - time.monotonic()))
         for reason in noted:
@@ -193,10 +195,10 @@ async def _query_with_retry(
         # An indexing search can wait for the record's next attempt; asking a store that just timed out again only
         # adds to the load that slowed it, and the governor is already narrowing indexing for it.
         if kind is SearchFailureKind.TIMEOUT and lane_of(service) is VectorLane.INDEXING:
-            record_search_retry(_provider_name(service), "skipped_indexing")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_indexing")
             return False
         if deadline - time.monotonic() < MIN_RETRY_SECONDS:
-            record_search_retry(_provider_name(service), "skipped_budget")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="skipped_budget")
             logger.warning(
                 "Vector search on '%s' failed after %.1fs; no time left in the %.0fs budget to retry",
                 collection_name, budget - (deadline - time.monotonic()), budget,
@@ -216,12 +218,12 @@ async def _query_with_retry(
     except Exception as error:
         kind = classify_search_error(service, error)
         if attempts > 1:
-            record_search_retry(_provider_name(service), "failed")
+            platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="failed")
         if kind is None:
             raise
         raise VectorSearchUnavailableError(kind, collection_name) from error
     if attempts > 1:
-        record_search_retry(_provider_name(service), "recovered")
+        platform_events.emit("vector_search.retried", provider=_provider_name(service), outcome="recovered")
         logger.warning("Vector search on '%s' recovered on retry", collection_name)
     return results
 

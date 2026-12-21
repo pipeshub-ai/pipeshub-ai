@@ -54,7 +54,7 @@ func TestHandwritten_RecordLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, content.GetRecordContentResponseSchema.Content, recordID)
 
-	buffer, err := s.KnowledgeBase.StreamRecordBuffer(ctx, recordID, nil, nil)
+	buffer, err := s.KnowledgeBase.StreamRecordBuffer(ctx, recordID, nil, nil, nil)
 	require.NoError(t, err)
 	defer buffer.ResponseStream.Close()
 	downloaded, err := io.ReadAll(buffer.ResponseStream)
