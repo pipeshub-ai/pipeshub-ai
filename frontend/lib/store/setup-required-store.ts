@@ -62,7 +62,8 @@ export const useSetupRequiredStore = create<SetupRequiredState>((set) => ({
   show: (missing, held, locked = []) =>
     set((s) => ({
       missing: [...missing],
-      locked: [...locked],
+      // A lock on something the held question still waits for outlives a later refusal too.
+      locked: held === undefined ? [...new Set([...s.locked.filter((k) => s.heldNeeds.includes(k)), ...locked])] : [...locked],
       held: held === undefined ? s.held : held,
       heldNeeds: held === undefined ? s.heldNeeds : held ? [...missing] : [],
       fromChat: Boolean(held),

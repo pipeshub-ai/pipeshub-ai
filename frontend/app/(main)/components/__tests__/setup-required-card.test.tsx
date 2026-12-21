@@ -86,6 +86,12 @@ describe('SetupRequiredCard', () => {
     act(() => useSetupRequiredStore.getState().resolve(['embedding']));
     expect(screen.getByText(i18n.t('setupRequired.llm.title'))).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Ask it now' })).toBeNull();
+    // A lock the question waits on is still known after another refusal.
+    act(() => {
+      useSetupRequiredStore.getState().show(['embedding'], { slotId: 's1', question: 'hi' }, ['embedding']);
+      useSetupRequiredStore.getState().show(['storage']);
+    });
+    expect(useSetupRequiredStore.getState().locked).toEqual(['embedding']);
   });
 
   it('SC-04 asks a held question again, once, and clears the card', () => {
