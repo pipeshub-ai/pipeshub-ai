@@ -1549,8 +1549,9 @@ WARNING. Neither line logs the error's message for a parse failure: it would quo
   the store could not answer, ERROR otherwise. An encrypted store that answers `None` writes it; with `raise_on_error=True`
   the store raises without logging and `ConfigurationService.get_config` writes it before raising, so a caller that logs the
   raised error again with `log_failure` gets DEBUG.
-- A feature-flag read that fails answers the flags' defaults and writes `feature_flags.read_failed` (`log_failure` with
-  `flags` and `fallback`).
+- A feature-flag read that fails answers the flags' defaults and writes `feature_flags.read_failed` with `flags` and
+  `fallback`: `log_failure`, or, when the store already wrote `config.read_failed` for the same error, a WARNING
+  `log_event` with the class and type and no text.
 - A connector graph transaction that fails is rolled back with one line naming the error's type and store code, never its
   text: WARNING for a write conflict or an outage (the caller retries or reports it), ERROR for anything else.
 
