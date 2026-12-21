@@ -152,7 +152,8 @@ export function UpdateBanner() {
   const report = oneClick?.report?.version === latest.version ? oneClick.report : null;
   let progress: string | null = null;
   if (oneClick?.requested) progress = t('updateNotice.requested', { latest: latest.version });
-  else if (oneClick?.report?.state === 'running') progress = t('updateNotice.upgrading', { latest: oneClick.report.version });
+  else if (oneClick?.report?.state === 'running')
+    progress = t('updateNotice.upgrading', { latest: oneClick.report.version || latest.version });
   else if (report?.state === 'failed') progress = t('updateNotice.upgradeFailed', { latest: latest.version });
   else if (report?.state === 'refused') progress = t('updateNotice.upgradeRefused', { latest: latest.version });
 

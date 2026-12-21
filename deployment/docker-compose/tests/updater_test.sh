@@ -139,6 +139,11 @@ printf '1.4.0\n' >"$WORK/updates/inbox/request"
 run >/dev/null
 check "nor is one built from source, version label or not" "$(status)" '"reason":"local-build"'
 [[ -z "$(args)" ]] && pass "and the installer never ran" || fail "and the installer never ran"
+setup slim
+printf "IMAGE_SOURCE=local\nNOTE='text\nIMAGE_SOURCE=prebuilt\n'\nIMAGE_TAG=slim\n" >"$WORK/.env"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "a line inside a quoted value over several lines is that value's text, as install.sh reads it" "$(status)" '"reason":"local-build"'
 
 echo "== the release that runs is the running container's, not the one .env names"
 setup slim
@@ -163,12 +168,16 @@ echo "== a request whose text has not landed yet is waited for"
 setup slim
 : >"$WORK/updates/inbox/request"
 ( for _ in $(seq 50); do
-    if [[ -e "$WORK/.pipeshub-upgrade-request" ]]; then printf '1.4.0\n' >>"$WORK/.pipeshub-upgrade-request"; break; fi
+    if [[ -e "$WORK/.pipeshub-upgrade-request" ]]; then
+      sleep 0.3; cp "$WORK/updates/outbox/status.json" "$WORK/status.meanwhile" 2>/dev/null
+      printf '1.4.0\n' >>"$WORK/.pipeshub-upgrade-request"; break
+    fi
     sleep 0.1
   done ) &
 run >/dev/null
 wait
 check "it runs once the text arrives" "$(args)" "--version 1.4.0-slim"
+check "and meanwhile the app already reads it as running" "$(cat "$WORK/status.meanwhile" 2>/dev/null)" '"state":"running"'
 
 echo "== the app cannot point the helper at other files"
 setup slim
@@ -248,12 +257,17 @@ printf '1.4.0\n' >"$WORK/updates/inbox/request"
   && pass "clearing it keeps a request that arrived meanwhile, for the next run" \
   || fail "clearing it keeps a request that arrived meanwhile, for the next run"
 
-echo "== --busy, for install.sh --uninstall"
+echo "== --hold, for install.sh --uninstall"
 setup slim
-run --busy >/dev/null && fail "no upgrade running: not busy" || pass "no upgrade running: not busy"
+run --hold $$ >/dev/null && pass "no upgrade running: uninstall takes the lock" || fail "no upgrade running: uninstall takes the lock"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+[[ -z "$(args)" ]] && pass "and no upgrade starts while it holds it" || fail "and no upgrade starts while it holds it"
+run --hold $$ >/dev/null && fail "a running upgrade: uninstall is refused" || pass "a running upgrade: uninstall is refused"
+setup slim
 mkdir "$WORK/.pipeshub-upgrade.lock"
-printf '%s\n%s\n' "$$" "$(ps -o lstart= -p $$ | tr -s ' ')" >"$WORK/.pipeshub-upgrade.lock/owner"
-run --busy >/dev/null && pass "a running upgrade: busy" || fail "a running upgrade: busy"
+printf '999999\nMon Jan  1 00:00:00 2001\n' >"$WORK/.pipeshub-upgrade.lock/owner"
+run --hold $$ >/dev/null && pass "a lock whose owner is gone is taken over" || fail "a lock whose owner is gone is taken over"
 
 echo "== a long upgrade keeps reporting"
 setup slim
@@ -353,6 +367,19 @@ PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/d
 check "a later install.sh run without it keeps it" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=require"
 PIPESHUB_IMAGE_VERIFY=warn PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
 check "one that sets it replaces it" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=warn"
+PIPESHUB_IMAGE_VERIFY='' PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+refute "one that sets it empty (install.sh's default) drops it" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY"
+PIPESHUB_SIGNER_REPOSITORY=acme/pipeshub PIPESHUB_SIGNER_WORKFLOW=build.yml PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" \
+  run --install >/dev/null
+check "a distribution's own signer is kept too" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" \
+  "PIPESHUB_SIGNER_REPOSITORY=acme/pipeshub"
+cat >"$WORK/bin/launchctl" <<'EOF2'
+#!/usr/bin/env bash
+[[ "$1" != bootstrap ]] || cat "$FAKE_WORK/.pipeshub-updater.env" >>"$FAKE_WORK/at-start" 2>/dev/null
+EOF2
+PIPESHUB_IMAGE_VERIFY=require PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+check "and saved before the watcher starts, so a request it acts on at once uses them" \
+  "$(cat "$WORK/at-start" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=require"
 PIPESHUB_IMAGE_VERIFY=require PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
 printf 'EVIL=1\nPIPESHUB_IMAGE_VERIFY=require\n' >"$WORK/.pipeshub-updater.env"
 printf '1.4.0\n' >"$WORK/updates/inbox/request"

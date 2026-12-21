@@ -3290,24 +3290,6 @@ fi
 # disabled profile's services in `down` and in orphan removal. installer_test.sh checks it against the files.
 ALL_COMPOSE_PROFILES="graph-arango,graph-neo4j,kv-etcd,broker-kafka,sandbox,sandbox-broker,postgres,postgres-migrate,postgres-metrics,search-searxng,fetch-crawl4ai,local-ai,otel"
 
-if $FLAG_STOP; then
-  header "Stopping PipesHub"
-  if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
-  PROJECT_NAME="$(resolve_project_name)"
-  require_valid_project_name "$PROJECT_NAME"
-  # Enable ALL profiles so `down` removes every profile-gated container
-  # (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which profile this
-  # .env currently selects. Otherwise a container started under a different
-  # profile stays attached to the network and blocks its removal
-  # ("Resource is still in use"). --remove-orphans clears containers left by a
-  # previously-active profile too.
-  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
-  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
-  success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
-  info "To start again: ./install.sh"
-  exit 0
-fi
-
 # The one-click upgrade's host helper (scripts/pipeshub-updater.sh): it runs ./install.sh --upgrade when an admin
 # asks from the update notice. Set up after a healthy start; taken away when UPDATE_CHECK or PIPESHUB_UPDATE_HELPER
 # is off, and on --uninstall. Never fails the run: without it the notice shows the upgrade command instead.
@@ -3325,6 +3307,25 @@ update_helper() { # args: [--remove | --remove-if-off] (default: set it up, or r
   fi
 }
 
+if $FLAG_STOP; then
+  header "Stopping PipesHub"
+  if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
+  PROJECT_NAME="$(resolve_project_name)"
+  require_valid_project_name "$PROJECT_NAME"
+  # Enable ALL profiles so `down` removes every profile-gated container
+  # (ArangoDB, Neo4j, etcd, Kafka/Zookeeper) regardless of which profile this
+  # .env currently selects. Otherwise a container started under a different
+  # profile stays attached to the network and blocks its removal
+  # ("Resource is still in use"). --remove-orphans clears containers left by a
+  # previously-active profile too.
+  export COMPOSE_PROFILES="$ALL_COMPOSE_PROFILES"
+  docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" down --remove-orphans
+  update_helper --remove-if-off
+  success "PipesHub stopped (project ${PROJECT_NAME}). Data volumes are preserved."
+  info "To start again: ./install.sh"
+  exit 0
+fi
+
 if $FLAG_UNINSTALL; then
   header "Uninstalling PipesHub"
   warn "This will PERMANENTLY DELETE all PipesHub data volumes (database, vectors, files)."
@@ -3336,8 +3337,9 @@ if $FLAG_UNINSTALL; then
   if [[ -f "$ENV_FILE" ]]; then set -a; . "$ENV_FILE"; set +a; fi
   PROJECT_NAME="$(resolve_project_name)"
   require_valid_project_name "$PROJECT_NAME"
-  # A one-click upgrade still running would start the stack again once this has removed it.
-  if [[ -f "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" ]] && bash "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" --busy; then
+  # A one-click upgrade still running would start the stack again once this has removed it. Holding the helper's lock
+  # for this run also keeps one from starting meanwhile.
+  if [[ -f "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" ]] && ! bash "${SCRIPT_DIR}/scripts/pipeshub-updater.sh" --hold "$$"; then
     die "A one-click upgrade is running (see .pipeshub-upgrade.log); uninstall once it has finished. Nothing was changed."
   fi
   update_helper --remove
@@ -6621,6 +6623,7 @@ else
   info "Starting containers..."
   prepare_local_model_server
   if ! compose_up_with_mongo_heal "up"; then
+    update_helper --remove-if-off
     die "Fix the error above and re-run install.sh."
   fi
 fi

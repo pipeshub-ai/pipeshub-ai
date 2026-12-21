@@ -157,6 +157,8 @@ describe('UpdateBanner', () => {
       const cases: [NonNullable<UpdateStatus['oneClick']>, RegExp, boolean][] = [
         [{ ...ready, requested: true }, /Upgrade to 1\.4\.0 requested/, false],
         [{ ...ready, report: { state: 'running', version: '1.4.0' } }, /Upgrading to 1\.4\.0/, false],
+        // The helper has taken the request and not read its release yet: still that upgrade, not a new offer.
+        [{ ...ready, report: { state: 'running', version: '' } }, /Upgrading to 1\.4\.0/, false],
         [{ ...ready, report: { state: 'failed', version: '1.4.0' } }, /nothing was rolled back/, true],
         [{ ...ready, report: { state: 'refused', version: '1.4.0' } }, /refused the upgrade to 1\.4\.0/, true],
       ];

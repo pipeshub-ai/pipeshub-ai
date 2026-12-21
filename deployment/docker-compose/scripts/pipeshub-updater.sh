@@ -39,7 +39,7 @@ TAKEN="$COMPOSE_DIR/.pipeshub-upgrade-request"
 # The image-signature settings of the install.sh run that set this helper up (install.sh reads them from its
 # environment only), so an upgrade this helper runs checks signatures as strictly as that run did.
 SETTINGS_FILE="$COMPOSE_DIR/.pipeshub-updater.env"
-SETTINGS_KEYS="PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG PIPESHUB_IMAGE_PUBKEY"
+SETTINGS_KEYS="PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG PIPESHUB_IMAGE_PUBKEY PIPESHUB_SIGNER_REPOSITORY PIPESHUB_SIGNER_WORKFLOW"
 RELEASES_API="${PIPESHUB_RELEASES_API:-https://api.github.com/repos/pipeshub-ai/pipeshub-ai/releases/tags}"
 APP_UID="${PIPESHUB_APP_UID:-1000}"
 SYSTEMD_DIR="${PIPESHUB_SYSTEMD_DIR:-/etc/systemd/system}"
@@ -56,11 +56,29 @@ LABEL="ai.pipeshub.updater.${ID}"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# args: key -> its value in .env as install.sh reads it: an indented or `export` line counts, quotes and a ` # comment` go.
+# The KEY=value lines of .env, as install.sh's env_assignments reads them: an indented or `export` line counts, and
+# the lines inside a quoted value that runs over several lines are that value's text, not assignments.
+env_lines() {
+  awk '
+    function closes(str, q,    i, ch) {
+      for (i = 1; i <= length(str); i++) {
+        ch = substr(str, i, 1)
+        if (q == "\"" && ch == "\\") i++
+        else if (ch == q) return i
+      }
+      return 0
+    }
+    q != "" { if (closes($0, q)) q = ""; next }
+    { sub(/^[ \t]+/, ""); sub(/^export[ \t]+/, "") }
+    /^[A-Za-z_][A-Za-z0-9_]*=/ { print; v = substr($0, index($0, "=") + 1); c = substr(v, 1, 1)
+      if ((c == "\047" || c == "\"") && closes(substr(v, 2), c) == 0) q = c }' "$ENV_FILE"
+}
+
+# args: key -> its value in .env as install.sh reads it: quotes and a ` # comment` go.
 env_val() {
   local v
   [[ -f "$ENV_FILE" ]] || return 0
-  v="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${1}=" "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '\r' || true)"
+  v="$(env_lines | grep -E "^${1}=" | tail -1 | cut -d= -f2- | tr -d '\r' || true)"
   case "$v" in
     \"*) v="${v#\"}"; v="${v%%\"*}" ;;
     \'*) v="${v#\'}"; v="${v%%\'*}" ;;
@@ -132,6 +150,8 @@ take_request() {
   [[ -e "$f" || -L "$f" ]] || return 1
   rm -rf "$TAKEN"
   mv -f "$f" "$TAKEN" 2>/dev/null || return 1
+  # Straight away, so the app never sees neither the request nor a report while the request is read below.
+  report running "" ""
   if [[ -f "$TAKEN" && ! -L "$TAKEN" ]]; then
     # The app creates the file, then writes it; a write that has not landed yet lands in the moved file.
     local n=0
@@ -145,7 +165,7 @@ take_request() {
 # arrived meanwhile stays, for the next run (systemd and launchd start one while it is there).
 clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 ! -name request -exec rm -rf {} + 2>/dev/null || true; }
 
-# 0 while an upgrade holds the lock (its owner still running), for install.sh --uninstall.
+# 0 while the lock's owner is still running.
 busy() {
   local pid started
   pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
@@ -158,14 +178,17 @@ proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: 
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
 # another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
 # lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
-lock() {
+lock() { # args: [owner pid] (default: this run, and the lock goes when it exits)
+  local pid="${1:-$$}"
   if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    # A lock made a moment ago may not have its owner written yet.
+    [[ -s "$LOCK_DIR/owner" ]] || sleep 1
     busy && return 1
     rm -rf "$LOCK_DIR"
     mkdir "$LOCK_DIR" 2>/dev/null || return 1
   fi
-  printf '%s\n%s\n' "$$" "$(proc_start "$$")" >"$LOCK_DIR/owner"
-  trap 'rm -rf "$LOCK_DIR"' EXIT
+  printf '%s\n%s\n' "$pid" "$(proc_start "$pid")" >"$LOCK_DIR/owner"
+  [[ -n "${1:-}" ]] || trap 'rm -rf "$LOCK_DIR"' EXIT
 }
 
 # rollback.sh goes back to the last line here: the release that ran. Not IMAGE_TAG as such: a rolling tag (slim,
@@ -237,8 +260,8 @@ save_settings() {
   tmp="$(mktemp "$COMPOSE_DIR/.pipeshub-updater.env.XXXXXX")"
   chmod 600 "$tmp"
   for k in $SETTINGS_KEYS; do
-    v="${!k:-}"
-    [[ -n "$v" ]] || v="$(grep -E "^${k}=" "$SETTINGS_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"
+    # Unset keeps what was saved; set, even to empty (back to install.sh's default), replaces it.
+    if [[ -n "${!k+x}" ]]; then v="${!k}"; else v="$(grep -E "^${k}=" "$SETTINGS_FILE" 2>/dev/null | tail -1 | cut -d= -f2- || true)"; fi
     # A value on more than one line is not saved (and install.sh falls back to its default for it).
     if [[ -n "$v" && "$v" != *$'\n'* ]]; then printf '%s=%s\n' "$k" "$v" >>"$tmp"; fi
   done
@@ -310,6 +333,7 @@ install_watcher() {
       # It runs files from here as root later, unattended: nothing here, or above here, may be writable by every user.
       ww="$(world_writable)"
       [[ -z "$ww" ]] || skip "$ww is writable by every user, and the watcher would run files from here as root; chmod o-w it first"
+      save_settings
       chown "$APP_UID:$APP_UID" "$INBOX"
       chmod 700 "$INBOX"
       systemd_units path >"$SYSTEMD_DIR/${UNIT}.path"
@@ -322,6 +346,7 @@ install_watcher() {
         "${HOME:-}/Documents/"*|"${HOME:-}/Desktop/"*|"${HOME:-}/Downloads/"*)
           skip "macOS keeps background helpers out of Documents, Desktop and Downloads; install PipesHub elsewhere" ;;
       esac
+      save_settings
       chmod 700 "$INBOX"
       mkdir -p "$LAUNCHD_DIR"
       launchd_plist >"$LAUNCHD_DIR/${LABEL}.plist"
@@ -330,7 +355,6 @@ install_watcher() {
       ;;
     *) skip "$os is not supported yet" ;;
   esac
-  save_settings
   write_outbox helper.json '{"protocol":1}'
   echo "One-click upgrades are set up: admins can upgrade from the update notice."
 }
@@ -362,9 +386,11 @@ main() {
   case "${1:-}" in
     --install) install_watcher ;;
     --remove) remove_watcher ;;
-    --busy) busy ;;
+    # install.sh --uninstall: takes the lock for itself (pid), so no upgrade starts while it removes the stack; 1 while
+    # an upgrade holds it. The lock outlives the call and goes stale once that pid exits.
+    --hold) [[ "${2:-}" =~ ^[0-9]+$ ]] && lock "$2" ;;
     '') handle ;;
-    *) echo "usage: $0 [--install|--remove]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--install|--remove|--hold PID]" >&2; exit 2 ;;
   esac
 }
 
