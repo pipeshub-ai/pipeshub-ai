@@ -98,3 +98,16 @@ describe('Collections and sidebar listings answered 503', () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('A background status refresh of a listing', () => {
+  beforeEach(() => {
+    get.mockReset();
+  });
+
+  it('shows no error toast and does not ask a 503 again itself: its caller asks later', async () => {
+    get.mockRejectedValue(error(503));
+    await expect(KnowledgeHubApi.loadFolderData('app', 'a1', {}, { background: true })).rejects.toMatchObject({ statusCode: 503 });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(get.mock.calls[0][1].suppressErrorToast).toBe(true);
+  });
+});

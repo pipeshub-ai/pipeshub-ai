@@ -38,7 +38,7 @@ import { folderDepthOf, uploadPathOf } from './utils/folder-depth';
 import { uploadStreamErrorMessage } from './utils/upload-stream-error';
 import { collectionStatsTargetOf } from './utils/collection-stats-target';
 import { useKnowledgeBaseStore, DEFAULT_PAGE_SIZE } from './store';
-import { preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
+import { hasIndexingInFlight, preparingKey, usePreparingRetry } from './hooks/use-preparing-retry';
 import type {
   KnowledgeBaseItem,
   FolderTreeNode,
@@ -701,7 +701,7 @@ function KnowledgeBasePageContent() {
   const { settle: settlePreparing, isCurrent: isPreparingCurrent } = usePreparingRetry(
     preparingKey(isAllRecordsMode, searchParams.get('nodeType'), searchParams.get('nodeId'))
   );
-  const fetchTableDataRef = useRef<((nodeType: string, nodeId: string, retryOf?: number | null) => Promise<void>) | null>(null);
+  const fetchTableDataRef = useRef<((nodeType: string, nodeId: string, retryOf?: number | null, statusOnly?: boolean) => Promise<void>) | null>(null);
   const collectionsFetchRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -977,16 +977,18 @@ function KnowledgeBasePageContent() {
 
   // Shared 403 handler: clears stale table state, notifies user, refreshes the
   // sidebar tree, and navigates away from the now-inaccessible collection.
-  const handleAccessRevoked = useCallback(async () => {
+  // `stillCurrent`: false once the user has moved on while the tree refreshed, so a refusal for a listing they left does not move them.
+  const handleAccessRevoked = useCallback(async (stillCurrent: () => boolean = () => true) => {
     clearTableData();
     toast.error('You no longer have access to this collection');
     await refreshKbTree();
-    router.push('/knowledge-base');
+    if (stillCurrent()) router.push('/knowledge-base');
   }, [clearTableData, refreshKbTree, router]);
 
   // Fetch table data when node is selected
   const fetchTableData = useCallback(
-    async (nodeType: string, nodeId: string, retryOf: number | null = null) => {
+    // `statusOnly`: a retry of a listing already on screen, asked again only for its rows' indexing status.
+    async (nodeType: string, nodeId: string, retryOf: number | null = null, statusOnly = false) => {
       // A retry of a source being prepared asks quietly with its own request: it never cancels a request the user made. It carries the
       // generation of the request it was scheduled from (``retryOf``), so it is dropped, sent or answered, once the user has asked for
       // anything else since, or left this node (``stale``).
@@ -1036,14 +1038,18 @@ function KnowledgeBasePageContent() {
           nodeType as NodeType,
           nodeId,
           params,
-          { suppressErrorToast: suppressNotFoundToast, signal: controller.signal }
+          { suppressErrorToast: suppressNotFoundToast, background: statusOnly, signal: controller.signal }
         );
         if (controller.signal.aborted || !stillSignedIn() || stale()) return;
 
         pendingSilentNotFoundNodeIdsRef.current.delete(nodeId);
 
         setTableData(data);
-        if (key) settlePreparing(key, data.preparing, () => void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration));
+        // Asked again quietly while the source is being prepared or a row is still being indexed (no event says when it ends).
+        if (key) settlePreparing(key, data.preparing || hasIndexingInFlight(data.items), () => {
+          // Asked again only under the session that scheduled it: another account's token never reads this listing.
+          if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, !data.preparing);
+        });
         seedChildrenFromListing(nodeId, nodeType as NodeType, params, data);
         // The rows are ready: the sidebar path opened below is separate work and
         // must not hold the table's loader.
@@ -1056,6 +1062,8 @@ function KnowledgeBasePageContent() {
           );
         }
         setSelectedNode({ nodeType, nodeId });
+        // The sidebar path was opened when the listing loaded; reopening it on every status refresh would undo the user's collapsing.
+        if (statusOnly) return;
 
         if (data.breadcrumbs && data.breadcrumbs.length > 0) {
           const freshState = useKnowledgeBaseStore.getState();
@@ -1121,7 +1129,7 @@ function KnowledgeBasePageContent() {
         const isNotFound =
           status === 404 || (isProcessedError(error) && error.type === ErrorType.NOT_FOUND);
         if (status === 403) {
-          await handleAccessRevoked();
+          await handleAccessRevoked(() => !stale() && (!key || isPreparingCurrent(key)));
         } else if (isNotFound) {
           useKnowledgeBaseStore.getState().purgeDeletedIdsFromSidebarChildrenCaches([nodeId]);
           const td = useKnowledgeBaseStore.getState().tableData;
@@ -1154,6 +1162,10 @@ function KnowledgeBasePageContent() {
             );
             await refreshKbTree();
           }
+        } else if (statusOnly && key) {
+          // A failed status refresh keeps the rows on screen and is tried again later, unless the view is refused as too wide (422):
+          // asking again cannot change that, and the user's next request shows why.
+          if (status !== 422) settlePreparing(key, true, () => { if (stillSignedIn()) void fetchTableDataRef.current?.(nodeType, nodeId, fetchGeneration, true); });
         } else {
           console.error('Failed to fetch table data:', error);
           setTableDataError('Failed to load items. Please try again.');
