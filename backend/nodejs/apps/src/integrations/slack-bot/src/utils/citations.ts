@@ -115,6 +115,13 @@ export function stripTinyRefCitationLinks(text: string): string {
   return text.replace(TINY_REF_CITATION_LINK_PATTERN, "");
 }
 
+/** A chat citation holds no text and names no record page, so the bot neither links it nor lists it as a source. */
+export function isChatCitation(citation: SlackCitationLike): boolean {
+  return (
+    citation.citationData.metadata.sourceKind?.trim().toLowerCase() === 'chat'
+  );
+}
+
 /**
  * Rewrite numbered citation links using citation metadata, then strip any
  * remaining tiny-ref links so markdown→mrkdwn cannot emit `<refN|source>`.
@@ -136,8 +143,7 @@ export function rewriteCitationsForSlack(
     if (!citationNumber || citationNumberToUrl.has(citationNumber)) {
       continue;
     }
-    const kind = citation.citationData.metadata.sourceKind;
-    if (kind?.trim().toLowerCase() === 'chat') {
+    if (isChatCitation(citation)) {
       chatCitationNumbers.add(citationNumber);
       continue;
     }

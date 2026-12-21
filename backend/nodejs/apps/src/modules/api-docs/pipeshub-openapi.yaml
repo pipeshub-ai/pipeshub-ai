@@ -18787,13 +18787,22 @@ components:
         Citation metadata as persisted in MongoDB. Required fields mirror the
         Mongoose schema's `required: true` flags; the rest are optional and
         may come through as `null` because the AI retrieval service emits
-        explicit nulls for absent fields.
+        explicit nulls for absent fields. `recordName` is required except on a
+        `chat` citation, which names no record and holds no text.
       required:
         - orgId
         - mimeType
         - recordId
-        - recordName
         - origin
+      anyOf:
+        - required:
+            - recordName
+        - required:
+            - sourceKind
+          properties:
+            sourceKind:
+              enum:
+                - chat
       properties:
         orgId:
           type: string
@@ -18803,6 +18812,7 @@ components:
           type: string
         recordName:
           type: string
+          description: The cited record's name; empty when the record was deleted, absent on a `chat` citation.
         origin:
           type: string
         recordVersion:
