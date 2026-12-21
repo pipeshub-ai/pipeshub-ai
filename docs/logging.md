@@ -469,10 +469,12 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 | --- | --- | --- |
 | `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it), whatever the class: a retried failure is a WARNING until the last attempt fails; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
-- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
-  delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
-  pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
-  window after the XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
+- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision,
+  except a dead-letter: Kafka writes it before the commit (a failed commit counts as settled there), Redis Streams right after
+  the XACK and before the retry count is cleared, so a stop while settling never leaves a dropped message without its ERROR.
+  A delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry
+  stays pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
+  window after an ack's XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
 - `attempt` is the number of this delivery: 1 for a new message; after failures, the failure count with a retry tracker, or Redis's
   delivery count (`times_delivered`) without one.
 - Kafka with no retry tracker commits a failed message: `disposition=dead_letter`. Redis with none leaves it pending: `retry`.
