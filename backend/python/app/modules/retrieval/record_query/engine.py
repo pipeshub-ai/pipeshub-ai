@@ -686,7 +686,7 @@ def _result(
     return RecordQueryResult(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
-        groups=groups(query, matched),
+        groups=groups(query, matched, app_names=app_names),
         unassigned=unassigned(query, matched),
         unknown=dict(found.unknown), lacking=dict(found.lacking),
         included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),

@@ -185,3 +185,17 @@ class ConnectorSyncStaleWindow(unittest.TestCase):
         env = self._app_env("--set", "config.connectorSyncStaleAfterSec=3600")
         self.assertEqual(env.get("CONNECTOR_SYNC_STALE_AFTER_SEC"), "3600")
 
+
+
+class HideEmailReachesTheApp(unittest.TestCase):
+    """HIDE_EMAIL reaches the app container, which runs both Node and the query service, so the two read one value."""
+
+    def test_compose_passes_it_empty_by_default(self) -> None:
+        self.assertEqual(compose_env("pipeshub-ai").get("HIDE_EMAIL"), "${HIDE_EMAIL:-}")
+
+    @unittest.skipUnless(shutil.which("helm"), "helm is not on PATH")
+    def test_helm_sets_it_only_when_the_value_is_given(self) -> None:
+        subprocess.run(["helm", "dependency", "build", "."], cwd=CHART, check=True, capture_output=True, timeout=120)
+        for args, expected in (((), None), (("--set-string", "config.hideEmail=true"), "true")):
+            found = workloads(helm(*VARIANTS["broker-dind"], *args))
+            self.assertEqual(container_env(found["ci-pipeshub-ai"], "pipeshub-ai").get("HIDE_EMAIL"), expected, args)

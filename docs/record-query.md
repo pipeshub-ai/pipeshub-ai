@@ -179,7 +179,7 @@ person; a node without one is a person on its own
 nodes of those people before pushdown, inside the user's org only (an id of
 another org stays as given and matches nothing); the id `me` is the user
 asking. `group_by` person groups by person, keyed by one of their ids and
-labelled "Name (email)". `search_entities` returns one hit per person with
+labelled by the person label rule below. `search_entities` returns one hit per person with
 `entityIds` listing the nodes it found, and `find_records_by_entity` on a
 person lists every node's records. Outsiders are people the same way
 members are: the entity index rebuild projects `person` nodes (org pass
@@ -187,6 +187,26 @@ version 4), indexing writes their points from `get_record_people`, and every
 person path in both providers (membership, listing, the access-checked walk,
 record query) reads `users` and `person` alike, each node gated to the org.
 Like a member, an outsider is found only through a record the user can open.
+
+**Person labels.** `person_identity.label_for(person, viewer)` is the only
+place a person becomes text: `Person.label`, `group_by` person groups
+(`evaluate.groups`), `find_records_by_person` (`people._label`) and the
+`people` argument's replies (`people_args`) all call it. A member is their
+name, with their email only while the install shows emails (`HIDE_EMAIL` is
+not exactly `true`, read by `app/utils/hide_email.py` as Node reads it). A
+non-member is their name and "not a member", never an email, whatever their
+node holds: a Person node merges identities from several sources and does not
+record which record supplied its email, so no access rule could allow it. An
+email is shown only as a field of an admitted record, under that record's
+field visibility. When two shown people have the same label,
+`labels_for` adds the apps their shown records come from (the admitted rows
+only, named by `context.app_names`); when they are still equal, their id,
+which the person condition takes back as `person.ids`. Never an email, never
+a count of records the user cannot see. With emails hidden a member's email
+is no match key either (`find_users(match_email=False)`, and the `people`
+argument's name rules): `me` still resolves, and an email typed for a
+non-member is still looked up (the reply names them only through readable
+records and prints no address).
 
 **A link to a record the user cannot read is a link to none.** The engine runs the
 access check on every `linked_to` id before pushdown and keeps only the readable
@@ -263,7 +283,8 @@ user asking, an email or a full name goes through the provider's
 people found are probed with a one-record person listing in the condition's
 role. One person with a readable record: the condition takes all their
 nodes and the result says who they are. Several: the reply lists them to
-pick by email, never a guess; the query does not run. None, for a person
+pick by email (while the install shows emails) or by the id shown with
+namesakes, never a guess; the query does not run. None, for a person
 every match needs (top level, or in `all_of` from there): the reply says so
 and points at search. None, inside `any_of` or `not`: the condition matches
 nothing (`NO_PERSON_ID`), the rest of the query runs, and the result says the
@@ -417,7 +438,7 @@ org is refused. Rows carry: `_key`, `externalRecordId`, `recordName`, `recordTyp
 timestamps, the ticket fields (with `stateCategory`, `type`, `labels`,
 `milestone`, `fixVersions`, `components`, `iterations`, `iterationIds`, `storyPoints`),
 `project` (status, priority, leadName, health, progress, startAt,
-targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, name, email}]`,
+targetAt, completedAt, stateCategory, from the Project type node), the deal fields, `people: [{role, id, collection, name, email}]` (`collection` `users` for a member, `person` for an outsider),
 `organizations: [{id, name}]`, `links: [{id, relation}]`, `extractionStatus`,
 the fields first use needs (`indexingStatus`, `virtualRecordId`,
 `contentRev`, `mimeType`), and `entities: [{type, id}]`, the query's

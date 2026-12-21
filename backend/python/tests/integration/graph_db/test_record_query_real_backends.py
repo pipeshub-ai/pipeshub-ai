@@ -900,6 +900,9 @@ async def test_a_person_condition_and_me_match_every_node_of_the_person(seeded: 
     assert [(grp.key, grp.label) for grp in ann_groups] == [(g.nid("ann"), f"Ann ({g.email('ann')})")]
     # t1, t4, t5 and d1 are Ann's and readable; t2 is not readable.
     assert ann_groups[0].count == 4
+    # Rows say who is a member: an outsider (Pete, a Person node with an email) is named, never given the email.
+    assert {grp.key: grp.label for grp in by_person.groups}[g.nid("pete")] == "Pete (not a member)"
+    assert not any("@outside.test" in grp.label for grp in by_person.groups)
 
 
 async def test_a_person_who_is_no_one_matches_nothing_and_leaves_the_rest_to_decide(seeded: Graph) -> None:

@@ -28798,11 +28798,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     )
         return results
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_users`."""
         # lower(), not casefold(): the stored side is toLower(), which keeps "ß".
         wanted = " ".join((query or "").split()).lower()
-        if not org_id or not wanted:
+        if not org_id or not wanted or ("@" in wanted and not match_email):
             return []
         if not self.client:
             raise RuntimeError("Neo4j client is not connected")
@@ -28825,10 +28827,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             f"""
             MATCH (u:User) WHERE u.orgId = $org_id
             WITH u, toLower(coalesce(u.email, '')) AS email, {name} AS name, {parts} AS parts
-            WITH u, email, name, email = $q OR name = $q OR parts = $q AS exact,
+            WITH u, email, name, ($match_email AND email = $q) OR name = $q OR parts = $q AS exact,
                  size($q) >= 3 AND (name STARTS WITH $q
                      OR any(w IN split(name, ' ') WHERE w STARTS WITH $q)
-                     OR split(email, '@')[0] STARTS WITH $q) AS prefix
+                     OR ($match_email AND split(email, '@')[0] STARTS WITH $q)) AS prefix
             WHERE exact OR prefix
             WITH exact, CASE WHEN email <> '' THEN email ELSE 'id:' + u.id END AS person
             ORDER BY name, u.id
@@ -28843,7 +28845,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             RETURN o.id AS id, o.fullName AS fullName, o.email AS email
             ORDER BY toLower(coalesce(o.fullName, o.email, '')), o.id
             """,
-            parameters={"org_id": org_id, "q": wanted, "limit": max(1, limit)},
+            parameters={"org_id": org_id, "q": wanted, "limit": max(1, limit), "match_email": match_email},
         )
         return [dict(row) for row in rows or [] if row.get("id")]
 
@@ -29475,7 +29477,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             links_decide = "lo.id IN $fact_links"
         people = self._record_query_linked(
             "MATCH (rec)-[pr:ENTITYRELATIONS]-(p:User|Person) WHERE p.orgId = $org_id AND pr.edgeType IN $person_edges",
-            "{role: pr.edgeType, id: p.id, name: p.fullName, email: p.email}",
+            "{role: pr.edgeType, id: p.id, collection: CASE WHEN p:Person THEN 'person' ELSE 'users' END, "
+            "name: p.fullName, email: p.email}",
             " OR ".join(people_decide) or None,
         )
         organizations = self._record_query_linked(

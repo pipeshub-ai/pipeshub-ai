@@ -26173,11 +26173,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
-    async def find_users(self, org_id: str, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
+    async def find_users(
+        self, org_id: str, query: str, *, limit: int = 10, match_email: bool = True,
+    ) -> list[dict[str, Any]]:
         """See :meth:`IGraphDBProvider.find_users`."""
         # lower(), not casefold(): the stored side is LOWER(), which keeps "ß".
         wanted = " ".join((query or "").split()).lower()
-        if not org_id or not wanted:
+        if not org_id or not wanted or ("@" in wanted and not match_email):
             return []
         users = CollectionNames.USERS.value
         if "@" in wanted:
@@ -26201,10 +26203,10 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     FILTER u.orgId == @org_id
                     LET email = LOWER(NOT_NULL(u.email, ""))
                     LET name = {name}
-                    LET exact = email == @q OR name == @q OR {parts} == @q
+                    LET exact = (@match_email AND email == @q) OR name == @q OR {parts} == @q
                     FILTER exact OR (LENGTH(@q) >= 3 AND (STARTS_WITH(name, @q)
                         OR LENGTH(SPLIT(name, " ")[* FILTER STARTS_WITH(CURRENT, @q)]) > 0
-                        OR STARTS_WITH(SPLIT(email, "@")[0], @q)))
+                        OR (@match_email AND STARTS_WITH(SPLIT(email, "@")[0], @q))))
                     SORT name, u._key
                     RETURN {{person: email != "" ? email : CONCAT("id:", u._key), exact: exact}}
             )
@@ -26225,7 +26227,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 RETURN {{id: o._key, fullName: o.fullName, email: o.email}}
         """
         rows = await self.execute_query(
-            query_aql, bind_vars={"org_id": org_id, "q": wanted, "limit": max(1, limit)},
+            query_aql, bind_vars={"org_id": org_id, "q": wanted, "limit": max(1, limit), "match_email": match_email},
         )
         return [dict(row) for row in rows or [] if row and row.get("id")]
 
@@ -26720,7 +26722,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             f"""(IS_SAME_COLLECTION("{CollectionNames.USERS.value}", p)
                                 OR IS_SAME_COLLECTION("{CollectionNames.PEOPLE.value}", p))
                                 AND p.orgId == @org_id AND pr.edgeType IN @person_edges""",
-            "{role: pr.edgeType, id: p._key, name: p.fullName, email: p.email}",
+            "{role: pr.edgeType, id: p._key, collection: PARSE_IDENTIFIER(p).collection, name: p.fullName, email: p.email}",
             " OR ".join(people_decide) or None,
         )
         organizations = self._record_query_linked(
