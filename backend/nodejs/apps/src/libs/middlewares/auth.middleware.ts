@@ -479,11 +479,12 @@ export class AuthMiddleware {
   }
 
   scopedTokenValidator = (scope: string, audience?: string): RequestHandler => {
-    return async (
+    // A named const, so the route inventory lists it as `scopedTokenValidator`; an arrow keeps `this`.
+    const scopedTokenValidator = async (
       req: AuthenticatedServiceRequest,
       _res: Response,
       next: NextFunction,
-    ) => {
+    ): Promise<void> => {
       try {
         const token = this.extractToken(req);
 
@@ -590,6 +591,7 @@ export class AuthMiddleware {
         next(error);
       }
     };
+    return scopedTokenValidator;
   };
 
   extractToken(req: Request): string | null {

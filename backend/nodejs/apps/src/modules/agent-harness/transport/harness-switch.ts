@@ -90,12 +90,13 @@ export const harnessNamespaceWhileOff = (
   env: AgentHarnessEnvironment = process.env,
   harnessOn: OrgHarness = orgHarnessLabsFlag,
 ): RequestHandler => {
+  // Both are named so the route inventory knows they refuse or pass on and serve nothing.
   if (!agentHarnessSwitchedOn(env)) {
-    return (_req, _res, next) => {
+    return function harnessNamespaceWhileOff(_req, _res, next) {
       next(new NotFoundError(AGENT_HARNESS_NOT_ENABLED));
     };
   }
-  return (req, _res, next) => {
+  return function harnessNamespaceWhileOff(req, _res, next) {
     const orgId = claimedOrgId(req);
     if (orgId === null) {
       next();

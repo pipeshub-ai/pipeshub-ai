@@ -294,15 +294,16 @@ function subscribeStoreEvents(ctx: PluginContext): void {
 }
 
 /**
- * Mounts the router now and fills it at start, once the application has built
- * the configuration manager's container. The API reference is assembled before
- * the start hooks run, so its part is registered here.
+ * Mounts the router now and fills it in a route hook (at start, once the
+ * application has built the configuration manager's container). The API
+ * reference is assembled before the start hooks run, so its part is registered
+ * here.
  */
 function serveDataCollectionSettings(ctx: PluginContext): void {
   const router = Router();
   ctx.useRouter(DATA_COLLECTION_MOUNT_PATH, router);
   registerDataCollectionApiDocs();
-  ctx.onStart(async () => {
+  ctx.onRoutes(async () => {
     // Imported at start: the plug-in list is loaded before the application's own modules.
     const { ConfigurationManagerContainer } =
       await import('../../modules/configuration_manager/container/cm_container');

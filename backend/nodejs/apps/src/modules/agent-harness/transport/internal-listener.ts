@@ -129,7 +129,12 @@ export function createAgentHarnessInternalApp(container: Container): Express {
 
 /** Mounted at the internal prefix on the public app: says where the routes went instead of a bare 404. */
 export function internalRoutesElsewhere() {
-  return (_req: Request, _res: Response, next: NextFunction): void => {
+  // Named so the route inventory knows it refuses and serves nothing.
+  return function internalRoutesElsewhere(
+    _req: Request,
+    _res: Response,
+    next: NextFunction,
+  ): void {
     next(
       new HttpError(
         INTERNAL_LISTENER_CODE,

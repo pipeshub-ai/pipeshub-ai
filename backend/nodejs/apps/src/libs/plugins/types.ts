@@ -17,6 +17,12 @@ export interface PluginContext {
    */
   useRouter(path: string, router: Router): void;
   /** Runs once the application has configured its routes; in registration order. */
+  /**
+   * Fills a router this plug-in mounted (with `useRouter`). Runs at start before
+   * the start hooks, and on its own when the route inventory is built
+   * (scripts/route-inventory), so the routes it adds are listed there too.
+   */
+  onRoutes(hook: PluginHook): void;
   onStart(hook: PluginHook): void;
   /** Runs when the application stops; in reverse registration order. */
   onShutdown(hook: PluginHook): void;

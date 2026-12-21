@@ -30,6 +30,7 @@ import {
   isValidDesktopState,
 } from '../services/samlDesktopHandoff.service';
 import { ValidationMiddleware } from '../../../../libs/middlewares/validation.middleware';
+import { routerBuiltOnFirstUse } from '../../../../libs/http/serving-router';
 import {
   SamlController,
   SamlRequestContext,
@@ -774,23 +775,12 @@ export function mountSaml(
       .inSingletonScope();
   }
   // Built on the first request, so mounting needs nothing from the container yet.
-  const lazy = (build: () => Router): RequestHandler => {
-    let router: Router | undefined;
-    return (req, res, next) => {
-      try {
-        router ??= build();
-        void router(req, res, next);
-      } catch (error) {
-        next(error);
-      }
-    };
-  };
   app.use(
     '/api/v1/saml',
-    lazy(() => createSamlRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlRouter(container)),
   );
   app.use(
     '/api/v1/configurationManager',
-    lazy(() => createSamlConfigRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlConfigRouter(container)),
   );
 }

@@ -74,6 +74,9 @@ Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DE
 - **`handleBackendError` lives in `libs/errors/backend-error.ts` and is re-exported from `connector.utils.ts`.** Every module that calls a PipesHub service maps failures the same way; the re-export keeps existing imports and test stubs working.
 - **Local FS refusals keep their code** (#3139). The desktop app needs to tell "offline", "never set up" and "owned by another device" apart.
 
+**Every route is in the route inventory, and a middleware that serves a router of its own says so.**
+`integration-tests/helper/node_routes.json` lists each route the API serves with its middleware chain; the admin-route suite reads admin-gated routes and "is this route served" from it. `scripts/route-inventory/generate.ts` builds it from the routers with stub containers, and the Node unit job runs it with `--check`. A function mounted with `use` that hands requests to a router it builds or switches must expose that router (`servingRouter` or `routerBuiltOnFirstUse` in `libs/http/serving-router.ts`), or the build fails; one that only refuses or passes on is listed in the script's `SERVES_NO_ROUTE` with what it does. A plug-in fills a router it mounted in `ctx.onRoutes`, not `ctx.onStart`. Pinned by `tests/scripts/route-inventory.test.ts`.
+
 ## Changing this code
 
 ### Adding a proxied route
@@ -82,6 +85,7 @@ Python refuses a Local FS sync with a 409 whose `detail` starts with a code (`DE
 - `encodeURIComponent` each path param in the service URL, add it to the router's `guardPathParams`, and bind its id with `bindPathLogFields` after the guard.
 - If the route saves a setting, call `auditSettingsChange` after the success answer (`handleConnectorResponse`, or your own 204) and add the event to the table in "Configuration audit events (Node)".
 - Keep `backend/nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml` in sync (root AGENTS.md).
+- Regenerate the route inventory (`npm run routes:inventory` in `backend/nodejs/apps`) after adding, removing or re-guarding any route.
 
 ### Adding a module
 - Add its routes, controller and tests under `tests/modules/<module>/`. Follow the rules above for any call to a Python service.

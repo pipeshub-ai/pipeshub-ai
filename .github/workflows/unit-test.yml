@@ -12,6 +12,9 @@ on:
       - 'backend/nodejs/apps/tsconfig*.json'
       - 'backend/nodejs/apps/.mocharc.yaml'
       - 'backend/nodejs/apps/.c8rc.json'
+      # The route inventory check and the file it keeps current.
+      - 'backend/nodejs/apps/scripts/route-inventory/**'
+      - 'integration-tests/helper/node_routes.json'
       # The Node epoch tests (doc-store-epochs.test.ts) read the migration files; two more read the surface snapshot.
       - 'backend/db/versions/**'
       - 'backend/db/surface.snapshot.txt'
@@ -178,6 +181,13 @@ jobs:
           done
           docker logs mongo
           exit 1
+
+      # The admin-route suite reads integration-tests/helper/node_routes.json to find
+      # admin-gated routes and to tell whether a route is served; it must list what
+      # the routers serve.
+      - name: Check the route inventory is current
+        working-directory: backend/nodejs/apps
+        run: npm run routes:inventory -- --check
 
       # Mocha runs the tests through ts-node without type-checking them; the
       # count of type errors in the test tree may only go down.

@@ -1,0 +1,8204 @@
+{
+ "routes": [
+  {
+   "method": "GET",
+   "path": "/.well-known/auth.md",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/.well-known/jwks.json",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/.well-known/oauth-authorization-server",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/.well-known/oauth-protected-resource/mcp",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/.well-known/openid-configuration",
+   "middleware": []
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/admin/coding-engine",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/admin/dependencies",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/engine-accounts/me",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent-harness/engine-accounts/me/claude",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/engine-accounts/me/claude",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent-harness/engine-accounts/signin/:attemptId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/engine-accounts/signin/:attemptId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/engine-accounts/signin/:attemptId/code",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/inbox",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/inbox/count",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agent-harness/inbox/notices",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/inbox/notices/delete",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/inbox/preferences",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agent-harness/inbox/preferences",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/memories",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent-harness/memories/:memoryId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/memories/:memoryId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agent-harness/memories/:memoryId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/memories/:memoryId/review",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/memories/preference",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/memories/preference",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/model-accounts/access",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/model-accounts/coding-engine",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/model-accounts/coding-engine",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "firstPartyOnly",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/publications",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/publications",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent-harness/publications/:publicationId",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/runs",
+   "middleware": [
+    "harnessNamespaceWhileOff",
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/schedules",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/schedules",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/agent-version",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/firings",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/pause",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/resume",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/run",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/schedules/:scheduleId/skip",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent-harness/schedules/notify-channels",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent-harness/triggers/:scheduleId/webhook",
+   "middleware": [
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent/identity",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent/identity/claim",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent/identity/claim/complete",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agent/identity/claim/verify",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agent/registrations",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agent/registrations/:id",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agents/:agentKey",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "listScope",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "rejectClientConversationHistory",
+    "validateRequest",
+    "caller"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/archive",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/cancel",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/fork",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/message/:messageId/feedback",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/message/:messageId/fork",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/message/:messageId/regenerate",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/messages",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/messages/stream",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/project",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/project-visibility",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/share",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/title",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/unarchive",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:conversationId/unshare",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/coding-engine",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/commands/run",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/compact",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/grants",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/grants/:grantId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/activity",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/brief",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/brief/history",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/cancel",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/commands/:commandId/log",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/cost",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/followups",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/interactions/:interactionId/decision",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/interactions/authority",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/interactions/decisions",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/jobs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/memories",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/resolved",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/resume",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/steps/:toolCallId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/stream",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/runs/:runId/timeline",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/sandbox",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/sandbox/kept",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/seen",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/usage",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/archive",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/diff",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/file",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/files",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/files",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest",
+    "uploadBody"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/versions",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/:sessionId/workspace/versions/:revision/restore",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/agents/:agentKey/conversations/attachments/:recordId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/attachments/upload",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/internal/:conversationId/messages/stream",
+   "middleware": [
+    "handler",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/internal/attachments/upload",
+   "middleware": [
+    "handler",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/internal/soft-delete",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/internal/stream",
+   "middleware": [
+    "handler",
+    "rejectClientConversationHistory",
+    "<anonymous>",
+    "validateRequest",
+    "caller",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/conversations/show/archives",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/conversations/stream",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "rejectClientConversationHistory",
+    "<anonymous>",
+    "validateRequest",
+    "caller",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/export",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/runs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/versions",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/versions",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/:agentKey/versions/:version",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/:agentKey/versions/:version/rollback",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/conversations/show/archives",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "caller"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/create",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/agents/import",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/model-usage/:model_key",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/agents/web-search-usage/:provider",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/instances",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/api-toolsets/instances",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/api-toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/api-toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/config",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/shared-credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/shared-credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/shared-credentials/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/api-toolsets/instances/:instanceId/test",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/api-toolsets/oauth/callback",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/api-toolsets/validate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/artifacts",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/artifacts/:artifactId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/artifacts/:artifactId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/artifacts/:artifactId/permissions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/artifacts/:artifactId/share",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/artifacts/:artifactId/unshare",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/artifacts/:artifactId/versions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/chat/speak",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/chat/speech/capabilities",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/chat/transcribe",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/entry-points",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/outline",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/query",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/read",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/code-graph/repos",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/search",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/code-graph/semantic-search",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-mode",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-mode",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-mode/preview",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/:modelType",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/available/:modelType",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/connections/:connectionId/credentials",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/connections/:connectionId/identity-forwarding",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/default/:modelType/:modelKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-models/discover",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/download-progress",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/identity-policy",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/identity-policy",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-models/identity/preview",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-models/prepare-model",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-models/providers",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/ai-models/providers/:modelType/:modelKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/providers/:modelType/:modelKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/ai-models/providers/batch",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/registry",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/registry/:providerId/schema",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/registry/capabilities",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/ai-models/roles",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/ai-models/roles",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/aiModelsConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/aiModelsConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/authConfig/google",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/authConfig/google",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/authConfig/microsoft",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/authConfig/microsoft",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/authConfig/sso",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "requireSamlAvailable"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/authConfig/sso",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "requireSamlAvailable",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectorPublicUrl",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectorPublicUrl",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectors/atlassian/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectors/atlassian/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectors/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectors/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectors/googleWorkspaceOauthConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectors/googleWorkspaceOauthConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectors/onedrive/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectors/onedrive/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/connectors/sharepoint/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/connectors/sharepoint/config",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/frontendPublicUrl",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/frontendPublicUrl",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/aiModelsConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/authConfig/google",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/authConfig/microsoft",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/authConfig/sso",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/connectors/:connector/config",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/connectors/atlassian/config",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/connectors/atlassian/config",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/internal/connectors/business/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/connectors/business/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceOauthConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/connectors/googleWorkspaceOauthConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/connectors/individual/googleWorkspaceCredentials",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/connectors/onedrive/config",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/connectors/sharepoint/config",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/metricsCollection/toggle",
+   "middleware": [
+    "noStore",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/slack-bot",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/internal/slack-bot/identity",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/smtpConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/internal/storageConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/mcp/access",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/mcp/access",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/mcp/access/tools",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/metricsCollection",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/metricsCollection",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/configurationManager/metricsCollection/pushInterval",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/configurationManager/metricsCollection/serverUrl",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/metricsCollection/toggle",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/platform/feature-flags/available",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/platform/feature-flags/effective",
+   "middleware": [
+    "<anonymous>",
+    "authenticate"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/platform/janitor",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/platform/settings",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/platform/settings",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/prompts/system",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/prompts/system",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/public/desktopFrontendUrl",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/secretReveal",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/slack-bot",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/slack-bot",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/slack-bot/:configId",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/slack-bot/:configId",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/slack-bot/identity-links",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/slack-bot/identity-links/:teamId/:slackUserId",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/slack-bot/identity-links/requests/decide",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/slack-bot/identity-links/requests/inspect",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/smtpConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/smtpConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/smtpConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/smtpConfig/enabled",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/smtpConfig/status",
+   "middleware": [
+    "<anonymous>",
+    "authenticate"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/storageConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/storageConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/configurationManager/web-search",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/web-search/default/:providerKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/configurationManager/web-search/providers",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/configurationManager/web-search/providers/:providerKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/web-search/providers/:providerKey",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/configurationManager/web-search/settings",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/connectors/:connectorId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/config",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/connectors/:connectorId/config",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/connectors/:connectorId/config/auth",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/connectors/:connectorId/config/filters-sync",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/deletion",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/filters",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/filters",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/filters/:filterKey/options",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/connectors/:connectorId/name",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/permissions/explain",
+   "middleware": [
+    "<anonymous>",
+    "requireScopes",
+    "adminOrNotFound",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/connectors/:connectorId/permissions/filter",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/permissions/status",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/reindex",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/resync",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/stats",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/sync/stop",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/toggle",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/connectors/:connectorId/user-access",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/user-access",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/user-access",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/user-access/invites",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "adminOrNotFound",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/user-access/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/:connectorId/user-access/reminders",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/user-access/roster",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "adminOrNotFound",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/:connectorId/user-access/users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "adminOrNotFound",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/connectors/:connectorId/user-access/users/:userId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "adminOrNotFound",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/active",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/active",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/agents/active",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/configured",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/getTokenFromCode",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/inactive",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/inactive",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/internal/refreshIndividualConnectorToken",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/navigate",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/network/egress-ips",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/oauth/callback",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/record/:recordId/content",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/record/lookup",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/registry",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/registry/:connectorType/schema",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/registry/:connectorType/test-connection",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/updateAppConfig",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/user-access/link/authorize",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/user-access/link/complete",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/user-access/link/info",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/user-access/link/opt-out",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/connectors/user-access/mine",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/vector-store/cleanup",
+   "middleware": [
+    "authenticate",
+    "vectorStoreRebuildGuard",
+    "userAdminCheck",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/connectors/vector-store/reindex",
+   "middleware": [
+    "authenticate",
+    "vectorStoreRebuildGuard",
+    "userAdminCheck",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/control-plane/agents/:agentKey/grantable",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/control-plane/bindings",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/bindings",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/bindings/:bindingId/actions/revoke",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/bindings/:bindingId/actions/rotate",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/:bindingId/refresh-failed",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/:bindingId/refreshed",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/control-plane/internal/bindings/due",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/import",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/import/revert",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/control-plane/internal/bindings/owner",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/revoke",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/bindings/revoke-installation",
+   "middleware": [
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/control-plane/internal/capabilities/sync",
+   "middleware": [
+    "authorize"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/control-plane/me/capabilities",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "listScope",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/:conversationId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:conversationId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/archive",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/cancel",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>",
+    "authorize"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:conversationId/compare",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireChatCompareEnabled",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/compare/branch",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireChatCompareEnabled",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/compare/choose",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireChatCompareEnabled",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/fork",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/message/:messageId/feedback",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/message/:messageId/fork",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/message/:messageId/regenerate",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/messages",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/messages/stream",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "<anonymous>",
+    "refuseNonOwnerTurn",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/pin",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/conversations/:conversationId/project",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/project-visibility",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/share",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/:conversationId/temporary",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/title",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/unarchive",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/conversations/:conversationId/unpin",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:conversationId/unshare",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "authorize"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/conversations/:sessionId/coding-engine",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/commands/run",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/compact",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/grants",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/:sessionId/grants/:grantId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/conversations/:sessionId/repository",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/runs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/activity",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/brief",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/brief/history",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/cancel",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/commands/:commandId/log",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/cost",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/followups",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/interactions/:interactionId/decision",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/interactions/authority",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/interactions/decisions",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/jobs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/memories",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/resolved",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/resume",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/steps/:toolCallId",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/stream",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/runs/:runId/timeline",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/sandbox",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/:sessionId/sandbox/kept",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/conversations/:sessionId/seen",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/usage",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/workspace/archive",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/workspace/diff",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/workspace/file",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/workspace/files",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/workspace/files",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest",
+    "uploadBody"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/:sessionId/workspace/versions",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/:sessionId/workspace/versions/:revision/restore",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/conversations/attachments/:recordId",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/attachments/upload",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/create",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "rejectClientConversationHistory",
+    "validateRequest",
+    "<anonymous>",
+    "caller"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/:conversationId/messages",
+   "middleware": [
+    "handler",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/:conversationId/messages/stream",
+   "middleware": [
+    "handler",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "authorize",
+    "runLease"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/attachments/carried",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/attachments/upload",
+   "middleware": [
+    "handler",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/create",
+   "middleware": [
+    "handler",
+    "rejectClientConversationHistory",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "caller"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/exists",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/records/cited",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/records/read",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/records/redact",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/records/redacted",
+   "middleware": [
+    "handler",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/internal/stream",
+   "middleware": [
+    "handler",
+    "rejectClientConversationHistory",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "caller",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/runs",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "handler",
+    "requireScopes",
+    "requireIdentifiedCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/show/archives",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/conversations/show/archives/search",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/conversations/stream",
+   "middleware": [
+    "handler",
+    "requireScopes",
+    "rejectClientConversationHistory",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>",
+    "caller",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/crawlingManager/:connector/:connectorId/pause",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/crawlingManager/:connector/:connectorId/remove",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/crawlingManager/:connector/:connectorId/resume",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/crawlingManager/:connector/:connectorId/schedule",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/crawlingManager/:connector/:connectorId/schedule",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/crawlingManager/schedule/all",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/crawlingManager/schedule/all",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/crawlingManager/stats",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/desktop/internal/local-fs/content",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/desktop/internal/local-fs/file-events/pull",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/:documentId",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/:documentId/",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/abandonUnstored",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/abortDirectUpload",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/:documentId/buffer",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/document/internal/:documentId/buffer",
+   "middleware": [
+    "scopedTokenValidator",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/directUpload",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/:documentId/download",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/:documentId/isModified",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/:documentId/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/retire",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/rollBack",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/:documentId/uploadNextVersion",
+   "middleware": [
+    "scopedTokenValidator",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/artifacts",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/artifacts/:documentId",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/artifacts/:documentId/files/*",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/document/internal/artifacts/:documentId/files/*",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest",
+    "rawParser"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/artifacts/:documentId/read-urls",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/artifacts/presign",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/connector/:connectorId",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/connector/:connectorId/documents",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/connector/:connectorId/virtual-records",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/conversations/:conversationId/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/missing",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/move-tree",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/paid-results/:recordId",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/paid-results/:recordId",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/paid-results/:recordId/delete",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/paid-results/:recordId/delete-if-match",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/paid-results/:recordId/files/*",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/document/internal/paid-results/:recordId/files/*",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest",
+    "rawParser"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/paid-results/:recordId/purge-cutoff",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/paid-results/org",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/paid-results/presign",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/paid-results/purge-batch",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/placeholder",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/records/:virtualRecordId/documents",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/document/internal/records/:virtualRecordId/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/records/flat-documents",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/records/relocate",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/internal/upload",
+   "middleware": [
+    "scopedTokenValidator",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/document/internal/uploads/page",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/document/updateAppConfig",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/feedback",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/access-path",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/expand",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/path",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/resolve",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/revalidate",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/graph/search",
+   "middleware": [
+    "noStore",
+    "authenticate",
+    "validateRequest",
+    "requireSourceScope"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/health",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/health/services",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/health/services/extra",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/health/updates",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/health/vector-db/memory",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/knowledgeBase/:kbId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/:kbId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/:kbId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/:kbId/folder",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/knowledgeBase/:kbId/folder/:folderId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/:kbId/folder/:folderId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/:kbId/folder/:folderId/subfolder",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/knowledgeBase/:kbId/permissions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/:kbId/permissions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/:kbId/permissions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/:kbId/permissions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/:kbId/record/:recordId/move",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/:kbId/trash",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/:kbId/upload",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "handler",
+    "validateMultipartFormData",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/demo-data/preference",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/demo-data/status",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/demo-data/workspace",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/knowledge-hub/nodes",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/knowledge-hub/nodes/:parentType/:parentId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/limits",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/knowledgeBase/record/:recordId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/record/:recordId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/knowledgeBase/record/:recordId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "handler",
+    "validateMultipartFormData",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/record/:recordId/restore",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/records/restore",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/reindex/record-group/:recordGroupId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/knowledgeBase/reindex/record/:recordId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/stream/record/:recordId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/license",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/checkout",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/checkout/poll",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/checkout/returned",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/development",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/email/start",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/email/verify",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/license/grace",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/license/notice",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/license/plans",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/license/subscription",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/subscription/portal",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/subscription/seats",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/trial/start",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/license/trial/verify",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/local-repos",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/local-repos/:repoKey",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/local-repos/:repoKey",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/local-repos/:repoKey",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/local-repos/:repoKey/commit",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/local-repos/:repoKey/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/local-repos/:repoKey/manifest",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mail/emails/sendEmail",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "smtpConfigChecker"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mail/updateSmtpConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/agents/:agentKey",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/agents/:agentKey/instances/:instanceId/authenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/mcp-servers/agents/:agentKey/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/agents/:agentKey/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/agents/:agentKey/instances/:instanceId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/agents/:agentKey/instances/:instanceId/reauthenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/catalog",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/catalog/:typeId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/mcp-servers/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/authenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/auto-authenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/logo",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/logo",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/my-tool-rules",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/my-tool-rules",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/oauth-config",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/oauth-config",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/oauth/refresh",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/reauthenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/instances/:instanceId/tools",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/logos",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/my-mcp-servers",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/oauth/callback",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/oauth/discover",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/mcp-servers/popular",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/models",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/models/*",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/notifications",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/notifications/:id",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/notifications/:id/archive",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/notifications/:id/read",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/notifications/:id/unarchive",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/notifications/:id/unread",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/notifications/read-all",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/notifications/stats",
+   "middleware": [
+    "authenticate",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth-clients",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth-clients",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/oauth-clients/:appId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth-clients/:appId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/oauth-clients/:appId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth-clients/:appId/activate",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth-clients/:appId/regenerate-secret",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth-clients/:appId/revoke-all-tokens",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth-clients/:appId/suspend",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/oauth-clients/:appId/token-identity",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth-clients/:appId/tokens",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth-clients/scopes",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth/:connectorType",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth/:connectorType",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/oauth/:connectorType/:configId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth/:connectorType/:configId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/oauth/:connectorType/:configId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth/registry",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth/registry/:connectorType",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth2/authorize",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/authorize",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/device_authorization",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/device/consent",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/device/verify",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/introspect",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/register",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/revoke",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/oauth2/token",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/oauth2/userinfo",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/chat/completions",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireScopes",
+    "requireScopes",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/openai/files/:fileId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/files/:fileId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/files/:fileId/content",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/models",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/models/*",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/organization/projects",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/organization/projects/:projectId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/responses",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/vector_stores",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/file_batches",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/file_batches/:batchId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/file_batches/:batchId/cancel",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/file_batches/:batchId/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/files",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/files/:fileId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/openai/vector_stores/:vectorStoreId/files/:fileId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/org",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/org",
+   "middleware": [
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/org",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org/exists",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org/health",
+   "middleware": [
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org/internal",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/org/logo",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org/logo",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/org/logo",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/org/onboarding-status",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/org/onboarding-status",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/orgAuthConfig",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/orgAuthConfig/authMethods",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/orgAuthConfig/signInRemoval",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/orgAuthConfig/updateAuthMethod",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/personal-access-tokens",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/personal-access-tokens",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/personal-access-tokens/:tokenId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/personal-access-tokens/:tokenId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/personal-access-tokens/admin",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/personal-access-tokens/admin/:tokenId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/personal-access-tokens/scopes",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "refuseServiceAccountCaller"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/projects",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/projects/:projectId",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/projects/:projectId",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/archive",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/conversations",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest",
+    "listScope"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/knowledge-base",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/projects/:projectId/members",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/projects/:projectId/members",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/projects/:projectId/members/:memberUserId",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/pin",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/unarchive",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/:projectId/unpin",
+   "middleware": [
+    "authenticate",
+    "requireProjectsEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/projects/internal/purge",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/prompt-library",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/prompt-library",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/prompt-library/:promptId",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/prompt-library/:promptId",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/prompt-library/:promptId/publish",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/prompt-library/:promptId/unpublish",
+   "middleware": [
+    "authenticate",
+    "requirePromptLibraryEnabled",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/retrieve",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/saml/desktop/exchange",
+   "middleware": [
+    "<anonymous>",
+    "requireSamlAvailable",
+    "initialize",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/saml/exchange",
+   "middleware": [
+    "<anonymous>",
+    "requireSamlAvailable",
+    "initialize",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/saml/signIn",
+   "middleware": [
+    "<anonymous>",
+    "requireSamlAvailable",
+    "initialize"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/saml/signIn/callback",
+   "middleware": [
+    "<anonymous>",
+    "requireSamlAvailable",
+    "initialize",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/search",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/search",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/search/:searchId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/search/:searchId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/search/:searchId/archive",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/search/:searchId/share",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/search/:searchId/unarchive",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/search/:searchId/unshare",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/entities",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/search/entities/capabilities",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/entities/co-mentioned",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/entities/neighbors",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/entities/records",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/grep",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/search/people",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/records/by-entities",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/records/by-person",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/records/by-value",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/search/updateAppConfig",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service-account-delegations/capability",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service-accounts",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/service-accounts",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/service-accounts/:id",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service-accounts/:id",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/service-accounts/:id",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service-tokens",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "userAdminCheck",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/service-tokens",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "userAdminCheck",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/service-tokens/:tokenId",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "userAdminCheck",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/service-tokens/scopes",
+   "middleware": [
+    "authenticate",
+    "<anonymous>",
+    "userAdminCheck",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/skills/:name",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/skills/:name",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/skills/:name/body",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/deprecate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/disable",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/enable",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name/export",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/publish",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/rename",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/skills/:name/resource",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name/resource",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/skills/:name/resource",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/skills/:name/resource/file",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/:name/rollback",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name/usage",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name/versions",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/:name/versions/:version",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/admin/skills",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/candidates/:candidateId/approve",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/candidates/:candidateId/reject",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/candidates/pending",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/categories",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/commands/provenance",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/commands/share-targets",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/finalize",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/npm/preview",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/npm/save",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/upload/preview",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/upload/save",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/url/preview",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/import/url/save",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/search",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/with-files",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/support",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "validateRequest",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/support/context",
+   "middleware": [
+    "authenticate"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/teams",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/teams/:teamId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/teams/:teamId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/teams/:teamId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/teams/:teamId/users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/teams/user/teams",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/toolsets/:toolsetId/config",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/:toolsetId/config",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/:toolsetId/config",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/:toolsetId/config",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/:toolsetId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/:toolsetId/reauthenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/:toolsetId/status",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/agents/:agentKey",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/agents/:agentKey/instances/:instanceId/authenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/toolsets/agents/:agentKey/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/agents/:agentKey/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/agents/:agentKey/instances/:instanceId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/agents/:agentKey/instances/:instanceId/reauthenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/configured",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/instances",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/instances/:instanceId",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/instances/:instanceId/authenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/toolsets/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/instances/:instanceId/credentials",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId/github/branches",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId/github/repositories",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId/oauth/authorize",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/toolsets/instances/:instanceId/reauthenticate",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId/status",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/instances/:instanceId/tool-rules",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/instances/:instanceId/tool-rules",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/my-toolsets",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/oauth-configs/:toolsetType",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/toolsets/oauth-configs/:toolsetType/:oauthConfigId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/toolsets/oauth-configs/:toolsetType/:oauthConfigId",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/oauth/callback",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/registry",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/toolsets/registry/:toolsetType/schema",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/authenticate",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "authSessionMiddleware",
+    "authenticateRateLimiter",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/initAuth",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userAccount/internal/password/check",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/login/otp/generate",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/logout/manual",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "signOutCaller"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/password/forgot",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/password/reset",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/password/reset/token",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/password/setup/email",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth",
+    "<anonymous>",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userAccount/password/status",
+   "middleware": [
+    "<anonymous>",
+    "authenticate",
+    "requireSessionAuth"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/refresh/token",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "scopedTokenValidator",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userAccount/updateAppConfig",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/userAccount/validateEmailChange",
+   "middleware": [
+    "<anonymous>",
+    "scopedTokenValidator",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userGroups",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/userGroups/:groupId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups/:groupId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/userGroups/:groupId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups/:groupId/users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userGroups/add-users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups/health",
+   "middleware": []
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/userGroups/remove-users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups/stats/list",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/userGroups/users/:userId",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/users/:id",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/:id",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/users/:id",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/:id/adminCheck",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/users/:id/deactivate",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/designation",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/:id/email",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/email",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/firstName",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/fullname",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/:id/lastName",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminOrSelfCheck",
+    "userExists"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/users/:id/reactivate",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/:id/resend-invite",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest",
+    "<anonymous>",
+    "accountTypeCheck"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/users/:id/unblock",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "validateRequest",
+    "userAdminCheck"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/bulk/invite",
+   "middleware": [
+    "authenticate",
+    "guard",
+    "requireScopes",
+    "<anonymous>",
+    "accountTypeCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/bulk/invite/check",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "accountTypeCheck",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/bulk/invite/upload",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>",
+    "accountTypeCheck",
+    "<anonymous>",
+    "guard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/by-ids",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/v1/users/dp",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/dp",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PUT",
+   "path": "/api/v1/users/dp",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/email/exists",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/fetch/with-groups",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/graph/list",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/health",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/internal/:id",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/internal/:id/adminCheck",
+   "middleware": [
+    "scopedTokenValidator",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/internal/admin-users",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/me/chat-panel",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "PATCH",
+   "path": "/api/v1/users/me/chat-panel",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/users/me/role",
+   "middleware": [
+    "authenticate"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/users/updateAppConfig",
+   "middleware": [
+    "scopedTokenValidator"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/auth.md",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/mcp",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "authenticate",
+    "<anonymous>",
+    "<anonymous>",
+    "mcpAccessGuard"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/mcp",
+   "middleware": [
+    "<anonymous>",
+    "<anonymous>",
+    "authenticate",
+    "<anonymous>",
+    "<anonymous>",
+    "mcpAccessGuard"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/mcp-servers/oauth/client-metadata.json",
+   "middleware": []
+  },
+  {
+   "method": "GET",
+   "path": "/v1/models",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/v1/models/*",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  }
+ ]
+}
