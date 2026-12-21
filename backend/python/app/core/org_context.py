@@ -167,6 +167,7 @@ def _request_org(org_id: str | None) -> Iterator[None]:
     # A new RequestContext, never a mutation: the outer one keeps its org when the block ends.
     token = bind_context(RequestContext(
         root_id=rc.root_id if rc else new_system_root(), org_id=org, detached=rc.detached if rc else False,
+        channel=rc.channel if rc else None,
     ))
     try:
         yield
