@@ -78,7 +78,7 @@ WIDE_SEED = [{"seeds": ["app-node"], "appWide": True, "userKey": "key-1"}]
 @pytest.mark.asyncio
 async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(monkeypatch: pytest.MonkeyPatch) -> None:
     walked = _no_walk(monkeypatch)
-    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [[False, "v1", "r1"], [False, "v1", "r0"], [False, "v2", "r2"]], "count": 3, "last": "e3"}])
+    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [[False, [], "v1", "r1"], [False, [], "v1", "r0"], [False, [], "v2", "r2"]], "count": 3, "last": "e3"}])
 
     found = await provider._get_virtual_ids_for_connector(
         "user-1", "org-1", "conn-app", {"categories": ["Legal"]}, time_range={"source_created_after_ms": 5}, raise_on_error=True)
@@ -99,8 +99,8 @@ async def test_an_app_level_app_keeps_only_what_the_access_check_admits(monkeypa
     """A record the check denies (no path places it under the app, its orgId is not the request's) or reports as a placeholder is left
     out, and a vrid falls to the smallest record the check admits."""
     _no_walk(monkeypatch)
-    provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[False, "v1", "r0"], [False, "v1", "r1"], [False, "v2", "r2"], [False, "v3", "r3"],
-                                                 [True, "v4", "r4"]], "count": 5, "last": "e5"}],
+    provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[False, [], "v1", "r0"], [False, [], "v1", "r1"], [False, [], "v2", "r2"], [False, [], "v3", "r3"],
+                                                 [True, [], "v4", "r4"]], "count": 5, "last": "e5"}],
                          [{"leaves": [], "count": 0, "last": ""}])
     _deciding(provider, denied=frozenset({"r0", "r2", "r4"}), placeholders=frozenset({"r3"}))
 
@@ -114,7 +114,7 @@ async def test_an_app_level_app_keeps_only_what_the_access_check_admits(monkeypa
 @pytest.mark.asyncio
 async def test_a_bounded_dated_read_of_an_app_level_app_is_cut_in_the_query(monkeypatch: pytest.MonkeyPatch) -> None:
     _no_walk(monkeypatch)
-    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [[False, "v1", "r1", 1, 2, "source"]], "count": 1, "last": "e1"}])
+    provider, seen = _neo4j(WIDE_SEED, [{"leaves": [[False, [], "v1", "r1", 1, 2, "source"]], "count": 1, "last": "e1"}])
 
     rows = await provider._get_virtual_ids_for_connector(
         "user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=3)
@@ -133,7 +133,7 @@ async def test_an_app_level_app_refused_for_memory_is_read_again_in_smaller_page
     first ``limit`` of it) comes back, and the walk is never asked."""
     walked = _no_walk(monkeypatch)
     provider, _ = _neo4j(WIDE_SEED)
-    records = [(f"e{i}", [False, f"v{i}", f"r{i}"]) for i in range(1, 8)]      # element ids sort as written
+    records = [(f"e{i}", [False, [], f"v{i}", f"r{i}"]) for i in range(1, 8)]      # element ids sort as written
     pages: list[tuple[str, int]] = []
 
     async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
@@ -152,7 +152,7 @@ async def test_an_app_level_app_refused_for_memory_is_read_again_in_smaller_page
     found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, limit=limit)
 
     # with a limit, the read stops once that many records were asked: the fifth, in the third page of 2
-    want = dict(r[1:] for _, r in records[: None if limit is None else 5])
+    want = dict(r[2:] for _, r in records[: None if limit is None else 5])
     assert found == want and walked == []
     assert pages[:2] == [("", 4), ("", 2)]
     assert [after for after, page in pages[1:]] == (["", "e2", "e4", "e6"] if limit is None else ["", "e2", "e4"])
@@ -163,10 +163,10 @@ async def test_a_bounded_read_asks_at_most_its_budget_and_raises_when_records_ar
     """With a row limit, at most that many non-members are asked of check_access, in as few calls as the chunk allows; one left over
     raises, so the bounded read cannot answer a partial list as complete. Members are not counted."""
     _no_walk(monkeypatch)
-    rows = [[True, "vm", "rm"]] + [[False, f"v{i:05}", f"r{i:05}"] for i in range(5000)]
+    rows = [[True, [], "vm", "rm"]] + [[False, [], f"v{i:05}", f"r{i:05}"] for i in range(5000)]
     provider, _ = _neo4j(WIDE_SEED, [{"leaves": rows, "count": len(rows), "last": "e"}])
     provider._walk_bounds = AsyncMock(return_value=WalkBounds(child_page=10000))
-    _deciding(provider, denied=frozenset(r[2] for r in rows[1:]))
+    _deciding(provider, denied=frozenset(r[3] for r in rows[1:]))
 
     with pytest.raises(ReadBudgetExceeded):
         await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=2001)
@@ -291,7 +291,7 @@ async def test_arango_keeps_only_what_the_access_check_admits_of_an_app_level_ap
 async def test_members_of_a_connector_the_seam_marks_are_asked_too(monkeypatch: pytest.MonkeyPatch) -> None:
     """A subclass may require every candidate of a connector to be checked: then no member is kept as read."""
     _no_walk(monkeypatch)
-    provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[True, "v1", "r1"], [True, "v2", "r2"]], "count": 2, "last": "e2"}])
+    provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[True, [], "v1", "r1"], [True, [], "v2", "r2"]], "count": 2, "last": "e2"}])
     provider._app_members_need_no_check = AsyncMock(return_value=False)
     _deciding(provider, denied=frozenset({"r2"}))
 
@@ -391,3 +391,139 @@ async def test_a_pinned_read_of_members_asks_check_access_nothing_and_survives_a
     sent[1] = {**sent[1], "member": False}      # a non-member in the pin is asked, so the failed load now fails the read (fail closed)
     with pytest.raises(RuntimeError):
         await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, virtual_record_ids=["v1", "v2"])
+
+
+def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, fail_reach: bool = False) -> tuple[Neo4jProvider, list[str]]:
+    """A Neo4j provider over one page of an app-level app (``rows``) and a hierarchy below the App: ``reach`` maps the parents of a level
+    (element ids) to the nodes with children below them (the App is ``eA``). The statements it ran."""
+    provider, _ = _neo4j()
+    provider._walk_bounds = AsyncMock(return_value=WalkBounds(child_page=100))
+    sent: list[str] = []
+
+    async def execute_query(query: str, parameters: dict | None = None, **_: object) -> object:
+        sent.append(query)
+        if "$appLevel" in query:
+            return WIDE_SEED
+        if query.startswith("MATCH (r:Record {connectorId"):
+            return [{"leaves": rows, "count": len(rows), "last": "e"}]
+        if fail_reach:
+            raise ConnectionError("the store went away")
+        if query.startswith("MATCH (r:App"):
+            return [{"inner": [["eA", True, 1, "eA"]]}]
+        assert query.startswith("UNWIND $ids AS pid") and "NODE_RELATION" in query and "RECORD_GROUP_LEVEL" in query
+        return [{"inner": [[n, True, 1, n] for n in reach.get(tuple(parameters["ids"]), [])]}]
+
+    provider.client.execute_query = execute_query
+    return provider, sent
+
+
+@pytest.mark.asyncio
+async def test_a_whole_read_admits_what_the_walk_from_the_app_reaches_as_one_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read whole, a non-member with a hierarchy parent the walk from the App reaches (the App itself, or a node below it) is admitted as
+    read; every other non-member is asked of check_access, and the check still decides it."""
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 1)
+    rows = [[True, [], "vm", "rm"], [False, ["eS"], "v1", "r1"], [False, ["eA"], "v2", "r2"], [False, ["eX"], "v3", "r3"],
+            [False, [], "v4", "r4"]]
+    provider, sent = _neo4j_reach(rows, {("eA",): ["eS"]})
+    _deciding(provider, denied=frozenset({"r3"}))
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+
+    assert found == {"vm": "rm", "v1": "r1", "v2": "r2", "v4": "r4"}
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r3", "r4"]
+    assert "kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']" in sent[1]      # each non-member's row carries its parents
+
+
+@pytest.mark.asyncio
+async def test_fewer_non_members_than_the_set_needs_are_asked_and_the_hierarchy_is_not_read() -> None:
+    provider, sent = _neo4j_reach([[True, [], "vm", "rm"], [False, ["eA"], "v1", "r1"]], {})
+    _deciding(provider)
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"vm": "rm", "v1": "r1"}
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r1"] and len(sent) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["bounded", "seam"])
+async def test_a_bounded_read_or_a_connector_the_seam_marks_admits_nothing_by_the_hierarchy(monkeypatch: pytest.MonkeyPatch, why: str) -> None:
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 1)
+    provider, sent = _neo4j_reach([[False, [], "v1", "r1"], [False, [], "v2", "r2"]], {("eA",): ["eS"]})
+    _deciding(provider, denied=frozenset({"r2"}))
+    if why == "seam":
+        provider._app_members_need_no_check = AsyncMock(return_value=False)
+
+    await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True,
+                                                  **({"with_dates": True, "limit": 5} if why == "bounded" else {}))
+
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r1", "r2"]
+    assert len(sent) == 2 and "collect([" in sent[1] and ", [], r." in sent[1]      # no parents read, no walk
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_hierarchy_raises_and_is_never_taken_for_an_empty_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 1)
+    provider, _ = _neo4j_reach([[False, ["eA"], "v1", "r1"]], {}, fail_reach=True)
+
+    with pytest.raises(ConnectionError):
+        await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app") == {}      # the read's failure rule: nothing
+    provider.check_access.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_arango_admits_what_the_walk_from_the_app_reaches_as_one_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.graph_db.arango import arango_http_provider
+
+    monkeypatch.setattr(arango_http_provider, "_APP_REACH_MIN", 1)
+    levels = {("apps/conn-app",): ["recordGroups/S"], ("recordGroups/S",): ["records/F"]}
+    asked_levels: list[list[str]] = []
+
+    async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+        if "@frontier" in query:
+            assert bind_vars["appKey"] == "conn-app" and "RECORD_GROUP_LEVEL" in query and "isDeleted != true" in query
+            asked_levels.append(bind_vars["frontier"])
+            return levels.get(tuple(bind_vars["frontier"]), [])
+        assert "parents: (FILTER NOT kh_member" in query
+        return _arango_rows(True, [
+            {"virtualRecordId": "vm", "recordId": "rm", "member": True, "parents": []},
+            {"virtualRecordId": "v1", "recordId": "r1", "member": False, "parents": ["records/F"]},
+            {"virtualRecordId": "v2", "recordId": "r2", "member": False, "parents": ["apps/conn-app"]},
+            {"virtualRecordId": "v3", "recordId": "r3", "member": False, "parents": ["recordGroups/X"]},
+            {"virtualRecordId": "v4", "recordId": "r4", "member": False, "parents": []}])
+
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = execute_query
+    _deciding(provider, denied=frozenset({"r3"}))
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+
+    assert found == {"vm": "rm", "v1": "r1", "v2": "r2", "v4": "r4"}
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r3", "r4"]
+    assert asked_levels == [["apps/conn-app"], ["recordGroups/S"], ["records/F"]]      # a level at a time, each node once
+
+
+@pytest.mark.asyncio
+async def test_postgres_admits_nothing_as_a_set_of_a_connector_the_seam_marks() -> None:
+    """The PostgreSQL read admits a member of an app-level app, and a record the walk from its app reaches, as a set; a connector whose
+    records must each be checked (``_app_members_need_no_check``) has every candidate asked of the access check instead."""
+    from app.core.org_context import OrgContext, bind
+    from app.services.graph_db.postgres.provider import PostgresGraphProvider
+
+    async def read(trusted: bool) -> tuple[dict, AsyncMock]:
+        provider = PostgresGraphProvider(logging.getLogger("test.app-level"), MagicMock())
+        provider.get_user_by_user_id = AsyncMock(return_value={"id": "key-1"})
+        provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"gated_app_ids": ["app-1"], "by_connector": {}})
+        provider._q = AsyncMock(return_value=[{"id": "app-1", "doc": {"type": "DRIVE", "permissionModel": "APP_LEVEL"}}])
+        kept = [{"id": "rm", "vrid": "vm", "app": "app-1", "plain": True}, {"id": "rb", "vrid": "vb", "app": "app-1", "plain": True},
+                {"id": "ro", "vrid": "vo", "app": "app-1", "plain": True}]
+        provider._db = MagicMock()
+        provider._db.run = AsyncMock(return_value=(kept, {"app-1": {"rb"}}, {("rm", "app-1")}))      # rm a member, rb below the app
+        provider._kh_v3_accessible_rows = AsyncMock(side_effect=lambda _u, _o, ids, *a, **k: [{"id": i} for i in ids if i != "rb"])
+        provider._app_members_need_no_check = AsyncMock(return_value=trusted)
+        with bind(OrgContext("org-1", None, "job", "job:test", "t")):
+            return await provider.get_accessible_virtual_record_ids("user-1", "org-1", raise_on_error=True), provider._kh_v3_accessible_rows
+
+    found, rows = await read(trusted=True)
+    assert found == {"vm": "rm", "vb": "rb", "vo": "ro"} and rows.await_args.args[2] == ["ro"]
+    found, rows = await read(trusted=False)
+    assert found == {"vm": "rm", "vo": "ro"} and rows.await_args.args[2] == ["rm", "rb", "ro"]

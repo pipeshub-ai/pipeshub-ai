@@ -741,11 +741,21 @@ _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at
 _PINNED_INDEX_FIELDS = ["virtualRecordId", "orgId"]  # the index a pinned connector read finds its records by
 # check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a ``record`` of the app ``@connectorId`` with the request's orgId, which the
 # user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
+_AQL_APP_PLAIN = '(record.isDeleted != true AND record.isDeletedAtSource != true AND record.isPlaceholder != true)'
 _AQL_APP_MEMBER = (
-    '(record.isDeleted != true AND record.isDeletedAtSource != true AND record.isPlaceholder != true'
+    f'({_AQL_APP_PLAIN}'
     f' AND LENGTH(FOR kh_ab IN {CollectionNames.BELONGS_TO.value} FILTER kh_ab._from == record._id'
     f' AND kh_ab._to == CONCAT("{CollectionNames.APPS.value}/", @connectorId) LIMIT 1 RETURN 1) > 0)'
 )
+# The hierarchy parents of such a record that is no member (``kh_member`` in scope): the walk from the App reaches it when one of them is in
+# ``_app_reach``.
+_AQL_APP_PARENTS = (
+    f"(FILTER NOT kh_member AND {_AQL_APP_PLAIN} FOR kh_rp IN {CollectionNames.NODE_RELATIONS.value}"
+    f" FILTER kh_rp._to == record._id AND kh_rp.relationshipType IN {_HIERARCHY_AQL} RETURN kh_rp._from)"
+)
+# The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``_app_reach``); fewer are asked of
+# check_access in one call, which costs less than reading the hierarchy.
+_APP_REACH_MIN = _APP_CHECK_CHUNK
 _AQL_APP_OPENS = 'kh_app.permissionModel == "APP_LEVEL" OR kh_app.type == "KB"'
 
 
@@ -30210,9 +30220,42 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         return f"FILTER {var}.userId == @userId FILTER {aql_user_in_org(var, '@anchorOrgId')} LIMIT 1"
 
     async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
-        """Whether a member of this app-level connector (``_AQL_APP_MEMBER``) is admitted as read, without asking check_access.
-        Extension point: a subclass may require every candidate of a connector to be checked."""
+        """Whether a member of this app-level connector (``_AQL_APP_MEMBER``), and a record the walk down the hierarchy from the App
+        reaches (``_app_reach``), is admitted as read, without asking check_access. Extension point: a subclass may require every candidate of a
+        connector to be checked."""
         return True
+
+    async def _app_reach(self, connector_id: str) -> set[str]:
+        """The nodes check_access's walk from an app that opens everything (``_aql_check_from_app``) reaches a child through: the App, and the
+        records and groups it reaches within ``ACCESS_WALK_MAX_DEPTH - 1`` hops that have hierarchy children. The walk goes down the hierarchy
+        edges to records and groups, never into a deleted one, and never on below a declared group of the app (the check never walks up through
+        one). Read a level at a time, each node once."""
+        records, groups = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
+        relations = CollectionNames.NODE_RELATIONS.value
+        query = f"""
+        FOR kh_p IN @frontier
+            FOR kh_c, kh_e IN 1..1 OUTBOUND kh_p {relations}
+                FILTER kh_e.relationshipType IN {_HIERARCHY_AQL}
+                FILTER IS_SAME_COLLECTION("{records}", kh_c) OR IS_SAME_COLLECTION("{groups}", kh_c)
+                FILTER kh_c.isDeleted != true
+                FILTER NOT (IS_SAME_COLLECTION("{groups}", kh_c) AND kh_c.permissionModel == "RECORD_GROUP_LEVEL" AND kh_c.connectorId == @appKey)
+                FILTER LENGTH(FOR kh_k IN {relations} FILTER kh_k._from == kh_c._id AND kh_k.relationshipType IN {_HIERARCHY_AQL}
+                              LIMIT 1 RETURN 1) > 0
+                RETURN DISTINCT kh_c._id
+        """
+        app = f"{CollectionNames.APPS.value}/{connector_id}"
+        reach, frontier = {app}, [app]
+        for _ in range(ACCESS_WALK_MAX_DEPTH - 1):
+            below: list[str] = []
+            for start in range(0, len(frontier), _APP_CHECK_CHUNK):
+                for node in await self.execute_query(query, bind_vars={"frontier": frontier[start:start + _APP_CHECK_CHUNK], "appKey": connector_id}) or []:
+                    if node not in reach:
+                        reach.add(node)
+                        below.append(node)
+            if not below:
+                break
+            frontier = below
+        return reach
 
     async def _admitted_rows(self, user_key: str | None, org_id: str, rows: list[dict]) -> list[dict]:
         """Of these rows, those whose ``recordId`` ``check_access`` admits ``user_key`` (a placeholder is not admitted), asked in
@@ -30253,7 +30296,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         Of an app-level App the user passes the gate of, exactly the records ``check_access``
         admits: its records of the request's orgId, each decided by the check (it admits one
         that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
-        a group that declares its scope, and never a placeholder).
+        a group that declares its scope, and never a placeholder). A member, and read whole a record
+        the walk down the hierarchy from the App reaches, is admitted as read: what the check's own arms admit.
 
         Args:
             user_id: The userId field value
@@ -30380,7 +30424,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if limit is not None:
                 bind_vars["wideLimit"] = int(limit) + 1
                 wide_cut = "FILTER record.virtualRecordId != null\n                        LIMIT @wideLimit"
-            wide_kept = "FILTER record.orgId == @orgId\n                        " + kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}")
+            # Read whole, each row of a non-member also carries the record's hierarchy parents, so that the records the walk from the App
+            # reaches can be admitted as one set (``_app_reach``).
+            wide_rows = (kept_rows(f"LET kh_member = {_AQL_APP_MEMBER}", f", member: kh_member, parents: {_AQL_APP_PARENTS}")
+                         if limit is None and virtual_record_ids is None else kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}"))
+            wide_kept = "FILTER record.orgId == @orgId\n                        " + wide_rows
             seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
             pin_hint = ""
             if virtual_record_ids is None:
@@ -30516,8 +30564,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 cut = limit is not None and virtual_record_ids is None and len(results) > limit
                 trusted = await self._app_members_need_no_check(org_id, connector_id)
                 members = [r for r in results if r.get("member") and trusted]
-                results = members + await self._admitted_rows(answer.get("userKey"), org_id,
-                                                              [r for r in results if not (r.get("member") and trusted)])
+                rest = [r for r in results if not (r.get("member") and trusted)]
+                # Read whole, the records the walk from the App reaches (the check's from-app arm) are admitted as one set, read once
+                # ``_APP_REACH_MIN`` non-members are left to ask.
+                if trusted and limit is None and virtual_record_ids is None and len(rest) >= _APP_REACH_MIN:
+                    reach = await self._app_reach(connector_id)
+                    members += [r for r in rest if any(p in reach for p in r.get("parents") or ())]
+                    rest = [r for r in rest if not any(p in reach for p in r.get("parents") or ())]
+                results = members + await self._admitted_rows(answer.get("userKey"), org_id, rest)
                 if cut and len(results) < limit:
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
                 results = results if limit is None or not with_dates else results[:limit]

@@ -621,10 +621,18 @@ def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
-# check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a record ``r`` of the app ``$connectorId`` with the request's orgId, which
-# the user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
-_CYPHER_APP_MEMBER = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
-                      " AND coalesce(r.isPlaceholder, false) = false AND EXISTS { (r)-[:BELONGS_TO]->(:App {id: $connectorId}) })")
+# The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``_app_reach``); fewer are asked of
+# check_access in one call, which costs less than reading the hierarchy.
+_APP_REACH_MIN = _APP_CHECK_CHUNK
+# A record ``r`` of the request's orgId that check_access may admit (``_kh_v3_accessible_rows``): live, not deleted at the source, not a placeholder.
+_CYPHER_APP_PLAIN = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
+                     " AND coalesce(r.isPlaceholder, false) = false)")
+# check_access's open-app-member arm for such a record of the app ``$connectorId``, which the user passes the gate of: filed under the app.
+# Such a record needs no check.
+_CYPHER_APP_MEMBER = f"({_CYPHER_APP_PLAIN} AND EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }})"
+# The hierarchy parents of such a record that is no member: the walk from the App reaches it when one of them is in ``_app_reach``.
+_CYPHER_APP_PARENTS = (f"CASE WHEN NOT {_CYPHER_APP_PLAIN} OR EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }} THEN []"
+                       " ELSE [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)] END")
 _CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
 
 
@@ -10533,7 +10541,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Of an app-level App the user passes the gate of, exactly the records ``check_access``
         admits: its records of the request's orgId, each decided by the check (it admits one
         that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
-        a group that declares its scope, and never a placeholder).
+        a group that declares its scope, and never a placeholder). A member, and read whole a record
+        the walk down the hierarchy from the App reaches, is admitted as read: what the check's own arms admit.
 
         Args:
             user_id: The userId field value
@@ -10708,39 +10717,84 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
                 # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others
                 # are asked of check_access, and with a row limit at most that many of them (the read's budget).
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                # Read whole, each row of a non-member also carries the record's hierarchy parents, and the records the walk from the App
+                # reaches (check_access's from-app arm, ``app_reach``) are admitted as one set, read once ``_APP_REACH_MIN`` non-members are
+                # left to ask. A bounded read, or an app whose members must each be checked, asks check_access of every non-member.
+                by_reach = trusted and limit is None
+                parents = _CYPHER_APP_PARENTS if by_reach else "[]"
+
                 async def read_app_page(after: str, page: int) -> Read:
                     return await read(
                         f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND r.orgId = $orgId AND {matches} "
                         "WITH r ORDER BY elementId(r) LIMIT $page "
-                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([{_CYPHER_APP_MEMBER}, {carried}]) AS leaves",
+                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([{_CYPHER_APP_MEMBER}, {parents}, {carried}]) AS leaves",
                         {"after": after, "page": page},
                     )
+
+                # The walk from the App as check_access's from-app arm takes it for an app that opens everything: down the hierarchy edges,
+                # never into a deleted node, never on below a declared group of the app (the check never walks up through one). The nodes it
+                # carries on from within ``ACCESS_WALK_MAX_DEPTH - 1`` hops (the App included) are those a child of is reached within the
+                # check's ``ACCESS_WALK_MAX_DEPTH``.
+                reach_out = (
+                    "WITH r, COUNT { (r)-[:NODE_RELATION]->() } AS d RETURN [] AS leaves, collect(CASE WHEN d > 0 AND NOT (r:RecordGroup"
+                    " AND coalesce(r.permissionModel, '') = 'RECORD_GROUP_LEVEL' AND coalesce(r.connectorId, '') = $connectorId)"
+                    " THEN [elementId(r), true, d, elementId(r)] END) AS inner"
+                )
+                reach_below = ("UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)-[kh_rh:NODE_RELATION]->(r) "
+                               "WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND NOT coalesce(r.isDeleted, false) ")
+
+                async def reach_app(_ids: Sequence[str]) -> Read:
+                    return await read(f"MATCH (r:App {{id: $connectorId}}) WITH r LIMIT 1 {reach_out}", {})
+
+                async def reach_children(ids: Sequence[str], after: str, page: int | None) -> Read:
+                    if page is None:
+                        return await read(reach_below + reach_out, {"ids": list(ids)})
+                    return await read(
+                        reach_below + "AND elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                        + reach_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
+                        {"ids": list(ids), "after": after, "page": page},
+                    )
+
+                async def app_reach() -> set[str]:
+                    walked = await walk_inheritance(["app"], reach_app, reach_children, depth=ACCESS_WALK_MAX_DEPTH - 1,
+                                                    bounds=await self._walk_bounds())
+                    return {str(p[0]) for p in walked}
 
                 found: list[Any] = []
                 pending: list[Any] = []
                 budget = {"verified": 0, "over": False}
-                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                reach: set[str] | None = None
 
-                async def ask() -> None:
-                    found.extend(await decide(pending))
-                    pending.clear()
+                def in_reach(row: Sequence[Any]) -> bool:
+                    return reach is not None and any(p in reach for p in row[1])
+
+                async def ask(*, final: bool = False) -> None:
+                    nonlocal reach
+                    if by_reach and reach is None and len(pending) >= _APP_REACH_MIN:
+                        reach = await app_reach()
+                        found.extend(r[2:] for r in pending if in_reach(r))
+                        pending[:] = [r for r in pending if not in_reach(r)]
+                    if pending and (final or len(pending) >= _APP_CHECK_CHUNK):
+                        found.extend(await decide([r[2:] for r in pending]))
+                        pending.clear()
 
                 async def keep(got: Read) -> None:
                     for row in got.leaves:
-                        if row[0] and trusted:
-                            found.append(row[1:])
+                        if trusted and (row[0] or in_reach(row)):
+                            found.append(row[2:])
                         elif limit is not None and budget["verified"] >= limit:
                             budget["over"] = True      # a record left to ask once the budget is spent
                         else:
-                            pending.append(row[1:])
+                            pending.append(row)
                             budget["verified"] += 1
-                            if len(pending) >= _APP_CHECK_CHUNK:
+                            if len(pending) >= min(_APP_REACH_MIN, _APP_CHECK_CHUNK):
                                 await ask()
 
                 bounds = await self._walk_bounds()
                 await read_pages(read_app_page, bounds.child_page if limit is None else min(bounds.child_page, max(1, int(limit))),
                                  keep, done=lambda: limit is not None and (budget["over"] or len(found) >= limit))
-                await ask()
+                await ask(final=True)
                 if budget["over"] and len(found) < limit:
                     raise ReadBudgetExceeded()
             else:
@@ -11212,8 +11266,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return _virtual_id_map(results)
 
     async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
-        """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``) is admitted as read, without asking check_access.
-        Extension point: a subclass may require every candidate of a connector to be checked."""
+        """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``), and a record the walk down the hierarchy from the App
+        reaches, is admitted as read, without asking check_access. Extension point: a subclass may require every candidate of a connector to be checked."""
         return True
 
     async def _get_connector_virtual_ids_cached(

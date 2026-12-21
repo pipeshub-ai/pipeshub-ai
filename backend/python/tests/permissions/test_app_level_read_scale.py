@@ -5,18 +5,20 @@ One app A with ``APP_READ_SCALE_RECORDS`` records (default 50,000), read by a us
 Neo4j also through the search access-list cache, cold then warm. Two member mixes: every record a member of A (BELONGS_TO A), and
 one in ``APP_READ_SCALE_NONMEMBER_EVERY`` (default 10) filed under a group S of A instead.
 
-Hard gates, derived from the providers (``_app_members_need_no_check``, ``_APP_CHECK_CHUNK``): a member is admitted without a check
-when the provider trusts members, and every other candidate is asked of ``check_access`` in chunks of ``_APP_CHECK_CHUNK``, pinned reads
-included. So each read returns exactly the expected ``virtualRecordId -> recordId`` map (the 50 pinned records when pinned), hands
-``check_access`` exactly the records it must check, each once, and calls it ``ceil(checked / _APP_CHECK_CHUNK)`` times: 0 when every
-record is a trusted member, 3 for 5,000 non-members of 50,000, 1 for 50 pinned non-members.
+Hard gates, derived from the providers (``_app_members_need_no_check``, ``_APP_CHECK_CHUNK``, ``_APP_REACH_MIN``): a member is admitted
+without a check when the provider trusts members, and so, in a whole read with at least ``_APP_REACH_MIN`` non-members, is a non-member the
+walk down the hierarchy from the app reaches (every one of this world's, filed under S); every other candidate is asked of ``check_access``
+in chunks of ``_APP_CHECK_CHUNK``, pinned reads included. So each read returns exactly the expected ``virtualRecordId -> recordId`` map (the
+50 pinned records when pinned), hands ``check_access`` exactly the records it must check, each once, and calls it
+``ceil(checked / _APP_CHECK_CHUNK)`` times: 0 for a whole read when members are trusted, 1 for 50 pinned non-members.
 
 The bounded reader ``record_filter_readable`` (``ceiling`` 50) over ``APP_READ_BUDGET_RECORDS`` records (default 50,000) of which one
 in 100 is a member: it gives up with ``([], False)``, hands ``check_access`` at most its row limit
 (``READ_BUDGET_FACTOR * ceiling + 1``) and calls it at most ``ceil(row limit / _APP_CHECK_CHUNK) + 1`` times, within ``BUDGET_SECONDS`` once warm.
 
 Every other wall time is reported, never gated (a shared runner measures itself as much as the code): one JSON line per read on
-stdout, and a table row in the job summary when ``GITHUB_STEP_SUMMARY`` is set. PostgreSQL: ``graph_db/postgres/test_app_level_read_scale_pg.py``.
+stdout (on ArangoDB with the cursor batches it fetched), and a table row in the job summary when ``GITHUB_STEP_SUMMARY`` is set.
+``APP_READ_SCALE_RUNS`` (default 2) reads each kind that many times, the first cold. PostgreSQL: ``graph_db/postgres/test_app_level_read_scale_pg.py``.
 Needs the throwaway stores of `tests/integration/graph_permissions/docker-compose.yml`."""
 
 from __future__ import annotations
@@ -51,9 +53,10 @@ ADMIT_EVERY = 100  # of the bounded read's records, one in this many is a member
 CEILING = 50
 PINS = 50
 BUDGET_SECONDS = 30.0  # a warm bounded read gives up after a few statements: measured under a second at 50,000 records
-RUNS = 2  # the first read of each kind is cold, the second warm
+RUNS = int(os.environ.get("APP_READ_SCALE_RUNS", "2"))  # the first read of each kind is cold, the others warm
 MIXES = {"members": 0, "mixed": NONMEMBER_EVERY}
 CHUNK = {"neo4j": neo4j_module._APP_CHECK_CHUNK, "arango": arango_http_provider._APP_CHECK_CHUNK}
+REACH_MIN = {"neo4j": neo4j_module._APP_REACH_MIN, "arango": arango_http_provider._APP_REACH_MIN}
 
 
 def scale_world(records: int, nonmember_every: int) -> World:
@@ -112,9 +115,25 @@ def _neo4j(provider: Any, settings: dict) -> Any:  # noqa: ANN401
 
 
 def _count_checks(provider: Any) -> dict[str, Any]:  # noqa: ANN401
-    """Counts the provider's check_access calls and records the ids handed to it (until ``del provider.check_access``)."""
-    seen: dict[str, Any] = {"calls": 0, "ids": 0, "candidates": []}
+    """Counts the provider's check_access calls and records the ids handed to it (until ``del provider.check_access``); on ArangoDB also
+    the cursor batches fetched after the first."""
+    seen: dict[str, Any] = {"calls": 0, "ids": 0, "candidates": [], "cursor_fetches": 0}
     real = provider.check_access
+    if client := getattr(provider, "http_client", None):
+        real_session = client._get_session
+
+        async def counting_session() -> Any:  # noqa: ANN401
+            session = await real_session()
+
+            class Counting:
+                def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+                    return getattr(session, name)
+
+                def put(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+                    seen["cursor_fetches"] += 1
+                    return session.put(*args, **kwargs)
+            return Counting()
+        client._get_session = counting_session
 
     async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
         handed = [*(k.get("node_ids") or ()), *(k.get("virtual_record_ids") or ())]
@@ -148,12 +167,13 @@ async def _scale(store: str, provider: Any, layer: Any, mix: str) -> None:  # no
     try:
         with world_org(ns):
             trusted = await provider._app_members_need_no_check(ns.org, ns.id("A"))
-            # the candidates a read must check, of the whole app or of the pinned records: the non-members when members are trusted,
-            # else every record
+            # the candidates a read must check, of the whole app or of the pinned records: the non-members when members are trusted (none
+            # of the whole app once there are enough of them to read the hierarchy as a set, as each sits under S), else every record
             every_record = range(RECORDS)
             def must_check(indexes: Any) -> list[int]:  # noqa: ANN401
                 return [i for i in indexes if every and i % every == 0] if trusted else list(indexes)
-            checked = {"all": must_check(every_record), "pinned": must_check(pins)}
+            whole = must_check(every_record)
+            checked = {"all": [] if trusted and len(whole) >= REACH_MIN[store] else whole, "pinned": must_check(pins)}
             live, pinned = expected_ids(ns, every_record), expected_ids(ns, pins)
             user = ns.id("u")
             reads = {
@@ -176,8 +196,14 @@ async def _scale(store: str, provider: Any, layer: Any, mix: str) -> None:  # no
                 if store == "neo4j":
                     provider.accessible_records_cache = kept
     finally:
-        del provider.check_access
+        _uncount(provider)
         await layer.release([world])
+
+
+def _uncount(provider: Any) -> None:  # noqa: ANN401
+    del provider.check_access
+    if client := getattr(provider, "http_client", None):
+        del client._get_session
 
 
 async def _gated_runs(store: str, ns: Namespace, mix: str, name: str, read: Any, expected: dict[str, Any],  # noqa: ANN401
@@ -185,11 +211,12 @@ async def _gated_runs(store: str, ns: Namespace, mix: str, name: str, read: Any,
     """``expected`` is the exact answer; ``checked`` the indexes of the records check_access must be handed, each once."""
     must_check = sorted(f"r{i:07d}" for i in checked)
     for run in range(RUNS):
-        seen.update(calls=0, ids=0, candidates=[])
+        seen.update(calls=0, ids=0, candidates=[], cursor_fetches=0)
         t = time.perf_counter()
         got = await read()
         report({"store": store, "n": RECORDS, "mix": mix, "read": name, "run": run, "s": round(time.perf_counter() - t, 3),
-                "ids": len(got), "check_access_calls": seen["calls"], "ids_verified": seen["ids"]})
+                "ids": len(got), "check_access_calls": seen["calls"], "ids_verified": seen["ids"],
+                **({"cursor_fetches": seen["cursor_fetches"]} if store == "arango" else {})})
         assert len(got) == len(expected), f"{store} {mix} {name} run {run}: {len(got)} ids, expected {len(expected)}"
         assert {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in got.items()} == expected, (
             f"{store} {mix} {name} run {run}: the answer is not the expected records")
@@ -230,7 +257,7 @@ async def _budget(store: str, provider: Any, layer: Any) -> None:  # noqa: ANN40
                 # the first read also waits for the server to plan its statements (16 s measured on Neo4j): reported, not gated
                 assert not run or s < BUDGET_SECONDS, f"{store} run {run}: the bounded read took {s} s"
     finally:
-        del provider.check_access
+        _uncount(provider)
         await layer.release([world])
 
 
