@@ -2240,7 +2240,7 @@ describe('tokens_manager/routes/health.routes', () => {
     })
 
     it('answers the checker for the running version, never cached', async () => {
-      const answer = { enabled: true, current: NODE_BUILD.version, latest: null, updateAvailable: false, checkedAt: null }
+      const answer = { enabled: true, current: NODE_BUILD.version, latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null }
       const status = sinon.stub(updateChecker, 'status').resolves(answer)
       const res = { ...mockRes(), set: sinon.stub() }
       await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
