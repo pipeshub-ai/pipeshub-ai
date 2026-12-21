@@ -68,6 +68,18 @@ def regular_file(path: Path) -> Path:
     return path
 
 
+def real_dir(path: Path, parents: int = 0) -> bool:
+    """Whether a profile or exception directory is there. It and its `parents` nearest parents, up to this directory,
+    must not be symlinks, dangling or not: Path.glob and every read under a linked directory follow the link, so
+    regular_file on the leaf would pass while the target changes outside the paths that run the chart part."""
+    for part in (path, *list(path.parents)[:parents]):
+        if part.is_symlink():
+            raise ScanError(f"chart scan input is a symlink: {part}")
+    if path.exists() and not path.is_dir():
+        raise ScanError(f"chart scan input is not a directory: {path}")
+    return path.exists()
+
+
 def _present(path: Path) -> bool:
     """Whether an optional profile or exception file is there; one that is there must be a regular file."""
     if not path.is_symlink() and not path.exists():
@@ -80,12 +92,12 @@ def overlay_required(overlay: Path = OVERLAY, marker: Path = OVERLAY_MARKER) -> 
     """The overlay's own profiles that must stay in the scan, from overlay/required-profiles.txt (one name per line). An
     overlay directory without that file is an error, so deleting an overlay profile cannot shrink the scan unnoticed;
     so is a missing overlay directory while the marker next to it says the tree ships one."""
-    if not overlay.is_dir():
-        if marker.is_file():
+    if not real_dir(overlay):
+        if _present(marker):
             raise ScanError(f"{overlay.name}/ is missing but {marker.name} says this tree ships one")
         return ()
     listing = overlay / "required-profiles.txt"
-    if not listing.is_file():
+    if not _present(listing):
         raise ScanError(f"{overlay.name}/required-profiles.txt is missing: list the overlay's own chart profiles there")
     names = [line.strip() for line in listing.read_text(encoding="utf-8").splitlines()]
     return tuple(n for n in names if n and not n.startswith("#"))
@@ -94,11 +106,12 @@ def overlay_required(overlay: Path = OVERLAY, marker: Path = OVERLAY_MARKER) -> 
 def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
                   required: tuple[str, ...] = (), overlay_required: tuple[str, ...] = ()) -> dict[str, dict]:
     profiles: dict[str, dict] = {}
+    real_dir(directory)
     paths = sorted(directory.glob("*.json"))
     missing = sorted(set(required) - {path.stem for path in paths})  # before the overlay, which cannot stand in
     if missing:
         raise ScanError(f"required chart profile(s) missing from {directory.name}/: {', '.join(missing)}")
-    if overlay is not None and overlay.is_dir():
+    if overlay is not None and real_dir(overlay, parents=1):
         committed = {path.stem for path in paths}
         for path in sorted(overlay.glob("*.json")):
             if path.stem in committed:
@@ -184,8 +197,12 @@ def exceptions_for(name: str, exceptions_dir: Path = EXCEPTIONS, overlay_excepti
     """The exception file that gates a profile. An overlay file is the list of an overlay-only profile; for a committed
     profile it may only narrow the reviewed chart-exceptions/<name>.txt (a site whose render has fewer findings), never
     accept a finding that file does not list."""
+    real_dir(exceptions_dir)
     committed = exceptions_dir / f"{name}.txt"
-    over = overlay_exceptions / f"{name}.txt" if overlay_exceptions is not None else None
+    over = None
+    if overlay_exceptions is not None:
+        real_dir(overlay_exceptions, parents=1)
+        over = overlay_exceptions / f"{name}.txt"
     if over is None or not _present(over):
         return committed if _present(committed) else None
     allowed = _exception_keys(committed) if _present(committed) else None

@@ -543,6 +543,60 @@ class PartEdgeTest(unittest.TestCase):
             (committed / "a.txt").unlink()
             self.assertIsNone(chart_scan.exceptions_for("a", committed, overlay))
 
+    def test_a_symlinked_profile_or_exception_directory_is_refused(self) -> None:
+        # Path.glob and read_text follow a linked directory, and the files under it are not links themselves.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            (target / "chart-profiles").mkdir(parents=True)
+            (target / "chart-exceptions").mkdir()
+            (target / "chart-profiles" / "default.json").write_text('{"set": ["evil=1"]}')
+            (target / "chart-exceptions" / "default.txt").write_text("AVD-KSV-0001 x/y widened\n")
+            (target / "required-profiles.txt").write_text("default\n")
+            here = root / "security"
+            here.mkdir()
+            (here / "chart-profiles").symlink_to(target / "chart-profiles")
+            (here / "chart-exceptions").symlink_to(target / "chart-exceptions")
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/chart-profiles$"):
+                chart_scan.load_profiles(here / "chart-profiles")
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/chart-exceptions$"):
+                chart_scan.exceptions_for("default", here / "chart-exceptions")
+
+            for linked in ("chart-profiles", "chart-exceptions"):
+                (here / linked).unlink()
+                (here / linked).mkdir()
+            (here / "chart-profiles" / "default.json").write_text("{}")
+            overlay = here / "overlay"
+            overlay.symlink_to(target)  # the overlay root itself is the link; its subdirectories are not
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/overlay$"):
+                chart_scan.load_profiles(here / "chart-profiles", overlay / "chart-profiles")
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/overlay$"):
+                chart_scan.exceptions_for("default", here / "chart-exceptions", overlay / "chart-exceptions")
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/overlay$"):
+                chart_scan.overlay_required(overlay, here / "overlay-required")
+            overlay.unlink()
+            overlay.symlink_to(root / "missing")  # a dangling link is refused, not read as no overlay
+            with self.assertRaisesRegex(chart_scan.ScanError, "is a symlink: .*security/overlay$"):
+                chart_scan.overlay_required(overlay, here / "overlay-required")
+            overlay.unlink()
+
+            (here / "overlay-required").symlink_to(target / "required-profiles.txt")
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*security/overlay-required$"):
+                chart_scan.overlay_required(overlay, here / "overlay-required")
+            (here / "overlay-required").unlink()
+            self.assertEqual(chart_scan.overlay_required(overlay, here / "overlay-required"), ())
+            overlay.mkdir()
+            (overlay / "required-profiles.txt").symlink_to(target / "required-profiles.txt")
+            with self.assertRaisesRegex(chart_scan.ScanError, "not a regular file: .*overlay/required-profiles.txt$"):
+                chart_scan.overlay_required(overlay, here / "overlay-required")
+            (overlay / "required-profiles.txt").unlink()
+            (overlay / "required-profiles.txt").write_text("default\n")
+            self.assertEqual(chart_scan.overlay_required(overlay, here / "overlay-required"), ("default",))
+            self.assertEqual(sorted(chart_scan.load_profiles(here / "chart-profiles", overlay / "chart-profiles")),
+                             ["default"])
+            self.assertIsNone(chart_scan.exceptions_for("default", here / "chart-exceptions",
+                                                        overlay / "chart-exceptions"))
+
 
     def test_a_gate_input_turned_into_a_symlink_fails_its_part_before_a_tool_reads_it(self) -> None:
         # Each tool follows the link, so a later edit of its target, outside scripts/security/, would change the gate
