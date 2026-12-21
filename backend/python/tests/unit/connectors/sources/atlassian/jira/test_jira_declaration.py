@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -103,3 +105,39 @@ def test_the_site_s_field_names_are_kept_with_the_ids() -> None:
 def test_both_jira_connectors_declare_from_the_ids_they_read(cls: type) -> None:
     assert cls.connector_declaration(SimpleNamespace(_work_field_ids=None)) is None
     assert cls.connector_declaration(SimpleNamespace(_work_field_ids=SITE_A)) == jira_declaration(SITE_A)
+
+
+SITE_A_FIELDS = [
+    field("customfield_10020", "Sprint", SPRINT_SCHEMA),
+    field("customfield_10016", "Story point estimate", ESTIMATE_SCHEMA),
+]
+
+
+def _discovering(cls: type, status: int) -> SimpleNamespace:
+    """The parts of a Jira connector that reading the field list touches; the HTTP call answers ``status``."""
+    response = SimpleNamespace(status=status, payload=SITE_A_FIELDS)
+    fake = SimpleNamespace(
+        logger=logging.getLogger("jira-declaration-test"), _work_field_ids=None,
+        publish_declaration=AsyncMock(return_value=True), _safe_json_parse=lambda r, _ctx: r.payload,
+        _call_with_retry=AsyncMock(return_value=response),
+        _get_fresh_datasource=AsyncMock(return_value=SimpleNamespace(get_fields_v2=AsyncMock(return_value=response))),
+    )
+    fake._note_work_field_ids = lambda fields_list: cls._note_work_field_ids(fake, fields_list)
+    return fake
+
+
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+async def test_reading_the_field_list_stores_the_declaration_it_now_implies(cls: type) -> None:
+    # A reindex reads the list without a sync start; the declaration must name the fields its points come from.
+    fake = _discovering(cls, 200)
+    await cls._discover_work_field_ids(fake)
+    assert fake._work_field_ids == SITE_A
+    fake.publish_declaration.assert_awaited_once()
+
+
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+async def test_a_field_list_that_could_not_be_read_stores_nothing(cls: type) -> None:
+    fake = _discovering(cls, 503)
+    await cls._discover_work_field_ids(fake)
+    assert fake._work_field_ids is None
+    fake.publish_declaration.assert_not_awaited()

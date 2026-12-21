@@ -4825,6 +4825,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         fields_list = self._safe_json_parse(response, "GET /field")
         if isinstance(fields_list, list):
             self._note_work_field_ids(fields_list)
+            # A reindex reads the ids too and can rewrite points from them: the stored declaration must name the same fields.
+            await self.publish_declaration()
 
     def connector_declaration(self) -> ConnectorDeclaration | None:
         return jira_declaration(self._work_field_ids)

@@ -178,6 +178,17 @@ class TestStoredForm:
                     "fields": [{"field": "priority", "noValue": "None"}]}]}),
         json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
                     "fields": [{"field": "points", "derivedFrom": {"id": "cf_1"}}]}]}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "membership": {"kind": "parent_child", "direction": False}}]}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "ITERATION",
+                    "membership": {"kind": "property", "target": "iterationIds", "key": 0}}]}),
+        # What a writer could never store: a lone surrogate (JSON escape) and text past the size bound.
+        '{"schema":1,"version":1,"recordTypes":[{"recordType":"TICKET","fields":[{"field":"points",'
+        '"derivedFrom":[{"id":"cf_\\ud800"}]}]}]}',
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "fields": [{"field": "points", "derivedFrom": [
+                        {"id": f"customfield_{i:06d}", "label": "x" * 40} for i in range(MAX_DECLARATION_BYTES // 40)
+                    ]}]}]}),
     ])
     def test_what_this_build_cannot_read_is_undeclared(self, text: str | None) -> None:
         assert parse_declaration(text) is None

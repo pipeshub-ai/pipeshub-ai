@@ -1143,8 +1143,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             own_email, own_key = await self._read_own_account()
             await self._read_server_version()
             await self._discover_work_field_ids()
-            # The field list just read names the story point fields the declaration cites.
-            await self.publish_declaration()
 
             # Load sync and indexing filters (loaded in run_sync to ensure latest values)
             self.sync_filters, self.indexing_filters = await load_connector_filters(
@@ -3549,6 +3547,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             fields_list = self._safe_json_parse(response, "work field discovery")
             if isinstance(fields_list, list):
                 self._note_work_field_ids(fields_list)
+                # Sync and reindex both read the ids here, and a reindex can rewrite points from them: the stored
+                # declaration must name the same fields.
+                await self.publish_declaration()
         except Exception as e:
             self.logger.warning("Could not read the Jira field list; sprints and story points use the last ids read: %s", e)
 

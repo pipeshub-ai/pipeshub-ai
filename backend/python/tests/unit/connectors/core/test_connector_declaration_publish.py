@@ -21,6 +21,7 @@ from app.connectors.core.interfaces.connector.declaration import (
     SourceField,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     import pytest
@@ -132,8 +133,7 @@ class TestPublish:
         connector.connector_declaration = broken  # type: ignore[method-assign]
         assert await connector.publish_declaration() is False
         graph.set_connector_declaration.assert_not_awaited()
-        assert "connector_declaration.refused" in caplog.messages
-        assert site_field_name not in caplog.text
+        failure_line(caplog.records, "connector_declaration.refused", "internal", logging.ERROR, site_field_name)
 
     async def test_a_source_field_name_that_is_not_valid_unicode_is_refused_not_raised(self) -> None:
         graph = _graph()

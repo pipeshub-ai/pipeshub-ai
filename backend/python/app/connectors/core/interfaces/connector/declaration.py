@@ -360,8 +360,9 @@ def _decode(raw: Mapping[str, Any]) -> ConnectorDeclaration:
             return None
         return Membership(
             MembershipKind(m["kind"]), m.get("target"),
-            direction=LinkDirection(m["direction"]) if m.get("direction") else None,
-            key=PropertyKey(m["key"]) if m.get("key") else None,
+            # By presence: a stored false or 0 must reach the enum and fail, not read as absent.
+            direction=LinkDirection(m["direction"]) if "direction" in m else None,
+            key=PropertyKey(m["key"]) if "key" in m else None,
             since=m.get("since", 1),
         )
 
@@ -401,7 +402,8 @@ def parse_declaration(text: str | None, vocabulary: Vocabulary | None = None) ->
         if not isinstance(raw, dict) or raw.get("schema") != DECLARATION_SCHEMA:
             return None
         declaration = _decode(raw)
-        _validate(declaration, vocabulary or default_vocabulary())
+        # The writer's checks too (valid Unicode, the size bound): a reader accepts only what a writer could store.
+        declaration.validate(vocabulary)
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
     return declaration
