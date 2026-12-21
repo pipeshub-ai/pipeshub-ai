@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import ast
 import functools
+import json
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from helper import suite_extensions
 
 REPO = Path(__file__).resolve().parents[2]
 NODE_SRC = REPO / "backend" / "nodejs" / "apps" / "src"
@@ -270,8 +273,9 @@ def admin_routes_in_file(
     return found
 
 
-def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
-    """Every admin-gated route the Node API serves, with its full path."""
+def discover_admin_routes_in_source(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
+    """Every admin-gated route the Node API serves, with its full path, read from the source. Kept only as a
+    cross-check of the route inventory (``discover_admin_routes``) until it is deleted (issue #8323)."""
     mounts = router_mounts(node_src)
     replaced = replaced_router_factories(node_src)
     routes: list[DiscoveredRoute] = []
@@ -434,7 +438,7 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     return tuple(index)
 
 
-def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
+def routes_serving_in_source(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
     """The source files with a route, admin-gated or not, that may answer ``method path``.
 
     A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
@@ -444,10 +448,9 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     some path fits both, so a parameter on either side matches any one segment. What the reader cannot pin down reads
     as served, never as gone.
 
-    shortcut: only PATCH and PUT routes can be relied on to be proven unserved. A few routers have a root, template or
-    unreadable path behind a mount this reader does not follow, so GET and POST paths (and DELETE ones in some trees)
-    read as served and a NOT_SERVED entry for one fails. Replace this source reading with a generated route inventory
-    (issue #8323).
+    Kept only as a cross-check of ``routes_serving``, which reads the route inventory, until it is deleted (issue
+    #8323): it cannot prove GET or POST routes unserved, since a few routers have a root, template or unreadable path
+    behind a mount it does not follow.
     """
     listed = _tokens(path)
     found: set[str] = set()
@@ -458,6 +461,53 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
         if any(_overlap(head + _tokens(own), listed) for head in heads):
             found.add(source)
     return sorted(found)
+
+
+# The routes the Node API serves, generated from its routers by backend/nodejs/apps/scripts/route-inventory and kept
+# current by its --check in CI. A build with more routes puts its own next to its suite extensions.
+NODE_ROUTES = Path(__file__).resolve().parent / "node_routes.json"
+
+
+def node_routes(path: Path | None = None) -> list[dict]:
+    """Each route of the inventory: ``{"method", "path", "middleware"}``, the middleware in the order it runs."""
+    if path is None:
+        found = [d / "node_routes.json" for d in suite_extensions.extension_dirs() if (d / "node_routes.json").is_file()]
+        if len(found) > 1:
+            raise ValueError(f"more than one route inventory: {found}")
+        path = found[0] if found else NODE_ROUTES
+    return json.loads(path.read_text(encoding="utf-8"))["routes"]
+
+
+def discover_admin_routes(inventory: list[dict] | None = None) -> list[DiscoveredRoute]:
+    """Every admin-gated route of the route inventory, with the middleware before and after its admin check."""
+    found: dict[tuple[str, str], DiscoveredRoute] = {}
+    for route in node_routes() if inventory is None else inventory:
+        chain = route["middleware"]
+        at = next((i for i, name in enumerate(chain) if name in ADMIN_MIDDLEWARES), None)
+        if at is None:
+            continue
+        found[(route["method"], route["path"])] = DiscoveredRoute(
+            method=route["method"],
+            path=route["path"],
+            source="node_routes.json",
+            before_admin=tuple(chain[:at]),
+            after_admin=tuple(chain[at + 1:]),
+        )
+    return list(found.values())
+
+
+def routes_serving(method: str, path: str, inventory: list[dict] | None = None) -> list[str]:
+    """The inventory's routes (``"METHOD path"``) that answer ``method path``, admin-gated or not.
+
+    Paths are compared as patterns (``_tokens``): a route counts when some request path fits both it and ``path``, so
+    a parameter on either side matches any one segment. An ``ALL`` route answers every method.
+    """
+    listed = _tokens(path)
+    return sorted({
+        f"{route['method']} {route['path']}"
+        for route in (node_routes() if inventory is None else inventory)
+        if route["method"] in ("ALL", method.upper()) and _overlap(_tokens(route["path"]), listed)
+    })
 
 
 # Calls that ask whether the caller is an org admin in the Python services.
