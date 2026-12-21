@@ -315,6 +315,8 @@ describe('text colours across the classic UI', () => {
   it('TEXTSTEP-3: every exemption still names a use, so none outlives the code it was written for', () => {
     const used = new Set(USES.map((use) => use.exempt).filter((at): at is number => at !== null));
     expect(EXEMPT.filter((_, at) => !used.has(at))).toEqual([]);
+    // The tour bubble's two exemptions cover one line each: a second match there would be let through unread.
+    expect(USES.filter((use) => use.exempt !== null && EXEMPT[use.exempt].file.endsWith('getting-started/guide.tsx'))).toHaveLength(2);
   });
 
   it("TEXTSTEP-4: Radix's own surface and classic placeholders are gray-a10, and globals.css raises them to gray-a11", () => {
