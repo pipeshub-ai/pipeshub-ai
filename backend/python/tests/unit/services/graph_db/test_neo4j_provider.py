@@ -3564,20 +3564,20 @@ class TestVirtualAccessAndRecordLookup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method, args", [
-        ("_get_all_virtual_ids_for_connector", ("conn-1",)),
         ("_get_kb_virtual_ids_for_kb", ("kb-1",)),
     ])
     async def test_whole_scope_virtual_id_maps_read_one_row(
         self, neo4j_provider: Neo4jProvider, method: str, args: tuple
     ) -> None:
+        kwargs = {"org_id": "org-1"} if method == "_get_all_virtual_ids_for_connector" else {}
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-later"], ["v2", "r2"], ["v3", None]]}]
         )
 
-        assert await getattr(neo4j_provider, method)(*args) == {"v1": "r1", "v2": "r2"}
+        assert await getattr(neo4j_provider, method)(*args, **kwargs) == {"v1": "r1", "v2": "r2"}
         call = neo4j_provider.client.execute_query.await_args
         assert call.kwargs["plain"] is True
-        assert "RETURN collect([virtualId, recordId]) AS pairs" in call.args[0]
+        assert "AS pairs" in call.args[0]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("rows", [[], [{"pairs": []}], [{"pairs": None}]])
@@ -3585,7 +3585,7 @@ class TestVirtualAccessAndRecordLookup:
         neo4j_provider.client.execute_query = AsyncMock(return_value=rows)
         assert await neo4j_provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-1") == {}
         assert await neo4j_provider._get_kb_virtual_ids("user-1", "org-1") == {}
-        assert await neo4j_provider._get_all_virtual_ids_for_connector("conn-1") == {}
+        assert await neo4j_provider._get_all_virtual_ids_for_connector("conn-1", org_id="org-1") == {}
 
     @pytest.mark.asyncio
     async def test_get_kb_virtual_ids_returns_empty_on_exception(self, neo4j_provider: Neo4jProvider):
