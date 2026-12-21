@@ -73,7 +73,7 @@ class StartupService:
                     self.logger.info("Binding token refresher started (CONTROL_PLANE_CREDENTIALS)")
                 else:
                     toolset_token_refresh_service = ToolsetTokenRefreshService(
-                        configuration_service
+                        configuration_service, graph_provider
                     )
                     if oauth_config_resolver is not None:
                         toolset_token_refresh_service._oauth_config_resolver = (
@@ -84,7 +84,9 @@ class StartupService:
                     self.logger.info("✅ Toolset token refresh service initialized")
 
                     # Initialize MCP server token refresh service (separate from connectors/toolsets)
-                    mcp_token_refresh_service = MCPTokenRefreshService(configuration_service)
+                    mcp_token_refresh_service = MCPTokenRefreshService(
+                        configuration_service, graph_provider
+                    )
                     await mcp_token_refresh_service.start(wait_for_initial_refresh=False)
                     self._mcp_token_refresh_service = mcp_token_refresh_service
                     self.logger.info("✅ MCP token refresh service initialized")

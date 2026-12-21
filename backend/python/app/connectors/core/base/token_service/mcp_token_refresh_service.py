@@ -13,7 +13,7 @@ import logging
 import time
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from app.agents.constants.mcp_server_constants import get_mcp_oauth_states_prefix
 from app.agents.mcp import lifecycle as mcp_lifecycle
@@ -73,8 +73,9 @@ def _scope(
 class MCPTokenRefreshService:
     """Manages background OAuth token refresh across all MCP server instances."""
 
-    def __init__(self, configuration_service: ConfigurationService) -> None:
+    def __init__(self, configuration_service: ConfigurationService, graph_provider: Any = None) -> None:  # noqa: ANN401
         self.configuration_service = configuration_service
+        self._graph_provider = graph_provider  # unused here; a subclass may read it
         self.logger = logger
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
         self._background_tasks: list[asyncio.Task] = []

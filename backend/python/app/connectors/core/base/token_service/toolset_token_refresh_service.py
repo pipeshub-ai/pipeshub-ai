@@ -95,8 +95,9 @@ def _config_error(message: str, cause: Exception) -> ValueError:
 class ToolsetTokenRefreshService:
     """Service for managing token refresh across all OAuth toolsets"""
 
-    def __init__(self, configuration_service: ConfigurationService) -> None:
+    def __init__(self, configuration_service: ConfigurationService, graph_provider: Any = None) -> None:  # noqa: ANN401
         self.configuration_service = configuration_service
+        self._graph_provider = graph_provider  # unused here; a subclass may read it
         self.logger = logging.getLogger("connector_service.refresh")
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
         self._running = False

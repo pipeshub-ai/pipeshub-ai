@@ -240,6 +240,59 @@ class TestInitialize:
 
 
 # ---------------------------------------------------------------------------
+# Graph provider hand-off to the toolset and MCP refresh services
+# ---------------------------------------------------------------------------
+
+_MOD = "app.connectors.core.base.token_service.startup_service"
+
+
+class TestGraphProviderPassThrough:
+    async def test_toolset_and_mcp_services_receive_graph_provider(self) -> None:
+        svc = _make_service()
+        config_service = _make_mock_config_service()
+        graph_provider = _make_mock_graph_provider()
+
+        with patch(f"{_MOD}.credentials_switch_on", return_value=False), patch(
+            f"{_MOD}.TokenRefreshService", return_value=AsyncMock()
+        ), patch(f"{_MOD}.ToolsetTokenRefreshService", return_value=AsyncMock()) as toolset_cls, patch(
+            f"{_MOD}.MCPTokenRefreshService", return_value=AsyncMock()
+        ) as mcp_cls:
+            await svc.initialize(config_service, graph_provider)
+
+        toolset_cls.assert_called_once_with(config_service, graph_provider)
+        mcp_cls.assert_called_once_with(config_service, graph_provider)
+
+    @pytest.mark.parametrize(
+        "cls_path",
+        [
+            "app.connectors.core.base.token_service.toolset_token_refresh_service.ToolsetTokenRefreshService",
+            "app.connectors.core.base.token_service.mcp_token_refresh_service.MCPTokenRefreshService",
+        ],
+    )
+    def test_base_services_keep_working_without_a_graph_provider(self, cls_path: str) -> None:
+        import importlib
+
+        module_name, cls_name = cls_path.rsplit(".", 1)
+        cls = getattr(importlib.import_module(module_name), cls_name)
+        config_service = _make_mock_config_service()
+        graph_provider = _make_mock_graph_provider()
+
+        old_call = cls(config_service)
+        explicit_none = cls(config_service, None)
+        with_provider = cls(config_service, graph_provider)
+
+        assert old_call._graph_provider is None
+        assert explicit_none._graph_provider is None
+        assert with_provider._graph_provider is graph_provider
+        # The base class only holds the provider: its own state is the same either way.
+        assert old_call.configuration_service is with_provider.configuration_service is config_service
+        assert old_call._refresh_tasks == with_provider._refresh_tasks == {}
+        assert old_call._running is with_provider._running is False
+        graph_provider.assert_not_called()
+        assert graph_provider.method_calls == []
+
+
+# ---------------------------------------------------------------------------
 # Shutdown
 # ---------------------------------------------------------------------------
 
