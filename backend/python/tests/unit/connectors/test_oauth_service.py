@@ -729,7 +729,7 @@ class TestGetAuthorizationUrl:
         params = parse_qs(urlparse(url).query)
         assert params["token_access_type"] == ["offline"]
 
-    def test_token_access_type_left_out_when_unset(self, oauth_provider) -> None:
+    def test_token_access_type_left_out_mode(self, oauth_provider) -> None:
         """Only Dropbox-style providers take token_access_type; the rest must not get "None"."""
         url = oauth_provider._get_authorization_url(state="s")
         params = parse_qs(urlparse(url).query)

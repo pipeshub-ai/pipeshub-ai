@@ -53,7 +53,7 @@ def _world(cache: RecordingCache | None):  # noqa: ANN202
     def cut(whole: dict[str, str], pinned: list[str] | None) -> dict[str, str]:
         return dict(whole) if pinned is None else {v: whole[v] for v in pinned if v in whole}
     provider._get_virtual_ids_for_connector = AsyncMock(side_effect=lambda *a, **kw: cut(WHOLE[a[2]], kw.get("virtual_record_ids")))
-    provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid, pinned=None: cut(WHOLE[cid], pinned))
+    provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid, pinned=None, **_: cut(WHOLE[cid], pinned))
     provider._get_kb_virtual_ids_for_kb = AsyncMock(side_effect=lambda kb, pinned=None: cut(WHOLE[kb], pinned))
     provider._get_kb_virtual_ids = AsyncMock(side_effect=lambda *a, **kw: cut(WHOLE["kb-1"], kw.get("virtual_record_ids")))
     provider._get_accessible_kb_ids = AsyncMock(return_value=["kb-1"])
@@ -91,7 +91,7 @@ async def test_a_cold_cache_reads_what_would_fill_it_for_the_pinned_ids_and_stay
 
     assert got == EXPECTED
     assert cache.store == {} and {r[0] for r in cache.routes} == {"peek"}
-    provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app", WANTED)
+    provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app", WANTED, org_id=ORG)
     assert provider._get_virtual_ids_for_connector.await_args.kwargs["virtual_record_ids"] == WANTED
     provider._get_kb_virtual_ids_for_kb.assert_awaited_once_with("kb-1", WANTED)
     # The pinned read answers what the unpinned one then fills the cache with.
