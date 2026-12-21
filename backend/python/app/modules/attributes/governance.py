@@ -1,9 +1,9 @@
-"""Governance records: what people decided about attribute values. This slice holds verdicts on extracted values.
+"""Governance records: what people decided about attribute values. Today they hold verdicts on extracted values.
 
 A verdict either rejects a value a model extracted (it is dropped and not extracted again from that content) or
 corrects it (the stored value wins over extraction). Neither ever touches a value the source system gave: no user
 value overrides a source value. Review queues, bulk verdicts and certification can be built on
-this seam; mappings, value maps and overrides join it in later slices.
+this seam, and so can mappings, value maps and overrides.
 
 ``GovernanceStore`` is the seam. Its graph-backed implementation (org-scoped nodes through ``IGraphDBProvider``, an
 append-only change record per write, the verdict and the subject's ``attrRev`` bump in one transaction) lands with
