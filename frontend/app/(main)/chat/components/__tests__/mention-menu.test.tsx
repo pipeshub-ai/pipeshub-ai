@@ -433,8 +433,8 @@ describe('@ menu — ticking from the keyboard', () => {
   const NONE = { apps: [], kb: [] };
   const alt = (k: string) => ({ ...key(k), altKey: true });
 
-  function Ticking({ handle, onScope, onPick = vi.fn(), groups, onFrom }: { handle: React.Ref<MentionMenuHandle>; onScope: (next: typeof NONE) => void; onPick?: (pick: MentionPick) => void; groups?: MentionGroupView[]; onFrom?: (from: unknown) => void }) {
-    const [selection, setSelection] = React.useState(NONE);
+  function Ticking({ handle, onScope, onPick = vi.fn(), groups, onFrom, initial = NONE }: { handle: React.Ref<MentionMenuHandle>; onScope: (next: typeof NONE) => void; onPick?: (pick: MentionPick) => void; groups?: MentionGroupView[]; onFrom?: (from: unknown) => void; initial?: { apps: string[]; kb: string[] } }) {
+    const [selection, setSelection] = React.useState(initial);
     return (
       <Theme>
         <MentionMenu
@@ -499,6 +499,13 @@ describe('@ menu — ticking from the keyboard', () => {
     await waitFor(() => expect(option()?.getAttribute('aria-checked')).toBe('false'));
     expect(onPick).not.toHaveBeenCalled();
     expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('an option with something ticked under it says so as mixed', async () => {
+    useChatStore.setState({ collectionMetaCache: { 'kb-specs': { ancestorIds: ['app-jira'] } } as never });
+    render(<Ticking handle={React.createRef<MentionMenuHandle>()} onScope={vi.fn()} initial={{ apps: [], kb: ['kb-specs'] }} />);
+    const box = await screen.findByRole('checkbox', undefined, WAIT);
+    expect(box.closest('[role="option"]')?.getAttribute('aria-checked')).toBe('mixed');
   });
 
   it('Alt+Enter on a row with no checkbox does nothing, and is still the menu\'s: it never sends the message', async () => {
