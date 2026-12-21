@@ -81,6 +81,8 @@ _ANY_MD_LINK = rf'\[{_LINK_TEXT}\]\([^)\n\[]*(?:\[[^)\n\[]*){{0,8}}\)'
 
 # The host of a tiny web-ref URL, ``https://refN.xyz``.
 _TINY_URL = r'ref\d+\.xyz'
+# What may not follow one: more of a host or a path (``ref5.xyz.example.com``, ``ref5.xyz/path``).
+_TINY_URL_END = r'(?![\w/-]|\.[\w-])'
 
 # Matches [refN] — a bracketed bare ref without a link target — which LLMs
 # commonly emit instead of proper [source](refN).  Must run BEFORE
@@ -107,7 +109,7 @@ _ANY_REF_TARGET = r'ref(?=[0-9A-Fa-f-]*\d)[0-9A-Fa-f-]+'
 # Alternative 3 (Grp 3) matches a bare refN word token.
 _BARE_CITATION_NORMALIZE_RE = re.compile(
     rf'({_ANY_MD_LINK})'                            # Grp 1: existing md link — skip
-    r'|(https?://ref\d+\.xyz/?)'                    # Grp 2: bare tiny URL
+    rf'|(https?://{_TINY_URL}/?){_TINY_URL_END}'     # Grp 2: bare tiny URL, not the start of a longer one
     # Not the name of a tiny URL: a standalone one has its scheme by now, so one left is part of a longer host or path.
     r'|\b(ref\d+)\b(?!\.xyz\b)'                     # Grp 3: bare refN token
 )
@@ -376,15 +378,48 @@ def canonicalize_loose_ref_links(text: str) -> str:
 # A tiny web-ref URL written without its scheme, ``ref5.xyz`` or ``//ref5.xyz``: models often drop ``https://`` from
 # the Citation ID they copy. Every pass below reads only the full form, so the bare one stayed in the answer as a
 # link to nowhere. Only a whole token: not inside a longer host, path or URL (``docs.ref5.xyz``, ``/a/ref5.xyz``,
-# ``https://ref5.xyz``), nor followed by more of a host or a path.
-_SCHEMELESS_TINY_URL_RE = re.compile(
-    rf'(?<![\w/.:@%=?&#+-])(?://)?(?P<ref>{_TINY_URL})(?P<slash>/(?![\w-]))?(?![\w/-]|\.[\w-])'
+# ``https://ref5.xyz``) or a list in a query (``?ids=a,ref5.xyz``; a list of refs is one), nor followed by more of one.
+_SCHEMELESS_TINY_URL = (
+    r'(?<![\w/.:@%=?&#+-])(?:(?<![\w/%=&+.-][,;])|(?<=\.xyz[,;]))'
+    rf'(?://)?(?P<ref>{_TINY_URL}(?:/(?![\w-]))?){_TINY_URL_END}(?![?#&=%@][\w:-])'
 )
+# An ordinary URL. Its query or path may name a tiny one, which is then part of it.
+_OTHER_URL = rf'https?://(?!{_TINY_URL}/?{_TINY_URL_END})[^\s<>"\[\]]+'
+_LINK_HEAD = rf'\[{_LINK_TEXT}\]\('
+_ADD_SCHEME_RE = re.compile(
+    rf'(?P<head>{_LINK_HEAD})(?:(?P<target>[^)\n\[]*(?:\[[^)\n\[]*){{0,8}})(?=\)))?'
+    rf'|{_OTHER_URL}|{_SCHEMELESS_TINY_URL}'
+)
+# What the target of a citation link is made of: refs, a page listed beside them, and a link nested in the target.
+_CITATION_TARGET_PART_RE = re.compile(
+    rf'{_SCHEMELESS_TINY_URL}|https?://{_TINY_URL}/?{_TINY_URL_END}|(?<![\w/.:@%=?&#+-]){_ANY_REF_TARGET}(?![\w/.?#&=%@-])'
+    rf'|{_OTHER_URL}|{_LINK_HEAD}'
+)
+_CITATION_TARGET_REST = ' \t.,;:()[]<>`"\''
+# ``[terms](https://example.com "about ref5.xyz")``: an ordinary link with a title.
+_TITLED_URL_RE = re.compile(rf'[ \t]*<?{_OTHER_URL}>?[ \t]+["\']')
+
+
+def _is_citation_target(target: str) -> bool:
+    rest = _CITATION_TARGET_PART_RE.sub('', target)
+    return not rest.strip(_CITATION_TARGET_REST) and not _TITLED_URL_RE.match(target)
 
 
 def _add_tiny_url_scheme(text: str) -> str:
-    """Give every scheme-less tiny web-ref URL its ``https://``, so it resolves as a citation or goes as a dead one."""
-    return _SCHEMELESS_TINY_URL_RE.sub(lambda m: f"https://{m.group('ref')}{m.group('slash') or ''}", text)
+    """Give every scheme-less tiny web-ref URL its ``https://``, so it resolves as a citation or goes as a dead one.
+
+    A link's words are never changed, and its target only when it is a citation: ``[terms](/list?ids=a,ref5.xyz)``
+    is somebody's page, and with a scheme added it would name another one.
+    """
+    def _replacer(m: re.Match[str]) -> str:
+        if m.group("ref"):
+            return f"https://{m.group('ref')}"
+        target = m.group("target")
+        if target and _is_citation_target(target):
+            return m.group("head") + _ADD_SCHEME_RE.sub(_replacer, target)
+        return m.group(0)
+
+    return _ADD_SCHEME_RE.sub(_replacer, text)
 
 
 def normalize_malformed_citations(text: str) -> str:
@@ -607,7 +642,7 @@ _CITATION_LABEL_RE = re.compile(
 # Link text that only names the target: a ref token or a record id.  Meaningless to a reader,
 # so it goes even when the link is dead and no badge replaces it.
 _LINK_ID_TEXT_RE = re.compile(
-    rf'^(?:{_REF_TOKEN}'
+    rf'^(?:{_REF_TOKEN}|(?://)?{_TINY_URL}/?'
     r'|[0-9A-Fa-f]{8}(?:-?[0-9A-Fa-f]{4}){3}-?[0-9A-Fa-f]{12}'
     r'|[0-9A-Fa-f]{24})$'
 )
@@ -743,6 +778,15 @@ def _renumber_citation_links(
     return _strip_unresolved_ref_citations(out)
 
 
+def dead_link_text(link_text: str, written: str) -> str:
+    """What a citation link that resolves to nothing leaves after ``written``: its words, or nothing for a label, an
+    id or words the answer already wrote just before it."""
+    if _is_label_or_id(link_text):
+        return ''
+    kept = link_text.strip()
+    return '' if _already_written(kept, written) else _spaced(kept, written)
+
+
 def _strip_unresolved_ref_citations(text: str) -> str:
     """Remove the ``(ref…)`` link of ``[text](ref…)`` citations that survived renumbering, keeping meaningful text.
 
@@ -753,13 +797,7 @@ def _strip_unresolved_ref_citations(text: str) -> str:
     ``[source](ref209)`` links in the UI.  The link goes; descriptive text
     ("India – Wikipedia") stays in the sentence, a label goes with it.
     """
-    def _keep_text(m: re.Match[str], written: str) -> str:
-        if _is_label_or_id(m.group(1)):
-            return ''
-        kept = m.group(1).strip()
-        return '' if _already_written(kept, written) else _spaced(kept, written)
-
-    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, _keep_text)
+    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, lambda m, written: dead_link_text(m.group(1), written))
 
 
 def _extract_block_index_from_url(url: str) -> int | None:

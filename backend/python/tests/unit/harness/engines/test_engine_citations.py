@@ -138,10 +138,28 @@ def test_ci_6_citations_of_records_not_read_are_removed_and_counted(read: ReadRe
     )
     out = rewrite(text, read)
     assert out.text.rstrip() == (
-        "Margins rose. Economy [source](ref5). Unknown too.\n"
+        "Margins rose x. Economy [source](ref5). Unknown too.\n"
         "Leave is 25 days. Remote. Elsewhere [w](https://kb.example/record/rec-none/p)."
     )
     assert (out.kept, out.dropped) == (1, 4)
+
+
+@pytest.mark.parametrize("target", ["ref9", "https://ref9.xyz", "ref9.xyz", "//ref9.xyz"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("See [the report]({}).", "See the report."),
+        ("See [the report]({})[the annex]({}).", "See the report the annex."),
+        ("See the report [the report]({}).", "See the report."),  # already written: not twice
+        ("See [source]({}).", "See."),  # a label or a number says nothing without its link
+        ("See [3]({}).", "See."),
+    ],
+)
+def test_ci_6_a_removed_link_leaves_its_words_and_no_label(
+    read: ReadRecords, target: str, before: str, after: str
+) -> None:
+    out = rewrite(before.replace("{}", target), read)
+    assert (out.text, out.kept, out.dropped) == (after, 0, before.count("{}"))
 
 
 # CI-7
