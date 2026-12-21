@@ -36,6 +36,7 @@ setup() { # args: IMAGE_TAG
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$(dirname "$0")/install.args"
 printf 'run=%s\n' "${PIPESHUB_UPDATER_RUN:-}" >>"$(dirname "$0")/install.args"
+printf 'verify=%s\n' "${PIPESHUB_IMAGE_VERIFY:-}" >>"$(dirname "$0")/install.args"
 if [[ -n "${FAKE_INSTALL_SLEEP:-}" ]]; then
   rm -f "$(dirname "$0")/updates/outbox/status.json"; sleep "$FAKE_INSTALL_SLEEP"
   cp "$(dirname "$0")/updates/outbox/status.json" "$(dirname "$0")/install.saw" 2>/dev/null
@@ -318,11 +319,42 @@ chmod o+w "$WORK/install.sh"
 out="$(PIPESHUB_UPDATER_OS=Linux PIPESHUB_SYSTEMD_RUNTIME="$TMP_ROOT/systemd-run" run --install)"
 check "Linux: an install whose files every user can write is skipped, since root runs them later" "$out" "writable by every user"
 chmod o-w "$WORK/install.sh"
+: >"$WORK/scripts/other.sh"
+chmod o+w "$WORK/scripts/other.sh"
+out="$(PIPESHUB_UPDATER_OS=Linux PIPESHUB_SYSTEMD_RUNTIME="$TMP_ROOT/systemd-run" run --install)"
+check "so is one with any such file, named or not" "$out" "scripts/other.sh is writable by every user"
+chmod o-w "$WORK/scripts/other.sh"
 rm -f "$WORK/bin/id"
 setup slim
 export FAKE_RUNNING=""
 out="$(PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install)"
 check "an app image that does not say its release is skipped, with the reason" "$out" "does not say which release it is"
+setup slim
+cat >"$WORK/bin/launchctl" <<'EOF2'
+#!/usr/bin/env bash
+printf 'launchctl %s\n' "$*" >>"$FAKE_LOG"
+EOF2
+chmod +x "$WORK/bin/launchctl"
+PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+export FAKE_RUNNING=""
+PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+[[ -z "$(ls "$WORK/agents" 2>/dev/null)" ]] && pass "a skip takes away a watcher set up before, not only the marker" \
+  || fail "a skip takes away a watcher set up before, not only the marker"
+
+echo "== image-signature settings"
+setup slim
+cat >"$WORK/bin/launchctl" <<'EOF2'
+#!/usr/bin/env bash
+EOF2
+chmod +x "$WORK/bin/launchctl"
+PIPESHUB_IMAGE_VERIFY=require PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --install >/dev/null
+check "the setting install.sh ran with is kept for the helper" "$(cat "$WORK/.pipeshub-updater.env" 2>/dev/null)" "PIPESHUB_IMAGE_VERIFY=require"
+printf 'EVIL=1\nPIPESHUB_IMAGE_VERIFY=require\n' >"$WORK/.pipeshub-updater.env"
+printf '1.4.0\n' >"$WORK/updates/inbox/request"
+run >/dev/null
+check "an upgrade the helper runs checks signatures as strictly" "$(args)" "verify=require"
+PIPESHUB_UPDATER_OS=Darwin PIPESHUB_LAUNCHD_DIR="$WORK/agents" run --remove >/dev/null
+[[ ! -e "$WORK/.pipeshub-updater.env" ]] && pass "--remove drops the saved settings" || fail "--remove drops the saved settings"
 export FAKE_RUNNING=1.3.0
 out="$(PIPESHUB_UPDATER_OS=FreeBSD run --install)"
 check "another system is skipped, with the reason" "$out" "FreeBSD is not supported yet"

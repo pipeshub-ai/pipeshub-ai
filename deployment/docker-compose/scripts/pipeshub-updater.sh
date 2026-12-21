@@ -36,6 +36,10 @@ LOG_FILE="$COMPOSE_DIR/.pipeshub-upgrade.log"
 HISTORY_FILE="$COMPOSE_DIR/.pipeshub-image-history"
 LOCK_DIR="$COMPOSE_DIR/.pipeshub-upgrade.lock"
 TAKEN="$COMPOSE_DIR/.pipeshub-upgrade-request"
+# The image-signature settings of the install.sh run that set this helper up (install.sh reads them from its
+# environment only), so an upgrade this helper runs checks signatures as strictly as that run did.
+SETTINGS_FILE="$COMPOSE_DIR/.pipeshub-updater.env"
+SETTINGS_KEYS="PIPESHUB_IMAGE_VERIFY PIPESHUB_IMAGE_VERIFY_NO_TLOG PIPESHUB_IMAGE_PUBKEY"
 RELEASES_API="${PIPESHUB_RELEASES_API:-https://api.github.com/repos/pipeshub-ai/pipeshub-ai/releases/tags}"
 APP_UID="${PIPESHUB_APP_UID:-1000}"
 SYSTEMD_DIR="${PIPESHUB_SYSTEMD_DIR:-/etc/systemd/system}"
@@ -204,7 +208,7 @@ handle() {
   hb=$!
   # install.sh sets the watcher up again at its end; PIPESHUB_UPDATER_RUN keeps it from restarting this very job,
   # makes it exit non-zero when the app does not come up healthy, and stops it where it would ask before going on.
-  if (cd "$COMPOSE_DIR" && PIPESHUB_UPDATER_RUN=1 ./install.sh --upgrade --version "$target" --yes) \
+  if (cd "$COMPOSE_DIR" && load_settings && PIPESHUB_UPDATER_RUN=1 ./install.sh --upgrade --version "$target" --yes) \
       </dev/null >>"$LOG_FILE" 2>&1; then rc=0; else rc=1; fi
   kill "$hb" 2>/dev/null || true
   wait "$hb" 2>/dev/null || true
@@ -217,8 +221,39 @@ handle() {
   fi
 }
 
-skip() { # args: why -> no watcher; the app shows the upgrade command instead
-  rm -f "$OUTBOX/helper.json"
+# Exports the saved settings, each a plain KEY=value line with a key from SETTINGS_KEYS; nothing is evaluated.
+load_settings() {
+  local k v
+  [[ -f "$SETTINGS_FILE" ]] || return 0
+  while IFS='=' read -r k v; do
+    case " $SETTINGS_KEYS " in *" $k "*) export "$k=$v" ;; esac
+  done <"$SETTINGS_FILE"
+}
+
+save_settings() {
+  local k tmp
+  tmp="$(mktemp "$COMPOSE_DIR/.pipeshub-updater.env.XXXXXX")"
+  chmod 600 "$tmp"
+  for k in $SETTINGS_KEYS; do
+    # A value on more than one line is not saved (and install.sh falls back to its default for it).
+    if [[ -n "${!k:-}" && "${!k}" != *$'\n'* ]]; then printf '%s=%s\n' "$k" "${!k}" >>"$tmp"; fi
+  done
+  mv -f "$tmp" "$SETTINGS_FILE"
+}
+
+# The first path under the install folder (but not the app's inbox and outbox), or a folder above it, that every
+# user can write (a sticky folder such as /tmp aside). The root helper runs files from here unattended.
+world_writable() {
+  local d="$COMPOSE_DIR"
+  find "$COMPOSE_DIR" \( -path "$INBOX" -o -path "$OUTBOX" \) -prune -o -perm -0002 ! -type l -print 2>/dev/null | head -1
+  while [[ "$d" != / ]]; do
+    d="$(dirname "$d")"
+    find "$d" -maxdepth 0 -perm -0002 ! -perm -1000 -print 2>/dev/null
+  done | head -1
+}
+
+skip() { # args: why -> no watcher (one set up earlier is removed); the app shows the upgrade command instead
+  remove_watcher >/dev/null 2>&1 || true
   echo "One-click upgrades are not set up: $1. The update notice shows the upgrade command instead."
   exit 0
 }
@@ -251,13 +286,10 @@ EOF
 }
 
 install_watcher() {
-  local os="${PIPESHUB_UPDATER_OS:-$(uname -s)}"
+  local os="${PIPESHUB_UPDATER_OS:-$(uname -s)}" ww
   mkdir -p "$INBOX" "$OUTBOX"
   chmod 755 "$OUTBOX"
-  if [[ "$(env_val IMAGE_SOURCE)" == local ]]; then
-    remove_watcher
-    skip "this install builds the app from source; upgrade it by updating the checkout"
-  fi
+  [[ "$(env_val IMAGE_SOURCE)" != local ]] || skip "this install builds the app from source; upgrade it by updating the checkout"
   # Run by an upgrade this watcher started: reloading it now would stop that upgrade (launchd kills the job).
   if [[ "${PIPESHUB_UPDATER_RUN:-}" == 1 ]]; then write_outbox helper.json '{"protocol":1}'; return 0; fi
   # Set up only where the app can tell its own release (and so offers upgrades) and this helper can check it.
@@ -271,10 +303,9 @@ install_watcher() {
       grep -qi microsoft /proc/version 2>/dev/null && skip "Windows (WSL) is not supported yet"
       [[ -d "${PIPESHUB_SYSTEMD_RUNTIME:-/run/systemd/system}" ]] || skip "this Linux host does not run systemd"
       [[ "$(id -u)" == 0 ]] || skip "setting up the watcher needs root (run install.sh with sudo)"
-      # It runs these files as root later, unattended: none of them may be writable by every user on the host.
-      [[ -z "$(find "$COMPOSE_DIR" "$COMPOSE_DIR/scripts" "$SCRIPT_PATH" "$COMPOSE_DIR/install.sh" "$ENV_FILE" \
-        "$COMPOSE_DIR/docker-compose.yml" -maxdepth 0 -perm -0002 2>/dev/null)" ]] \
-        || skip "the install folder or its files are writable by every user; chmod o-w them first"
+      # It runs files from here as root later, unattended: nothing here, or above here, may be writable by every user.
+      ww="$(world_writable)"
+      [[ -z "$ww" ]] || skip "$ww is writable by every user, and the watcher would run files from here as root; chmod o-w it first"
       chown "$APP_UID:$APP_UID" "$INBOX"
       chmod 700 "$INBOX"
       systemd_units path >"$SYSTEMD_DIR/${UNIT}.path"
@@ -295,13 +326,14 @@ install_watcher() {
       ;;
     *) skip "$os is not supported yet" ;;
   esac
+  save_settings
   write_outbox helper.json '{"protocol":1}'
   echo "One-click upgrades are set up: admins can upgrade from the update notice."
 }
 
 remove_watcher() {
   local os="${PIPESHUB_UPDATER_OS:-$(uname -s)}"
-  rm -f "$OUTBOX/helper.json"
+  rm -f "$OUTBOX/helper.json" "$SETTINGS_FILE"
   # A request left waiting is dropped too, so turning the helper back on never acts on an old click.
   clear_inbox
   rm -rf "$INBOX/request"

@@ -142,6 +142,7 @@ deployment/docker-compose/.engines-src/
 deployment/docker-compose/updates/
 deployment/docker-compose/.pipeshub-upgrade*
 deployment/docker-compose/.pipeshub-updater.out
+deployment/docker-compose/.pipeshub-updater.env
 deployment/docker-compose/pgbackrest.env
 deployment/docker-compose/local-ai/
 deployment/model-server/.env
