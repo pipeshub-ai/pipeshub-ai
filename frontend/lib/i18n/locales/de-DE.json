@@ -768,7 +768,8 @@
     "redo": "Wiederholen",
     "discard": "Verwerfen",
     "showDetails": "Details anzeigen",
-    "clearAll": "Alle entfernen"
+    "clearAll": "Alle entfernen",
+    "discardChanges": "Änderungen verwerfen"
   },
   "units": {
     "bytes": "Bytes",
@@ -2481,7 +2482,8 @@
         "pending": "Ausstehend",
         "expired": "Abgelaufen",
         "deactivated": "Deaktiviert",
-        "blocked": "Gesperrt"
+        "blocked": "Gesperrt",
+        "inactive": "Inaktiv"
       },
       "invite": {
         "title": "Benutzer einladen",
@@ -4560,6 +4562,9 @@
             "retrying": "Neuer Versuch",
             "failed": "Fehlgeschlagen",
             "too_large": "Zu groß",
+            "partial": "Teilweise erstellt",
+            "waiting_on_memory": "Wartet auf Arbeitsspeicher",
+            "deferred_disk": "Wartet auf Speicherplatz",
             "unknown": "Unbekannt"
           }
         },
@@ -5315,6 +5320,8 @@
         "apiToken": "API-Token",
         "credentialsHeading": "Anmeldedaten (optional)",
         "credentialsHint": "Fügen Sie sie jetzt hinzu oder melden Sie sich später auf der Seite des Servers an.",
+        "credentialsHeadingRequired": "Anmeldedaten",
+        "credentialsHintRequired": "Ohne sie lässt sich der Server nicht speichern.",
         "multiEnvIncomplete": "Füllen Sie jede erforderliche Umgebungsvariable aus, oder lassen Sie alle leer, um später zu verbinden.",
         "oauthPairRequired": "Geben Sie sowohl die Client-ID als auch das Client-Secret ein, oder lassen Sie beide leer.",
         "timeoutsHeading": "Zeitlimits",
@@ -5541,6 +5548,12 @@
         "addedSignIn": "{{name}} wurde hinzugefügt. Melden Sie sich in der Liste an, um seine Tools zu nutzen.",
         "emptyBuilder": "Noch keine MCP-Server. Fügen Sie einen hinzu, um diesem Agenten Tools aus Apps wie Linear, Slack oder GitHub zu geben.",
         "noAddedMatch": "Keiner Ihrer Server passt."
+      },
+      "authModes": {
+        "none": "Keine Authentifizierung",
+        "apiToken": "API-Token",
+        "oauth": "OAuth 2.0",
+        "headers": "Benutzerdefinierter Header"
       }
     },
     "bots": {
@@ -5834,7 +5847,20 @@
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
       },
-      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden."
+      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden.",
+      "providersHeading": "Websuche-Anbieter",
+      "providersSubtitle": "Richten Sie beliebige Anbieter ein und wählen Sie dann einen als Standard aus",
+      "providerDescriptions": {
+        "duckduckgo": "Kostenlos, kein API-Schlüssel",
+        "serper": "Schnelle Google-Such-API mit großzügigem kostenlosem Kontingent",
+        "tavily": "Für KI optimierte Such-API",
+        "exa": "Neuronale Websuche-API",
+        "brave": "Unabhängiger Webindex mit eigener API",
+        "searxng": "Selbst gehostete Metasuche, kein API-Schlüssel nötig",
+        "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",
+        "keenable": "Websuche-API; funktioniert ohne Schlüssel, ein Schlüssel hebt die Ratenlimits an",
+        "crawl4ai": "Selbst gehosteter Seitenleser für JavaScript-lastige Websites"
+      }
     },
     "profile": {
       "subtitle": "Verwalten Sie hier alle Ihre persönlichen Profildaten",
@@ -8473,6 +8499,9 @@
       "building": "Der Graph wird erstellt, daher ist die Ansicht möglicherweise unvollständig.",
       "retrying": "Beim Erstellen des Graphen ist ein Problem aufgetreten; es wird erneut versucht.",
       "failed": "Der letzte Graph-Aufbau ist fehlgeschlagen, daher ist diese Ansicht möglicherweise veraltet.",
+      "partial": "Ein Teil des Graphen wird noch erstellt; einige Verknüpfungen können fehlen.",
+      "waiting_on_memory": "Der Graph wartet auf Arbeitsspeicher auf dem Host, daher kann die Ansicht unvollständig sein.",
+      "deferred_disk": "Der Graph wartet auf Speicherplatz auf dem Host, daher kann die Ansicht unvollständig sein.",
       "unknown": "Der Zustand dieses Graphen konnte nicht gelesen werden."
     },
     "empty": {
@@ -11826,5 +11855,17 @@
       "hideDetails": "Details ausblenden",
       "showDetails": "Details einblenden"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} ist verfügbar. Sie verwenden {{current}}.",
+    "whatsNew": "Neuerungen",
+    "howToUpgrade": "So aktualisieren Sie",
+    "hideSteps": "Schritte ausblenden",
+    "comparePlans": "Pläne vergleichen",
+    "composeSteps": "Sichern Sie zuerst Ihre Daten. Führen Sie dann im Ordner mit install.sh aus:",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
+    "dismiss": "Schließen"
   }
 }

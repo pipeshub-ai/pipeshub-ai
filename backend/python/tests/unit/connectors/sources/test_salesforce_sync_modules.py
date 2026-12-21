@@ -136,7 +136,7 @@ async def test_a_deleted_accounts_group_with_a_live_record_is_held_and_goes_once
 
     trashed = {**in_group, "isDeleted": True}  # the record has gone to the trash since
     later, processor = _deletions(MagicMock(), [trashed], sync_point)
-    await later._release_held_account_groups()
+    await later.release_held_account_groups()
     processor.on_record_group_deleted.assert_awaited_once_with(ACCOUNT_ID, "conn-1")
     assert sync_point.values[HELD_ACCOUNT_GROUPS_KEY] == {"accountIds": []}
 
@@ -145,7 +145,7 @@ async def test_a_deleted_accounts_group_with_a_live_record_is_held_and_goes_once
 async def test_a_held_account_restored_since_keeps_its_group() -> None:
     sync_point = _SyncPoint({HELD_ACCOUNT_GROUPS_KEY: {"accountIds": [ACCOUNT_ID]}})
     d, processor = _deletions(MagicMock(), [], sync_point, live=(ACCOUNT_ID,))
-    await d._release_held_account_groups()
+    await d.release_held_account_groups()
     processor.on_record_group_deleted.assert_not_awaited()
     assert sync_point.values[HELD_ACCOUNT_GROUPS_KEY] == {"accountIds": []}
 
@@ -173,7 +173,7 @@ async def test_an_upgraded_install_lists_once_what_was_deleted_before() -> None:
     source = _source(SalesforceResponse(success=True, data={}))
     other = {**DEAL, "id": "r2", "externalRecordId": "006000000000002AAA"}
     d, processor = _deletions(source, [DEAL, other], _SyncPoint(), live=["006000000000002AAA"])
-    await d._run_one("59.0", "Opportunity", NOW)
+    await d.run_one("59.0", "Opportunity", NOW)
     processor.on_record_deleted.assert_awaited_once_with(record_id="r1")
     source.s_object_get_deleted.assert_not_awaited()
 
@@ -199,7 +199,7 @@ async def test_a_record_restored_since_its_delete_is_kept() -> None:
         "latestDateCovered": "2026-01-01T00:09:00.000+0000"}))
     sync_point = _SyncPoint({"deleted_Opportunity": {"lastSyncTimestamp": NOW}})
     d, processor = _deletions(source, [DEAL], sync_point, live=["006000000000001AAA"])
-    await d._run_one("59.0", "Opportunity", NOW)
+    await d.run_one("59.0", "Opportunity", NOW)
     processor.on_record_deleted.assert_not_awaited()
 
 
@@ -209,7 +209,7 @@ async def test_a_failed_read_removes_nothing_and_keeps_the_checkpoint() -> None:
     sync_point = _SyncPoint({"deleted_Opportunity": {"lastSyncTimestamp": NOW}})
     d, processor = _deletions(source, [DEAL], sync_point)
     with pytest.raises(DeletionReadError):
-        await d._run_one("59.0", "Opportunity", NOW)
+        await d.run_one("59.0", "Opportunity", NOW)
     processor.on_record_deleted.assert_not_awaited()
     assert sync_point.values["deleted_Opportunity"] == {"lastSyncTimestamp": NOW}
 
@@ -221,7 +221,7 @@ async def test_a_purged_log_lists_every_live_id_instead() -> None:
     other = {**DEAL, "id": "r2", "externalRecordId": "006000000000002AAA"}
     sync_point = _SyncPoint({"deleted_Opportunity": {"lastSyncTimestamp": NOW}})
     d, processor = _deletions(source, [DEAL, other], sync_point, live=["006000000000002AAA"])
-    await d._run_one("59.0", "Opportunity", NOW)
+    await d.run_one("59.0", "Opportunity", NOW)
     processor.on_record_deleted.assert_awaited_once_with(record_id="r1")
 
 
@@ -239,7 +239,7 @@ async def test_a_listing_that_fails_removes_nothing() -> None:
     d = SalesforceDeletions(source, processor, _store([DEAL]), sync_point, "conn-1", LOG,
                             now_ms=lambda: NOW + 10 * 60_000, list_ids=failing)
     with pytest.raises(RuntimeError):
-        await d._run_one("59.0", "Opportunity", NOW)
+        await d.run_one("59.0", "Opportunity", NOW)
     processor.on_record_deleted.assert_not_awaited()
 
 

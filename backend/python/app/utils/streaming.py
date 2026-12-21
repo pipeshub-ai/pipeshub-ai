@@ -876,6 +876,7 @@ async def call_aiter_llm_stream_simple(
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
             quote_memo=quote_memo,
+            report_unresolved=True,
         )
         yield {
             "event": "complete",

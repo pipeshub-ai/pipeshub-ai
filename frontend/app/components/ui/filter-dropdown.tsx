@@ -583,6 +583,8 @@ export function FilterDropdown({
       )}
 
       <Popover.Content
+        // The popover is a dialog: it takes the filter's name, as its trigger does.
+        aria-label={label}
         side="bottom"
         align="start"
         sideOffset={4}

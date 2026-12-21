@@ -797,7 +797,8 @@
     "redo": "Ripeti",
     "discard": "Scarta",
     "showDetails": "Mostra dettagli",
-    "clearAll": "Cancella tutto"
+    "clearAll": "Cancella tutto",
+    "discardChanges": "Scarta modifiche"
   },
   "units": {
     "bytes": "Byte",
@@ -2550,7 +2551,8 @@
         "pending": "In attesa",
         "expired": "Scaduto",
         "deactivated": "Disattivato",
-        "blocked": "Bloccato"
+        "blocked": "Bloccato",
+        "inactive": "Inattivo"
       },
       "invite": {
         "title": "Invita utenti",
@@ -4740,6 +4742,9 @@
             "retrying": "Nuovo tentativo",
             "failed": "Non riuscito",
             "too_large": "Troppo grande",
+            "partial": "Creato in parte",
+            "waiting_on_memory": "In attesa di memoria",
+            "deferred_disk": "In attesa di spazio su disco",
             "unknown": "Sconosciuto"
           }
         },
@@ -5501,6 +5506,8 @@
         "apiToken": "Token API",
         "credentialsHeading": "Credenziali (facoltative)",
         "credentialsHint": "Aggiungile ora oppure accedi in seguito dalla pagina del server.",
+        "credentialsHeadingRequired": "Credenziali",
+        "credentialsHintRequired": "Sono necessarie per salvare questo server.",
         "multiEnvIncomplete": "Compila tutte le variabili d'ambiente richieste oppure lasciale tutte vuote per connetterti in seguito.",
         "oauthPairRequired": "Inserisci sia il client ID sia il client secret, oppure lasciali entrambi vuoti.",
         "timeoutsHeading": "Timeout",
@@ -5734,6 +5741,12 @@
         "addedSignIn": "{{name}} è stato aggiunto. Accedi dall'elenco per usarne gli strumenti.",
         "emptyBuilder": "Ancora nessun server MCP. Aggiungine uno per dare a questo agente strumenti da app come Linear, Slack o GitHub.",
         "noAddedMatch": "Nessuno dei tuoi server corrisponde."
+      },
+      "authModes": {
+        "none": "Nessuna autenticazione",
+        "apiToken": "Token API",
+        "oauth": "OAuth 2.0",
+        "headers": "Intestazione personalizzata"
       }
     },
     "bots": {
@@ -6283,7 +6296,20 @@
         "title": "La ricerca web non è ancora configurata.",
         "description": "Scegli un provider qui sotto per attivarla. Fino ad allora, le persone della tua organizzazione non possono cercare sul web in chat."
       },
-      "loadError": "Impossibile caricare le impostazioni di ricerca web."
+      "loadError": "Impossibile caricare le impostazioni di ricerca web.",
+      "providersHeading": "Provider di ricerca web",
+      "providersSubtitle": "Configura i provider che preferisci, poi scegline uno come predefinito",
+      "providerDescriptions": {
+        "duckduckgo": "Gratuito, senza chiave API",
+        "serper": "API veloce di Google Search con un piano gratuito generoso",
+        "tavily": "API di ricerca ottimizzata per l'AI",
+        "exa": "API di ricerca web neurale",
+        "brave": "Indice web indipendente con una propria API",
+        "searxng": "Metamotore di ricerca self-hosted, senza chiave API",
+        "firecrawl": "Cerca e legge le pagine, anche sui siti ricchi di JavaScript",
+        "keenable": "API di ricerca web; funziona senza chiave, con una chiave i limiti di richieste aumentano",
+        "crawl4ai": "Lettore di pagine self-hosted per siti ricchi di JavaScript"
+      }
     },
     "profile": {
       "subtitle": "Gestisci qui tutti i dettagli del tuo profilo personale",
@@ -8638,6 +8664,9 @@
       "building": "Il grafo è in costruzione, quindi ciò che vedi potrebbe essere incompleto.",
       "retrying": "La costruzione del grafo ha riscontrato un problema e sta riprovando.",
       "failed": "L'ultima costruzione del grafo non è riuscita, quindi questa vista potrebbe non essere aggiornata.",
+      "partial": "Una parte del grafo è ancora in costruzione; alcuni collegamenti potrebbero mancare.",
+      "waiting_on_memory": "Il grafo è in attesa di memoria sull'host, quindi ciò che vedi potrebbe essere incompleto.",
+      "deferred_disk": "Il grafo è in attesa di spazio su disco sull'host, quindi ciò che vedi potrebbe essere incompleto.",
       "unknown": "Impossibile leggere lo stato di questo grafo."
     },
     "empty": {
@@ -12036,5 +12065,17 @@
       "hideDetails": "Nascondi dettagli",
       "showDetails": "Mostra dettagli"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} è disponibile. Stai usando la {{current}}.",
+    "whatsNew": "Novità",
+    "howToUpgrade": "Come aggiornare",
+    "hideSteps": "Nascondi passaggi",
+    "comparePlans": "Confronta i piani",
+    "composeSteps": "Prima fai un backup dei dati. Poi esegui questo comando nella cartella che contiene install.sh:",
+    "copy": "Copia",
+    "copied": "Copiato",
+    "otherInstalls": "Hai installato in un altro modo, ad esempio con Helm? Segui i passaggi di aggiornamento nelle note di rilascio.",
+    "dismiss": "Chiudi"
   }
 }

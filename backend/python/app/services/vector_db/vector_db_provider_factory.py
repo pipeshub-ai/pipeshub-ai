@@ -19,7 +19,7 @@ from logging import Logger
 from app.config.configuration_service import ConfigurationService
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
-from app.telemetry.modules.db_metrics import instrument_store
+from app.utils.store_timing import announce_store_calls
 
 
 class VectorDBProviderFactory:
@@ -71,7 +71,7 @@ class VectorDBProviderFactory:
                 f"Unsupported VECTOR_DB_TYPE='{provider_type}'. "
                 "Supported values: qdrant, opensearch, redis, pgvector"
             )
-        return govern_vector_traffic(instrument_store(provider, "vector"), lane)
+        return govern_vector_traffic(announce_store_calls(provider, "vector"), lane)
 
     # ------------------------------------------------------------------
     # Provider-specific creators
