@@ -138,25 +138,21 @@ export function describeMemoryStoreContract(
     });
 
     it('an update that requires a current memory writes nothing once a correction replaced it', async () => {
-      const entry = memoryFixture();
-      await store.propose(entry);
-      const current = { status: 'accepted' as const, current: true as const };
-      const retired = await store.update(
-        entry.orgId,
-        entry.memoryId,
-        { supersededBy: 'mem_first', updatedAt: 50 },
-        current,
-      );
-      expect(retired?.supersededBy).to.equal('mem_first');
-      expect(
-        await store.update(entry.orgId, entry.memoryId, { supersededBy: 'mem_second', updatedAt: 51 }, current),
-      ).to.equal(null);
-      expect(await store.update(entry.orgId, entry.memoryId, { content: 'x', updatedAt: 52 }, { current: true })).to.equal(null);
-      expect(await store.get(entry.orgId, entry.memoryId)).to.deep.include({ supersededBy: 'mem_first', updatedAt: 50 });
+      // As an accept of a memory a correction retired while it waited for review, and an edit of a replaced memory.
+      const waiting = { status: 'proposed' as const, current: true as const };
+      const retired = memoryFixture({ status: 'proposed', supersededBy: 'mem_fix' });
+      await store.propose(retired);
+      expect(await store.update(retired.orgId, retired.memoryId, { status: 'accepted', updatedAt: 51 }, waiting)).to.equal(null);
+      expect(await store.update(retired.orgId, retired.memoryId, { content: 'x', updatedAt: 52 }, { current: true })).to.equal(null);
+      expect(await store.get(retired.orgId, retired.memoryId)).to.deep.equal(retired);
       // The status still counts with it.
-      const proposed = memoryFixture({ status: 'proposed' });
-      await store.propose(proposed);
-      expect(await store.update(proposed.orgId, proposed.memoryId, { updatedAt: 53 }, current)).to.equal(null);
+      const current = memoryFixture({ status: 'proposed' });
+      await store.propose(current);
+      expect(await store.update(current.orgId, current.memoryId, { updatedAt: 53 }, { status: 'pending', current: true })).to.equal(null);
+      expect(await store.update(current.orgId, current.memoryId, { status: 'accepted', updatedAt: 54 }, waiting)).to.deep.include({
+        status: 'accepted',
+        updatedAt: 54,
+      });
     });
 
     describe('updateCorrection: the correction and the memory it replaces move together, or neither does', () => {
