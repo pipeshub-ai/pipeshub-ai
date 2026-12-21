@@ -114,9 +114,7 @@ describe('the phone sheet in a project chat', () => {
     // Untick Launch Notes: the question is narrowed to what is left of the project's own sources.
     const row = screen.getByText('Launch Notes').closest('[class*="rt-Flex"]') as HTMLElement;
     fireEvent.click(within(row.parentElement as HTMLElement).getAllByRole('checkbox')[0]);
-    const narrowed = useChatStore.getState().projectKnowledgeScope;
-    expect(narrowed?.kb ?? []).not.toContain('kb-notes');
-    for (const id of narrowed?.kb ?? []) expect(['kb-notes', 'kb-board']).toContain(id);
+    expect(useChatStore.getState().projectKnowledgeScope).toMatchObject({ apps: [], kb: ['kb-board'] });
     expect(onSelectionChange).not.toHaveBeenCalled();
   });
 
