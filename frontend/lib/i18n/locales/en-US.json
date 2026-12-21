@@ -785,7 +785,8 @@
     "redo": "Redo",
     "discard": "Discard",
     "showDetails": "Show details",
-    "clearAll": "Clear all"
+    "clearAll": "Clear all",
+    "discardChanges": "Discard changes"
   },
   "units": {
     "bytes": "Bytes",
@@ -2503,7 +2504,8 @@
         "pending": "Pending",
         "expired": "Expired",
         "deactivated": "Deactivated",
-        "blocked": "Blocked"
+        "blocked": "Blocked",
+        "inactive": "Inactive"
       },
       "invite": {
         "title": "Invite users",
@@ -5676,6 +5678,12 @@
         "addedSignIn": "{{name}} is added. Sign in to it from the list to use its tools.",
         "emptyBuilder": "No MCP servers yet. Add one to give this agent tools from apps like Linear, Slack or GitHub.",
         "noAddedMatch": "None of your servers match."
+      },
+      "authModes": {
+        "none": "No authentication",
+        "apiToken": "API token",
+        "oauth": "OAuth 2.0",
+        "headers": "Custom header"
       }
     },
     "bots": {
@@ -6223,7 +6231,20 @@
         "title": "Web search isn't set up yet.",
         "description": "Pick a provider below to turn it on. Until then, people in your organization can't search the web in chat."
       },
-      "loadError": "Couldn't load web search settings."
+      "loadError": "Couldn't load web search settings.",
+      "providersHeading": "Web Search Providers",
+      "providersSubtitle": "Configure any providers you want, then pick one as the default",
+      "providerDescriptions": {
+        "duckduckgo": "Free, no API key",
+        "serper": "Fast Google Search API with generous free tier",
+        "tavily": "AI-optimised search API",
+        "exa": "Neural web search API",
+        "brave": "Independent web index with its own API",
+        "searxng": "Self-hosted metasearch, no API key needed",
+        "firecrawl": "Searches and reads pages, including JavaScript-heavy sites",
+        "keenable": "Web search API; works without a key, a key raises rate limits",
+        "crawl4ai": "Self-hosted page reader for JavaScript-heavy sites"
+      }
     },
     "profile": {
       "subtitle": "Manage all your personal profile details here",

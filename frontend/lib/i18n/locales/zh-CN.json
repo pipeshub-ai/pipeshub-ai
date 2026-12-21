@@ -782,7 +782,8 @@
     "redo": "重做",
     "discard": "放弃",
     "showDetails": "查看详情",
-    "clearAll": "全部清除"
+    "clearAll": "全部清除",
+    "discardChanges": "放弃更改"
   },
   "units": {
     "bytes": "字节",
@@ -2483,7 +2484,8 @@
         "pending": "待处理",
         "expired": "已过期",
         "deactivated": "已停用",
-        "blocked": "已封锁"
+        "blocked": "已封锁",
+        "inactive": "不活跃"
       },
       "invite": {
         "title": "邀请用户",
@@ -5634,6 +5636,12 @@
         "addedSignIn": "已添加 {{name}}。在列表中登录后即可使用它的工具。",
         "emptyBuilder": "还没有 MCP 服务器。添加一个，让这个智能体使用 Linear、Slack 或 GitHub 等应用的工具。",
         "noAddedMatch": "你的服务器中没有匹配项。"
+      },
+      "authModes": {
+        "none": "无需身份验证",
+        "apiToken": "API 令牌",
+        "oauth": "OAuth 2.0",
+        "headers": "自定义标头"
       }
     },
     "bots": {
@@ -6179,7 +6187,20 @@
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
       },
-      "loadError": "无法加载网页搜索设置。"
+      "loadError": "无法加载网页搜索设置。",
+      "providersHeading": "网络搜索提供商",
+      "providersSubtitle": "配置所需的提供商，然后选择一个作为默认值",
+      "providerDescriptions": {
+        "duckduckgo": "免费，无需 API 密钥",
+        "serper": "快速的 Google 搜索 API，免费额度充足",
+        "tavily": "为 AI 优化的搜索 API",
+        "exa": "基于神经网络的网页搜索 API",
+        "brave": "拥有自有 API 的独立网页索引",
+        "searxng": "自托管元搜索，无需 API 密钥",
+        "firecrawl": "搜索并读取网页，包括大量使用 JavaScript 的网站",
+        "keenable": "网页搜索 API；无需密钥即可使用，提供密钥可提高速率限制",
+        "crawl4ai": "适用于大量使用 JavaScript 网站的自托管网页阅读器"
+      }
     },
     "profile": {
       "subtitle": "在此管理您的所有个人资料信息",

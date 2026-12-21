@@ -1479,6 +1479,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "System Page"
         page.name = "system"
         page.created_by = MagicMock()
@@ -1510,6 +1511,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Page"
         page.name = "page"
         page.created_by = None
@@ -1541,6 +1543,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Updated Page"
         page.name = "updated"
         page.e_tag = "new-etag"
@@ -1615,6 +1618,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Page"
         page.name = "page"
         page.e_tag = "etag"

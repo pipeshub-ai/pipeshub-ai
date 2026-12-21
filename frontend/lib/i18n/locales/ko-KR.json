@@ -782,7 +782,8 @@
     "redo": "다시 실행",
     "discard": "버리기",
     "showDetails": "세부 정보 보기",
-    "clearAll": "모두 지우기"
+    "clearAll": "모두 지우기",
+    "discardChanges": "변경 사항 버리기"
   },
   "units": {
     "bytes": "바이트",
@@ -2483,7 +2484,8 @@
         "pending": "대기 중",
         "expired": "만료됨",
         "deactivated": "비활성화됨",
-        "blocked": "차단됨"
+        "blocked": "차단됨",
+        "inactive": "비활성"
       },
       "invite": {
         "title": "사용자 초대",
@@ -5634,6 +5636,12 @@
         "addedSignIn": "{{name}}이(가) 추가되었습니다. 도구를 사용하려면 목록에서 로그인하세요.",
         "emptyBuilder": "아직 MCP 서버가 없습니다. Linear, Slack, GitHub 같은 앱의 도구를 이 에이전트에 주려면 하나를 추가하세요.",
         "noAddedMatch": "일치하는 서버가 없습니다."
+      },
+      "authModes": {
+        "none": "인증 없음",
+        "apiToken": "API 토큰",
+        "oauth": "OAuth 2.0",
+        "headers": "사용자 지정 헤더"
       }
     },
     "bots": {
@@ -6179,7 +6187,20 @@
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
       },
-      "loadError": "웹 검색 설정을 불러오지 못했습니다."
+      "loadError": "웹 검색 설정을 불러오지 못했습니다.",
+      "providersHeading": "웹 검색 제공업체",
+      "providersSubtitle": "원하는 제공업체를 구성한 다음 하나를 기본값으로 선택하세요",
+      "providerDescriptions": {
+        "duckduckgo": "무료, API 키 불필요",
+        "serper": "넉넉한 무료 등급을 제공하는 빠른 Google 검색 API",
+        "tavily": "AI에 최적화된 검색 API",
+        "exa": "신경망 기반 웹 검색 API",
+        "brave": "자체 API를 갖춘 독립 웹 인덱스",
+        "searxng": "자체 호스팅 메타검색, API 키 불필요",
+        "firecrawl": "JavaScript가 많은 사이트를 포함해 페이지를 검색하고 읽습니다",
+        "keenable": "웹 검색 API로, 키 없이도 작동하며 키를 쓰면 요청 한도가 늘어납니다",
+        "crawl4ai": "JavaScript가 많은 사이트를 위한 자체 호스팅 페이지 리더"
+      }
     },
     "profile": {
       "subtitle": "개인 프로필 정보를 여기에서 관리합니다",

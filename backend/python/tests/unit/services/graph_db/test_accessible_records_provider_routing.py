@@ -7,6 +7,7 @@ order, the metadata-filter bypass, and the permission-model routing.
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,6 +15,8 @@ import pytest
 from app.config.constants.arangodb import Connectors, PermissionModel
 from app.services.cache.accessible_records_cache import AccessibleRecordsCache
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from tests.support import graph_read_errors
+from tests.support.log_capture import failure_line
 
 ORG = "org-1"
 USER = "user-1"
@@ -66,6 +69,9 @@ def _provider(cache=None, apps=None) -> Neo4jProvider:
     provider._get_all_virtual_ids_for_connector = AsyncMock(return_value={})
     provider._get_kb_virtual_ids_for_kb = AsyncMock(return_value={})
     provider._get_accessible_kb_ids = AsyncMock(return_value=[])
+    # An app-level map holds candidates that each request verifies and decides (test_app_level_connector_read.py); here, all admitted.
+    provider._decide_app_candidates = AsyncMock(side_effect=lambda user_id, org_id, connector_id, found, pinned=None: (
+        dict(found) if pinned is None else {v: found[v] for v in pinned if v in found}))
     return provider
 
 
@@ -111,7 +117,7 @@ class TestPermissionModelRouting:
         await provider.get_accessible_virtual_record_ids(USER, ORG)
 
         assert cache.routes == [("capp", "conn-app")]
-        provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app")
+        provider._get_all_virtual_ids_for_connector.assert_awaited_once_with("conn-app", org_id=ORG)
         provider._get_virtual_ids_for_connector.assert_not_called()
 
     async def test_record_level_connector_uses_the_per_user_entry(self) -> None:
@@ -295,7 +301,7 @@ class TestMergeOrder:
         ]
         provider = _provider(cache, apps=apps)
         ids = {"conn-a": "rec-9", "conn-b": "rec-1"}
-        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid: {"vr-1": ids[cid]})
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=lambda cid, **_: {"vr-1": ids[cid]})
 
         out = await provider.get_accessible_virtual_record_ids(
             USER, ORG, filters={"apps": ["conn-a", "conn-b"]}
@@ -370,16 +376,45 @@ class TestConnectorFallback:
         async def boom(*args, **kwargs):
             raise RuntimeError("redis exploded")
 
-        cache.get_or_compute_app_connector = boom
-        provider = _provider(cache, apps=[APP_LEVEL_CONNECTOR])
+        cache.get_or_compute_user_connector = boom
+        provider = _provider(cache, apps=[RECORD_LEVEL_CONNECTOR])
         provider._get_virtual_ids_for_connector = AsyncMock(return_value={"vr-1": "rec-1"})
 
         out = await provider.get_accessible_virtual_record_ids(USER, ORG)
 
         assert out == {"vr-1": "rec-1"}
         provider._get_virtual_ids_for_connector.assert_awaited_once_with(
-            USER, ORG, "conn-app", None, raise_on_error=False
+            USER, ORG, "conn-rec", None, raise_on_error=False
         )
+
+    async def test_a_failed_whole_app_read_raises_and_is_never_walked(self) -> None:
+        """The walk leaves out a record that only belongs to an app that opens every record, so it cannot stand in for the whole-app read."""
+        provider = _provider(RecordingCache(), apps=[APP_LEVEL_CONNECTOR, RECORD_LEVEL_CONNECTOR])
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=graph_read_errors.unmarked())
+        provider._get_virtual_ids_for_connector = AsyncMock(return_value={"vr-rec": "rec-rec"})
+
+        with pytest.raises(ConnectionError):
+            await provider.get_accessible_virtual_record_ids(USER, ORG, raise_on_error=True)
+
+        assert all(c.args[2] != "conn-app" for c in provider._get_virtual_ids_for_connector.await_args_list)
+
+    @pytest.mark.parametrize(("make_error", "error_class", "level"), graph_read_errors.CASES)
+    async def test_a_failed_whole_app_read_answers_nothing_for_that_app_and_logs_once(
+        self, caplog, make_error, error_class, level
+    ) -> None:
+        provider = _provider(RecordingCache(), apps=[APP_LEVEL_CONNECTOR, RECORD_LEVEL_CONNECTOR])
+        provider.logger = logging.getLogger("test.accessible_records_routing")
+        provider._get_all_virtual_ids_for_connector = AsyncMock(side_effect=make_error())
+        provider._get_virtual_ids_for_connector = AsyncMock(return_value={"vr-rec": "rec-rec"})
+        caplog.set_level(logging.DEBUG, logger="test.accessible_records_routing")
+
+        out = await provider.get_accessible_virtual_record_ids(USER, ORG)
+
+        assert out == {"vr-rec": "rec-rec"}
+        assert all(c.args[2] != "conn-app" for c in provider._get_virtual_ids_for_connector.await_args_list)
+        fields = failure_line(caplog.records, "graph.provider.failed", error_class, level, *graph_read_errors.SENTINELS,
+                              handler="_get_connector_virtual_ids_cached")
+        assert (fields["op"], fields["connector_id"]) == ("_get_connector_virtual_ids_cached", "conn-app")
 
 
 class TestKbReclassificationFromAppsFilter:

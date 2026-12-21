@@ -780,7 +780,8 @@
     "redo": "Rehacer",
     "discard": "Descartar",
     "showDetails": "Ver detalles",
-    "clearAll": "Borrar todo"
+    "clearAll": "Borrar todo",
+    "discardChanges": "Descartar cambios"
   },
   "units": {
     "bytes": "Bytes",
@@ -2528,7 +2529,8 @@
         "pending": "Pendiente",
         "expired": "Expirado",
         "deactivated": "Desactivado",
-        "blocked": "Bloqueado"
+        "blocked": "Bloqueado",
+        "inactive": "Inactivo"
       },
       "invite": {
         "title": "Invitar usuarios",
@@ -5629,6 +5631,12 @@
         "addedSignIn": "Se ha añadido {{name}}. Inicia sesión desde la lista para usar sus herramientas.",
         "emptyBuilder": "Aún no hay servidores MCP. Añade uno para dar a este agente herramientas de apps como Linear, Slack o GitHub.",
         "noAddedMatch": "Ninguno de tus servidores coincide."
+      },
+      "authModes": {
+        "none": "Sin autenticación",
+        "apiToken": "Token de API",
+        "oauth": "OAuth 2.0",
+        "headers": "Encabezado personalizado"
       }
     },
     "bots": {
@@ -5922,7 +5930,20 @@
         "title": "La búsqueda web aún no está configurada.",
         "description": "Elige un proveedor abajo para activarla. Hasta entonces, nadie de tu organización puede buscar en la web desde el chat."
       },
-      "loadError": "No se ha podido cargar la configuración de la búsqueda web."
+      "loadError": "No se ha podido cargar la configuración de la búsqueda web.",
+      "providersHeading": "Proveedores de búsqueda web",
+      "providersSubtitle": "Configura los proveedores que quieras y elige uno como predeterminado",
+      "providerDescriptions": {
+        "duckduckgo": "Gratis, sin clave de API",
+        "serper": "API rápida de búsqueda de Google con un plan gratuito generoso",
+        "tavily": "API de búsqueda optimizada para IA",
+        "exa": "API de búsqueda web neuronal",
+        "brave": "Índice web independiente con su propia API",
+        "searxng": "Metabuscador autoalojado, sin clave de API",
+        "firecrawl": "Busca y lee páginas, incluidos sitios con mucho JavaScript",
+        "keenable": "API de búsqueda web; funciona sin clave y con una clave aumentan los límites de uso",
+        "crawl4ai": "Lector de páginas autoalojado para sitios con mucho JavaScript"
+      }
     },
     "profile": {
       "subtitle": "Gestiona aquí todos los datos de tu perfil personal",

@@ -896,7 +896,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
@@ -1321,7 +1323,7 @@ exists, `conversation_id` (and `agent_id`, the agent key) is bound to the reques
 | --- | --- |
 | `reason` | how the **client** stream ended: `completed`, `cancelled` (Stop), `upstream_error`, `rejected` (our own deliberate 4xx inside the stream, such as regenerating a message that is not the last), `internal_error`, `client_disconnect` (the browser left before the response ended; `outcome`, `error_class` and `code` still say how the detached run ended) |
 | `outcome` | `success`, `failure` or `partial` (a Stop, or the detached-run cap) |
-| `error_class` | `upstream_5xx` for an error the AI service reported in the stream; the error's class otherwise |
+| `error_class` | for an error the AI service reported in the stream, the class of the HTTP status its `code` maps to (`CODE_STATUS` in `chat-stream-run.ts`, the AI service's own table): `bad_request` for a configuration the user must fix (`mcp_server_config_missing`), `rate_limited`, `timeout`, `upstream_5xx` for `server_error` or an unknown code; the error's class otherwise. A failed stream also records its class on the request context (`markRequestFailed`), for a tracing plug-in to end the request's server span in error |
 | `code` | the AI service's error code (`RUN_ERROR.code`, a failure answer's `errorCode`), `unknown_error` when it is not a snake_case token, `no_response` when the stream ended with neither an answer nor an error, `detached_cap` for the cap |
 | `events`, `bytes`, `ttfb_ms` | SSE frames (`\n\n`) and bytes received from the AI service; the handler's start to its first byte (absent when none came) |
 | `duration_ms`, `route` | the handler's start to the end line; the route template |
