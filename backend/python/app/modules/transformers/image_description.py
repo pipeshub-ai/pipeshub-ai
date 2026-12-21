@@ -174,7 +174,7 @@ class ImageDescriber:
         vlm = await self._vision_model()
         if vlm is None:
             self.logger.debug(
-                "No multimodal indexing model configured; %d image(s) keep whatever "
+                "No configured model reads images; %d image(s) keep whatever "
                 "captions the parser found", len(pending),
             )
             return reused
@@ -296,23 +296,23 @@ class ImageDescriber:
         block.image_metadata.description = description
 
     async def _vision_model(self) -> "BaseChatModel | None":
-        """The indexing-role model, or None when it cannot see images.
+        """The model that reads images, or None when no configured model can.
 
-        Same role and resolution the rest of the indexing pipeline uses
-        (`document_extraction.py`, `vectorstore.py`), so a deployment
-        configures one model for indexing and everything follows it.
+        The rule scanned pages follow too (`get_vision_llm`): the indexing role's model when
+        it reads images, else the default or first model that does. A deployment whose
+        indexing model is text-only still gets its pictures read by its vision model.
         """
         from app.utils.aimodels import INDEXING_SDK_RETRIES
-        from app.utils.llm import get_llm_for_role
+        from app.utils.llm import get_vision_llm
 
         try:
-            llm, config = await get_llm_for_role(
-                self.config_service, "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+            found = await get_vision_llm(
+                self.config_service, reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
         except Exception:
-            self.logger.warning("Could not resolve the indexing model", exc_info=True)
+            self.logger.warning("Could not resolve the model that reads images", exc_info=True)
             return None
-        return llm if config.get("isMultimodal") else None
+        return found[0] if found else None
 
 
 __all__ = [

@@ -162,7 +162,13 @@ from app.utils.libreoffice_convert import (
     LibreOfficeCouldNotReadFileError,
     convert_with_libreoffice,
 )
-from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.llm import (
+    get_embedding_model_config,
+    get_llm,
+    get_llm_for_role,
+    load_ai_models,
+    pick_vision_model_config,
+)
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -384,6 +390,16 @@ class Processor:
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
+    async def _any_model_reads_images(self, record_id: str) -> bool:
+        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow."""
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception as e:
+            raise AISettingsUnavailableError(
+                "Could not read the workspace's AI settings", record_id=record_id,
+            ) from e
+        return pick_vision_model_config(ai_models.get("llm")) is not None
+
     async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
         """Process image content, yielding phase completion events."""
         try:
@@ -401,7 +417,7 @@ class Processor:
             _ , config = await self._get_llm_for_role(
                 "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
-            is_multimodal_llm = config.get("isMultimodal")
+            is_multimodal_llm = bool(config.get("isMultimodal")) or await self._any_model_reads_images(record_id)
 
             embedding_config = await get_embedding_model_config(self.config_service)
             is_multimodal_embedding = embedding_config.get("isMultimodal") if embedding_config else False

@@ -36,6 +36,8 @@ def _make_processor():
     """Create a Processor with mocked dependencies."""
     logger = MagicMock()
     config_service = MagicMock()
+    # Saved AI settings with no model: the vision check reads them.
+    config_service.get_config = AsyncMock(return_value={})
     indexing_pipeline = MagicMock()
     graph_provider = AsyncMock()
     parsers = {}
@@ -410,6 +412,29 @@ class TestProcessImage:
         assert len(events) == 2
         fields = gp.update_node.await_args.args[2]
         assert fields["indexingStatus"] == ProgressStatus.ENABLE_MULTIMODAL_MODELS.value
+
+    @pytest.mark.asyncio
+    async def test_text_only_indexing_model_with_a_vision_model_configured_reads_the_image(self) -> None:
+        """A text-only indexing model does not leave an image unread when another configured model reads images."""
+        proc, _, gp, config_service = _make_processor()
+        gp.get_document.return_value = {"_key": "rec-1", "mimeType": "image/png", "recordType": "FILE"}
+        config_service.get_config = AsyncMock(return_value={"llm": [
+            {"provider": "openAI", "isDefault": True, "configuration": {"model": "text"}},
+            {"provider": "anthropic", "isMultimodal": True, "configuration": {"model": "vision"}},
+        ]})
+        parser = MagicMock()
+        parser.parse_image.side_effect = RuntimeError("parsed")
+        proc.parsers = {"png": parser}
+
+        with patch("app.events.processor.get_llm_for_role", new_callable=AsyncMock) as mock_llm:
+            mock_llm.return_value = (MagicMock(), {"isMultimodal": False})
+            with patch("app.events.processor.get_embedding_model_config", new_callable=AsyncMock) as mock_emb:
+                mock_emb.return_value = {"isMultimodal": False}
+                with pytest.raises(Exception, match="parsed"):
+                    await _collect(proc.process_image("rec-1", b"img", "vr-1"))
+
+        parser.parse_image.assert_called_once()
+        gp.update_node.assert_not_awaited()
 
     @pytest.mark.parametrize(
         ("parsing_before", "parsing_written"),

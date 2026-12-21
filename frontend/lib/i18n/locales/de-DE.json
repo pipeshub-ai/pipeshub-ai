@@ -3214,6 +3214,8 @@
         "indexingRoleDescription": "Modell für Dokumentzusammenfassung, Klassifizierung und Datenextraktion während der Indizierung. Ein kleineres, kostengünstigeres Modell reduziert Kosten.",
         "indexingRoleAssigned": "Verwende {{model}} für die Indizierung",
         "indexingRoleFallback": "Nicht gesetzt – fällt auf Ihr Abfragemodell zurück.",
+        "noImageReader": "Kein konfiguriertes Modell kann Bilder lesen, daher werden gescannte PDFs, Bilddateien und Text in Bildern nicht indexiert. Fügen Sie ein Modell mit aktiviertem Multimodal hinzu und wählen Sie es als Indexierungsmodell.",
+        "imageReaderOther": "Bilder und gescannte Seiten liest {{model}}, weil das Indexierungsmodell keine Bilder lesen kann.",
         "requiredHint": "Bitte wählen Sie das Verhalten des Indizierungsmodells, um fortzufahren.",
         "useDefaultModel": "Wie Abfragemodell",
         "selectModel": "Modell auswählen",

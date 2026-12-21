@@ -3293,6 +3293,8 @@
         "indexingRoleDescription": "인덱싱 중 문서 요약, 분류, 데이터 추출에 사용되는 모델입니다. 비용 절감을 위해 더 작고 비용 효율적인 모델을 할당하세요.",
         "indexingRoleAssigned": "인덱싱에 {{model}} 사용 중",
         "indexingRoleFallback": "설정되지 않음 — 질의 모델을 대신 사용합니다.",
+        "noImageReader": "이미지를 읽는 모델이 구성되어 있지 않아 스캔한 PDF, 이미지 파일, 그림 속 텍스트가 색인되지 않습니다. 멀티모달을 켠 모델을 추가한 뒤 색인 모델로 선택하세요.",
+        "imageReaderOther": "색인 모델이 이미지를 읽을 수 없어 이미지와 스캔한 페이지는 {{model}}이(가) 읽습니다.",
         "requiredHint": "계속하려면 인덱싱 모델의 동작 방식을 선택하세요.",
         "useDefaultModel": "질의 모델과 동일",
         "selectModel": "모델 선택",

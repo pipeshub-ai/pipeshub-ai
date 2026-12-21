@@ -3274,6 +3274,8 @@
         "indexingRoleDescription": "Modelo para resúmenes de documentos, clasificación y extracción de datos durante la indexación. Asigna un modelo más pequeño y económico para reducir costes.",
         "indexingRoleAssigned": "Usando {{model}} para indexación",
         "indexingRoleFallback": "No asignado — usa el modelo de consulta por defecto.",
+        "noImageReader": "Ningún modelo configurado lee imágenes, así que los PDF escaneados, los archivos de imagen y el texto dentro de imágenes no se indexan. Añade un modelo con Multimodal activado y elígelo como modelo de indexación.",
+        "imageReaderOther": "Las imágenes y las páginas escaneadas las lee {{model}}, porque el modelo de indexación no puede leer imágenes.",
         "requiredHint": "Elija cómo debe comportarse el modelo de indexación para continuar.",
         "useDefaultModel": "Igual que el modelo de consulta",
         "selectModel": "Seleccionar un modelo",

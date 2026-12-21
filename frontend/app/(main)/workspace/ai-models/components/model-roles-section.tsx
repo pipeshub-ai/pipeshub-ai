@@ -16,6 +16,21 @@ import { MODEL_ROLE_NAMES } from '../types';
 
 const EMPTY_ROLES: Record<string, ModelRoleAssignment> = {};
 
+/**
+ * The model that reads images (scanned pages, image files, text inside pictures), by the indexing service's rule:
+ * the indexing model when it reads images, else the default model when it does, else the first one that does.
+ */
+export function imageReadingModel(
+  models: ConfiguredModel[],
+  indexingModelKey?: string
+): ConfiguredModel | undefined {
+  const readsImages = (m: ConfiguredModel) => Boolean(m.isMultimodal || m.configuration?.isMultimodal);
+  const indexing = models.find((m) => m.modelKey === indexingModelKey);
+  if (indexing && readsImages(indexing)) return indexing;
+  const vision = models.filter(readsImages);
+  return vision.find((m) => m.isDefault) ?? vision[0];
+}
+
 interface ModelRolesSectionProps {
   configuredModels: Record<string, ConfiguredModel[]>;
   /**
@@ -95,6 +110,22 @@ export function ModelRolesSection({
   const assignedIndexingModel = indexingAssignment
     ? indexingCandidates.find((m) => m.modelKey === indexingAssignment.modelKey)
     : undefined;
+
+  const effectiveIndexingModel = assignedIndexingModel ?? defaultLlm;
+  const imageReader = imageReadingModel(indexingCandidates, effectiveIndexingModel?.modelKey);
+  const imageNotice =
+    indexingCandidates.length === 0 ? null : !imageReader ? (
+      <Flex align="start" gap="1" data-testid="image-reader-missing">
+        <MaterialIcon name="warning" size={13} style={{ color: 'var(--amber-11)', marginTop: 2 }} />
+        <Text size="1" style={{ color: 'var(--amber-11)', lineHeight: '1.5' }}>
+          {t('workspace.aiModels.roles.noImageReader')}
+        </Text>
+      </Flex>
+    ) : imageReader.modelKey !== effectiveIndexingModel?.modelKey ? (
+      <Text size="1" data-testid="image-reader-other" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
+        {t('workspace.aiModels.roles.imageReaderOther', { model: modelLabel(imageReader) })}
+      </Text>
+    ) : null;
 
   const handleIndexingRoleChange = useCallback(
     async (value: string) => {
@@ -311,6 +342,8 @@ export function ModelRolesSection({
                   : t('workspace.aiModels.roles.indexingRoleFallback')}
               </Text>
             )}
+
+            {imageNotice}
           </Flex>
         </Flex>
 
@@ -413,6 +446,7 @@ export function ModelRolesSection({
             {!loading && indexingSelect}
           </Flex>
         </Flex>
+        {imageNotice && <Box style={{ paddingBottom: 14 }}>{imageNotice}</Box>}
       </Box>
     </Box>
   );

@@ -3293,6 +3293,8 @@
         "indexingRoleDescription": "在索引期間用於文件摘要、分類與資料擷取的模型。指派較小、具成本效益的模型以降低成本。",
         "indexingRoleAssigned": "索引使用 {{model}}",
         "indexingRoleFallback": "未設定——將改用您的查詢模型。",
+        "noImageReader": "沒有已設定的模型能讀取影像，因此掃描版 PDF、影像檔案和圖片中的文字不會被索引。請新增一個開啟多模態的模型，並將其設為索引模型。",
+        "imageReaderOther": "由於索引模型無法讀取影像，影像和掃描頁面由 {{model}} 讀取。",
         "requiredHint": "請先選擇索引模型的運作方式，才能繼續。",
         "useDefaultModel": "與查詢模型相同",
         "selectModel": "選取模型",

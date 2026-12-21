@@ -23,11 +23,15 @@ from app.utils.aimodels import (
     get_stt_model,
     get_tts_model,
     is_local_cpu_embedding_provider,
+    is_multimodal_llm,
     rate_limit_of,
 )
+from app.utils.error_class import log_failure
 from app.utils.model_placement import model_placement
 from app.utils.run_model_scope import scoped_helper_model, scoped_image_model
 from harness_core.access.errors import AccessPolicyUnavailable
+
+_logger = logging.getLogger(__name__)
 
 # Users read these as a file's failure reason or a chat error, so each says what to do next.
 LLM_MISSING_FOR_FILE = (
@@ -377,7 +381,7 @@ async def _try_resolve_role_llm(
     *,
     reasoning_effort: str | None = None,
     sdk_retries: int | None = None,
-) -> Tuple[BaseChatModel, dict[str, Any]] | None:
+) -> tuple[BaseChatModel, dict[str, Any]] | None:
     """Resolve modelRoles assignment to an instantiated LLM, or None."""
     model_roles: dict = (ai_models or {}).get("modelRoles") or {}
     assignment = model_roles.get(role)
@@ -456,6 +460,49 @@ async def get_llm_for_role(
         pass
 
     return await get_llm(config_service, reasoning_effort=reasoning_effort or "low", sdk_retries=sdk_retries)
+
+
+def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:
+    """The model that reads images when the indexing role's cannot: the default model if it reads images, else the
+    first one that does, else None. Scanned pages (VLM OCR) and image descriptions both follow this rule."""
+    configs = [c for c in llm_configs if isinstance(c, dict)] if isinstance(llm_configs, list) else []
+    vision = [c for c in configs if is_multimodal_llm(c)]
+    return next((c for c in vision if c.get("isDefault")), vision[0] if vision else None)
+
+
+async def get_vision_llm(
+    config_service: ConfigurationService,
+    *,
+    reasoning_effort: str | None = None,
+    sdk_retries: int | None = None,
+) -> tuple[BaseChatModel, dict[str, Any]] | None:
+    """The model that reads images: the indexing role's when it reads images, else ``pick_vision_model_config``'s.
+
+    None when no configured model reads images. Raises ``AISettingsUnavailableError`` when the AI settings cannot be
+    read: an outage is never "no model reads images".
+    """
+    try:
+        llm, config = await get_llm_for_role(
+            config_service, "indexing", reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+        )
+        if is_multimodal_llm(config):
+            return llm, config
+    except AISettingsUnavailableError:
+        raise
+    except Exception as e:
+        # The scan below may still find a model that reads images.
+        log_failure(_logger, "vision_model.indexing_role_unresolved", e, level=logging.WARNING, include_error_text=False)
+    try:
+        ai_models = await load_ai_models(config_service, raise_on_error=True)
+    except Exception as e:
+        raise AISettingsUnavailableError("Could not read the workspace's AI settings") from e
+    config = pick_vision_model_config(ai_models.get("llm"))
+    if config is None:
+        return None
+    llm = await build_chat_model(
+        config_service, config["provider"], config, None, reasoning_effort=reasoning_effort, sdk_retries=sdk_retries,
+    )
+    return llm, config
 
 
 async def get_embedding_model_config(config_service: ConfigurationService) -> dict | None:

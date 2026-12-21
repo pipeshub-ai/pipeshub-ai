@@ -17,7 +17,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import { ModelRolesSection } from '../components/model-roles-section';
+import { imageReadingModel, ModelRolesSection } from '../components/model-roles-section';
 import type { ConfiguredModel } from '../types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
@@ -121,5 +121,48 @@ describe('ModelRolesSection cache', () => {
 
     expect(toast.error).not.toHaveBeenCalled();
     expect(screen.getByRole('combobox').textContent).toContain('workspace.aiModels.roles.useDefaultModel');
+  });
+});
+
+describe('which model reads images', () => {
+  const text = { modelKey: 't', provider: 'openAI', isDefault: true, configuration: {} } as ConfiguredModel;
+  const vision = { modelKey: 'v', provider: 'anthropic', isDefault: false, isMultimodal: true, configuration: {} } as ConfiguredModel;
+  const nested = { modelKey: 'n', provider: 'gemini', isDefault: false, configuration: { isMultimodal: true } } as ConfiguredModel;
+
+  it('follows the indexing service: indexing model, then default, then the first that reads images', () => {
+    expect(imageReadingModel([text, vision], 'v')).toBe(vision);
+    expect(imageReadingModel([text, nested, vision], 't')).toBe(nested);
+    expect(imageReadingModel([text, { ...vision, isDefault: true }], undefined)?.modelKey).toBe('v');
+    expect(imageReadingModel([text], 't')).toBeUndefined();
+  });
+
+  describe('notice', () => {
+    beforeEach(() => {
+      installBrowserShims();
+      vi.useFakeTimers();
+      clearSessionCache();
+      api.getRoles.mockResolvedValue({ status: 'ok', modelRoles: {} });
+    });
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+
+    it('warns when no configured model reads images', async () => {
+      await renderSection();
+      expect(screen.getByTestId('image-reader-missing').textContent).toContain('workspace.aiModels.roles.noImageReader');
+    });
+
+    it('names the model that reads images when the indexing model cannot', async () => {
+      await renderSection({ configuredModels: { llm: [text, vision] } });
+      expect(screen.queryByTestId('image-reader-missing')).toBeNull();
+      expect(screen.getByTestId('image-reader-other').textContent).toContain('workspace.aiModels.roles.imageReaderOther');
+    });
+
+    it('says nothing when the indexing model reads images', async () => {
+      await renderSection({ configuredModels: { llm: [{ ...vision, isDefault: true }, text] } });
+      expect(screen.queryByTestId('image-reader-missing')).toBeNull();
+      expect(screen.queryByTestId('image-reader-other')).toBeNull();
+    });
   });
 });
