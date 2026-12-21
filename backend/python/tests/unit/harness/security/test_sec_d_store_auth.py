@@ -235,7 +235,9 @@ def _regenerable() -> str:
 def test_the_wizard_generates_every_required_credential() -> None:
     text = INSTALL.read_text(encoding="utf-8")
     for name in REQUIRED:
-        assert re.search(rf'^\s+{name}="\$\(get_existing_val {name} "\$\(gen_secret \d+\)"\)"', text, re.M), name
+        assert re.search(rf'^\s+{name}="\$\(existing_or_new {name} "\$(\(gen_secret \d+\)|_mongo_pw_new)"\)"', text, re.M), name
+    # MongoDB's is generated unless its volume exists, where ensure_mongo_root_user adds the root user and its password.
+    assert re.search(r'^\s+_mongo_pw_new="\$\(gen_secret \d+\)"$', text, re.M)
 
 
 def test_an_upgrade_heals_every_required_credential_a_store_reads_fresh() -> None:
@@ -262,7 +264,10 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
         "set -euo pipefail",
         f'ENV_FILE="{env_file}"',
         "info() { printf 'INFO %s\\n' \"$*\"; }",
-        _install_function("gen_secret", "env_assignments", "get_existing_val", "persist_env_var", "heal_regenerable_credentials"),
+        _install_function(
+            "gen_secret", "env_assignments", "get_existing_val", "_unquote", "env_unquoted", "env_copy_left",
+            "persist_env_var", "heal_regenerable_credentials",
+        ),
         _regenerable(),
         "heal_regenerable_credentials",
         "echo \"SHELL_KAFKA=${KAFKA_PASSWORD}\"",

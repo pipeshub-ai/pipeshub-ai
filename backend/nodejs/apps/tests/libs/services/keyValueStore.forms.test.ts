@@ -12,6 +12,9 @@ describe('KeyValueStoreService stored forms', () => {
   const C = `${'a1'.repeat(12)}:${'b2'.repeat(8)}:${'c3'.repeat(16)}`;
   let kept: Map<string, unknown>;
   let store: any;
+  // With SECRET_KEY set, a write to a secret-bearing key first reads the key fence through the same store. These tests
+  // are about the stored forms, so they run without a fence, whatever SECRET_KEY an earlier test left in the process.
+  let savedSecretKey: string | undefined;
 
   function service(): KeyValueStoreService {
     (KeyValueStoreService as any).instance = undefined;
@@ -25,6 +28,8 @@ describe('KeyValueStoreService stored forms', () => {
   }
 
   beforeEach(() => {
+    savedSecretKey = process.env.SECRET_KEY;
+    delete process.env.SECRET_KEY;
     kept = new Map();
     store = {
       createKey: sinon.stub().callsFake(async (k: string, v: unknown) => {
@@ -52,7 +57,11 @@ describe('KeyValueStoreService stored forms', () => {
       .returns(createMockLogger());
   });
 
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    if (savedSecretKey === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = savedSecretKey;
+  });
 
   it('reads a JSON-encoded ciphertext as its text, and everything else as kept', async () => {
     const s = service();
@@ -89,5 +98,27 @@ describe('KeyValueStoreService stored forms', () => {
     store.compareAndSet = sinon.stub().resolves(false);
     store.getKey = sinon.stub().rejects(new Error('connection reset'));
     expect(await s.compareAndSet('/q', C, 'new')).to.equal(false);
+  });
+  // The production path: the process has SECRET_KEY set (as the contract tests used to leave it, and as a deployment has it).
+  describe('with SECRET_KEY set', () => {
+    let hadKey: boolean;
+    let previous: string | undefined;
+    beforeEach(() => {
+      hadKey = Object.prototype.hasOwnProperty.call(process.env, 'SECRET_KEY');
+      previous = process.env.SECRET_KEY;
+      process.env.SECRET_KEY = '37b9fd9507a9f825189657837c6338d81e12624a5af33941d1e7cd7604e040bf';
+    });
+    afterEach(() => {
+      if (hadKey) process.env.SECRET_KEY = previous;
+      else delete process.env.SECRET_KEY;
+    });
+
+    it('reads a JSON-encoded ciphertext as its text, and compare-and-sets against it', async () => {
+      const s = service();
+      kept.set('/q', JSON.stringify(C));
+      expect(await s.get('/q')).to.equal(C);
+      expect(await s.compareAndSet('/q', C, 'new')).to.equal(true);
+      expect(kept.get('/q')).to.equal('new');
+    });
   });
 });

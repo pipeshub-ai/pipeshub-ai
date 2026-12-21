@@ -4,7 +4,7 @@ import path from 'node:path';
 
 const LOCALES = path.resolve(__dirname, '../../../../../../lib/i18n/locales');
 // Names of controls and file formats keep their capital inside a sentence.
-const PROPER = new Set(['Author']);
+const PROPER = new Set(['Author', 'Last']);
 
 function leaves(node: unknown, prefix = ''): Array<[string, string]> {
   if (typeof node === 'string') return [[prefix, node]];
@@ -18,7 +18,7 @@ const strings = (locale: string) =>
 describe('composer filter copy (TS-I18N-02)', () => {
   it('exists in every locale', () => {
     const locales = readdirSync(LOCALES).filter((f) => f.endsWith('.json')).map((f) => f.replace('.json', ''));
-    expect(locales).toHaveLength(10);
+    expect(locales).toHaveLength(11);
     for (const locale of locales) expect(strings(locale).length, locale).toBeGreaterThan(15);
   });
 

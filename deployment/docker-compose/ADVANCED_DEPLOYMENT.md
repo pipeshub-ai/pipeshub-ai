@@ -139,6 +139,7 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `APP_MEMSWAP_LIMIT` | combined memory+swap ceiling | `APP_MEMORY_LIMIT` + 6G |
 | `QDRANT_MEMORY_LIMIT` | memory ceiling for the Qdrant container; size it from [vector DB sizing](../../docs/deployment/vector-db-sizing.md) | `6G` |
 | `TELEMETRY_COLLECTION_FLAG` | `true` \| `false` — product metrics/event collection in every service; `false` turns all telemetry code off | empty: on |
+| `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
 
 ### App container memory
 
@@ -653,7 +654,9 @@ Every store starts only with its credential, and the app refuses to start agains
 | Kafka (`broker-kafka`) | `KAFKA_PASSWORD` (user `KAFKA_USERNAME`, default `pipeshub`) | SCRAM-SHA-512. `kafka-init` writes the user at each start, so changing the password and restarting rotates it. ZooKeeper is reachable by Kafka alone. |
 | etcd (`kv-etcd`) | client certificates | TLS with `--client-cert-auth`. `etcd-tls` keeps a CA in its own volume and gives the app, the egress proxy and the sandbox broker one certificate each, renewed before expiry on any start. |
 
-On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn.
+On the hardened profile (`PIPESHUB_HARDENED=true`), the Redis and MongoDB containers also exit with an error when their password is empty, and name the variable on stderr. `STORE_AUTH_CHECK=warn` lets them start without one, for a store protected another way. The compatibility profile is unchanged: they start open and warn, and the app logs one warning at start that names the open stores. The admin health report (`GET /api/v1/health`, `deployment.securityProfile`) says `compatibility` or `hardened`.
+
+An interactive `./install.sh --upgrade` on the compatibility profile offers to switch to the hardened one (Enter accepts). Switching generates the missing store passwords, adds MongoDB's root user to its volume before MongoDB starts with authentication (the data is not changed), and keeps the app port where it is published: an install on every interface gets `APP_BIND_ADDRESS=0.0.0.0` written to `.env` (set `127.0.0.1` to keep it on this machine). Only a new install binds `127.0.0.1` by default. When MongoDB already has its root user but `.env` has no `MONGO_PASSWORD`, the switch stops before it writes or stops anything and says to set the password first. `PIPESHUB_HARDENED=true ./install.sh --upgrade --yes` switches without a prompt; `--yes` alone, or a run with no terminal, keeps the profile.
 
 `install.sh` generates `REDIS_PASSWORD`, `QDRANT_API_KEY`, `MONGO_PASSWORD` and `KAFKA_PASSWORD`. The main
 `docker-compose.yml` renders with any of them empty, and that store then has no login. On the hardened profile the app
@@ -684,18 +687,22 @@ so any tool that can populate the container environment will work.
 
 ### Internal routes and public access
 
-`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `log` records them and lets them through. `deny` answers 404. Left blank (the default), it follows the security profile: `deny` when `PIPESHUB_HARDENED=true`, `log` otherwise. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
+`INTERNAL_ROUTES_PUBLIC_ACCESS` controls requests that reach `/internal/` API routes from outside. `deny` answers 404. `log` records them and lets them through. Left blank (the default), it is `deny` on either security profile. An explicit `log` or `deny` always wins, so an install that sets `log` keeps it.
 
 A request counts as internal only when its source address is loopback (`127.0.0.0/8`, `::1`) or inside `INTERNAL_ROUTES_TRUSTED_CIDRS`, and it carries no `Forwarded`, `X-Forwarded-For` or `X-Real-IP` header. Everything else is public. `log` records the request and lets it through; `deny` answers 404. A private address that is not loopback, such as the Docker gateway that a published port shows for an outside client, is public unless you list it.
 
-`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Malformed entries are ignored with a warning and never widen access.
+`INTERNAL_ROUTES_TRUSTED_CIDRS` is a comma-separated list such as `10.20.0.0/16,fd00::/8`. It is empty by default. Each entry must lie wholly inside private address space (RFC 1918, `100.64.0.0/10`, `fc00::/7`); anything else, including a public or match-all range, is ignored with a warning and never widens access.
 
-- The all-in-one image and the Compose files in this repo run the services in one container and call each other over loopback, so they need nothing.
-- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from before you set `deny`. Check the `log` output first: a service address that is logged would be refused.
+`INTERNAL_ROUTES_TRUSTED_PATHS` limits what a peer in those ranges may reach: a comma-separated list of paths, each starting with `/` and naming an `/internal/` segment. An entry ending in `/` is a prefix, such as `/api/v1/document/internal/paid-results/`; any other entry is that exact path. A listed peer is admitted only on a matching path (a path with `..`, `%`, `\` or `//` never matches); every other internal route stays loopback-only. Unset means a listed peer reaches every internal route. Set but empty, or with no usable entry, means it reaches none (entries that are not valid are ignored with a warning). A listed range admits every address in it (other pods, a node's bridge address, a load balancer that targets pod addresses), so keep it as narrow as you can and enforce it with a NetworkPolicy that your network plugin applies. The Helm chart requires that in deny mode when the parsing pods are enabled, and refuses a CIDR or path the guard would ignore. The base `docker-compose.yml` does not pass this variable to the app container, so a value in `.env` alone does nothing: the parsing overlay passes it, and any other Compose setup that sets `INTERNAL_ROUTES_TRUSTED_CIDRS` should add `INTERNAL_ROUTES_TRUSTED_PATHS` to the `pipeshub-ai` service's `environment` in an override file.
+
+- The all-in-one image, the Compose files in this repo and the Helm chart run Node and the services that call it in one container (one pod on Kubernetes), so those calls arrive over loopback and need nothing. Parsing in its own container or pods is the exception.
+- The parsing overlay (`docker-compose.parsing.yml`) runs parsing in its own container, which calls the app's paid-result routes across the Compose network (`PIPESHUB_NODE_ENDPOINT`, `http://pipeshub-ai:3000` by default). With `deny`, the default, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to that network's range (`docker network inspect`); the overlay sets `INTERNAL_ROUTES_TRUSTED_PATHS` to the paid-result prefix, so that range reaches nothing else. In `log` mode those calls are logged and served. The Helm chart's parsing pods are covered above.
+- If your services call the API across a network, set `INTERNAL_ROUTES_TRUSTED_CIDRS` to the ranges they come from. To find them, set `log` for a while: a service address that is logged is one `deny` refuses.
+- A test stack that calls these routes from the host, through the published port, sets `log` (the `integration/` Compose files do).
 
 A reverse proxy or tunnel that runs on the same host or in the same container reaches the API over loopback. It must set `X-Forwarded-For` (or `Forwarded` or `X-Real-IP`), as nginx, Traefik, Caddy and most load balancers do when configured for it. A proxy that strips these headers makes every public request look internal.
 
-The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so it follows the profile: a typo denies on a hardened install.
+The value is read without regard to case or surrounding spaces. An unknown value is logged at startup and treated as blank, so a typo denies.
 
 These routes also require their scoped token.
 

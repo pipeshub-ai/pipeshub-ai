@@ -71,6 +71,11 @@ _MAX_BASELINE_LIMIT_FRACTION = 0.5
 class ResourceProbe(Protocol):
     def snapshot(self) -> ResourceSnapshot: ...
 
+    def peek(self) -> ResourceSnapshot:
+        """A reading with no side effects: it commits no CPU counter and counts toward no baseline calibration, so the next
+        ``snapshot`` is exactly the one it would have been without the peek. CPU figures are ``None`` (they are deltas)."""
+        ...
+
 
 # ---------------------------------------------------------------------------
 # Low-level file helpers — never raise.
@@ -1007,6 +1012,27 @@ class SystemResourceProbe:
                 mem_limit_bytes=None,
                 mem_working_set_bytes=None,
                 source="error",
+            )
+
+    def peek(self) -> ResourceSnapshot:
+        """Memory as ``snapshot`` reads it, raw, with nothing committed (see ``ResourceProbe.peek``)."""
+        try:
+            cpu_quota = _resolve_cpu_quota()
+            mem_limit, mem_working_set_raw, mem_source = _resolve_memory()
+            return ResourceSnapshot(
+                cpu_quota=cpu_quota, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
+                mem_limit_bytes=mem_limit, mem_working_set_bytes=mem_working_set_raw,
+                mem_working_set_raw_bytes=mem_working_set_raw, mem_baseline_bytes=None, source=f"mem={mem_source},peek",
+            )
+        except Exception as exc:
+            from app.utils.error_class import (
+                log_failure,  # imported here: the lane child processes import this module and must print nothing
+            )
+
+            log_failure(logger, "probe.peek_failed", exc, include_error_text=False, note="falling back to a default snapshot")
+            return ResourceSnapshot(
+                cpu_quota=1.0, cpu_utilisation=None, cpu_throttled_ratio=None, cpu_pressure=None,
+                mem_limit_bytes=None, mem_working_set_bytes=None, source="error",
             )
 
     def _snapshot_unguarded(self) -> ResourceSnapshot:

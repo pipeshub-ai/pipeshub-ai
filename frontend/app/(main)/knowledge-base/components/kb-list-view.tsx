@@ -50,7 +50,7 @@ import {
   mapReindexOptionsToMenuActions,
 } from '../utils/reindex-label';
 import { useCollectionGroupPermissions, isReindexPermissionLocked, type CollectionGroupPermissions } from '../hooks/use-collection-group-permissions';
-import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbExtraColumnWidth } from './kb-column-widths';
+import { ColumnResizeHandle, KB_NAME_MIN, KB_NAME_MIN_PX, kbCol, kbColMin, kbColsMin, kbColVar, useKbColumnWidths, type KbColumn, type KbExtraColumnWidth } from './kb-column-widths';
 import { AuthorName } from './author-name';
 
 /** "SOME_STATUS" → "Some Status", for statuses without a dedicated label. */
@@ -74,6 +74,10 @@ export interface KbListExtraColumns {
   columns: (KbExtraColumnWidth & { label: string })[];
   /** A row's cells for those columns, one per column, each `kbColVar(id, width)` wide with its minimum width. */
   cell: (item: TableItem) => ReactNode;
+  /** Rendered once next to the table, at every width (a panel the row menu or a cell opens). */
+  host?: ReactNode;
+  /** Extra entries for a row's ⋯ menu, placed before Delete. */
+  menuActions?: (item: TableItem) => MenuActionList;
 }
 
 // Type guard to check if item is KnowledgeHubNode
@@ -442,6 +446,8 @@ interface TableRowProps {
   isMobile: boolean;
   /** Author, Size and Created are left out (small screen, or no room in the table). */
   hideDetails: boolean;
+  /** The Author cell; off in Collections, whose uploads carry no author. */
+  showAuthor: boolean;
   hideExtras: boolean;
   extraColumns?: KbListExtraColumns | null;
   onSelect: () => void;
@@ -465,6 +471,7 @@ function TableRow({
   showCheckbox = true,
   isMobile,
   hideDetails,
+  showAuthor,
   hideExtras,
   extraColumns = null,
   onSelect,
@@ -822,7 +829,7 @@ function TableRow({
       )}
 
       {/* Author — hidden below desktop like Size and Created; a dash when the source records none */}
-      {!hideDetails && (
+      {showAuthor && (
         <Flex role="cell" align="center" justify="center" style={{ width: kbCol('author'), minWidth: kbColMin('author'), padding: '0 var(--space-2)', overflow: 'hidden' }}>
           {isKnowledgeHubNode(item) && item.nodeType === 'record' && item.author?.name ? (
             <AuthorName name={item.author.name} />
@@ -948,7 +955,7 @@ function TableRow({
               onMove,
               onDelete,
               groupPermissions,
-              extraActions: menuExtras.actions,
+              extraActions: [...(extraColumns?.menuActions?.(item) ?? []), ...menuExtras.actions],
             })}
           />
           {menuExtras.node}
@@ -963,6 +970,8 @@ interface KbListViewProps {
   selectedItems: Set<string>;
   allSelected: boolean;
   showSourceColumn?: boolean;
+  /** The Author column. Collections leave it out: an uploaded file has no author edge, only its uploader as creator. */
+  showAuthorColumn?: boolean;
   showCheckbox?: boolean;
   extraColumns?: KbListExtraColumns | null;
   sort: SortConfig | AllRecordsSortConfig;
@@ -1005,6 +1014,7 @@ export function KbListView({
   selectedItems,
   allSelected,
   showSourceColumn,
+  showAuthorColumn = true,
   showCheckbox = true,
   extraColumns = null,
   sort,
@@ -1063,12 +1073,14 @@ export function KbListView({
     kbColsMin(showSourceColumn ? ['status', 'source', 'updated'] : ['status', 'updated']) +
     (extraColumns?.columns ?? []).reduce((n, c) => n + c.minWidth, 0);
   const hideExtras = belowDesktop || !fits(coreMin);
-  const hideDetails = hideExtras || !fits(coreMin + kbColsMin(['author', 'size', 'created']));
+  const detailColumns: KbColumn[] = showAuthorColumn ? ['author', 'size', 'created'] : ['size', 'created'];
+  const hideDetails = hideExtras || !fits(coreMin + kbColsMin(detailColumns));
+  const showAuthor = showAuthorColumn && !hideDetails;
   const shownExtras = !hideExtras ? (extraColumns?.columns ?? []) : [];
   const visibleColumns: string[] = [
     ...(!isMobile ? ['status'] : []),
     ...(showSourceColumn && !isMobile ? ['source'] : []),
-    ...(!hideDetails ? ['author', 'size', 'created'] : []),
+    ...(!hideDetails ? detailColumns : []),
     ...(!isMobile ? ['updated'] : []),
     ...shownExtras.map((c) => c.id),
   ];
@@ -1142,10 +1154,10 @@ export function KbListView({
         )}
         {showSourceColumn && !isMobile && resizeHandle('source')}
 
-        {!hideDetails && (
+        {showAuthor && (
           <TableHeaderCell label={t('table.author')} width={kbCol('author')} minWidth={kbColMin('author')} align="center" sort={sort} onSort={onSort} />
         )}
-        {!hideDetails && resizeHandle('author')}
+        {showAuthor && resizeHandle('author')}
 
         {/* Size — hidden below desktop */}
         {!hideDetails && (
@@ -1218,7 +1230,8 @@ export function KbListView({
               { minWidth: KB_NAME_MIN, barWidth: 0.62 },
               ...(!isMobile ? [{ width: kbCol('status'), minWidth: kbColMin('status'), barWidth: 0.45, align: 'center' as const }] : []),
               ...(showSourceColumn && !isMobile ? [{ width: kbCol('source'), minWidth: kbColMin('source'), barWidth: 0.45, align: 'center' as const }] : []),
-              ...(!hideDetails ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }, { width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
+              ...(showAuthor ? [{ width: kbCol('author'), minWidth: kbColMin('author'), barWidth: 0.6 }] : []),
+              ...(!hideDetails ? [{ width: kbCol('size'), minWidth: kbColMin('size'), barWidth: 0.55, align: 'center' as const }, { width: kbCol('created'), minWidth: kbColMin('created'), barWidth: 0.7, align: 'center' as const }] : []),
               ...(!isMobile ? [{ width: kbCol('updated'), minWidth: kbColMin('updated'), barWidth: 0.7, align: 'center' as const }] : []),
               ...shownExtras.map((c) => ({ width: kbColVar(c.id, c.width), minWidth: `${c.minWidth}px`, barWidth: 0.6, align: 'center' as const })),
             ]}
@@ -1241,6 +1254,7 @@ export function KbListView({
             showCheckbox={showCheckbox}
             isMobile={isMobile}
             hideDetails={hideDetails}
+            showAuthor={showAuthor}
             hideExtras={hideExtras}
             extraColumns={extraColumns}
             onSelect={() => onSelectItem(item.id)}

@@ -201,6 +201,8 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
     # Same file (read-only: status of the health checks that are not critical)
     AdminRoute("GET", "/api/v1/health/services/extra"),
+    # Same file (read-only: whether a newer release is out)
+    AdminRoute("GET", "/api/v1/health/updates"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
@@ -444,6 +446,8 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
     "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
+    "api/routes/skills.py::list_versions": "only its editors see past versions",
+    "api/routes/skills.py::get_version": "only its editors see past versions",
     "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::upload_resource": "a shared command is an admin's to change",
     "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",

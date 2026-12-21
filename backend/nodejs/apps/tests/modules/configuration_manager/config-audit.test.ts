@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { auditedConfigStore, configSection } from '../../../src/modules/configuration_manager/utils/config-audit'
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
@@ -31,6 +32,7 @@ import { CONTROL_PLANE_DEPLOYMENT_REVISION, CONTROL_PLANE_TRANSACTION } from '..
 import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
 import { computeDiff, diffHash, docDigest } from '../../../src/modules/ai_mode/preview'
+import * as seam from '../../../src/edition'
 
 // Every admin config write is one INFO `config.<section>.update|delete` line on the `audit` logger, with the admin as
 // `actor`, written after the store accepted it. Service-token (`/internal/`) writes, refused writes and failed writes
@@ -96,6 +98,8 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', createConfigurationManagerRouter(container))
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -331,6 +335,10 @@ describe('Configuration audit events', function () {
       backend.on('GET', '/api/v1/agent/web-search-usage/exa', noAgents)
       sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true)
       sinon.stub(orgUtils, 'findActiveOrgById').resolves({ accountType: 'business' } as never)
+      // The mode-card check can read a store that another build's configuration router registered process-wide: an app
+      // built by an earlier test file in this worker leaves its stub store there. This router registers none, and its
+      // in-memory store holds no inheritance, so the check answers what it would here: none.
+      sinon.stub(seam, 'aiModeCardBlockers').resolves([])
       sinon.stub(smtpTransport, 'smtpSettingsProblem').resolves(null)
       mcpStore = new MemoryKvStore()
       sinon.stub(McpAccessPolicyStore, 'store').returns(mcpStore as never)

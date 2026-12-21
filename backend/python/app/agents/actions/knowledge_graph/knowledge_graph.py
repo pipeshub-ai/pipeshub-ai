@@ -34,7 +34,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_named
 from app.modules.agents.qna.chat_state import (
     ChatState,
     remember_record_ids,
@@ -46,6 +46,13 @@ from app.modules.retrieval.selection_scope import (
     connection_sources_of,
     resolve_user_key,
     unavailable_message,
+)
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    TURN_TIME_RANGE_STATE_KEY,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
 )
 from app.utils.chat_helpers import (
     keep_context_blocks_inside_connection,
@@ -73,16 +80,21 @@ from .ops.record_query import work_guide as _record_work_guide
 from .ops.results import result_text, search_result_summary
 from .ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGE,
     _has_selection,
     browsable_app_ids,
+    ids_by_turn_dates,
+    ids_by_turn_filters,
+    ids_refused_by_turn_filters,
     ids_within_scope,
     navigation_nameable_ids,
     resolve_scope,
     selection_browse_refusal,
+    turn_dates_of,
     turn_picked_sources,
 )
 from .ops.search_budget import RESPONSE_FORMATS
-from .ops.time_range import time_range_to_kh_filters
+from .ops.time_range import records_only, time_range_to_kh_filters
 from .ops.turn_people import ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
@@ -191,6 +203,10 @@ def _lookup_result_summary(args: dict[str, Any], result: "ToolResult") -> str | 
 # Helpers
 # ---------------------------------------------------------------------------
 
+
+def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
+    """The ``gte`` / ``lte`` of each listing window, without its markers (a linked record is a record: the records-only mark says nothing to it)."""
+    return tuple({k: w[k] for k in ("gte", "lte") if w.get(k) is not None} or None if w else None for w in windows)
 
 def _normalize_identifiers(raw: Any) -> list[str]:
     """Accept a string or list of strings from the LLM, always return list[str]."""
@@ -528,7 +544,18 @@ class KnowledgeGraph:
         )
         if time_error is not None:
             return ToolOutput(success=False, error=_time_range_error_message(time_error), error_code=INVALID_CALL)
+        own_dated = bool(time_range)
+        # The turn's dates hold the listing; the call's own only narrow inside them. The root lists only the
+        # connected apps, which are not records: the turn's dates are not theirs to meet.
+        turn_dated = bool(state.get(TURN_TIME_RANGE_STATE_KEY)) and not (node_id is None and depth == 1 and not people)
+        if turn_dated:
+            time_range = turn_window(state, time_range)
         created_at, updated_at = time_range_to_kh_filters(time_range)
+        if turn_dated:
+            # The turn's dates are the records': a folder or group outside them still opens onto the records inside.
+            created_at, updated_at = records_only(created_at, updated_at)
+        # Checked on any cursor, the root's too: a cursor resumes the listing it was issued for, not this call's.
+        cursor_dates = time_range_to_kh_filters(turn_window(state)) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
 
         author_ids: list[str] | None = None
         if people:
@@ -620,21 +647,32 @@ class KnowledgeGraph:
                 # copy is named so the miss is not a broken tool.
                 inside = await ids_within_scope(
                     state, graph_provider, user_key, org_id,
-                    [match.id for match in result.matches],
+                    [match.id for match in result.matches], with_dates=True,
                 )
                 chosen = next((match for match in result.matches if match.id in inside), None)
                 if chosen is None:
                     # A connected app's limit is the most it may learn about: a copy
                     # beyond it reads exactly like no copy at all. So does a copy
                     # outside the turn's people, which may not be named.
-                    if connection_sources_of(state.get("filters")) is not None or turn_people_clauses(state) is not None:
+                    if turn_people_clauses(state) is not None or turn_dates_of(state) is not None:
+                        # A copy the person can open that only the turn's people or dates leave out is said to be.
+                        refused = await ids_refused_by_turn_filters(
+                            state, graph_provider, user_key, org_id, [match.id for match in result.matches],
+                        )
+                        if refused:
+                            return True, OUTSIDE_FILTERS_MESSAGE
+                    if (
+                        connection_sources_of(state.get("filters")) is not None
+                        or turn_people_clauses(state) is not None
+                        or turn_dates_of(state) is not None
+                    ):
                         return False, _no_readable_match(node_id)
                     return True, _copies_outside_selection(node_id, result.matches)
                 node_id = chosen.id
 
         refusal = await selection_browse_refusal(state, graph_provider, user_key, org_id, node_id)
         if refusal:
-            return False, refusal
+            return refusal == OUTSIDE_FILTERS_MESSAGE, refusal
 
         navigator = GraphNavigator(
             graph_provider=graph_provider,
@@ -647,6 +685,12 @@ class KnowledgeGraph:
         )
 
         app_names = {c.id: c.name for c in catalog.connectors}
+        # A cursor printed in a dated turn names its dates: one from other dates (or none) resumes another listing.
+        listing_window = turn_window(state) if state.get(TURN_TIME_RANGE_STATE_KEY) else None
+        try:
+            cursor = unwindowed_cursor(cursor, listing_window)
+        except ValueError as exc:
+            return False, str(exc)
         cursor = cursor.strip() if cursor else None
 
         try:
@@ -663,6 +707,9 @@ class KnowledgeGraph:
                 app_names=app_names,
                 cursor=cursor,
                 author_ids=author_ids,
+                **({"cursor_dates": cursor_dates} if cursor_dates else {}),
+                # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
+                **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE
@@ -681,13 +728,14 @@ class KnowledgeGraph:
                 view.breadcrumbs = [crumb for crumb in view.breadcrumbs if crumb.id in ancestors]
             view.rows = [row for row in view.rows if row.id in rows]
             view.related = [row for row in view.related if row.id in related]
-            held = (
-                await ids_by_turn_people(state, graph_provider, org_id, [view.current.id])
-                if view.current and view.current.id else None
-            )
-            if held is not None and view.current.id not in held:
-                # The turn's people hold for the node opened too: a record outside them reads as one that does not exist.
-                return False, NODE_NOT_FOUND_MESSAGE
+            current = [view.current.id] if view.current and view.current.id else []
+            held = await ids_by_turn_people(state, graph_provider, org_id, current) if current else None
+            dated = await ids_by_turn_dates(state, graph_provider, org_id, current) if current else None
+            if any(kept is not None and current[0] not in kept for kept in (held, dated)):
+                # The turn's people and dates hold for the node opened too. The listing opened it as the reader; the
+                # person the run acts for may not open it, and then it reads as not there.
+                refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, current)
+                return (True, OUTSIDE_FILTERS_MESSAGE) if refused else (False, NODE_NOT_FOUND_MESSAGE)
             if turn_people_clauses(state) is not None and view.pagination is not None:
                 # shortcut: the people are applied to the page the listing read (at most 200 rows, page numbers up to
                 # 50), not pushed into get_nodes, so its totals and positions count records outside them. They are not
@@ -695,8 +743,8 @@ class KnowledgeGraph:
                 view.rows_filtered = True
             view.rows, unnamed_sources = _nameable_rows(state, view.rows)
             limit_sources = connection_sources_of(state.get("filters"))
-            # The turn's people hold for the names in the node's text and the rows' summaries too.
-            people = lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids)  # noqa: E731
+            # The turn's people and dates hold for the names in the node's text and the rows' summaries too.
+            people = lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids)  # noqa: E731
             await keep_context_blocks_inside_connection(
                 [(view.current.id if view.current else None, view)], graph_provider,
                 knowledge_user_id_of(state), org_id, limit_sources, admit_ids=people,
@@ -717,6 +765,8 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
+        if view.pagination is not None:
+            view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
         cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
@@ -737,7 +787,7 @@ class KnowledgeGraph:
             [rid for rid in emitted if rid in fetchable],
             names={n.id: n.name for n in (*view.rows, *view.related, *([view.current] if view.current else []))},
         )
-        note_shown(**_label_ids_in_view(view))
+        note_named(state, **_label_ids_in_view(view))
         if unnamed_sources:
             text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 
@@ -745,7 +795,14 @@ class KnowledgeGraph:
         # actually applied, so a plain (unfiltered) empty/near-empty listing
         # isn't told to "retry without time filters" for no reason.
         had_time_filters = bool(created_at or updated_at)
-        if had_time_filters and len(view.rows) < 3:
+        # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
+        preparing = bool(getattr(view, "preparing", False)) and not view.rows
+        if turn_dated and len(view.rows) < 3 and not preparing:
+            # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
+            text += f"\n\n{TURN_DATES_NOTE}" + (
+                " Within them, widen or drop this call's own date filters." if own_dated else ""
+            )
+        elif not turn_dated and had_time_filters and len(view.rows) < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "
@@ -864,7 +921,7 @@ class KnowledgeGraph:
             frontend_url=await resolve_frontend_url(state.get("config_service")),
             excluded_app_ids=excluded_app_ids(state),
             # A match outside what the turn is limited to is not a match, and must not end the search.
-            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids),
+            within_scope=lambda ids: ids_within_scope(state, graph_provider, user_key, org_id, ids, with_dates=True),
         )
 
         try:
@@ -874,10 +931,28 @@ class KnowledgeGraph:
         except Exception:
             logger.exception("lookup_record resolve_many failed for %s", idents)
             return False, _NOT_FOUND_MSG
+        # A match the user can open that only the turn's people or dates leave out is said to be outside them,
+        # as fetch_record and navigate say, not "not found".
+        outside_filters: list[str] = []
+        if resolver.left_out and result.not_found_identifiers:
+            try:
+                refused = await ids_refused_by_turn_filters(
+                    state, graph_provider, user_key, org_id,
+                    [i for ids in resolver.left_out.values() for i in ids],
+                )
+            except Exception as exc:
+                # Only the explanation needs this check: the misses read as not found, the matches are still shown.
+                log_failure(logger, "lookup_record.filter_explanation_failed", exc, include_error_text=False)
+                refused = set()
+            outside_filters = [
+                ident for ident in result.not_found_identifiers
+                if refused.intersection(resolver.left_out.get(ident.strip(), ()))
+            ]
+            result.not_found_identifiers = [i for i in result.not_found_identifiers if i not in outside_filters]
         await keep_context_blocks_inside_connection(
             [(m.id, m) for m in result.matches], graph_provider, knowledge_user_id_of(state), org_id,
             connection_sources_of(state.get("filters")),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         )
 
         # TEMPORARY token-savings experiment (opt-in, disabled by default —
@@ -889,6 +964,8 @@ class KnowledgeGraph:
             state, graph_provider, org_id, {m.id: context_facts(m.context_block) for m in result.matches},
         )
         text, emitted = render_lookup_result_with_ids(result, record_id_shortener, cite_refs)
+        if outside_filters:
+            text = "\n".join([*filter(None, [text]), *(f"{ident}: {OUTSIDE_FILTERS_MESSAGE}" for ident in outside_filters)])
         remember_record_ids(
             state,
             emitted,
@@ -919,8 +996,9 @@ class KnowledgeGraph:
             "  • Does not return every record that has the words — it is top-k by relevance.\n"
             "  • A record whose content is not indexed yet has no text to search. When its name "
             "matches the query it is listed after the content blocks, in a block of its own, "
-            "labelled 'content not indexed yet': use its name and link, and say its content "
-            "could not be read.\n\n"
+            "labelled 'content not indexed yet'. Unless its note says its content cannot be read, read "
+            "it with fetch_record before answering from it (the first read can take up to a minute); "
+            "use only its name and link when that read says it cannot be read.\n\n"
             "When to combine with other tools:\n"
             "  - Call navigate() on any returned Record ID to see its children, siblings, "
             "or linked records that search structurally cannot surface.\n"
@@ -1215,7 +1293,8 @@ class KnowledgeGraph:
             "organization entity.\n"
             "  - A 'record' result's entityId is a Record ID: pass it straight to "
             "fetch_record or navigate. A record result with a 'note' exists but its content is "
-            "not indexed yet: it cannot be read."
+            "not indexed yet: unless the note says its content cannot be read, read it with "
+            "fetch_record before answering from it."
         ),
         parameters=[
             ToolParameter(
@@ -1364,8 +1443,8 @@ class KnowledgeGraph:
                 name="cursor",
                 type=ParameterType.STRING,
                 description=(
-                    "Cursor from the previous page's output, copied exactly as printed "
-                    "(a plain integer offset). Omit for the first page."
+                    "Cursor from the previous page's output; pass it back exactly as printed. "
+                    "Omit for the first page."
                 ),
                 required=False,
             ),

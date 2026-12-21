@@ -31,6 +31,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.constants import CONNECTOR_GCS_INFO, IconPaths
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -566,6 +567,7 @@ class GCSConnector(BaseConnector):
                 logger=self.logger,
                 config_service=self.config_service,
                 connector_instance_id=self.connector_id,
+                public_only=public_only_for_scope(self.scope),
             )
             self.data_source = GCSDataSource(client)
             self.project_id = client.get_project_id()
@@ -1741,6 +1743,7 @@ class GCSConnector(BaseConnector):
                 record_id=record.id,
                 file_name=record.record_name,
                 connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
             ),
             filename=record.record_name,
             mime_type=record.mime_type if record.mime_type else "application/octet-stream",

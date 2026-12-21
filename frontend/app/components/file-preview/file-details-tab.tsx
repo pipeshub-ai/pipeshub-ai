@@ -156,7 +156,7 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
         height: '100%',
         overflowY: 'auto',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {/* Metadata Section */}
       <Flex direction="column" gap="2">

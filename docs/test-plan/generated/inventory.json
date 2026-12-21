@@ -1,24 +1,24 @@
 {
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
- "harnessTestFiles": 2130,
- "claimedTestFiles": 4530,
- "claimedTests": 49490,
+ "harnessTestFiles": 2160,
+ "claimedTestFiles": 4620,
+ "claimedTests": 50675,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 76,
+  "deployment": 87,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
   "gate-slow": 16,
-  "integration": 169,
+  "integration": 170,
   "integration-docker": 95,
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3762
+  "unit": 3840
  },
  "components": [
   {
@@ -26,7 +26,7 @@
    "name": "Control-plane catalog",
    "status": "target (CPD-2 in flight)",
    "files": 19,
-   "tests": 218,
+   "tests": 219,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 2,
@@ -37,7 +37,7 @@
     "cohesion": 3,
     "contract": 16,
     "integration": 3,
-    "unit": 196
+    "unit": 197
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -151,7 +151,7 @@
      "path": "backend/python/tests/unit/harness/test_toolset_registry_support.py",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_engines/test_release_registry.py",
@@ -2125,8 +2125,8 @@
    "id": "RTE",
    "name": "Chat routes and routing",
    "status": "built (one-request routing is LAT1/CPD-10, in flight)",
-   "files": 61,
-   "tests": 931,
+   "files": 64,
+   "tests": 969,
    "filesByLevel": {
     "component": 12,
     "contract": 4,
@@ -2134,7 +2134,7 @@
     "fault": 1,
     "integration": 7,
     "perf": 1,
-    "unit": 35
+    "unit": 38
    },
    "testsByLevel": {
     "component": 111,
@@ -2143,7 +2143,7 @@
     "fault": 2,
     "integration": 25,
     "perf": 1,
-    "unit": 762
+    "unit": 800
    },
    "markers": {
     "integration": 1
@@ -2225,6 +2225,12 @@
      "tests": 6
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/group-chat-first-turn-routing.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/harness-rollout.test.ts",
      "level": "unit",
      "markers": [],
@@ -2289,6 +2295,12 @@
      "level": "perf",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 23
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qa26-cross-tenant.mongo.itest.ts",
@@ -2363,6 +2375,12 @@
      "tests": 1
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/session-routes-chat-only-turns.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/session-routes.test.ts",
      "level": "unit",
      "markers": [],
@@ -2384,7 +2402,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/slash2-c2-compact.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/slash2-c34-prompt-commands.test.ts",
@@ -2450,7 +2468,7 @@
      "path": "backend/nodejs/apps/tests/modules/control-plane/routing.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/container/es.container.harness.test.ts",
@@ -2468,7 +2486,7 @@
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.non-streaming.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 46
+     "tests": 49
     },
     {
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.replica-set-streaming.test.ts",
@@ -2498,7 +2516,7 @@
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/validators/es_validators.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 315
+     "tests": 319
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_r34_keyword_search_budget.py",
@@ -2532,23 +2550,23 @@
    "id": "ADM",
    "name": "Admission",
    "status": "built",
-   "files": 48,
-   "tests": 374,
+   "files": 50,
+   "tests": 404,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
     "fault": 1,
-    "integration": 9,
+    "integration": 10,
     "perf": 1,
-    "unit": 34
+    "unit": 35
    },
    "testsByLevel": {
     "component": 6,
-    "contract": 27,
+    "contract": 28,
     "fault": 3,
-    "integration": 63,
+    "integration": 72,
     "perf": 2,
-    "unit": 273
+    "unit": 293
    },
    "markers": {
     "fault": 1
@@ -2631,7 +2649,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/assist1-assistant-agent.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/capabilities.test.ts",
@@ -2688,6 +2706,12 @@
      "tests": 24
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/host-row-fields.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 18
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/inline-claim-hint.test.ts",
      "level": "unit",
      "markers": [],
@@ -2728,6 +2752,12 @@
      "level": "integration",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/pinned-history.mongo.itest.ts",
+     "level": "integration",
+     "markers": [],
+     "tests": 9
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qa21-admission-races.mongo.itest.ts",
@@ -2793,13 +2823,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 27
+     "tests": 28
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 17
+     "tests": 18
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-feature-sightings.mongo.itest.ts",
@@ -2858,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1051,
+   "tests": 1070,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2872,8 +2902,8 @@
     "component": 26,
     "contract": 181,
     "fault": 1,
-    "integration": 202,
-    "unit": 631
+    "integration": 215,
+    "unit": 637
    },
    "markers": {
     "fault": 1,
@@ -3026,7 +3056,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer.pg.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 15
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/data-key-store.mongo.itest.ts",
@@ -3140,7 +3170,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/execution-store.pg.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 14
+     "tests": 19
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/fencing-linearizability.mongo.itest.ts",
@@ -3200,7 +3230,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/internal-listener.test.ts",
@@ -3620,7 +3650,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/uib1-run-lists.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/uib5-job-history.test.ts",
@@ -3688,7 +3718,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 4
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/connectors/core/test_sync_point_rekey.py",
@@ -3784,7 +3814,7 @@
      "path": "backend/python/tests/unit/harness_core/journal/test_child_workspace_pin.py",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness_core/journal/test_ma1_child_model.py",
@@ -3866,21 +3896,21 @@
    "id": "PRJ",
    "name": "Projection, live bus and streaming",
    "status": "built",
-   "files": 111,
-   "tests": 689,
+   "files": 112,
+   "tests": 697,
    "filesByLevel": {
     "cohesion": 1,
     "component": 5,
     "contract": 13,
     "integration": 3,
-    "unit": 89
+    "unit": 90
    },
    "testsByLevel": {
     "cohesion": 2,
     "component": 35,
     "contract": 39,
     "integration": 21,
-    "unit": 592
+    "unit": 600
    },
    "markers": {
     "integration": 1
@@ -3982,7 +4012,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/active-run.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 8
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/actresults-activity-results.test.ts",
@@ -4253,6 +4283,12 @@
      "level": "unit",
      "markers": [],
      "tests": 5
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/toolset-misconfigured-words.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/toolwords-fu2-legacy-lines.test.ts",
@@ -4562,8 +4598,8 @@
    "id": "WRK",
    "name": "Worker, claimer and loop kernel",
    "status": "built",
-   "files": 274,
-   "tests": 1833,
+   "files": 281,
+   "tests": 1875,
    "filesByLevel": {
     "cohesion": 1,
     "component": 2,
@@ -4572,17 +4608,17 @@
     "gate-slow": 1,
     "integration": 2,
     "replay": 17,
-    "unit": 215
+    "unit": 222
    },
    "testsByLevel": {
     "cohesion": 8,
     "component": 23,
-    "contract": 293,
+    "contract": 296,
     "fault": 50,
     "gate-slow": 9,
     "integration": 21,
     "replay": 75,
-    "unit": 1354
+    "unit": 1393
    },
    "markers": {
     "fault": 11,
@@ -4893,7 +4929,7 @@
      "path": "backend/python/tests/unit/harness/assembly/test_assembler.py",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_assist1_assistant_environment.py",
@@ -5049,7 +5085,7 @@
      "path": "backend/python/tests/unit/harness/assembly/test_grounding_people_scope.py",
      "level": "unit",
      "markers": [],
-     "tests": 1
+     "tests": 2
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_handoffctx_code_task.py",
@@ -5181,13 +5217,19 @@
      "path": "backend/python/tests/unit/harness/assembly/test_owd16_principal_workspace.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_parity.py",
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_pinned_history_assembly.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_pipeshub_port_contracts.py",
@@ -5304,6 +5346,12 @@
      "tests": 5
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_room_withheld_skills.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_run_turns.py",
      "level": "unit",
      "markers": [],
@@ -5386,6 +5434,12 @@
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "backend/python/tests/unit/harness/assembly/test_toolset_misconfigured.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/assembly/test_turn_filters_durable.py",
@@ -5685,7 +5739,7 @@
      "path": "backend/python/tests/unit/harness_core/driver/test_run_driver.py",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 24
     },
     {
      "path": "backend/python/tests/unit/harness_core/driver/test_run_state_machine.py",
@@ -5730,6 +5784,12 @@
      "tests": 4
     },
     {
+     "path": "backend/python/tests/unit/harness_core/durable/test_checkpoint_resume.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/durable/test_child_forks.py",
      "level": "unit",
      "markers": [],
@@ -5754,6 +5814,12 @@
      "tests": 1
     },
     {
+     "path": "backend/python/tests/unit/harness_core/durable/test_crash_loop_cap.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/durable/test_crash_schedules.py",
      "level": "unit",
      "markers": [],
@@ -5769,7 +5835,7 @@
      "path": "backend/python/tests/unit/harness_core/durable/test_durable_port_contracts.py",
      "level": "contract",
      "markers": [],
-     "tests": 97
+     "tests": 100
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_fg2_read_sinks.py",
@@ -5891,7 +5957,7 @@
      "path": "backend/python/tests/unit/harness_core/durable/test_needs_input_and_capabilities.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_operator_recall.py",
@@ -5934,6 +6000,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/durable/test_pinned_history.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/harness_core/durable/test_post_run.py",
@@ -6038,6 +6110,12 @@
      "tests": 7
     },
     {
+     "path": "backend/python/tests/unit/harness_core/durable/test_tool_result_non_ascii.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/durable/test_ux1_sink_tags.py",
      "level": "unit",
      "markers": [],
@@ -6139,7 +6217,7 @@
      "path": "backend/python/tests/unit/harness_core/kernel/test_pricing.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/harness_core/kernel/test_r12_stall_multipart.py",
@@ -6284,7 +6362,7 @@
    "name": "Child runs and deep mode",
    "status": "built",
    "files": 38,
-   "tests": 284,
+   "tests": 285,
    "filesByLevel": {
     "component": 1,
     "contract": 5,
@@ -6297,7 +6375,7 @@
     "contract": 59,
     "integration": 1,
     "integration-docker": 6,
-    "unit": 214
+    "unit": 215
    },
    "markers": {
     "docker": 3
@@ -6533,7 +6611,7 @@
      "path": "backend/python/tests/unit/harness_core/journal/test_child_workspace_pin.py",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/ctresults-code-task-steps.test.tsx",
@@ -6547,15 +6625,15 @@
    "id": "CTX",
    "name": "Context compiler",
    "status": "built, default off (HARNESS_CONTEXT_COMPILER)",
-   "files": 26,
-   "tests": 161,
+   "files": 28,
+   "tests": 182,
    "filesByLevel": {
     "contract": 3,
-    "unit": 23
+    "unit": 25
    },
    "testsByLevel": {
     "contract": 25,
-    "unit": 136
+    "unit": 157
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -6646,6 +6724,12 @@
      "tests": 1
     },
     {
+     "path": "backend/python/tests/unit/harness_core/context/test_fold8_request_goldens.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/context/test_fold_context.py",
      "level": "unit",
      "markers": [],
@@ -6661,7 +6745,7 @@
      "path": "backend/python/tests/unit/harness_core/context/test_ladder.py",
      "level": "unit",
      "markers": [],
-     "tests": 9
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/harness_core/context/test_note_wire.py",
@@ -6700,6 +6784,12 @@
      "tests": 5
     },
     {
+     "path": "backend/python/tests/unit/harness_core/context/test_resolved_notes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 19
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/context/test_result_footers.py",
      "level": "unit",
      "markers": [],
@@ -6723,8 +6813,8 @@
    "id": "MGW",
    "name": "Model gateway and transports",
    "status": "built",
-   "files": 82,
-   "tests": 645,
+   "files": 84,
+   "tests": 660,
    "filesByLevel": {
     "cohesion": 1,
     "component": 1,
@@ -6732,7 +6822,7 @@
     "integration": 3,
     "integration-docker": 1,
     "replay": 1,
-    "unit": 73
+    "unit": 75
    },
    "testsByLevel": {
     "cohesion": 5,
@@ -6741,7 +6831,7 @@
     "integration": 4,
     "integration-docker": 2,
     "replay": 1,
-    "unit": 580
+    "unit": 595
    },
    "markers": {
     "docker": 1,
@@ -6867,6 +6957,12 @@
      "tests": 4
     },
     {
+     "path": "backend/python/tests/unit/harness/test_model_gateway_usage_port.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_r11_admission_fixes.py",
      "level": "unit",
      "markers": [],
@@ -6967,6 +7063,12 @@
      "level": "unit",
      "markers": [],
      "tests": 5
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/gateway/test_gateway_usage.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
     },
     {
      "path": "backend/python/tests/unit/harness_core/gateway/test_gemini_wire.py",
@@ -7256,19 +7358,19 @@
    "id": "TGW",
    "name": "Tool gateway, effects and invoker",
    "status": "built",
-   "files": 99,
-   "tests": 746,
+   "files": 100,
+   "tests": 749,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 7,
     "integration-docker": 2,
-    "unit": 89
+    "unit": 90
    },
    "testsByLevel": {
     "cohesion": 8,
     "contract": 85,
     "integration-docker": 18,
-    "unit": 635
+    "unit": 638
    },
    "markers": {
     "docker": 2
@@ -7808,6 +7910,12 @@
      "tests": 3
     },
     {
+     "path": "backend/python/tests/unit/harness_core/tools/test_schema_caps.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/harness_core/tools/test_time_bound.py",
      "level": "unit",
      "markers": [],
@@ -7885,19 +7993,19 @@
    "id": "KNW",
    "name": "Knowledge read gate and publications",
    "status": "built",
-   "files": 32,
-   "tests": 311,
+   "files": 33,
+   "tests": 319,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 1,
     "integration": 5,
-    "unit": 25
+    "unit": 26
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 5,
-    "integration": 70,
-    "unit": 233
+    "integration": 71,
+    "unit": 240
    },
    "markers": {
     "integration": 4
@@ -7965,7 +8073,7 @@
      "markers": [
       "integration"
      ],
-     "tests": 55
+     "tests": 56
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_record_id.py",
@@ -7996,6 +8104,12 @@
      "level": "unit",
      "markers": [],
      "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/harness/knowledge/test_publication_creator_reads.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/harness/knowledge/test_read_gate_matrix.py",
@@ -8097,7 +8211,7 @@
      "path": "backend/python/tests/unit/utils/test_fetch_record_resolution.py",
      "level": "unit",
      "markers": [],
-     "tests": 50
+     "tests": 54
     },
     {
      "path": "backend/python/tests/unit/utils/test_record_access.py",
@@ -8111,17 +8225,17 @@
    "id": "MCP",
    "name": "MCP hub and runners",
    "status": "built, flags off (MCP_HUB, MCP_STDIO_RUNNERS)",
-   "files": 125,
-   "tests": 2124,
+   "files": 126,
+   "tests": 2128,
    "filesByLevel": {
     "contract": 2,
     "integration-docker": 2,
-    "unit": 121
+    "unit": 122
    },
    "testsByLevel": {
     "contract": 30,
     "integration-docker": 22,
-    "unit": 2072
+    "unit": 2076
    },
    "markers": {
     "docker": 2
@@ -8147,7 +8261,7 @@
      "path": "backend/nodejs/apps/tests/modules/mcp/controller/mcp.controller.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 93
+     "tests": 94
     },
     {
      "path": "backend/nodejs/apps/tests/modules/mcp/entity.tools.test.ts",
@@ -8844,6 +8958,12 @@
      "tests": 3
     },
     {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.logo.test.tsx",
      "level": "unit",
      "markers": [],
@@ -8892,7 +9012,7 @@
    "name": "Toolsets and credentials",
    "status": "built",
    "files": 105,
-   "tests": 1117,
+   "tests": 1123,
    "filesByLevel": {
     "cohesion": 3,
     "contract": 1,
@@ -8907,7 +9027,7 @@
     "deployment": 0,
     "e2e-browser": 3,
     "integration": 7,
-    "unit": 1086
+    "unit": 1092
    },
    "markers": {
     "integration": 3
@@ -8932,7 +9052,7 @@
      "path": "backend/nodejs/apps/tests/libs/config/store-auth.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 28
+     "tests": 31
     },
     {
      "path": "backend/nodejs/apps/tests/libs/encryptor/secret-key-compat.test.ts",
@@ -8944,7 +9064,7 @@
      "path": "backend/nodejs/apps/tests/libs/encryptor/secret-key-strength.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/nodejs/apps/tests/libs/middlewares/person-text-body.middleware.test.ts",
@@ -8980,7 +9100,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/component-credentials.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 40
+     "tests": 41
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/etcd-component-roles.test.ts",
@@ -9508,7 +9628,7 @@
      "path": "backend/python/tests/unit/utils/encryption/test_secret_key_strength.py",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/utils/test_internal_tls.py",
@@ -9565,7 +9685,7 @@
    "name": "Skills",
    "status": "built (creator scoping by CPS, merged at a168c7d5c)",
    "files": 47,
-   "tests": 629,
+   "tests": 642,
    "filesByLevel": {
     "component": 1,
     "contract": 2,
@@ -9580,7 +9700,7 @@
     "gate-slow": 1,
     "integration": 5,
     "integration-docker": 19,
-    "unit": 540
+    "unit": 553
    },
    "markers": {
     "docker": 6,
@@ -9790,7 +9910,7 @@
      "path": "backend/python/tests/unit/services/skills/test_package_importer.py",
      "level": "unit",
      "markers": [],
-     "tests": 69
+     "tests": 73
     },
     {
      "path": "frontend/app/(main)/workspace/sidebar/__tests__/sidebar-skills-visibility.test.tsx",
@@ -9838,7 +9958,7 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/markdown-editor.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-candidates-panel.test.tsx",
@@ -9895,7 +10015,7 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 232,
+   "tests": 233,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
@@ -9904,7 +10024,7 @@
    "testsByLevel": {
     "contract": 16,
     "integration": 5,
-    "unit": 211
+    "unit": 212
    },
    "markers": {
     "memory_extraction": 1
@@ -9960,7 +10080,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 31
+     "tests": 32
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -10060,15 +10180,15 @@
    "id": "APR",
    "name": "Approvals, interactions, flow guard and unknown effects",
    "status": "built (flow guard on by default)",
-   "files": 164,
-   "tests": 1248,
+   "files": 168,
+   "tests": 1311,
    "filesByLevel": {
     "component": 2,
     "contract": 5,
     "e2e-browser": 12,
     "integration": 6,
     "integration-docker": 4,
-    "unit": 135
+    "unit": 139
    },
    "testsByLevel": {
     "component": 9,
@@ -10076,7 +10196,7 @@
     "e2e-browser": 20,
     "integration": 12,
     "integration-docker": 10,
-    "unit": 1166
+    "unit": 1229
    },
    "markers": {
     "docker": 4
@@ -10182,6 +10302,12 @@
      "level": "unit",
      "markers": [],
      "tests": 26
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/not-approvable-card.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/projection/run-projector-approvals.test.ts",
@@ -10561,7 +10687,7 @@
      "path": "backend/python/tests/unit/harness/test_flowask.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/harness/test_flowtrust_first_party_labels.py",
@@ -10600,6 +10726,12 @@
      "tests": 9
     },
     {
+     "path": "backend/python/tests/unit/harness/test_not_approvable_asks.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 18
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_qa11_explained_redaction.py",
      "level": "unit",
      "markers": [],
@@ -10630,6 +10762,12 @@
      "tests": 8
     },
     {
+     "path": "backend/python/tests/unit/harness/test_run_citation_sources.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
+    },
+    {
      "path": "backend/python/tests/unit/harness/test_sec1_flow_guard_loop.py",
      "level": "unit",
      "markers": [],
@@ -10645,7 +10783,7 @@
      "path": "backend/python/tests/unit/harness/test_turn_labels.py",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 26
     },
     {
      "path": "backend/python/tests/unit/harness/test_uib1_grant_revoked.py",
@@ -10819,7 +10957,7 @@
      "path": "backend/python/tests/unit/harness_core/gates/test_ga04_verification.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/harness_core/gates/test_r8_gates_and_edits.py",
@@ -10909,7 +11047,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-legacy-look.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx",
@@ -10934,6 +11072,12 @@
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/not-approvable-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/qa6fix-approval-rule-card.test.tsx",
@@ -11086,7 +11230,7 @@
    "name": "Budget ledger",
    "status": "built",
    "files": 60,
-   "tests": 430,
+   "tests": 439,
    "filesByLevel": {
     "component": 1,
     "contract": 3,
@@ -11099,7 +11243,7 @@
     "contract": 32,
     "fault": 5,
     "integration": 19,
-    "unit": 364
+    "unit": 373
    },
    "markers": {
     "integration": 1,
@@ -11342,7 +11486,7 @@
      "path": "backend/python/tests/unit/harness/test_ux2_ledger.py",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/harness/test_wp51_budget_scope_answer.py",
@@ -11479,7 +11623,7 @@
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
    "files": 197,
-   "tests": 2710,
+   "tests": 2716,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11496,7 +11640,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2230
+    "unit": 2236
    },
    "markers": {
     "chaos": 1,
@@ -11888,7 +12032,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_install_command.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_install_extract_staged.py",
@@ -12479,7 +12623,7 @@
      "path": "backend/python/tests/unit/harness_core/sandbox/test_ch16_provider_failover.py",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 42
     },
     {
      "path": "backend/python/tests/unit/harness_core/sandbox/test_config_tar.py",
@@ -13265,7 +13409,7 @@
    "name": "Workspace store, snapshots and warm pool",
    "status": "built (warm pool and snapshots off by default)",
    "files": 68,
-   "tests": 620,
+   "tests": 627,
    "filesByLevel": {
     "cohesion": 2,
     "component": 1,
@@ -13282,7 +13426,7 @@
     "gate-slow": 2,
     "integration": 8,
     "integration-docker": 62,
-    "unit": 423
+    "unit": 430
    },
    "markers": {
     "docker": 4,
@@ -13303,7 +13447,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/owd16-principal-workspaces.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 10
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/qafix3-version-run.test.ts",
@@ -13417,7 +13561,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/workspace-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/workspace-store.mongo.itest.ts",
@@ -13717,8 +13861,8 @@
    "id": "ENG",
    "name": "Engines and engine controller",
    "status": "built (opencode, Codex and Claude Code released; ACP driver with opencode's ACP server, Gemini CLI, Goose, Qwen Code and DeepSeek Harness (WP-105), each usable where its image is installed, profiles unsigned until OB-1)",
-   "files": 361,
-   "tests": 2566,
+   "files": 363,
+   "tests": 2599,
    "filesByLevel": {
     "component": 2,
     "contract": 6,
@@ -13726,7 +13870,7 @@
     "gate-slow": 11,
     "integration": 2,
     "integration-docker": 52,
-    "unit": 285
+    "unit": 287
    },
    "testsByLevel": {
     "component": 20,
@@ -13735,7 +13879,7 @@
     "gate-slow": 28,
     "integration": 6,
     "integration-docker": 233,
-    "unit": 2243
+    "unit": 2276
    },
    "markers": {
     "docker": 63,
@@ -13844,7 +13988,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/gvisor-floor.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 17
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/recs2-engine-sandbox-missing.test.ts",
@@ -13989,7 +14133,7 @@
      "path": "backend/python/tests/unit/harness/engines/test_engine_answer.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_binary_cache_docker.py",
@@ -14030,6 +14174,12 @@
      "level": "unit",
      "markers": [],
      "tests": 11
+    },
+    {
+     "path": "backend/python/tests/unit/harness/engines/test_engine_run_usage.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
     },
     {
      "path": "backend/python/tests/unit/harness/engines/test_engine_skills_wiring.py",
@@ -14916,7 +15066,7 @@
      "path": "backend/python/tests/unit/harness_core/engines/durable/test_sandbox_wait.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/harness_core/engines/durable/test_sl12_history_after_terminate.py",
@@ -15255,6 +15405,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/engines/test_gvisor_release_floor.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/harness_core/engines/test_image_binaries.py",
@@ -16065,7 +16221,7 @@
    "name": "Model access routes and accounts",
    "status": "built",
    "files": 70,
-   "tests": 573,
+   "tests": 574,
    "filesByLevel": {
     "component": 5,
     "contract": 3,
@@ -16080,7 +16236,7 @@
     "e2e-browser": 1,
     "integration": 3,
     "integration-docker": 6,
-    "unit": 500
+    "unit": 501
    },
    "markers": {
     "docker": 3
@@ -16259,7 +16415,7 @@
      "path": "backend/python/tests/unit/harness/access/test_configured_access.py",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "backend/python/tests/unit/harness/access/test_node_grants.py",
@@ -16526,7 +16682,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 469,
+   "tests": 470,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16541,7 +16697,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 396
+    "unit": 397
    },
    "markers": {
     "docker": 1
@@ -16621,7 +16777,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/schedule-firings.model.test.ts",
@@ -16860,7 +17016,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 420,
+   "tests": 421,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -16873,7 +17029,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 246
+    "unit": 247
    },
    "markers": {
     "docker": 2
@@ -17273,7 +17429,7 @@
      "path": "backend/python/tests/unit/services/chat_attachments/test_abandoned_uploads.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/python/tests/unit/services/chat_attachments/test_cancelled_uploads.py",
@@ -17323,19 +17479,19 @@
    "id": "LAB",
    "name": "Labs, flags and rollout",
    "status": "built",
-   "files": 44,
-   "tests": 389,
+   "files": 45,
+   "tests": 396,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
     "integration": 1,
-    "unit": 38
+    "unit": 39
    },
    "testsByLevel": {
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 328
+    "unit": 335
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17555,13 +17711,13 @@
      "path": "backend/python/tests/unit/services/featureflag/test_ux2_flag_defaults.py",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/durable-default-notice.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/labs-extras.test.tsx",
@@ -17580,6 +17736,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",
@@ -17680,19 +17842,19 @@
    "id": "SSN",
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
-   "files": 34,
-   "tests": 296,
+   "files": 35,
+   "tests": 316,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
     "integration": 9,
-    "unit": 21
+    "unit": 22
    },
    "testsByLevel": {
-    "contract": 54,
+    "contract": 57,
     "gate-slow": 1,
-    "integration": 63,
-    "unit": 178
+    "integration": 66,
+    "unit": 192
    },
    "markers": {
     "docker": 1,
@@ -17711,13 +17873,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/collaborator-turns.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 5
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer-shape.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 5
+     "tests": 8
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/conversation-writer.failed-answer.test.ts",
@@ -17828,16 +17990,22 @@
      "tests": 20
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/shared-run-watch.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/collaborator-turns-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 28
+     "tests": 30
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts",
@@ -17849,7 +18017,7 @@
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/adapters/harness-chat-session-repository.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/adapters/harness-conversation-writer.test.ts",
@@ -17914,15 +18082,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 954,
-   "tests": 20480,
+   "files": 983,
+   "tests": 21019,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 935
+    "unit": 964
    },
    "testsByLevel": {
     "contract": 93,
@@ -17930,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20299
+    "unit": 20838
    },
    "markers": {
     "ai_agents": 6,
@@ -18388,7 +18556,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/modules/providers/skills/test_bundle.py",
      "level": "unit",
      "markers": [],
-     "tests": 9
+     "tests": 10
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/modules/providers/skills/test_filesystem_store.py",
@@ -18741,7 +18909,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_install_command.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_install_extract_staged.py",
@@ -19104,6 +19272,12 @@
      "tests": 5
     },
     {
+     "path": "backend/python/tests/unit/agent_loop_lib/tools/test_executor_events.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "backend/python/tests/unit/agent_loop_lib/tools/test_executor_invocation_journal.py",
      "level": "unit",
      "markers": [],
@@ -19287,7 +19461,7 @@
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_artifacts.py",
      "level": "unit",
      "markers": [],
-     "tests": 60
+     "tests": 61
     },
     {
      "path": "backend/python/tests/unit/agents/actions/artifacts/test_service_account_artifact_owner.py",
@@ -19410,6 +19584,12 @@
      "tests": 4
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/code_graph/test_graph_status_outcomes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/code_graph/test_history.py",
      "level": "unit",
      "markers": [],
@@ -19530,6 +19710,12 @@
      "tests": 16
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/code_graph/test_repo_groups_by_group_id.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/code_graph/test_repo_identity.py",
      "level": "unit",
      "markers": [],
@@ -19605,7 +19791,7 @@
      "path": "backend/python/tests/unit/agents/actions/google/test_google_drive.py",
      "level": "unit",
      "markers": [],
-     "tests": 103
+     "tests": 108
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_catalog.py",
@@ -19758,6 +19944,12 @@
      "tests": 9
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_find_records_work_items.py",
      "level": "unit",
      "markers": [],
@@ -19768,6 +19960,18 @@
      "level": "unit",
      "markers": [],
      "tests": 31
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_schema_snapshot.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kg_tool_turn_dates.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 77
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_kn09_index_not_ready.py",
@@ -19809,7 +20013,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing.py",
      "level": "unit",
      "markers": [],
-     "tests": 78
+     "tests": 79
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_listing_citations.py",
@@ -19857,7 +20061,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_kb_only.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 20
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_lookup_record_id.py",
@@ -19905,7 +20109,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_not_indexed_records.py",
      "level": "unit",
      "markers": [],
-     "tests": 25
+     "tests": 33
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_outside_dates.py",
@@ -19947,7 +20151,7 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
      "level": "unit",
      "markers": [],
-     "tests": 26
+     "tests": 27
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_resolver_placeholders.py",
@@ -20004,6 +20208,12 @@
      "tests": 24
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_tool_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_search_turn_filters.py",
      "level": "unit",
      "markers": [],
@@ -20037,13 +20247,19 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_tool_people_param.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 17
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_filters_by_id.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 38
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py",
      "level": "unit",
      "markers": [],
-     "tests": 62
+     "tests": 64
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_user_read_unavailable.py",
@@ -20070,6 +20286,12 @@
      "tests": 8
     },
     {
+     "path": "backend/python/tests/unit/agents/actions/test_agent_tool_query_not_logged.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/agents/actions/test_atlassian_get_site_url.py",
      "level": "unit",
      "markers": [],
@@ -20091,7 +20313,7 @@
      "path": "backend/python/tests/unit/agents/actions/test_calculator_exact_wiring.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_calculator_toolset.py",
@@ -20163,7 +20385,7 @@
      "path": "backend/python/tests/unit/agents/actions/test_github_toolset.py",
      "level": "unit",
      "markers": [],
-     "tests": 84
+     "tests": 85
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_image_generator.py",
@@ -20188,6 +20410,12 @@
      "level": "unit",
      "markers": [],
      "tests": 208
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/test_jira_request_text_not_logged.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_jira_toolset.py",
@@ -20325,13 +20553,19 @@
      "path": "backend/python/tests/unit/agents/actions/test_storage_search.py",
      "level": "unit",
      "markers": [],
-     "tests": 236
+     "tests": 243
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_storage_search_connection_limit.py",
      "level": "unit",
      "markers": [],
      "tests": 17
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/test_storage_search_mount_root.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/actions/test_storage_search_parse_equivalence.py",
@@ -20374,6 +20608,12 @@
      "level": "unit",
      "markers": [],
      "tests": 16
+    },
+    {
+     "path": "backend/python/tests/unit/agents/actions/util/test_error_log.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
     },
     {
      "path": "backend/python/tests/unit/agents/actions/util/test_result_view.py",
@@ -20620,6 +20860,12 @@
      "level": "unit",
      "markers": [],
      "tests": 8
+    },
+    {
+     "path": "backend/python/tests/unit/agents/adapter/test_direct_transport_metered_model.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_domain_agent_model_tiering.py",
@@ -21039,7 +21285,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_scoped_skill_manager.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 17
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_search_tools_queries.py",
@@ -21201,7 +21447,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_turn_log.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_unavailable_tools.py",
@@ -21231,7 +21477,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/cancellation/test_kv_backed.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 21
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/cancellation/test_policy.py",
@@ -21267,7 +21513,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_selected_nodes.py",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/hooks/test_tool_blocking_logging.py",
@@ -21342,6 +21588,12 @@
      "tests": 13
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_builtin_skill_files_without_storage.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 19
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_content_digest_of_unreadable_docs.py",
      "level": "unit",
      "markers": [],
@@ -21357,7 +21609,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_fixskills_offer.py",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_group_turn_skills.py",
@@ -21375,7 +21627,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_manager_factory.py",
      "level": "unit",
      "markers": [],
-     "tests": 26
+     "tests": 28
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_office_utils_unpack_pack.py",
@@ -21396,10 +21648,22 @@
      "tests": 2
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_catalog_scope.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 17
+    },
+    {
+     "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skill_scope_probes.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 22
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_run_skills_by_user_key.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_semantic_index_cache.py",
@@ -21423,7 +21687,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_files_edge_cases.py",
      "level": "unit",
      "markers": [],
-     "tests": 57
+     "tests": 59
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/skills/test_skill_files_in_blob_storage.py",
@@ -21575,7 +21839,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_parked_turn.py",
      "level": "unit",
      "markers": [],
-     "tests": 22
+     "tests": 27
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_period_summary.py",
@@ -21644,6 +21908,12 @@
      "tests": 3
     },
     {
+     "path": "backend/python/tests/unit/agents/agent_loop/test_sub_agent_citation_numbers.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
+    },
+    {
      "path": "backend/python/tests/unit/agents/agent_loop/test_subagent_context.py",
      "level": "unit",
      "markers": [],
@@ -21659,7 +21929,7 @@
      "path": "backend/python/tests/unit/agents/agent_loop/test_tool_approvals.py",
      "level": "unit",
      "markers": [],
-     "tests": 99
+     "tests": 110
     },
     {
      "path": "backend/python/tests/unit/agents/agent_loop/test_tool_approvals_wiring.py",
@@ -21767,7 +22037,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence.py",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 21
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_evidence_trim.py",
@@ -21794,10 +22064,16 @@
      "tests": 27
     },
     {
+     "path": "backend/python/tests/unit/agents/chat_modes/test_prefetch_citation_consistency.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_answer_stream.py",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_cite_blocks.py",
@@ -21809,7 +22085,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_history.py",
      "level": "unit",
      "markers": [],
-     "tests": 18
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_private_mode.py",
@@ -21845,7 +22121,7 @@
      "path": "backend/python/tests/unit/agents/chat_modes/test_turn_filters.py",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 11
     },
     {
      "path": "backend/python/tests/unit/agents/chat_modes/test_whole_read_multipart.py",
@@ -22391,13 +22667,13 @@
      "path": "backend/python/tests/unit/api/routes/test_agent_chat_route.py",
      "level": "unit",
      "markers": [],
-     "tests": 75
+     "tests": 77
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_create_update_characterization.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_crud_route_logging.py",
@@ -22439,7 +22715,7 @@
      "path": "backend/python/tests/unit/api/routes/test_agent_instance_toolsets.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_knowledge_connection_limit.py",
@@ -22547,7 +22823,7 @@
      "path": "backend/python/tests/unit/api/routes/test_agent_skill_edges.py",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 18
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_strict_scope.py",
@@ -22566,6 +22842,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_agent_toolset_credential_masking.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_agent_update_admin_role.py",
@@ -22622,6 +22904,12 @@
      "tests": 10
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_assistant_knowledge_gate.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_assistant_quick_path.py",
      "level": "unit",
      "markers": [],
@@ -22664,6 +22952,12 @@
      "level": "unit",
      "markers": [],
      "tests": 15
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_chat_code_scope_not_ready.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_chat_presentation_upload_concurrency.py",
@@ -22873,7 +23167,7 @@
      "path": "backend/python/tests/unit/api/routes/test_health.py",
      "level": "unit",
      "markers": [],
-     "tests": 172
+     "tests": 173
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_admin_gate.py",
@@ -22897,7 +23191,7 @@
      "path": "backend/python/tests/unit/api/routes/test_health_endpoint_policy.py",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 25
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_extended.py",
@@ -22909,7 +23203,7 @@
      "path": "backend/python/tests/unit/api/routes/test_health_failure_reason.py",
      "level": "unit",
      "markers": [],
-     "tests": 36
+     "tests": 47
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_full_coverage.py",
@@ -22921,7 +23215,7 @@
      "path": "backend/python/tests/unit/api/routes/test_health_missing_credentials.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_health_pgvector_fence.py",
@@ -22975,13 +23269,13 @@
      "path": "backend/python/tests/unit/api/routes/test_load_entity_vector_store.py",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_local_repos.py",
      "level": "unit",
      "markers": [],
-     "tests": 51
+     "tests": 88
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_ma1_agent_role_models.py",
@@ -23006,6 +23300,12 @@
      "level": "unit",
      "markers": [],
      "tests": 17
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_mcp_refresh_refusal_detail.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_mcp_resolvers.py",
@@ -23182,6 +23482,12 @@
      "tests": 6
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_parsing_routes_pod_memory.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 25
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_parsing_routes_reader_tier.py",
      "level": "unit",
      "markers": [],
@@ -23275,13 +23581,25 @@
      "path": "backend/python/tests/unit/api/routes/test_search_people.py",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 42
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_people_hidden_counts.py",
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_people_members.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 19
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_search_people_recent.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 49
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_search_timeline.py",
@@ -23293,7 +23611,7 @@
      "path": "backend/python/tests/unit/api/routes/test_search_unindexed_matches.py",
      "level": "unit",
      "markers": [],
-     "tests": 20
+     "tests": 22
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_sec5_mcp_cross_org.py",
@@ -23329,7 +23647,7 @@
      "path": "backend/python/tests/unit/api/routes/test_skill_commands.py",
      "level": "unit",
      "markers": [],
-     "tests": 11
+     "tests": 12
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_skill_create_with_files.py",
@@ -23344,10 +23662,16 @@
      "tests": 24
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_skill_history_and_listing.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_skill_reads_use_the_visibility_rule.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_skill_usage_visibility.py",
@@ -23389,7 +23713,7 @@
      "path": "backend/python/tests/unit/api/routes/test_speech.py",
      "level": "unit",
      "markers": [],
-     "tests": 21
+     "tests": 22
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_switched_off_account_cannot_chat.py",
@@ -23413,7 +23737,7 @@
      "path": "backend/python/tests/unit/api/routes/test_toolset_instance_secrets.py",
      "level": "unit",
      "markers": [],
-     "tests": 25
+     "tests": 39
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_toolset_instances_race.py",
@@ -23446,6 +23770,12 @@
      "tests": 39
     },
     {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_missing_settings.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
+    },
+    {
      "path": "backend/python/tests/unit/api/routes/test_toolset_resolvers.py",
      "level": "unit",
      "markers": [],
@@ -23456,6 +23786,18 @@
      "level": "unit",
      "markers": [],
      "tests": 10
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_server_addresses.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
+     "path": "backend/python/tests/unit/api/routes/test_toolset_sign_in_fields.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 6
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_toolset_store_write_failure.py",
@@ -23563,7 +23905,7 @@
      "path": "backend/python/tests/unit/api/test_connection_limit_routes.py",
      "level": "unit",
      "markers": [],
-     "tests": 82
+     "tests": 83
     },
     {
      "path": "backend/python/tests/unit/api/test_framework_behaviour.py",
@@ -23599,7 +23941,7 @@
      "path": "backend/python/tests/unit/api/test_resolve_turn_filters_hook.py",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "backend/python/tests/unit/api/test_route_auth_policy.py",
@@ -23705,19 +24047,19 @@
    "id": "CON",
    "name": "Cross-language contracts and codegen",
    "status": "built",
-   "files": 67,
-   "tests": 294,
+   "files": 68,
+   "tests": 304,
    "filesByLevel": {
     "cohesion": 12,
     "contract": 3,
     "integration": 2,
-    "unit": 50
+    "unit": 51
    },
    "testsByLevel": {
     "cohesion": 48,
     "contract": 11,
     "integration": 0,
-    "unit": 235
+    "unit": 245
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -23826,6 +24168,12 @@
      "tests": 1
     },
     {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/mem-v2-resolved-notes-fleet.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 7
+    },
+    {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/perfa-commit-limit.test.ts",
      "level": "unit",
      "markers": [],
@@ -23859,7 +24207,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-compat.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 17
+     "tests": 18
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/worker-credential-vector.test.ts",
@@ -24003,7 +24351,7 @@
      "path": "backend/python/tests/unit/contracts_harness/test_c5_codegen_drift.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/unit/contracts_harness/test_c5_overlay_extensions.py",
@@ -24132,7 +24480,7 @@
    "name": "Observability and logging",
    "status": "built (OTel off by default)",
    "files": 31,
-   "tests": 166,
+   "tests": 167,
    "filesByLevel": {
     "cohesion": 1,
     "component": 1,
@@ -24147,7 +24495,7 @@
     "contract": 8,
     "fault": 3,
     "integration": 4,
-    "unit": 135
+    "unit": 136
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -24156,7 +24504,7 @@
    "unmatchedSourceGlobs": [],
    "testFiles": [
     {
-     "path": "backend/nodejs/apps/tests/libs/services/telemetry/process-metrics.test.ts",
+     "path": "backend/nodejs/apps/tests/libs/services/process-metrics.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 3
@@ -24171,7 +24519,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/dur3-chat-metrics.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/harness-log.test.ts",
@@ -24347,15 +24695,15 @@
    "id": "FEC",
    "name": "Frontend chat surfaces",
    "status": "built",
-   "files": 680,
-   "tests": 6536,
+   "files": 695,
+   "tests": 6776,
    "filesByLevel": {
     "e2e-browser": 81,
-    "unit": 599
+    "unit": 614
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6181
+    "unit": 6421
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24419,7 +24767,7 @@
      "path": "frontend/app/(main)/chat/__tests__/assist1-harness-option.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/assist1-harness-request.test.ts",
@@ -24473,7 +24821,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 95
+     "tests": 99
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -24515,7 +24863,7 @@
      "path": "frontend/app/(main)/chat/__tests__/composer-filters-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 20
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/composer-filters-request.test.ts",
@@ -24587,7 +24935,7 @@
      "path": "frontend/app/(main)/chat/__tests__/errux-failures.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/errux2-provider-wait.test.ts",
@@ -24761,7 +25109,7 @@
      "path": "frontend/app/(main)/chat/__tests__/project-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 30
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/qa-download-name.test.ts",
@@ -25301,7 +25649,7 @@
      "path": "frontend/app/(main)/chat/components/__tests__/chat-input.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 282
+     "tests": 283
     },
     {
      "path": "frontend/app/(main)/chat/components/__tests__/composer-trigger-default.test.tsx",
@@ -25565,7 +25913,7 @@
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/chat-input-wrapper.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/chat/components/chat-panel/__tests__/web-search-setup-dialog.test.tsx",
@@ -25652,10 +26000,22 @@
      "tests": 11
     },
     {
+     "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters-extra-kind.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters-stability.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 18
+    },
+    {
      "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/composer-filters.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 34
+     "tests": 81
     },
     {
      "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/copy.test.ts",
@@ -25664,10 +26024,22 @@
      "tests": 3
     },
     {
+     "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/filter-words.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
+    },
+    {
      "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/mobile-sheet-and-sent.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 8
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/composer-filters/__tests__/use-people-options.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/components/composer/__tests__/textarea-composer-input.test.tsx",
@@ -25691,7 +26063,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/agent-activity.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 135
+     "tests": 145
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/answer-content-caret.test.tsx",
@@ -25757,7 +26129,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-legacy-look.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/approval-card-redaction.test.tsx",
@@ -25806,6 +26178,12 @@
      "level": "unit",
      "markers": [],
      "tests": 71
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/asked-person.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/attachment-chip.test.tsx",
@@ -26273,13 +26651,25 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/message-pairs.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 17
+     "tests": 19
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/narration-glide.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 4
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/not-approvable-card.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 16
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/others-answer-activity.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/qa6fix-approval-rule-card.test.tsx",
@@ -26435,7 +26825,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/ux5-followup-chips.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/uxint-chat-anchors.test.tsx",
@@ -26597,7 +26987,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/job-card/__tests__/fuquick-fu2-held-step.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/job-card/__tests__/job-card-state.test.ts",
@@ -26642,6 +27032,12 @@
      "tests": 1
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-kind.test.tsx",
      "level": "unit",
      "markers": [],
@@ -26681,13 +27077,13 @@
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/hidden-source-link.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/narrowing.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 23
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/record-provenance.test.tsx",
@@ -26700,6 +27096,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
     },
     {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-filter-row.test.tsx",
@@ -26726,10 +27128,16 @@
      "tests": 1
     },
     {
+     "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-results-layering.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/chat/components/search-results/__tests__/search-results-view.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 14
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/chat/components/search/__tests__/search-view-dialog.test.tsx",
@@ -26921,7 +27329,7 @@
      "path": "frontend/app/(main)/chat/sidebar/__tests__/jobs-nav-entries.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/more-chats-open-keeps-time.test.tsx",
@@ -27029,7 +27437,7 @@
      "path": "frontend/app/(main)/chat/stores/__tests__/composer-filters-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 33
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/artifact-version-after-fork.test.ts",
@@ -27053,7 +27461,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 19
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/build-chat-artifact.test.ts",
@@ -27072,6 +27480,12 @@
      "level": "unit",
      "markers": [],
      "tests": 32
+    },
+    {
+     "path": "frontend/app/(main)/chat/utils/__tests__/date-refusal.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/export-conversation.test.ts",
@@ -27128,6 +27542,12 @@
      "tests": 24
     },
     {
+     "path": "frontend/app/(main)/chat/utils/__tests__/open-record-source-link-scheme.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "frontend/app/(main)/chat/utils/__tests__/parse-download-markers.test.ts",
      "level": "unit",
      "markers": [],
@@ -27179,7 +27599,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/repair-streaming-markdown.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 23
+     "tests": 25
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/restore-applied-filters.test.ts",
@@ -27192,6 +27612,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/chat/utils/__tests__/search-scope.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 10
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/split-streaming-markdown.test.ts",
@@ -27209,7 +27635,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/tool-display.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 29
+     "tests": 30
     },
     {
      "path": "frontend/app/(main)/chat/utils/__tests__/tree-selection.test.ts",
@@ -27503,7 +27929,7 @@
      "path": "frontend/lib/harness-jobs/__tests__/dates.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "frontend/lib/harness-jobs/__tests__/durable-trail.test.ts",
@@ -27653,7 +28079,7 @@
      "path": "frontend/lib/i18n/__tests__/locales.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "frontend/lib/record-content/__tests__/cache.generated.test.ts",
@@ -27818,10 +28244,16 @@
      "tests": 2
     },
     {
+     "path": "frontend/lib/store/__tests__/toast-store-onclose.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 20
+    },
+    {
      "path": "frontend/lib/store/__tests__/toast-store.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 41
+     "tests": 42
     },
     {
      "path": "frontend/lib/store/__tests__/upload-store.test.ts",
@@ -27909,6 +28341,12 @@
     },
     {
      "path": "frontend/lib/utils/__tests__/record-type-labels.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
+     "path": "frontend/lib/utils/__tests__/safe-record-url.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 2
@@ -28447,15 +28885,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 395,
-   "tests": 2961,
+   "files": 403,
+   "tests": 3020,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 379
+    "unit": 387
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2905
+    "unit": 2964
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -28522,7 +28960,7 @@
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/agent-builder.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 52
+     "tests": 53
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/api-toolset-attachments.test.tsx",
@@ -28552,7 +28990,7 @@
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/ma1-role-models.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 19
+     "tests": 20
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/mcp-live-servers.test.ts",
@@ -28633,6 +29071,12 @@
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/web-search-material-icon.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/web-search-palette-empty.test.tsx",
      "level": "unit",
      "markers": [],
@@ -28672,7 +29116,7 @@
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-builder-header.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-mcp.test.tsx",
@@ -28999,6 +29443,12 @@
      "tests": 4
     },
     {
+     "path": "frontend/app/(main)/workspace/ai-models/__tests__/add-model-form-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
+    },
+    {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/ai-mode-api.test.ts",
      "level": "unit",
      "markers": [],
@@ -29056,7 +29506,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/mode-card-row.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/mode-diff-dialog.test.tsx",
@@ -29116,7 +29566,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-batch-add-models.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/use-model-discovery.test.ts",
@@ -29236,7 +29686,7 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/durable-default-notice.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/enterprise-placeholder-page.test.tsx",
@@ -29326,13 +29776,19 @@
      "path": "frontend/app/(main)/workspace/components/__tests__/settings-page-container.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/settings-save-bar.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 3
+    },
+    {
+     "path": "frontend/app/(main)/workspace/components/__tests__/status-badge.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/app/(main)/workspace/components/__tests__/tag-input.test.tsx",
@@ -29392,7 +29848,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/config-success-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 8
+     "tests": 10
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/connector-catalog-layout.test.tsx",
@@ -29530,7 +29986,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/access-check-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 25
+     "tests": 26
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/action-items-callout.test.tsx",
@@ -29728,7 +30184,7 @@
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/sync-toggle-feedback.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/utils/__tests__/url-field.test.ts",
@@ -29839,22 +30295,22 @@
      "tests": 2
     },
     {
-     "path": "frontend/app/(main)/workspace/general/__tests__/data-collection.stub.test.tsx",
-     "level": "unit",
-     "markers": [],
-     "tests": 2
-    },
-    {
      "path": "frontend/app/(main)/workspace/general/__tests__/edition-section.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 5
     },
     {
+     "path": "frontend/app/(main)/workspace/general/__tests__/general-page-architecture.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/general/__tests__/general-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/workspace/general/__tests__/logo-url.test.ts",
@@ -29872,7 +30328,7 @@
      "path": "frontend/app/(main)/workspace/general/__tests__/use-org.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/general/components/__tests__/delete-org-section.test.tsx",
@@ -29882,6 +30338,18 @@
     },
     {
      "path": "frontend/app/(main)/workspace/general/components/__tests__/general-settings-extras.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/data-collection/__tests__/general-data-collection.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 13
+    },
+    {
+     "path": "frontend/app/(main)/workspace/general/data-collection/__tests__/registration.test.ts",
      "level": "unit",
      "markers": [],
      "tests": 1
@@ -29932,7 +30400,7 @@
      "path": "frontend/app/(main)/workspace/hooks/__tests__/use-paginated-list.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/labs-extras.test.tsx",
@@ -29951,6 +30419,12 @@
      "level": "unit",
      "markers": [],
      "tests": 9
+    },
+    {
+     "path": "frontend/app/(main)/workspace/labs/__tests__/labs-save-warnings.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 5
     },
     {
      "path": "frontend/app/(main)/workspace/labs/__tests__/page.test.tsx",
@@ -30151,6 +30625,12 @@
      "tests": 3
     },
     {
+     "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.credentials-heading.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
+    },
+    {
      "path": "frontend/app/(main)/workspace/mcp-servers/team/components/__tests__/mcp-instance-config-panel.logo.test.tsx",
      "level": "unit",
      "markers": [],
@@ -30328,7 +30808,7 @@
      "path": "frontend/app/(main)/workspace/services/__tests__/added-rows.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 7
     },
     {
      "path": "frontend/app/(main)/workspace/services/__tests__/agent-harness-health.test.tsx",
@@ -30508,7 +30988,7 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/markdown-editor.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-candidates-panel.test.tsx",
@@ -30659,6 +31139,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "frontend/app/(main)/workspace/users/__tests__/status-filter-labels.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
     },
     {
      "path": "frontend/app/(main)/workspace/users/__tests__/use-change-role.test.ts",
@@ -30840,11 +31326,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 145,
-   "tests": 573,
+   "files": 156,
+   "tests": 585,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 76,
+    "deployment": 87,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -30853,14 +31339,14 @@
     "unit": 29
    },
    "testsByLevel": {
-    "cohesion": 79,
+    "cohesion": 86,
     "deployment": 0,
     "e2e-browser": 0,
     "fault": 69,
     "gate-slow": 1,
     "integration": 11,
-    "integration-docker": 27,
-    "unit": 386
+    "integration-docker": 28,
+    "unit": 390
    },
    "markers": {
     "docker": 2,
@@ -30886,7 +31372,7 @@
      "path": "backend/nodejs/apps/tests/cohesion/itest-runners-harness-switch.test.ts",
      "level": "cohesion",
      "markers": [],
-     "tests": 1
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/boot-validation.test.ts",
@@ -30964,7 +31450,7 @@
      "path": "backend/python/tests/cohesion/test_r31_gviso_stack_runtime.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 4
+     "tests": 6
     },
     {
      "path": "backend/python/tests/cohesion/test_r32_stack_trust.py",
@@ -30976,7 +31462,7 @@
      "path": "backend/python/tests/cohesion/test_r38ident_heredoc_substitutions.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 2
+     "tests": 3
     },
     {
      "path": "backend/python/tests/cohesion/test_sandbox_contract_node_major.py",
@@ -31000,7 +31486,7 @@
      "path": "backend/python/tests/cohesion/test_wp87_air_gapped.py",
      "level": "cohesion",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "backend/python/tests/cohesion/test_wp87_operator_docs.py",
@@ -31029,7 +31515,7 @@
      "markers": [
       "docker"
      ],
-     "tests": 27
+     "tests": 28
     },
     {
      "path": "backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py",
@@ -31195,6 +31681,18 @@
     },
     {
      "path": "deployment/docker-compose/tests/compose_sizing_test.sh",
+     "level": "deployment",
+     "markers": [],
+     "tests": null
+    },
+    {
+     "path": "deployment/docker-compose/tests/docling_container_state.sh",
+     "level": "deployment",
+     "markers": [],
+     "tests": null
+    },
+    {
+     "path": "deployment/docker-compose/tests/docling_offline_first_parse.sh",
      "level": "deployment",
      "markers": [],
      "tests": null
@@ -31512,13 +32010,19 @@
      "tests": 0
     },
     {
-     "path": "deployment/helm/tests/test_autoscaling.py",
+     "path": "deployment/helm/tests/test_broker_defaults.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
     },
     {
      "path": "deployment/helm/tests/test_check_values_refs.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_code_graph_scratch.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31560,7 +32064,37 @@
      "tests": 0
     },
     {
+     "path": "deployment/helm/tests/test_jvm_heap_within_limit.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_kafka_waits_for_zookeeper.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_kind_setup_waits.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
      "path": "deployment/helm/tests/test_kind_smoke_profile.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_local_preset_broker.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_local_storage_dir.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31584,6 +32118,12 @@
      "tests": 0
     },
     {
+     "path": "deployment/helm/tests/test_node_metrics.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
      "path": "deployment/helm/tests/test_operator_settings.py",
      "level": "deployment",
      "markers": [],
@@ -31597,6 +32137,12 @@
     },
     {
      "path": "deployment/helm/tests/test_parsing_liveness_probes.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_parsing_node_endpoint.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31621,6 +32167,12 @@
     },
     {
      "path": "deployment/helm/tests/test_qdrant_vector_storage.py",
+     "level": "deployment",
+     "markers": [],
+     "tests": 0
+    },
+    {
+     "path": "deployment/helm/tests/test_replica_range.py",
      "level": "deployment",
      "markers": [],
      "tests": 0
@@ -31765,7 +32317,7 @@
      "path": "scripts/test_supply_chain.py",
      "level": "unit",
      "markers": [],
-     "tests": 97
+     "tests": 101
     },
     {
      "path": "scripts/test_workflow_lint.py",
@@ -31779,21 +32331,21 @@
    "id": "ART",
    "name": "Artifacts and citations",
    "status": "built",
-   "files": 37,
-   "tests": 280,
+   "files": 39,
+   "tests": 291,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 3,
     "e2e-browser": 3,
     "integration-docker": 1,
-    "unit": 29
+    "unit": 31
    },
    "testsByLevel": {
     "cohesion": 5,
     "contract": 30,
     "e2e-browser": 8,
     "integration-docker": 3,
-    "unit": 234
+    "unit": 245
    },
    "markers": {
     "docker": 1
@@ -31836,6 +32388,12 @@
      "level": "unit",
      "markers": [],
      "tests": 20
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/shared-run-watch.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 9
     },
     {
      "path": "backend/nodejs/apps/tests/modules/enterprise_search/controller/es_controller.sec4-viewer-shaping.test.ts",
@@ -31933,7 +32491,7 @@
      "path": "backend/python/tests/unit/harness/test_citations.py",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "backend/python/tests/unit/harness/test_citations_record_redacted.py",
@@ -31967,6 +32525,12 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-header.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 1
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-popover-link-scheme.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 1
@@ -32031,15 +32595,15 @@
    "id": "KIT",
    "name": "Deterministic test kit",
    "status": "built",
-   "files": 48,
-   "tests": 332,
+   "files": 49,
+   "tests": 334,
    "filesByLevel": {
     "cohesion": 4,
     "gate-slow": 2,
     "integration": 3,
     "integration-docker": 1,
     "replay": 3,
-    "unit": 35
+    "unit": 36
    },
    "testsByLevel": {
     "cohesion": 24,
@@ -32047,7 +32611,7 @@
     "integration": 57,
     "integration-docker": 3,
     "replay": 10,
-    "unit": 234
+    "unit": 236
    },
    "markers": {
     "docker": 1,
@@ -32067,6 +32631,12 @@
     "integration-tests/perf/commit_cpu.py"
    ],
    "testFiles": [
+    {
+     "path": "backend/nodejs/apps/tests/modules/agent-harness/harness-mongo-connect.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 2
+    },
     {
      "path": "backend/nodejs/apps/tests/root-hooks.guard.test.ts",
      "level": "unit",
@@ -32456,12 +33026,12 @@
    "name": "Job and Inbox view models and data layer for the classic UI",
    "status": "moved from the set-aside new interface (UI-ASIDE, 2026-11-10); classic screens next",
    "files": 17,
-   "tests": 156,
+   "tests": 157,
    "filesByLevel": {
     "unit": 17
    },
    "testsByLevel": {
-    "unit": 156
+    "unit": 157
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -32513,7 +33083,7 @@
      "path": "frontend/lib/harness-jobs/__tests__/dates.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 4
+     "tests": 5
     },
     {
      "path": "frontend/lib/harness-jobs/__tests__/durable-trail.test.ts",
@@ -32576,12 +33146,12 @@
    "name": "Classic Jobs page, Needs you and sidebar run marks",
    "status": "built (CJ-4, classic jobs plan)",
    "files": 3,
-   "tests": 24,
+   "tests": 28,
    "filesByLevel": {
     "unit": 3
    },
    "testsByLevel": {
-    "unit": 24
+    "unit": 28
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -32591,13 +33161,13 @@
      "path": "frontend/app/(main)/chat/sidebar/__tests__/jobs-nav-entries.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 9
     },
     {
      "path": "frontend/app/(main)/jobs/__tests__/jobs-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 16
+     "tests": 18
     },
     {
      "path": "frontend/app/(main)/jobs/__tests__/needs-you-actions.test.ts",
@@ -32612,14 +33182,14 @@
    "name": "Background-agent kit and in-chat job card (classic look)",
    "status": "built (BGUI-1 kit, BGUI-2 card and board)",
    "files": 21,
-   "tests": 164,
+   "tests": 172,
    "filesByLevel": {
     "e2e-browser": 4,
     "unit": 17
    },
    "testsByLevel": {
     "e2e-browser": 9,
-    "unit": 155
+    "unit": 163
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -32695,7 +33265,7 @@
      "path": "frontend/app/(main)/chat/components/message-area/job-card/__tests__/fuquick-fu2-held-step.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 3
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/job-card/__tests__/job-card-state.test.ts",
@@ -32719,7 +33289,7 @@
      "path": "frontend/app/(main)/chat/utils/__tests__/bgui13-cited-answer.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 19
     },
     {
      "path": "frontend/app/components/harness-jobs/__tests__/bgui1-kit.test.tsx",
@@ -32758,7 +33328,7 @@
    "name": "Inbox feed and finished-run notices",
    "status": "built (UI-B2)",
    "files": 14,
-   "tests": 86,
+   "tests": 89,
    "filesByLevel": {
     "component": 1,
     "contract": 1,
@@ -32769,7 +33339,7 @@
     "component": 9,
     "contract": 9,
     "integration": 3,
-    "unit": 65
+    "unit": 68
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -32801,13 +33371,13 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/inbox-domain.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/inbox-feed.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 14
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/inbox-push-role.test.ts",
@@ -32849,7 +33419,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/run-end-notices.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/seen-clears-inbox.test.ts",
@@ -32901,6 +33471,7 @@
  "unmappedHarnessTestFiles": [
   "backend/nodejs/apps/tests/cohesion/ai-mode-contract.test.ts",
   "backend/nodejs/apps/tests/cohesion/c35-one-digest-scheme.test.ts",
+  "backend/nodejs/apps/tests/cohesion/replset-lane-mongod-drops.test.ts",
   "backend/nodejs/apps/tests/contracts/golden-normalize.test.ts",
   "backend/nodejs/apps/tests/contracts/ma1-child-spawned.test.ts",
   "backend/nodejs/apps/tests/contracts/uxrb1-planned-run.test.ts",
@@ -32913,6 +33484,7 @@
   "backend/python/tests/cohesion/test_c4_10_config_surface.py",
   "backend/python/tests/cohesion/test_c6_42_release_security_gate.py",
   "backend/python/tests/cohesion/test_compose_read_only_secrets.py",
+  "backend/python/tests/cohesion/test_docling_models_in_image.py",
   "backend/python/tests/cohesion/test_e2e_overlay_resets_per_service.py",
   "backend/python/tests/cohesion/test_e2e_rebuild_backfills_generated_keys.py",
   "backend/python/tests/cohesion/test_e2e_smoke_suite_pins.py",
@@ -32934,6 +33506,7 @@
   "backend/python/tests/cohesion/test_v2_agents_md_harness_services.py",
   "backend/python/tests/cohesion/test_v2_guides.py",
   "backend/python/tests/cohesion/test_v2_spec_trackers.py",
+  "backend/python/tests/cohesion/test_verify_integration_ignores_match_ci.py",
   "backend/python/tests/cohesion/test_wp18_ux06_next_actions.py",
   "backend/python/tests/cohesion/test_wp56_priority_docs.py",
   "backend/python/tests/contracts/test_golden_patches.py",

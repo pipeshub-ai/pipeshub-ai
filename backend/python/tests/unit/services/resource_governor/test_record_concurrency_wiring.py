@@ -51,9 +51,10 @@ TICK = 5.0
 
 async def _hold_record(gate, *, land: bool = True, held: list | None = None) -> None:
     """A record that holds a permit, sends its first embedding batch at once (its permit lands, unless told not to) and goes on for a long time."""
-    permit = await gate.acquire(timeout=5.0)
-    if permit is None:
-        return
+    # No deadline: the gate runs on the rig's manual clock, which every tick moves 5 s, so a finite timeout would expire the backlog's waiters
+    # at the first tick and a raised limit would find nobody left to admit. The backlog waits until the test cancels it.
+    permit = await gate.acquire(timeout=None)
+    assert permit is not None  # no deadline: the gate never gives up on a holder
     if held is not None:
         held.append(permit)
     if land:
@@ -294,6 +295,7 @@ async def test_writer_interleavings(rig_factory) -> None:
             assert rig.governor._record.limit(LIGHT) <= max(rig.limit(LIGHT), light), order
         await rig.governor.record_tick()
         assert rig.governor._record.limit(LIGHT) == rig.limit(LIGHT), order
+        rig.close()  # the backlogs never expire: end this permutation's waiters now, not at teardown
 
 
 @pytest.mark.asyncio

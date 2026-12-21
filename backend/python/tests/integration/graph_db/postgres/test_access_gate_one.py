@@ -193,7 +193,7 @@ async def test_the_new_statements_run_without_jit_and_the_setting_ends_with_its_
         async def plan(tx) -> tuple:
             await tx.fetchval("SELECT set_config('jit_above_cost', '0', true), set_config('jit_inline_above_cost', '0', true), set_config('jit_optimize_above_cost', '0', true)")
             if which == "gate":
-                sql, args = perm._GATE_SQL, (w.org, "u", access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS))
+                sql, args = perm._GATE_SQL, (w.org, "u", access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS), [])
             else:
                 sql, args = access_sql.PREFETCH, (w.org, ["apps"], [APP], ["PARENT_CHILD", "ATTACHMENT"], ["u"], access_sql.HOLDER_COLLS, access_sql.PREFETCH_MAX + 1)
             got = await tx.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}", *args)
@@ -216,7 +216,7 @@ async def _gate_plan(pg_db, org: str, user: str) -> list:
     async def go(tx) -> list:
         async with seeks(tx):
             got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)],
-                                    list(access_sql.SOURCE_ACCOUNT_COLLS))
+                                    list(access_sql.SOURCE_ACCOUNT_COLLS), [])
         return json.loads(got) if isinstance(got, str) else got
     return await pg_db.run(go, isolation="repeatable_read")
 
@@ -232,7 +232,7 @@ async def _gate_buffers(pg_db, org: str, user: str) -> tuple[int, list[str]]:
     async def go(tx) -> tuple[int, list[str]]:
         async with seeks(tx):
             got = await tx.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + perm._GATE_SQL, org, user, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)],
-                                    list(access_sql.SOURCE_ACCOUNT_COLLS))
+                                    list(access_sql.SOURCE_ACCOUNT_COLLS), [])
         plan = json.loads(got) if isinstance(got, str) else got
         top = plan[0]["Plan"]
         return top["Shared Hit Blocks"] + top["Shared Read Blocks"], plan_gate.unkeyed(plan, "edges", r"\bfrom_id = ")

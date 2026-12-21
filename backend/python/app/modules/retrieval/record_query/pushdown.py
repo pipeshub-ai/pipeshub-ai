@@ -36,6 +36,8 @@ from app.modules.retrieval.record_query.model import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.modules.retrieval.record_query.model import RecordQuery
 
 
@@ -126,10 +128,29 @@ def pushdown(query: RecordQuery) -> Pushdown:
     out: dict[str, Any] = {}
     for cond in query.where:
         _push(cond, out)
+    _hold_to_turn(out, query.turn_window)
     facts = _facts(query)
     if facts:
         out["facts"] = facts
     return Pushdown(**out)
+
+
+_TURN_WINDOWS = (
+    ("created", "source_created_after_ms", "source_created_before_ms"),
+    ("updated", "source_updated_after_ms", "source_updated_before_ms"),
+)
+
+
+def _hold_to_turn(out: dict[str, Any], window: Mapping[str, int] | None) -> None:
+    """The turn's date bounds are one more window each date must hold: the later start and the earlier end."""
+    for key, after_key, before_key in _TURN_WINDOWS if window else ():
+        start, end = window.get(after_key), window.get(before_key)
+        if start is None and end is None:
+            continue
+        own = out.get(key) or [None, None]
+        starts = [x for x in (start, own[0]) if x is not None]
+        ends = [x for x in (end, own[1]) if x is not None]
+        out[key] = [max(starts) if starts else None, min(ends) if ends else None]
 
 
 def _push(cond: object, out: dict[str, Any]) -> None:

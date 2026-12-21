@@ -63,9 +63,16 @@ def code_indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
     return _stored_code_flags(old_values) != _stored_code_flags(new_values)
 
 
+def _loaded_values(stored: dict | None) -> dict:
+    """The indexing rows the loaders apply: only those under ``values`` (``load_connector_filters`` ignores flat rows)."""
+    values = (stored or {}).get("values")
+    return values if isinstance(values, dict) else {}
+
+
 def indexing_filters_changed(old: dict | None, new: dict | None) -> bool:
-    """Whether a save changed any indexing filter row, as stored config dicts (wrapped in ``values`` or flat)."""
-    return _stored_values(old) != _stored_values(new)
+    """Whether a save changed the indexing filter rows the loaders apply, as stored config dicts. A flat row the
+    loaders ignored that a save moves under ``values`` takes effect, so it is a change."""
+    return _loaded_values(old) != _loaded_values(new)
 
 
 _REF_KEYS = (SyncFilterKey.BRANCH.value, SyncFilterKey.PINNED_REVISIONS.value)

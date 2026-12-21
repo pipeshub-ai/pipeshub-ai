@@ -589,6 +589,7 @@ Other lines on the path, each once:
 | `service.health_check_failed` | its class's level: WARNING for an outage (refused, dropped or timed out), ERROR for our bug | a BaseServiceClient's recovery probe (Docling, parsing, extraction) failed while its breaker was open; `upstream` (the service name), no text (httpx's can quote the URL) |
 | `service.call_failed` | WARNING (`unavailable`) for a connection dropped mid-answer (`ReadError`, `RemoteProtocolError`); ERROR (`internal`) for any other request error the client does not retry (a wrong URL scheme, a header httpx refuses) | a BaseServiceClient call failed without a retry or a breaker count; `upstream`, `operation`, `error_type`, no text. The caller's own line (`index.parse_fallback`) keeps its level |
 | `index.download_fallback` | WARNING | the signed-URL download failed; the connector stream is tried next (no text: it can carry the URL) |
+| `index.dependency_unavailable` | INFO; WARNING once the record has waited 15 minutes | a record was handed back, with no attempt used, because a service it needs (the parsing service, or Docling) is unavailable: `record_id`, `dependency`, `waited_s` (since the outage began), `next_wait_s`, `cause_type` (`waited_s` counts from the start of this outage, carried in the message) |
 | `index.requeue_failed` | WARNING | the re-queue of a failed or handed-back record failed; it stays pending (no text) |
 | `index.ack_failed` | WARNING | Redis: the replacement was sent, but the original's ack failed; it stays pending and is deduped when redelivered (no text) |
 | `index.count_failed` | WARNING | Redis: the retry tracker could not count the failed attempt; the entry stays pending (no text) |
@@ -786,6 +787,16 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
+| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
+| `parse.would_refuse_memory` | WARNING, at most one per 30 s | `reason`, `footprint_bytes`; the guard in `observe` mode would have refused |
+| `parse.memory_persistently_full` | ERROR, once per 10 min | `limit_bytes`, `used_bytes`, `price_bytes`; nothing runs and a measured price has been refused for 5 minutes on a pod that a fresh one of this size would hold: the file is admitted and `/health` carries `persistently_full` |
+| `parse.memory_reclaim_slow` | WARNING, at most one per 30 s | `seconds`; the guard's reclaim of idle workers did not finish in time under the admission lock: the decision went on as if nothing was given back, so a pod that runs nothing answers 429 (no admission alone, no declined fallback) until a reclaim finishes (the slow reclaim is not cancelled; the next decision waits for that same one, since a new one would find the stopped worker's handle gone and return at once) |
+| `pod_memory.setting_ignored` | WARNING | `setting`, `default`; `POD_MEMORY_HEADROOM_FRACTION` (finite, at least 0 and below 1) or `POD_MEMORY_HEADROOM_MIB` (finite, at least 0) was set to a value the guard refuses: the default is used |
+| `parse.fallback_declined` | WARNING | `after` (`docling_failed`, `docling_unavailable`); the PdfPlumber fallback of a PDF found no memory headroom beside what Docling kept while the parse was alone in the pod, and runs anyway as it did before the guard (a 429 here would never clear). No file name, content or org id |
+| `parse.admitted_unpriced` | WARNING, at most one per 30 s | `footprint_bytes`, `used_bytes`; a price that is only an extrapolation did not fit a pod that runs nothing: the parse runs as it did before the guard |
+| `parse.docling_conversion_stuck` | ERROR, at most one per 10 min | `seconds`; Docling has reported a conversion in flight for ten minutes with nothing of ours running; `/health` carries `docling_stuck` |
+| `parse.docling_models_unreported` | ERROR, at most one per 10 min | `used_bytes`; Docling did not report its models loaded for ten minutes on a pod whose reading is at least a loaded pod's base: the reading is taken as the truth (`/health` carries `docling_models_unreported`) |
+| `docling.preload_failed` | ERROR | the Docling service could not load its PDF models before it answered (deadline or failure); it serves and `/health` reports `models_loaded: false` |
 | `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
 | `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
@@ -859,6 +870,7 @@ which every Postgres graph provider runs through) write one record per call that
 | `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
+| `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
 | `graph.provider.step_failed` | `log_failure` with `include_error_text=False`; an explicit level where the step says so (DEBUG for an expected fallback such as full-text search being unavailable); the PostgreSQL code-graph sweep's per-org line is a `log_event` at WARNING, with `error_class` and `error_type` and no stack, because the pass raises its first failure after the loop and that handler logs it | `op` (the provider method), `step` (snake_case: `departments_seed`, `kh_scope_page_enrichment`, `rollback`, `batch_delete`, ...; Neo4j schema setup names the statement group, such as `unique id constraints`, and adds `statement`, our own DDL), and the step's id fields (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`, `target_org_id`, `attempt`) |
 | `graph.provider.failed` | `log_failure` with `include_error_text=False`; DEBUG for Neo4j's edition read (`op=_supports_existence_constraints`: an edition that cannot be read is tried as Enterprise) | `op` (the provider method that answered its default instead of raising), and the id fields its old message named (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`); `service_type` on ArangoDB `update_user_sync_state` |
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
@@ -884,7 +896,9 @@ which every Postgres graph provider runs through) write one record per call that
   split cannot decide writes `kh.browse.shadow_skipped` (INFO, `reason=split_undecided`).
 
 - **One record per call, outside the client's own retries.** A write conflict the ArangoDB or Neo4j client retries and wins
-  writes nothing; one it gives up on writes one record. Retries above the client (`KernelDB.run`, the KB push, a provider
+  writes nothing; one it gives up on writes one record. A Neo4j leader election (`NotALeader`,
+  `ForbiddenOnReadOnlyDatabase`: the member refused the statement before running it) is `unavailable`, like a lost
+  connection. Retries above the client (`KernelDB.run`, the KB push, a provider
   transaction its owner re-runs) write one record per lost attempt. `duration_ms` is the whole client call, including the
   client's own back-off and every cursor page; a Postgres record is one statement.
 - **An operation record that uses its class's level.** Unlike `mcp.connect.end` and `llm_call.end`, which stay below ERROR and
@@ -1309,7 +1323,7 @@ exists, `conversation_id` (and `agent_id`, the agent key) is bound to the reques
 | --- | --- |
 | `reason` | how the **client** stream ended: `completed`, `cancelled` (Stop), `upstream_error`, `rejected` (our own deliberate 4xx inside the stream, such as regenerating a message that is not the last), `internal_error`, `client_disconnect` (the browser left before the response ended; `outcome`, `error_class` and `code` still say how the detached run ended) |
 | `outcome` | `success`, `failure` or `partial` (a Stop, or the detached-run cap) |
-| `error_class` | `upstream_5xx` for an error the AI service reported in the stream; the error's class otherwise |
+| `error_class` | for an error the AI service reported in the stream, the class of the HTTP status its `code` maps to (`CODE_STATUS` in `chat-stream-run.ts`, the AI service's own table): `bad_request` for a configuration the user must fix (`mcp_server_config_missing`), `rate_limited`, `timeout`, `upstream_5xx` for `server_error` or an unknown code; the error's class otherwise. A failed stream also records its class on the request context (`markRequestFailed`), for a tracing plug-in to end the request's server span in error |
 | `code` | the AI service's error code (`RUN_ERROR.code`, a failure answer's `errorCode`), `unknown_error` when it is not a snake_case token, `no_response` when the stream ended with neither an answer nor an error, `detached_cap` for the cap |
 | `events`, `bytes`, `ttfb_ms` | SSE frames (`\n\n`) and bytes received from the AI service; the handler's start to its first byte (absent when none came) |
 | `duration_ms`, `route` | the handler's start to the end line; the route template |
@@ -1426,6 +1440,17 @@ disk failure is wrapped the same way. Only the S3 settings check reads `vendorTe
 carry it.
 
 - Each upload, update, read, copy, rename and removal is DEBUG, with the object path and never its URL.
+- The S3 client (`storage/providers/s3-client.ts`, service `S3Client`) writes one WARNING per process, on first storage use,
+  when storage takes its endpoint from an old variable (`AWS_ENDPOINT_URL_S3`, or `AWS_ENDPOINT_URL`) instead of
+  `PIPESHUB_STORAGE_S3_ENDPOINT`, or when one of those is set next to it while other AWS SDKs in the container (boto3, so the
+  S3 connector) still read it. The message is fixed (`LEGACY_ENDPOINT_WARNINGS`): `variable` names the old variable and
+  `storage_variable` the new one; the endpoint's value is never logged. With `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` an old
+  variable next to the new one is not warned about, and the fallback warning says storage is its only reader.
+- A document whose saved S3 URL names a host the store is not configured with (an endpoint since renamed or moved) is read
+  from the configured store. The first such read of each document in a process writes one WARNING `A stored S3 URL names a
+  host the store is not configured with; its key is read from the configured store` with `document_id` and the URL's `host`,
+  never the key. A saved URL the provider cannot read is a 400 `STORAGE_URL_UNPARSEABLE` whose metadata holds the URL's
+  origin and the document id, never its path.
 - The S3 settings check (run when an admin saves the storage settings) writes one INFO `S3 health check completed` with each
   check's `capability` and `passed`; a passed check is DEBUG, and a failed one WARNING (the admin's settings) with `status` and
   `code` when the failure has them (the vendor's for an S3 call, the HTTP status for the signed GET), never its text. A save
@@ -1495,6 +1520,16 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 `check` (`graph_db`, `vector_db`), `state` and `previous` in the metadata. The state is kept per process. A store type the Python
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
+
+`GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
+`health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and
+`health.ready.open` (INFO) once, when the last one has; both carry `waited_ms` (since the route was set up, after the
+stores and containers are initialised) in the metadata, and the first also `service` (`query`, `connector`, `indexing`,
+`kh_read`). A probe that finds a service still starting writes its access line, `http.request.end` with status 503 at
+DEBUG (any other 5xx from the route stays WARNING). A pod still not ready after 2 minutes writes one
+`health.ready.still_waiting` (WARNING, on the next probe), then at most one every 5 minutes, with `waiting_for` (the names of
+the services not yet up, comma-separated) and `waited_ms` in the metadata. After `health.ready.open` the route asks no service
+again and writes nothing more.
 
 ### Stored configuration (Node)
 

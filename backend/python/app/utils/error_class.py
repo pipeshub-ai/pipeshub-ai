@@ -217,7 +217,8 @@ def _classify_link(link: BaseException) -> str | None:
         return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
                          *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
-                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"),
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired", "NotALeader",
+                                 "ForbiddenOnReadOnlyDatabase"),
                          *_types("redis.exceptions", "ConnectionError"),
                          *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
                          *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",

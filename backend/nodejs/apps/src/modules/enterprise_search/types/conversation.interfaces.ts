@@ -121,6 +121,11 @@ export interface IAppliedFilters {
   recordsExact?: IAppliedFilterNode[];
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
+  /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 export interface IChatAttachmentRef {

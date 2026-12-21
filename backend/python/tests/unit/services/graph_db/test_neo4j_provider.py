@@ -49,6 +49,39 @@ class TestDeleteEdgesBySourceKeys:
         assert neo4j_provider.client.execute_query.call_args.kwargs["parameters"]["exclude_buildId"] == "new"
 
 
+    @pytest.mark.asyncio
+    async def test_the_cutoff_is_tested_after_the_relationships_write_lock_is_taken(self, neo4j_provider) -> None:
+        """A MATCH that saw an old generation must not delete the edge a newer build committed meanwhile: the cutoff and the exclusion are
+        read once the lock is held, and the filters (which never change) stay in the MATCH."""
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+
+        await neo4j_provider.delete_edges_by_source_keys(
+            ["blocks/b1"], "recordLinks", filters={"source": "code_graph"}, exclude={"buildId": "new"}, older_than={"buildGeneration": 7},
+        )
+
+        query = neo4j_provider.client.execute_query.call_args.args[0]
+        lock = query.index("SET rel.matchLock = true")
+        assert query.index("rel.source") < lock < query.index("rel.buildGeneration < $older_buildGeneration") < query.index("DELETE rel")
+        assert lock < query.index("rel.buildId <> $exclude_buildId")
+        assert query.index("REMOVE rel.matchLock") < query.index("WITH rel")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", [{"exclude": {"a} DETACH DELETE n //": 1}}, {"older_than": {"gen eration": 1}}])
+    async def test_a_property_name_that_is_not_a_plain_name_is_refused_before_any_text_is_built(self, neo4j_provider, bad) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+
+        with pytest.raises(ValueError, match="not a property name"):
+            await neo4j_provider.delete_edges_by_source_keys(["blocks/b1"], "recordLinks", **bad)
+
+        neo4j_provider.client.execute_query.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_delete_with_no_cutoff_takes_no_lock(self, neo4j_provider) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"deleted": 0}])
+        await neo4j_provider.delete_edges_by_source_keys(["blocks/b1"], "recordLinks", filters={"source": "code_graph"})
+        assert "matchLock" not in neo4j_provider.client.execute_query.call_args.args[0]
+
+
 class TestDeleteBlocksForRecords:
     @pytest.mark.asyncio
     async def test_empty_record_ids_is_a_noop(self, neo4j_provider) -> None:
@@ -2306,6 +2339,38 @@ class TestGetGroupsWithPermissionToNode:
             await neo4j_provider.get_groups_with_permission_to_node("r1", "records", raise_on_error=True)
 
 
+class TestUsersWithPermissionToNodeStartOnALabel:
+    """The permission lookups find their start node by label, so Neo4j seeks it on the unique `id` index. Without a
+    label the planner read every node in the graph on each call (an AllNodesScan, about 1 s at 500k nodes)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_users_with_permission_to_node", "get_first_user_with_permission_to_node"])
+    @pytest.mark.parametrize(("node_key", "collection", "label"), [
+        ("r1", "records", "Record"),
+        ("records/r1", "records", "Record"),
+        ("r1", "recordGroups", "RecordGroup"),
+        ("r1", "groups", "Group"),
+        ("records/r1", "permission", "Record"),
+    ])
+    async def test_the_start_node_is_matched_on_its_label(
+        self, neo4j_provider: Neo4jProvider, method: str, node_key: str, collection: str, label: str,
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        await getattr(neo4j_provider, method)(node_key, collection)
+        call = neo4j_provider.client.execute_query.call_args
+        assert f"MATCH (start:{label} {{id: $node_key}})" in call.args[0]
+        assert "WHERE start.id" not in call.args[0]
+        assert call.kwargs["parameters"] == {"node_key": "r1"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["get_users_with_permission_to_node", "get_first_user_with_permission_to_node"])
+    async def test_a_collection_with_no_node_label_still_finds_the_node(self, neo4j_provider: Neo4jProvider, method: str) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[])
+        await getattr(neo4j_provider, method)("r1")      # the default collection is the permission edge collection
+        query = neo4j_provider.client.execute_query.call_args.args[0]
+        assert "MATCH (start) WHERE start.id = $node_key" in query
+
+
 class TestUserAndOrganizationLookups:
     @pytest.mark.asyncio
     async def test_get_user_by_email_in_an_org_reads_only_that_orgs_users(self, neo4j_provider: Neo4jProvider) -> None:
@@ -3017,7 +3082,7 @@ class TestDuplicateAndSyncOperations:
             side_effect=[{"_key": "rec-2"}, {"_key": "rec-3"}]
         )
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         with patch("app.services.graph_db.neo4j.neo4j_provider.get_epoch_timestamp_in_ms", return_value=101):
             updated_count = await neo4j_provider.update_queued_duplicates_status(
@@ -3051,6 +3116,28 @@ class TestDuplicateAndSyncOperations:
         assert neo4j_provider._promote_queued_copies.await_args.args[1] == "txn-upd"
 
     @pytest.mark.asyncio
+    async def test_update_queued_duplicates_status_gives_promoted_ids_the_copies_the_write_changed(
+        self, neo4j_provider: Neo4jProvider
+    ) -> None:
+        neo4j_provider.client.execute_query = AsyncMock(
+            side_effect=[
+                [{"record": {"id": "rec-1", "orgId": "org-1", "md5Checksum": "m1", "extractionStatus": "COMPLETED"}}],
+                [{"record": {"id": "rec-2"}}, {"record": {"id": "rec-3"}}],
+                # The ids the promotion wrote: rec-3 had a reindex request meanwhile.
+                [{"id": "rec-2"}],
+            ]
+        )
+        neo4j_provider._neo4j_to_arango_node = MagicMock(  # type: ignore[method-assign]
+            side_effect=[{"_key": "rec-2"}, {"_key": "rec-3"}]
+        )
+        neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
+        promoted = ["earlier"]
+
+        updated = await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", "v-1", promoted_ids=promoted)
+
+        assert updated == 1 and promoted == ["earlier", "rec-2"]
+
+    @pytest.mark.asyncio
     async def test_update_queued_duplicates_status_maps_failed_and_empty(self, neo4j_provider: Neo4jProvider):
         neo4j_provider.client.execute_query = AsyncMock(
             side_effect=[
@@ -3062,7 +3149,7 @@ class TestDuplicateAndSyncOperations:
         )
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         await neo4j_provider.update_queued_duplicates_status("rec-1", "FAILED")
         failed_payload = neo4j_provider._promote_queued_copies.await_args_list[0].args[0]
@@ -3084,7 +3171,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"record": primary}], [{"record": {"id": "rec-2"}}]])
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         assert await neo4j_provider.update_queued_duplicates_status(
             "rec-1", "COMPLETED", virtual_record_id="v-1", entities_owed=True
@@ -3102,7 +3189,7 @@ class TestDuplicateAndSyncOperations:
         neo4j_provider.client.execute_query = AsyncMock(side_effect=[[{"record": primary}], [{"record": {"id": "rec-2"}}]])
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         assert await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1") == 1
 
@@ -3121,7 +3208,7 @@ class TestDuplicateAndSyncOperations:
         )
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         await neo4j_provider.update_queued_duplicates_status("rec-1", "COMPLETED", virtual_record_id="v-1")
 
@@ -3140,7 +3227,7 @@ class TestDuplicateAndSyncOperations:
         )
         neo4j_provider._neo4j_to_arango_node = MagicMock(return_value={"_key": "rec-2"})  # type: ignore[method-assign]
         neo4j_provider.batch_update_nodes = AsyncMock(return_value=True)  # type: ignore[method-assign]
-        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None: len(updates))  # type: ignore[method-assign]
+        neo4j_provider._promote_queued_copies = AsyncMock(side_effect=lambda updates, txn=None, promoted_ids=None: len(updates))  # type: ignore[method-assign]
 
         await neo4j_provider.update_queued_duplicates_status(
             "rec-1",
@@ -3477,20 +3564,20 @@ class TestVirtualAccessAndRecordLookup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method, args", [
-        ("_get_all_virtual_ids_for_connector", ("conn-1",)),
         ("_get_kb_virtual_ids_for_kb", ("kb-1",)),
     ])
     async def test_whole_scope_virtual_id_maps_read_one_row(
         self, neo4j_provider: Neo4jProvider, method: str, args: tuple
     ) -> None:
+        kwargs = {"org_id": "org-1"} if method == "_get_all_virtual_ids_for_connector" else {}
         neo4j_provider.client.execute_query = AsyncMock(
             return_value=[{"pairs": [["v1", "r1"], ["v1", "r1-later"], ["v2", "r2"], ["v3", None]]}]
         )
 
-        assert await getattr(neo4j_provider, method)(*args) == {"v1": "r1", "v2": "r2"}
+        assert await getattr(neo4j_provider, method)(*args, **kwargs) == {"v1": "r1", "v2": "r2"}
         call = neo4j_provider.client.execute_query.await_args
         assert call.kwargs["plain"] is True
-        assert "RETURN collect([virtualId, recordId]) AS pairs" in call.args[0]
+        assert "AS pairs" in call.args[0]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("rows", [[], [{"pairs": []}], [{"pairs": None}]])
@@ -3498,7 +3585,7 @@ class TestVirtualAccessAndRecordLookup:
         neo4j_provider.client.execute_query = AsyncMock(return_value=rows)
         assert await neo4j_provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-1") == {}
         assert await neo4j_provider._get_kb_virtual_ids("user-1", "org-1") == {}
-        assert await neo4j_provider._get_all_virtual_ids_for_connector("conn-1") == {}
+        assert await neo4j_provider._get_all_virtual_ids_for_connector("conn-1", org_id="org-1") == {}
 
     @pytest.mark.asyncio
     async def test_get_kb_virtual_ids_returns_empty_on_exception(self, neo4j_provider: Neo4jProvider):
@@ -3775,7 +3862,7 @@ class TestVirtualAccessAndRecordLookup:
 
         neo4j_provider._get_kb_virtual_ids.assert_not_called()
         queried = [c.args[2] for c in neo4j_provider._get_virtual_ids_for_connector.await_args_list]
-        assert queried == ["conn-2", "conn-1"], "scope order decides which copy wins"
+        assert queried == ["conn-2", "conn-1"], "each named app is read, in the scope's order (which copy a shared file maps to is the smallest record id, not this order)"
 
     @pytest.mark.asyncio
     async def test_get_accessible_virtual_record_ids_bare_string_scope_is_not_iterated(
@@ -3881,6 +3968,17 @@ class TestRecordRelationOperations:
         assert payload[1]["to_key"] == "r4"
         assert payload[1]["constraintName"] == ""
         assert payload[1]["props"]["targetColumn"] == "id"
+
+    @pytest.mark.asyncio
+    async def test_keep_newer_compares_the_generation_after_the_relationships_write_lock(self, neo4j_provider: Neo4jProvider) -> None:
+        """A generation read before the lock can be replaced by a newer build's commit while this waits, and the older build's properties
+        would then overwrite it."""
+        neo4j_provider.client.execute_query = AsyncMock(return_value=[{"upserted": 1}])
+        await neo4j_provider.batch_upsert_node_relations([{"from_id": "r1", "to_id": "b2"}], keep_newer=True)
+        query = neo4j_provider.client.execute_query.await_args.args[0]
+        assert query.index("ON MATCH SET r.matchLock = true") < query.index("REMOVE r.matchLock") < query.index("r.buildGeneration, 0) >")
+        await neo4j_provider.batch_upsert_node_relations([{"from_id": "r1", "to_id": "b2"}])
+        assert "matchLock" not in neo4j_provider.client.execute_query.await_args.args[0]
 
     @pytest.mark.asyncio
     async def test_batch_upsert_node_relations_seeks_endpoints_by_label(

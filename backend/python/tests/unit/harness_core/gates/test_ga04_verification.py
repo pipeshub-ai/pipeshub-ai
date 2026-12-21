@@ -54,6 +54,9 @@ class Files:
 class Sources:
     texts: dict[str, str] = field(default_factory=dict[str, str])
 
+    def presented(self, answer: str) -> str:
+        return answer
+
     async def source_text(self, target: str) -> str | None:
         return self.texts.get(target)
 
@@ -155,6 +158,17 @@ async def test_ga04_1_citations_resolve_and_quotes_are_really_in_the_record(answ
     assert result.passed is passed
     if reason is not None:
         assert result.reason is not None and reason in result.reason
+
+
+@pytest.mark.parametrize("answer", ["see [x](ref1)", "see [x](REF1)", "see [fonte](ref 1)", "see ref1", "see [x](https://ref1.xyz)"])
+async def test_ga04_2_a_citation_in_any_form_fails_closed_without_sources(answer: str) -> None:
+    result = await check_citations(answer, None)
+    assert result.passed is False
+    assert result.reason is not None and "could not be checked" in result.reason
+
+
+async def test_ga04_2_an_answer_with_no_citation_passes_without_sources() -> None:
+    assert (await check_citations("Revenue grew, as the refunds page and reference 1 explain.", None)).passed is True
 
 
 # GA-04-2: a host without the port fails closed: never verified by default.

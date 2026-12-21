@@ -103,7 +103,7 @@ import { AnswerFailed } from './answer-failed';
 import { RunErrorCard } from './run-error-card';
 import { chatSlots } from '@/config';
 import type { ChatResponseLayout, ChatResponseParts } from '../../chat-extension';
-import { withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
+import { allProjectSourcesOff, withoutFailedTurn, type MessagePair, type RetryTurn } from './message-pairs';
 import { useCommandStore } from '@/lib/store/command-store';
 import { useChatStore } from '../../store';
 import { resendScope } from '../../utils/restore-applied-filters';
@@ -492,6 +492,9 @@ export const ChatResponse = React.memo(function ChatResponse({
         ? { ...useChatStore.getState().agentKnowledgeDefaults }
         : { apps: [], kb: [] };
     }
+    // Every project source off goes with the turn's own scope, not with what the picker holds now.
+    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
+    else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, appliedFilters));
   }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain]);
@@ -1009,10 +1012,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     },
     [effectiveArtifacts, artifactActions],
   );
-  const messageRun = useMessageRun(runId, isLastMessage, { answer: true });
+  // A run is its asker's alone: its activity can name records nobody else may open. Someone else's answer, the latest
+  // one included (which would otherwise take the run this tab followed, its own), opens none of it.
+  const anyRun = useMessageRun(runId, isLastMessage, { answer: true, asked: ext.askedByViewer === true });
+  const messageRun = runIsViewers ? anyRun : null;
   // ADR-MEM-03 D2: the latest answer asks what its turn kept; older ones show their own `remember` steps.
   // A collaborator who started this turn in someone else's conversation reads what it kept too (the route checks the actor).
-  const ownTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true });
+  const anyOwnTurnRun = useMessageRun(runId, isLastMessage, { ownTurn: true, answer: true, asked: ext.askedByViewer === true });
+  const ownTurnRun = runIsViewers ? anyOwnTurnRun : null;
   const turnMemories = useTurnMemories(ownTurnRun, isLastMessage && !isStreaming && ownTurnRun !== null);
   // C10.05: the live cost beside the elapsed time in the steps' header, while the run works.
   const liveCost = useLiveRunCost(messageRun, isStreaming);
@@ -1181,7 +1188,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
     const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
     if (rows && slotId) updateSlot(slotId, { messages: rows });
-    onRetry?.({ question, attachments, collections, appliedFilters });
+    // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
+    onRetry?.({
+      question,
+      attachments,
+      collections,
+      appliedFilters,
+      ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+    });
   };
 
   const anchoredInteractions = new Map<string, React.ReactNode[]>();
