@@ -285,6 +285,10 @@ class TestSlow:
         assert dql.statement_template("RETURN 0x1F + 0o17 + 1e3 + 1_000_000 + 0xFF_FF + 1_0.5 + n.p1, $p2") == "RETURN ? + ? + ? + ? + ? + ? + n.p1, $p2"
         # A name in backticks is the code's: a number or a quote in it is not a literal.
         assert dql.statement_template("MATCH (n:`batch 0x1F 'x' 7`) RETURN 7") == "MATCH (n:`batch 0x1F 'x' 7`) RETURN ?"
+        assert dql.statement_template("RETURN 1e1_0,  1.5e1_0") == "RETURN ?, ?"
+        # ... nor is its white space or a bracket in it the statement's: two names are two statements.
+        assert dql.statement_template("MATCH (n:`a  b`)  RETURN n.`x[?]`,\t`t\tb`, [1, 2]") == "MATCH (n:`a  b`) RETURN n.`x[?]`, `t\tb`, [?..]"
+        assert dql.statement_template("MATCH (n:`a  b`) RETURN 1") != dql.statement_template("MATCH (n:`a b`) RETURN 1")
 
     def test_a_malformed_statement_is_read_once(self) -> None:
         """A comment that never closes is one match to the end of the text, and no more than SCAN_CHARS are read: a rejected

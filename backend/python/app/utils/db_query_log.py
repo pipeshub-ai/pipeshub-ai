@@ -67,15 +67,13 @@ _TOKEN = re.compile(
     r"""(?P<name>`(?:[^`]|``)*(?:`|\Z))"""
     r"""|(?P<text>'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:["]|\\?\Z))"""
     r"""|(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))"""
-    r"""|(?P<number>(?<![\w$])-?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?!\w))""",
+    r"""|(?P<number>(?<![\w$])-?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d[\d_]*)?)(?!\w))""",
     re.DOTALL,
 )
 _LIST = re.compile(r"\[\s*\?(?:\s*,\s*\?)*\s*\]")
 
 
-def _without_value(token: re.Match[str]) -> str:
-    kind = token.lastgroup
-    return token.group() if kind == "name" else " " if kind == "comment" else "?"
+_KEPT = re.compile("\x00(\\d+)\x00")
 
 
 def statement_template(text: str) -> str:
@@ -85,7 +83,17 @@ def statement_template(text: str) -> str:
 
     A quote that never closes, or closes beyond what is read, takes the rest of the text with it. It is a text rule, not a
     parser: a value written into a name (a label or property built from data) is not recognised as a literal and stays."""
-    return _LIST.sub("[?..]", " ".join(_TOKEN.sub(_without_value, text[:SCAN_CHARS]).split()))
+    names: list[str] = []
+
+    def without_value(token: re.Match[str]) -> str:
+        kind = token.lastgroup
+        if kind == "name":  # set aside whole: the white space and brackets in a name are not the statement's
+            names.append(token.group())
+            return f"\x00{len(names) - 1}\x00"
+        return " " if kind == "comment" else "?"
+
+    template = _LIST.sub("[?..]", " ".join(_TOKEN.sub(without_value, text[:SCAN_CHARS].replace("\x00", "")).split()))
+    return _KEPT.sub(lambda kept: names[int(kept.group(1))], template) if names else template
 
 
 def statement_fingerprint(template: str) -> str:
