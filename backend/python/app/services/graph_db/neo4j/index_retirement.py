@@ -4,12 +4,12 @@
 index of a statement an older pod still runs, and dropping it turns that statement into a label scan (and a downgrade rebuilds it, which takes
 minutes on a large label). So a retirement is applied only when
 
-* the fleet verdict says every member runs a schema generation at or above the retirement's (``FleetVerdict``): an unknown verdict, a verdict
-  that cannot be read and a member that is older all refuse, and
+* no release needs the index (``Retirement.any_fleet``), or the fleet verdict says every member runs a schema generation at or above the
+  retirement's (``FleetVerdict``): an unknown verdict, a verdict that cannot be read and a member that is older all refuse, and
 * the index that replaces it, if any, is ONLINE.
 
-Nothing here supplies a verdict: a provider with no ``FleetVerdict`` set refuses every retirement, so a store keeps its indexes until the
-fleet membership source (the one the upgrade gate reads) is wired in.
+Nothing here supplies a verdict: a provider with no ``FleetVerdict`` set refuses every retirement that needs one, so a store keeps those
+indexes until the fleet membership source (the one the upgrade gate reads) is wired in.
 """
 from __future__ import annotations
 
@@ -51,16 +51,23 @@ class Retirement:
     replaced_by: str | None = None      # an index that must be ONLINE before this one goes
     generation: int = SCHEMA_GENERATION
     why: str = ""
+    # No statement of any release that created this index needs it: none filters on its properties, or the ones that do are served by
+    # ``replaced_by`` or an index that release has too. The fleet is then not asked, whoever is up. Say in ``why`` what serves them, and
+    # leave it False where a member of another release would read or write something wrong, not only slower.
+    any_fleet: bool = False
 
 
 # One-way for a downgrade within the population time of the index: the older code's ``CREATE INDEX IF NOT EXISTS`` rebuilds it, and the
 # statements that need it are scans meanwhile (a one-way door for a downgrade).
 RETIRED_INDEXES: tuple[Retirement, ...] = (
-    Retirement("block_org_record_qualified_name", replaced_by="block_record_id", why="the symbol lookup of a file reads the file's blocks by recordId"),
-    Retirement("block_org_qualified_name", why="no statement filters Block on qualifiedName alone"),
-    Retirement("block_org_group_name", why="no statement filters Block on recordGroupId and name"),
-    Retirement("block_org_connector_name_folded", replaced_by="block_connector_name_folded", why="swapped for the index without the orgId prefix"),
-    Retirement("record_message_channel", why="no statement binds recordType with externalGroupId"),
+    Retirement("block_org_record_qualified_name", replaced_by="block_record_id", any_fleet=True,
+               why="the symbol lookup of a file reads the file's blocks by recordId"),
+    Retirement("block_org_qualified_name", any_fleet=True, why="no statement filters Block on qualifiedName alone"),
+    Retirement("block_org_group_name", any_fleet=True, why="no statement filters Block on recordGroupId and name"),
+    Retirement("block_org_connector_name_folded", replaced_by="block_connector_name_folded", any_fleet=True,
+               why="swapped for the index without the orgId prefix, which serves the same statements"),
+    Retirement("record_duplicate_reconcile_pending", replaced_by="record_duplicate_reconcile_flag", any_fleet=True,
+               why="the sweep counts a missing due time as due, which an index on both properties cannot answer, so it was never used"),
     Retirement("record_parked_while_off", replaced_by="record_parked_flag", why="re-keyed on the parkedWhileOff flag"),
 )
 RETIRED_NAMES = frozenset(r.name for r in RETIRED_INDEXES)
@@ -73,6 +80,8 @@ def statement_names(statements: list[str]) -> list[str | None]:
 
 
 async def verdict_allows(verdict: FleetVerdict, retirement: Retirement, logger: logging.Logger) -> bool:
+    if retirement.any_fleet:
+        return True
     try:
         oldest = await verdict.oldest_schema_generation()
     except Exception as exc:
