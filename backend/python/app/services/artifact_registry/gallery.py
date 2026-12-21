@@ -331,9 +331,10 @@ class ArtifactGalleryService:
         return versions
 
     @classmethod
-    def _to_list_item(cls, row: dict, *, at: int | None = None) -> ArtifactListItem:
+    def _to_list_item(cls, row: dict, *, at: int | None = None, pinned: bool = False) -> ArtifactListItem:
         """The row as a listing shows it; `at` an older version than the current one
-        describes the file as of that version, for a reader who may open no later one."""
+        describes the file as of that version, for a reader who may open no later one.
+        `pinned` describes `at` from its own version entry even when it is the current one."""
         art = row.get("artifactDoc") or {}
         current = int(row.get("version") or 1)
         item = ArtifactListItem(
@@ -350,12 +351,13 @@ class ArtifactGalleryService:
             updated_at=row.get("updatedAtTimestamp"),
             role=(row.get("permission") or {}).get("role"),
         )
-        if at is None or at == current:
+        entries = deserialize_artifact_versions(art.get("versions"))
+        if at is None or (at == current and not (pinned and entries)):
             return item
         shown = next(
             (v for v in cls._versions_from_doc(art, current, row.get("createdAtTimestamp")) if v.version == at), None,
         )
-        entry = next((e for e in deserialize_artifact_versions(art.get("versions")) if e.get("registryVersion") == at), {})
+        entry = next((e for e in entries if e.get("registryVersion") == at), {})
         return item.model_copy(update={
             "version": at,
             "mime_type": entry.get("mimeType") or item.mime_type,
@@ -370,7 +372,9 @@ class ArtifactGalleryService:
         reader may open, the newest of which the detail describes."""
         art = row.get("artifactDoc") or {}
         current = int(row.get("version") or 1)
-        item = cls._to_list_item(row, at=readable[-1] if readable else None)
+        # The record and the artifact may be read apart, so the artifact's own fields can already be a newer version's
+        # than the record's: a reader limited to some versions gets the newest one's entry, never those fields.
+        item = cls._to_list_item(row, at=readable[-1] if readable else None, pinned=readable is not None)
         versions = cls._versions_from_doc(art, current, row.get("createdAtTimestamp"))
         if readable is not None:
             allowed = set(readable)

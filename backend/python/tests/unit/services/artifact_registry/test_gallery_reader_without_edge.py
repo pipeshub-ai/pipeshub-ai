@@ -109,6 +109,20 @@ class TestAReaderWithoutAnEdge:
         assert [v.version for v in detail.versions] == [1, 2]
         assert (detail.version, detail.content_hash) == (2, "h2")
 
+    async def test_a_version_update_between_its_two_reads_describes_the_version_opened_not_the_newer_one(self) -> None:
+        # The record still says version 1; the artifact read just after it already has version 2 on top.
+        graph = _graph(
+            record=_record(version=1),
+            artifact=_artifact(mimeType="text/markdown", sizeInBytes=99, contentHash="h2", versions=[
+                {"registryVersion": 1, "sizeBytes": 5, "contentHash": "h1", "createdAt": 10, "mimeType": "text/plain"},
+                {"registryVersion": 2, "sizeBytes": 99, "contentHash": "h2", "createdAt": 20, "mimeType": "text/markdown"},
+            ]),
+        )
+        detail = await _service(graph, _ChatAccess("ben", [1])).get(Actor(org_id=ORG, user_id="ben"), FILE)
+
+        assert [v.version for v in detail.versions] == [1]
+        assert (detail.version, detail.content_hash, detail.size_in_bytes, detail.mime_type) == (1, "h1", 5, "text/plain")
+
     async def test_someone_it_opens_nothing_to_is_told_it_is_not_found(self) -> None:
         with pytest.raises(ArtifactNotFoundError):
             await _service(_graph(), _ChatAccess("ben", [1])).get(Actor(org_id=ORG, user_id="eli"), FILE)
