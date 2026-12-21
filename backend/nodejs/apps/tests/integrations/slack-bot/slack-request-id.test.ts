@@ -113,6 +113,12 @@ describe('Slack request id', () => {
       expect(seen[0]?.['x-pipeshub-origin-channel']).to.equal('slack')
     })
 
+    it('treats an empty id as none', async () => {
+      await post(gateway, '{}', { 'x-request-id': '' })
+
+      expect(seen[0]?.['x-request-id']).to.match(/^web-[0-9a-f]{32}$/)
+    })
+
     it('keeps an id the caller already sent', async () => {
       await post(gateway, '{}', { 'x-request-id': 'web-abc123' })
 

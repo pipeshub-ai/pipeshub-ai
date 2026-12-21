@@ -1703,7 +1703,7 @@ export class Application {
       // Slack sends no request id: a person's message starts the work, so it gets a user-initiated `web-` id.
       (req: Request, _res: Response, next: NextFunction) => {
         req.headers[HEADER_CHANNEL] = 'slack';
-        req.headers[HEADER_REQUEST_ID] ??=
+        req.headers[HEADER_REQUEST_ID] ||=
           `web-${randomUUID().replace(/-/g, '')}`;
         next();
       },
