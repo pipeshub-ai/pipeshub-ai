@@ -419,6 +419,7 @@ class Record(StampedOnce):
     incarnation_id: str | None = Field(default=None, description="Names the life of the stored vertex: minted by the graph store at insert, changed only by a restore from the trash. None for a record stored before it existed.")
     source_created_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record creation in the source system")
     source_updated_at: int | None = Field(default=None, description="Epoch timestamp in milliseconds of the record update in the source system")
+    source_version: int | None = Field(default=None, description="A claims writer's version stamp of this read: the upsert's sourceVersion, which its chunk reads carry. Kept apart from source_updated_at, which such a connector may hold back to its last complete read. None: source_updated_at")
     source_timestamp_origin: str | None = Field(default=None, description="Knowledge-base uploads only: what set the source timestamps (app.models.source_dates.SourceTimestampOrigin)")
     processing_started_at: int | None = Field(default=None, description="Epoch ms when parse/index processing began for the current attempt; null when idle")
     queued_at: int | None = Field(default=None, description="Epoch ms the platform last put this record in line for indexing. Platform-owned, unlike updated_at, which connectors may fill with source-system time; the stranded-record sweep ages on it")
@@ -668,10 +669,8 @@ class Record(StampedOnce):
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
             if writes_claims(self.connector_name):
                 # The claim writer owns the map: it merges the values after this upsert commits, so a write here would
-                # replace the keys of every other chunk. The upsert records the version its core fields were read at
-                # (the stamp chunk reads carry), not ``source_updated_at``: a connector holds that back to the last
-                # complete read until the claims land, and values read at that older version would then look current.
-                base["sourceVersion"] = self.updated_at or self.source_updated_at
+                # replace the keys of every other chunk. The upsert records the version its fields were read at.
+                base["sourceVersion"] = self.source_version if self.source_version is not None else self.source_updated_at
             else:
                 base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
         return base

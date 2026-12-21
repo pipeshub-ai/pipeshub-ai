@@ -27,7 +27,7 @@ def _ticket(key: str, values: dict[str, Any] | None, updated: int = 1_700_000_00
     return TicketRecord(id=key, org_id="org-cov-1", record_name="Issue", external_record_id=f"ext-{key}", version=1,
                         origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA, connector_id="conn-jira-cov",
                         record_type=RecordType.TICKET, source_attributes=values, updated_at=updated,
-                        source_updated_at=updated if stored is None else stored)
+                        source_updated_at=updated if stored is None else stored, source_version=updated)
 
 
 @pytest.fixture
@@ -97,6 +97,7 @@ async def test_an_issue_takes_the_time_of_its_read_only_after_its_chunk_one_clai
     records, _ = await rc._build(connector, rc._issue([]))
     assert len(records) == 1
     assert rc._ticket(records).source_updated_at == 1 and connector._settle_after_dependents == {"100": READ_AT}
+    assert rc._ticket(records).source_version == READ_AT
     order: list[str] = []
     dep = connector.data_entities_processor
     dep.on_new_records, dep.on_record_content_update = AsyncMock(), AsyncMock()
@@ -176,6 +177,7 @@ async def test_a_reindex_in_claims_mode_leaves_the_issue_changed_for_the_sync_th
     result = await connector._check_and_fetch_updated_issue(stored, {})
     assert result is not None
     assert result[0].source_updated_at == (1 if claims else READ_AT)
+    assert result[0].source_version == READ_AT
 
 
 def test_in_claims_mode_the_upsert_records_the_source_version_and_leaves_the_map_to_the_claim_writer(
@@ -194,6 +196,16 @@ def test_an_issue_stored_as_changed_records_the_version_of_its_read_so_its_older
     base = _ticket("t1", {"k": 1}, updated=42, stored=5).to_arango_base_record()
     assert base["sourceLastModifiedTimestamp"] == 5
     assert base["sourceVersion"] == 42
+
+
+@pytest.mark.usefixtures("claims_on")
+def test_a_claims_upsert_with_no_version_stamp_records_its_source_time_not_the_wall_clock() -> None:
+    record = TicketRecord(id="t2", org_id="org-cov-1", record_name="Issue", external_record_id="ext-t2", version=1,
+                          origin=OriginTypes.CONNECTOR, connector_name=Connectors.JIRA, connector_id="conn-jira-cov",
+                          record_type=RecordType.TICKET, source_attributes={"k": 1}, source_updated_at=1_000)
+    assert record.to_arango_base_record()["sourceVersion"] == 1_000
+    record.source_updated_at = 2_000
+    assert record.to_arango_base_record()["sourceVersion"] == 2_000
 
 
 @pytest.mark.asyncio
