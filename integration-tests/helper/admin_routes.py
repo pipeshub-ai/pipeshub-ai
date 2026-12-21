@@ -348,16 +348,45 @@ def _tokens(path: str | None) -> tuple[tuple[str, ...], ...]:
     if path is None:
         return (_ANY,)
     tokens = []
-    for segment in _TEMPLATE_PART.sub("\0", path).split("/"):
+    # Groups first: one may hold a "/" (``(a|b/c)``), so splitting before would leave half of it as a literal.
+    for segment in _groups_marked(_TEMPLATE_PART.sub("\0", path)).split("/"):
         if not segment:
             continue
-        if any(mark in segment for mark in ("\0", "*", "(", "?")):
+        if any(mark in segment for mark in ("\0", "*", "(", ")", "?", "+")):
             tokens.append(_ANY)
-        elif segment.startswith((":", "{")):
+        elif segment.startswith((":", "{")) or ":" in segment:
+            # A parameter, at the start or after a literal (``push:kind``): either way one segment of some value.
             tokens.append(_ONE)
         else:
             tokens.append(("lit", segment))
     return tuple(tokens)
+
+
+def _groups_marked(path: str) -> str:
+    """``path`` with every regex group, nested ones included and any ``?``, ``*`` or ``+`` after it, replaced by a NUL
+    character, which ``_tokens`` reads as a part that may span segments. An unbalanced group runs to the end of the path."""
+    out, depth = [], 0
+    i = 0
+    while i < len(path):
+        ch = path[i]
+        if ch == "\\" and i + 1 < len(path):
+            if depth == 0:
+                out.append(path[i:i + 2])
+            i += 2
+            continue
+        if ch == "(":
+            if depth == 0:
+                out.append("\0")
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                while i + 1 < len(path) and path[i + 1] in "?*+":
+                    i += 1
+        elif depth == 0:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 @functools.lru_cache(maxsize=4096)
@@ -444,10 +473,11 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     some path fits both, so a parameter on either side matches any one segment. What the reader cannot pin down reads
     as served, never as gone.
 
-    shortcut: only PATCH and PUT routes can be relied on to be proven unserved. A few routers have a root, template or
-    unreadable path behind a mount this reader does not follow, so GET and POST paths (and DELETE ones in some trees)
-    read as served and a NOT_SERVED entry for one fails. Replace this source reading with a generated route inventory
-    (issue #8323).
+    shortcut: a few routers have a root, template or unreadable path behind a mount this reader does not follow, and
+    each such route reads as serving every path of its method it could match. On this tree that is every GET and POST
+    path and some PUT and DELETE ones (a parameter in the last segment overlaps a template route), so a NOT_SERVED entry
+    for such a row fails even when its route is gone; PATCH rows can be proven unserved. Replace this source reading
+    with a generated route inventory (issue #8323).
     """
     listed = _tokens(path)
     found: set[str] = set()

@@ -299,6 +299,26 @@ _MAY_SERVE = {
           app.use("/api/v1/settings", createSettingsRouter());
         }
     """),
+    "a regex group that holds a slash": ("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", """
+        export function mount(app) {
+          app.use('/api/v1/configurationManager', createConfigRouter());
+        }
+        export function createConfigRouter() {
+          const router = Router();
+          router.patch('/metricsCollection/(pushInterval|legacy/value)', handler);
+          return router;
+        }
+    """),
+    "a parameter after a literal in one segment": ("PATCH", "/api/v1/configurationManager/metricsCollection/pushInterval", """
+        export function mount(app) {
+          app.use('/api/v1/configurationManager', createConfigRouter());
+        }
+        export function createConfigRouter() {
+          const router = Router();
+          router.patch('/metricsCollection/push:kind', handler);
+          return router;
+        }
+    """),
     "a path parameter where the route has a fixed segment": ("DELETE", "/api/v1/settings/value", """
         export function createSettingsRouter() {
           const router = Router();
