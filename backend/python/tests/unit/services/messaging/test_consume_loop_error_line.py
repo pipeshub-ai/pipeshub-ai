@@ -41,5 +41,6 @@ async def test_a_loop_error_without_text_is_logged_with_its_type_and_stack(caplo
         await asyncio.wait_for(consumer._consume_loop(), timeout=10)
 
     line = logged_line(caplog.records, logging.ERROR, "Error in consume_messages loop")
+    assert line.getMessage().startswith("Error in consume_messages loop"), "the words existing searches and alerts match stay in the message"
     assert "TimeoutError" in line.getMessage(), "in the line itself, not only in its stack"
     assert line.exc_info is not None and line.exc_info[0] is TimeoutError, "the stack says where it came from"
