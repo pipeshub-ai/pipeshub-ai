@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.config.constants.arangodb import CollectionNames, RecordTypes
+from app.core.org_context import org_of
 from app.models.entities import ArtifactRecord, ArtifactType, ArtifactVisibility, deserialize_artifact_versions
 from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
 from app.services.artifact_registry.access import ArtifactNotFoundError
@@ -222,7 +223,7 @@ class ArtifactGalleryService:
         record = await self._graph.get_document(artifact_id, CollectionNames.RECORDS.value)
         if (
             not record
-            or record.get("orgId") != actor.org_id
+            or org_of(record) != actor.org_id
             or record.get("recordType") != RecordTypes.ARTIFACT.value
             or not is_live_record(record)
         ):
