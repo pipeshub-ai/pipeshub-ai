@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 import app.utils.runtime_threads
+from app.agent_loop_lib import composition as agent_loop_composition
 from app.api.middlewares.admin_gate import require_admin_caller
 from app.api.middlewares.request_log import (
     install_request_logging,
@@ -18,9 +19,26 @@ from app.api.middlewares.request_log import (
 )
 from app.api.middlewares.websocket_auth import AuthenticateWebSockets
 from app.api.routes.chatbot import warm_up_entity_vector_store
+from app.api.routes.code_graph import router as code_graph_router
+from app.api.routes.control_plane_drivers import router as control_plane_drivers_router
+from app.api.routes.data_explorer import router as data_explorer_router
+from app.api.routes.entity_tools import router as entity_tools_router
+from app.api.routes.graph_view import router as graph_view_router
+from app.api.routes.harness import router as harness_router
+from app.api.routes.health import router as health_router
+from app.api.routes.knowledge_publications import (
+    router as knowledge_publications_router,
+)
+from app.api.routes.knowledge_search import router as knowledge_search_router
+from app.api.routes.openai_models import router as openai_models_router
+from app.api.routes.record_access import router as record_access_router
 from app.api.routes.records import router as records_router
+from app.api.routes.skills import router as skills_router
+from app.api.routes.speech import router as speech_router
+from app.api.routes.toolsets import router as toolsets_router
 from app.core.envelope import configure_from_config as configure_envelope
 from app.core.org_context import spawn_detached, system
+from app.edition import check_runtime_settings
 from app.edition_config import (
     agent_router,
     agent_sharing_router,
@@ -31,6 +49,18 @@ from app.edition_config import (
     query_extension_router,
     search_router,
 )
+from app.edition_containers import QueryAppContainer
+from app.edition_services import (
+    configure_app,
+    register_extra_toolsets,
+)
+from app.health.health import Health
+from app.modules.data_explorer.settings import enabled as data_explorer_enabled
+from app.plugins import load_plugins
+from app.services.messaging.config import get_message_broker_type
+from app.services.messaging.kafka.utils.utils import KafkaUtils
+from app.services.messaging.messaging_factory import MessagingFactory
+from app.services.messaging.utils import MessagingUtils
 from app.services.model_identity.principal import service_principal
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
@@ -40,54 +70,21 @@ from app.utils.env_flags import (
     validate_env_flags,
 )
 from app.utils.gc_startup import freeze_startup_heap
+from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.log_redaction import log_safe_validation_errors
 from app.utils.logger import install_log_redaction
-from app.utils.request_context import set_service_suffix
-from app.utils.uvicorn_launcher import run_uvicorn, worker_count
-from harness_core.logs import HarnessLog
-
-set_service_suffix("-qs")
-from app.agent_loop_lib import composition as agent_loop_composition  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.code_graph import router as code_graph_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.control_plane_drivers import router as control_plane_drivers_router  # noqa: E402
-from app.api.routes.data_explorer import router as data_explorer_router  # noqa: E402
-from app.api.routes.entity_tools import router as entity_tools_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.graph_view import router as graph_view_router  # noqa: E402
-from app.api.routes.harness import router as harness_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.health import router as health_router
-from app.api.routes.knowledge_publications import (  # noqa: E402 - after set_service_suffix(), like the imports around it
-    router as knowledge_publications_router,
-)
-from app.api.routes.knowledge_search import router as knowledge_search_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.openai_models import router as openai_models_router
-from app.api.routes.record_access import router as record_access_router  # noqa: E402 - after set_service_suffix(), like the imports around it
-from app.api.routes.skills import router as skills_router
-from app.api.routes.speech import router as speech_router
-from app.api.routes.toolsets import router as toolsets_router
-from app.edition import check_runtime_settings  # noqa: E402 - like the imports around it, after set_service_suffix()
-from app.edition_containers import QueryAppContainer
-from app.edition_services import (  # noqa: E402 - like the imports around it, after set_service_suffix()
-    configure_app,
-    register_extra_toolsets,
-)
-from app.health.health import Health
-from app.modules.data_explorer.settings import enabled as data_explorer_enabled  # noqa: E402
-from app.plugins import load_plugins
-from app.services.messaging.config import get_message_broker_type
-from app.services.messaging.kafka.utils.utils import KafkaUtils
-from app.services.messaging.messaging_factory import MessagingFactory
-from app.services.messaging.utils import MessagingUtils
-from app.utils.llm_api_mode_store import get_llm_api_mode_store
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.route_template import route_template
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.utils.user_lookup import (  # noqa: E402 - after set_service_suffix(), like the imports around it
+from app.utils.user_lookup import (
     connectors_user_node_ensurer,
     register_caller_node_ensurer,
 )
+from app.utils.uvicorn_launcher import run_uvicorn, worker_count
 from app.utils.validation_messages import friendly_validation_errors
 from app.utils.worker_scaling import set_process_worker_count
-from harness_core.models.transports.prompt_cache import check_prompt_cache_settings  # noqa: E402 - with check_runtime_settings
+from harness_core.logs import HarnessLog
+from harness_core.models.transports.prompt_cache import check_prompt_cache_settings
 
 # The legacy chat path binds its kernel seams here, not as a side effect of
 # whichever module happens to import app.agent_loop_lib first. Durable runs

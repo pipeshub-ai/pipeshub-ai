@@ -27,6 +27,7 @@ from app.services.vector_db.opensearch.opensearch import OpenSearchService
 from app.services.vector_db.redis.config import RedisVectorConfig
 from app.services.vector_db.redis.redis_vector import RedisVectorService
 from tests.support.redis_schema import with_schema
+from tests.unit.services.vector_db.redis_mocks import holding
 
 # Few distinct scores over many ids: almost every point is in a tie.
 _scored = st.lists(
@@ -119,7 +120,7 @@ class TestProviderControls:
 
         _without_the_tie_break(monkeypatch, module)
         service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-        client = AsyncMock()
+        client = holding(AsyncMock())
         service.client = client
         _redis_legs(client, sorted(ROWS, key=lambda r: -r[1]))
 
@@ -165,7 +166,7 @@ class TestRedisTextOnlyScores:
 
     async def test_ties_with_real_scores_are_in_id_order_and_the_rest_keep_their_relevance_order(self) -> None:
         service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-        client = AsyncMock()
+        client = holding(AsyncMock())
         service.client = client
         # Best first, as the store answers: z and m tie at 3.0 (z first), then c, then a and b tie at 0.5 (b first).
         rows = [(b"coll:z", b"3.0", b"Z"), (b"coll:m", b"3.0", b"M"), (b"coll:c", b"2.0", b"C"), (b"coll:b", b"0.5", b"B"), (b"coll:a", b"0.5", b"A")]
@@ -243,7 +244,7 @@ class TestOpenSearchProvider:
 class TestRedisProvider:
     async def test_equal_scores_come_back_in_id_order_whatever_the_index_held(self) -> None:
         service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-        client = AsyncMock()
+        client = holding(AsyncMock())
         service.client = client
         for held in (ROWS, list(reversed(ROWS))):
             _redis_legs(client, sorted(held, key=lambda r: -r[1]))
@@ -323,7 +324,7 @@ class TestTheCutInsideATie:
     @pytest.mark.parametrize("kind", list(_REQUESTS))
     async def test_redis(self, kind) -> None:
         service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-        service.client = AsyncMock()
+        service.client = holding(AsyncMock())
         found = []
         for held in (TIED, [TIED[0], *reversed(TIED[1:])]):
             _redis_legs(service.client, held)
@@ -344,7 +345,7 @@ class TestTheDenseWindow:
     @pytest.mark.parametrize("limit", [1, 5, 10, 30])
     async def test_redis(self, limit) -> None:
         service = with_schema(RedisVectorService(RedisVectorConfig(host="localhost", port=6379)))
-        service.client = AsyncMock()
+        service.client = holding(AsyncMock())
         _redis_legs(service.client, DISTINCT)
 
         (got,) = await service.query_nearest_points("coll", [HybridSearchRequest(dense_query=[0.1, 0.2], limit=limit, with_payload=True)])
