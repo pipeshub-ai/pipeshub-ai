@@ -15,7 +15,7 @@ import * as searchUtils from '../../../../src/modules/enterprise_search/utils/ut
 import { plainFollowUpContext } from '../../../../src/modules/enterprise_search/utils/follow-up-turn';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
 import { AuthTokenService } from '../../../../src/libs/services/authtoken.service';
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker';
 
 /**
  * Two readers of one chat, generated worlds (FUZZ_SEED, FUZZ_N). Alice owns the chat, raises cards of record options
@@ -168,7 +168,7 @@ describe(`card options, two readers, generated chats (FUZZ_SEED=${SEED}, FUZZ_N=
       fail = pick(r, ['none', 'none', 'none', '503', 'throw', 'malformed', 'names-list', 'partial'] as const);
       dropOne = pick(r, RECS);
       // Each world starts with the breaker closed, so a fault in one world does not decide the next.
-      accessCheckBreaker.reset();
+      accessCheckBreakers.reset();
       const tag = `world ${k} fail=${fail}`;
       const bob = { userId: BOB, orgId: ORG };
       const alice = { userId: ALICE, orgId: ORG };

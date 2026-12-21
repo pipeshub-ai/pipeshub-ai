@@ -15,7 +15,7 @@ import { labelContentHash } from '../../../../../../src/modules/enterprise_searc
 import { storedCardForm } from '../../../../../../src/libs/utils/card-options-access'
 import { AIServiceCommand } from '../../../../../../src/libs/commands/ai_service/ai.service.command'
 import { AuthTokenService } from '../../../../../../src/libs/services/authtoken.service'
-import { accessCheckBreaker } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
 
 /**
  * With labels on, an answer its label decides skips the per-record view of its text. The options of a card or of a
@@ -174,7 +174,7 @@ describe('a label-decided answer: its card and answer choices are each reader\'s
   beforeEach(() => {
     opens = {}
     recordFree = false
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     sinon.stub(AuthTokenService.prototype, 'generateScopedToken').callsFake((payload: any) => `tok:${payload.userId}`)
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(async function (this: any) {
       const viewer = String(this.headers?.Authorization ?? this.headers?.authorization ?? '').replace('Bearer tok:', '')
@@ -190,7 +190,7 @@ describe('a label-decided answer: its card and answer choices are each reader\'s
   afterEach(() => {
     sinon.restore()
     resetVisibility()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('the asker, after access to one record was revoked, no longer gets its option in the card or the block', async () => {

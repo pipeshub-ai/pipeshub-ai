@@ -1811,8 +1811,9 @@ describe('the reader check: who may see an answer', () => {
       for (const labelled of [true, false]) {
         const w = world(rows)
         const deps = labelled ? w.deps : { ...w.deps, labelRule: async () => false }
+        // Labels off, the legacy turn read finds no store here and waits out the read's deadline: keep that short.
         const read = async (who: string) =>
-          (await readerView(reader(who), session, rows, { deps, member: true, perRecordView })).rows as Row[]
+          (await readerView(reader(who), session, rows, { deps, member: true, perRecordView, timeoutMs: 50 })).rows as Row[]
         for (const who of [BOB, CAROL]) {
           const got = byId(await read(who), reply._id)
           expect(got.content, `${who} labelled=${labelled}`).to.equal(PICKS_WITHHELD)
