@@ -305,6 +305,18 @@ class TestAnotherAppReplicaMayBeRunningIt:
         assert gp.update_node_fields_if_match.await_args.args[3][ConnectorStateKeys.LAST_SYNC_STARTED_AT] == 1000
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra", [{"status": AppStatus.QUEUED.value}, {"status": AppStatus.IDLE.value, "isLocked": True}])
+    async def test_a_connector_whose_last_run_here_ended_keeps_its_outcome(self, extra: dict) -> None:
+        """The pod of the last run stays on the row after it: a queued or locked connector is not that run left behind."""
+        from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD, this_pod
+
+        gp = _graph({**self._doc(heartbeat_age_ms=60_000), SYNC_RUN_POD: this_pod(), ConnectorStateKeys.LAST_SYNC_OUTCOME: "success", **extra})
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
+        body, _, _ = await _call(gp)
+        gp.update_node_fields_if_match.assert_not_awaited()
+        assert "had stopped" not in body["message"]
+
+    @pytest.mark.asyncio
     async def test_a_run_another_pod_started_with_a_recent_heartbeat_is_left_running(self) -> None:
         from app.connectors.core.sync.sync_coordinator import SYNC_RUN_POD
 

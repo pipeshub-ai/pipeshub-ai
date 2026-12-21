@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Protocol
 
+from app.config.constants.arangodb import AppStatus
+
 from app.connectors.core.sync.task_manager import SyncTaskManager
 
 _LEASE_PREFIX = "pipeshub:sync:lease:"
@@ -118,8 +120,11 @@ def run_left_by_this_pod(doc: dict, *, workers: int, sync_executor: bool) -> boo
     """The run a running row shows was started in this pod, by a connectors process that is gone: this pod runs one such process
     (``workers``), and the caller has already found that this one is not running it (it was restarted after a crash). A one-pod
     release counts a rollout's surge pod, so without this a restarted container would leave its own dead run for the stale window.
-    A row with no pod (started by a process on an earlier version) is not taken. Not with the sync executor: its runs are not
+    A row that shows no run (queued, idle, only locked) still names the pod of its last one, which ended: it is not taken. Nor is
+    a row with no pod (started by a process on an earlier version). Not with the sync executor: its runs are not
     this pod's."""
+    if doc.get("status") not in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+        return False
     pod = doc.get(SYNC_RUN_POD)
     return bool(pod) and pod == this_pod() and workers == 1 and not sync_executor
 
