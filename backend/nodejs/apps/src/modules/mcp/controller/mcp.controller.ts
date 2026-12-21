@@ -8,7 +8,11 @@
 import { createHash } from 'crypto';
 import { KeyObject } from 'node:crypto';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
-import { getRequestContext } from '../../../libs/context/request-context';
+import {
+  bindLogContext,
+  getRequestContext,
+  injectRequestHeaders,
+} from '../../../libs/context/request-context';
 import { Response, NextFunction } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
@@ -34,6 +38,7 @@ import type {
 } from '../../../libs/platform-events/events';
 import {
   emailDomain,
+  HEADER_CLIENT_CHANNEL,
   requestClient,
 } from '../../../libs/utils/request-client.utils';
 import {
@@ -266,6 +271,28 @@ function auditToolCall(
   });
 }
 
+/** The client's session id and the JSON-RPC id, on every later line of this /mcp request. */
+function bindMcpLogFields(req: AuthenticatedUserRequest): void {
+  // Every /mcp caller is an MCP client, whatever its User-Agent: its lines and its tools' calls say mcp (logs only).
+  const ctx = getRequestContext();
+  if (ctx) ctx.originChannel = 'mcp';
+  const session = req.headers['mcp-session-id'];
+  const body = req.body as { id?: unknown } | undefined;
+  bindLogContext({
+    // Both are the client's: bounded and stripped to the request id's charset before they reach a line.
+    mcp_session:
+      typeof session === 'string'
+        ? session.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 64) || undefined
+        : undefined,
+    jsonrpc_id:
+      typeof body?.id === 'number' || typeof body?.id === 'string'
+        ? String(body.id)
+            .replace(/[^A-Za-z0-9._:-]/g, '')
+            .slice(0, 64) || undefined
+        : undefined,
+  });
+}
+
 /**
  * Handle an MCP JSON-RPC request (initialize, tool calls, SSE, session termination).
  * Creates a stateless MCP server per request, connected to the PipeshubCore SDK
@@ -280,6 +307,7 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
     next: NextFunction,
   ): Promise<void> => {
     try {
+      bindMcpLogFields(req);
       // Extract the raw Bearer token from the Authorization header for the MCP SDK
       const token = req.headers.authorization?.replace('Bearer ', '') || '';
       const serverURL = `${appConfig.oauthBackendUrl}/api/v1`;
@@ -338,6 +366,12 @@ export const handleMCPRequest = (appConfig: AppConfig) => {
         'beforeRequest',
         (request) => {
           request.headers.set(MCP_RELAY_HEADER, relay);
+          // The tools' REST calls are this request's: its id and channel, not the package's fresh `mcp-` id.
+          for (const [name, value] of Object.entries(injectRequestHeaders())) {
+            request.headers.set(name, value);
+          }
+          // Usage classification of the loopback call: still MCP, now that the `mcp-` id prefix is gone.
+          request.headers.set(HEADER_CLIENT_CHANNEL, 'mcp');
           // The chat routes stream an MCP client the answer-only view (P1b C-5).
           request.headers.set(SURFACE_HEADER, 'mcp');
           return links.toLoopback(request);

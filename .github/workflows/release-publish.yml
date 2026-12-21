@@ -191,6 +191,7 @@ jobs:
             PYTHON_DEPS_IMAGE=${{ matrix.python_deps == 'python-deps' && steps.bases.outputs.python_deps || steps.bases.outputs.python_deps_slim }}
             RUNTIME_BASE_IMAGE=${{ steps.bases.outputs.runtime }}
             APP_VERSION=${{ needs.resolve.outputs.version }}
+            IMAGE_VARIANT=${{ matrix.variant }}
             GIT_COMMIT=${{ github.sha }}
             PIPESHUB_LICENSE_PUBLIC_KEYS=${{ steps.licence.outputs.keys }}
             PIPESHUB_LICENSE_KEYS_REQUIRED=true

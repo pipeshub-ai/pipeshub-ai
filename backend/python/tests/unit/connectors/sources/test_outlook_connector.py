@@ -2445,6 +2445,23 @@ class TestTransformFolderToRecordGroup:
         assert result.name == "Inbox"
         assert result.group_type == RecordGroupType.MAILBOX
 
+    def test_a_folder_shown_alone_names_its_mailbox(self) -> None:
+        connector = _make_connector()
+
+        folder = MagicMock()
+        folder.id = "f1"
+        folder.display_name = "Inbox"
+        folder.parent_folder_id = "parent-id"
+
+        user = MagicMock()
+        user.email = "sales@test.com"
+
+        result = connector._transform_folder_to_record_group(
+            folder, user, is_top_level=True, own_readers=True, shown_alone=True
+        )
+        assert result.name == "Inbox (sales@test.com)"
+        assert result.short_name == "Inbox"
+
     def test_no_folder_id_returns_none(self):
         connector = _make_connector()
 

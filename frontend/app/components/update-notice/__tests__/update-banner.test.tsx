@@ -32,6 +32,7 @@ const status = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({
   },
   updateAvailable: true,
   checkedAt: '2026-12-18T00:00:00Z',
+  upgradeTag: '1.4.0',
   ...over,
 });
 
@@ -69,6 +70,13 @@ describe('UpdateBanner', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'How to upgrade' }));
     expect(screen.getByTestId('update-command').textContent).toBe('./install.sh --upgrade --version 1.4.0');
     expect(upgradeCommand('2.0.0')).toBe('./install.sh --upgrade --version 2.0.0');
+  });
+
+  it('gives a slim install the slim tag', async () => {
+    api.get.mockResolvedValue({ data: status({ upgradeTag: '1.4.0-slim' }) });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'How to upgrade' }));
+    expect(screen.getByTestId('update-command').textContent).toBe('./install.sh --upgrade --version 1.4.0-slim');
   });
 
   it('stays hidden for that version once dismissed, and comes back for the next one', async () => {
