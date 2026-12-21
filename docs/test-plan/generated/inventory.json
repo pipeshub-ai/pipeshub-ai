@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50672,
+ "claimedTests": 50674,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 983,
-   "tests": 21017,
+   "tests": 21018,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20836
+    "unit": 20837
    },
    "markers": {
     "ai_agents": 6,
@@ -21447,7 +21447,7 @@
      "path": "backend/python/tests/unit/agents/adapter/test_turn_log.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "backend/python/tests/unit/agents/adapter/test_unavailable_tools.py",
@@ -24480,7 +24480,7 @@
    "name": "Observability and logging",
    "status": "built (OTel off by default)",
    "files": 31,
-   "tests": 166,
+   "tests": 167,
    "filesByLevel": {
     "cohesion": 1,
     "component": 1,
@@ -24495,7 +24495,7 @@
     "contract": 8,
     "fault": 3,
     "integration": 4,
-    "unit": 135
+    "unit": 136
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -24519,7 +24519,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/dur3-chat-metrics.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/harness-log.test.ts",
