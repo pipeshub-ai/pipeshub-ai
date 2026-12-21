@@ -256,33 +256,97 @@ MAX_MARKDOWN_CHARS = 65536
 # A whole tag, so a "<!--" inside a quoted attribute value is not read as a comment.
 _HTML_TAG = re.compile(f"{html_re.open_tag}|{html_re.close_tag}")
 
-# What follows a link label's "]": "(", the destination (in "<>", or raw with at most one level of parentheses), an
-# optional title and ")". Bounded, so a "](" that never closes costs a fixed amount however long the text after it.
-_LINK_TAIL = re.compile(
-    r"\]\([ \t]*\n?[ \t]*"
-    r"(?:<[^<>\n\\]{0,2048}>|(?:[^\s()\\]|\\.|\((?:[^\s()\\]|\\.){0,2048}\)){0,2048})"
-    r"(?:[ \t]*\n?[ \t]*(?:\"[^\"]{0,1024}\"|'[^']{0,1024}'|\([^()]{0,1024}\)))?"
-    r"[ \t]*\n?[ \t]*\)"
-)
+# The pieces of a link's "](destination "title")", each matched without backtracking: possessive runs, and alternatives
+# that start with different characters. Spaces and tabs with at most one line break between the parts.
+_LINK_SPACE = re.compile(r"[ \t]*+(?:\n[ \t]*+)?+")
+_POINTED_DESTINATION = re.compile(r"<(?:[^<>\n\\]|\\.)*+>")
+_RAW_DESTINATION_RUN = re.compile(r"[^\s()\\\x00-\x1f\x7f]++")
+_LINK_TITLE = re.compile(r'"(?:[^"\\]|\\.)*+"|\'(?:[^\'\\]|\\.)*+\'|\((?:[^()\\]|\\.)*+\)')
+_ASCII_PUNCTUATION = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+# markdown-it-py's own limit on nested parentheses in a raw destination.
+_MAX_DESTINATION_DEPTH = 32
+
+
+def _raw_destination_end(src: str, at: int, end: int) -> int | None:
+    """Where a raw destination that starts at ``at`` ends: at a space, a control character or a ")" that closes nothing.
+    Parentheses must balance; a backslash before ASCII punctuation escapes it. None when they do not balance."""
+    depth = 0
+    while at < end:
+        if run := _RAW_DESTINATION_RUN.match(src, at, end):
+            at = run.end()
+            continue
+        char = src[at]
+        if char == "\\":
+            at += 2 if at + 1 < end and src[at + 1] in _ASCII_PUNCTUATION else 1
+        elif char == "(":
+            depth += 1
+            if depth > _MAX_DESTINATION_DEPTH:
+                return None
+            at += 1
+        elif char == ")" and depth > 0:
+            depth -= 1
+            at += 1
+        else:
+            break
+    return at if depth == 0 else None
+
+
+def _link_tail_end(src: str, pos: int, end: int) -> tuple[int | None, int]:
+    """Where the link tail "](destination "title")" at ``pos`` ends (None when it is no tail), and how far it was read."""
+    at = _LINK_SPACE.match(src, pos + 2, end).end()
+    if at < end and src[at] == "<":
+        pointed = _POINTED_DESTINATION.match(src, at, end)
+        if pointed is None:
+            return None, at
+        at = pointed.end()
+    else:
+        raw = _raw_destination_end(src, at, end)
+        if raw is None:
+            return None, end
+        at = raw
+    spaced = _LINK_SPACE.match(src, at, end).end()
+    if spaced > at and (title := _LINK_TITLE.match(src, spaced, end)):
+        spaced = _LINK_SPACE.match(src, title.end(), end).end()
+    at = spaced
+    return (at + 1 if at < end and src[at] == ")" else None), at
+
+
+def _scan_of(state: StateInline) -> dict[str, int]:
+    """Per inline text: the link labels still open, and how much more text the link tails may read. Each tail read is
+    charged, so a body of "](" that never close costs at most a few passes over the text however they are arranged."""
+    if state.env.get("_links_of") is not state.src:
+        state.env["_links_of"] = state.src
+        state.env["_links"] = {"open": 0, "budget": 2 * len(state.src) + 4096}
+    return state.env["_links"]
+
+
+def _link_label_open(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
+    """Counts an unescaped "[" outside code (an escaped one and code spans are consumed before it is reached); it stays
+    text."""
+    if not silent and state.src[state.pos] == "[":
+        _scan_of(state)["open"] += 1
+    return False
 
 
 def _link_destination(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - markdown-it calls a rule so
     """A link's "](destination)" as text, before code spans are found: a backtick in a destination is part of the
-    address ("[spec](https://x/a`b`c)"), as GitHub reads it. The label stays prose; only a "]" after some "[" counts."""
+    address ("[spec](https://x/a`b`c)"), as GitHub reads it. The label stays prose; only a "]" that closes a "[" still
+    open counts, and it closes it whether or not a destination follows."""
     src, pos = state.src, state.pos
-    if src[pos] != "]":
+    if src[pos] != "]" or silent:
         return False
-    if state.env.get("_first_bracket_of") is not src:
-        state.env["_first_bracket_of"] = src
-        state.env["_first_bracket"] = src.find("[")
-    if not 0 <= state.env["_first_bracket"] < pos:
+    scan = _scan_of(state)
+    if scan["open"] == 0:
         return False
-    tail = _LINK_TAIL.match(src, pos, state.posMax)
-    if tail is None:
+    scan["open"] -= 1
+    if not src.startswith("](", pos) or scan["budget"] <= 0:
         return False
-    if not silent:
-        state.pending += tail.group()
-    state.pos = tail.end()
+    tail_end, read_to = _link_tail_end(src, pos, state.posMax)
+    scan["budget"] -= read_to - pos
+    if tail_end is None:
+        return False
+    state.pending += src[pos:tail_end]
+    state.pos = tail_end
     return True
 
 
@@ -317,6 +381,7 @@ def _html_inline(state: StateInline, silent: bool) -> bool:  # noqa: FBT001 - ma
     return True
 
 
+_MARKDOWN.inline.ruler.before("backticks", "link_label_open", _link_label_open)
 _MARKDOWN.inline.ruler.before("backticks", "link_destination", _link_destination)
 _MARKDOWN.inline.ruler.at("html_inline", _html_inline)
 

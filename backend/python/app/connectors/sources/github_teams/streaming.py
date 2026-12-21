@@ -190,9 +190,15 @@ class StreamingHelper:
                     self.logger.error("Error checking GitHub record %s at source: %s", record.id, e)
                     continue
 
+            # A write of the changed records that fails (a graph read for their links, say) still lets the unchanged
+            # ones go back to the queue; it is raised once they have.
+            write_failure: Exception | None = None
             if updated_pairs:
-                await c.data_entities_processor.on_new_records(updated_pairs)
-                self.logger.info("Updated %s GitHub records in DB that changed at source", len(updated_pairs))
+                try:
+                    await c.data_entities_processor.on_new_records(updated_pairs)
+                    self.logger.info("Updated %s GitHub records in DB that changed at source", len(updated_pairs))
+                except Exception as e:
+                    write_failure = e
 
             if non_updated:
                 reindexable: list[Record] = []
@@ -220,6 +226,9 @@ class StreamingHelper:
                     self.logger.warning("Skipped reindex for %s records that are not properly typed", skipped_untyped)
                 if skipped_folders:
                     self.logger.info("Skipped reindex for %s folder records (no streamable content)", skipped_folders)
+
+            if write_failure is not None:
+                raise write_failure
 
         except Exception as e:
             self.logger.error("Error during GitHub reindex: %s", e, exc_info=True)

@@ -220,6 +220,17 @@ class TestReindexRecords:
         c.data_entities_processor.on_new_records.assert_not_awaited()
         c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
 
+    async def test_a_failed_write_of_the_changed_records_still_requeues_the_unchanged_ones(self) -> None:
+        c = make_mock_connector()
+        changed, unchanged = _ticket_record(id="t-new"), _ticket_record(id="t-same")
+        c.issues.check_and_fetch_updated_ticket_for_reindex = AsyncMock(side_effect=[(changed, []), None])
+        c.data_entities_processor.on_new_records = AsyncMock(side_effect=RuntimeError("graph down"))
+
+        with pytest.raises(RuntimeError, match="graph down"):
+            await StreamingHelper(c).reindex_records([changed, unchanged])
+
+        c.data_entities_processor.reindex_existing_records.assert_awaited_once_with([unchanged])
+
     async def test_empty_list_is_noop(self) -> None:
         c = make_mock_connector()
         helper = StreamingHelper(c)

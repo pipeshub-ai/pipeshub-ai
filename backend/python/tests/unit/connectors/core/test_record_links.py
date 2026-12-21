@@ -331,6 +331,36 @@ class TestMarkdownProse:
     def test_a_link_tail_with_no_label_before_it_leaves_code_spans_alone(self) -> None:
         assert "PROJ-1" not in markdown_prose("see ](https://x.example/a`PROJ-1`b)")
 
+    def test_a_link_tail_after_a_closed_label_leaves_code_spans_alone(self) -> None:
+        # The "[" belongs to "[a]", which is closed: the later "](" closes nothing, so its backticks are code.
+        assert "PROJ-1" not in markdown_prose("[a] then ](x`PROJ-1`) and OPS-9")
+        assert "PROJ-1" not in markdown_prose("\\[a then ](x`PROJ-1`) and OPS-9")
+        assert "OPS-9" in markdown_prose("[a] then ](x`PROJ-1`) and OPS-9")
+
+    def test_a_label_with_a_bracket_inside_still_closes_with_its_destination(self) -> None:
+        related = mentions_in(markdown_prose("[a [b] c](https://docs.example.com/a`b`c) and OPS-9"))
+        assert [r.weburl for r in related if r.weburl] == ["https://docs.example.com/a`b`c"]
+
+    @pytest.mark.parametrize(
+        ("body", "address"),
+        [
+            ("[a](https://docs.example.com/a(b(c))d`e`)", "https://docs.example.com/a(b(c))d`e`"),
+            ("[a](https://docs.example.com/a(b)`e`)", "https://docs.example.com/a(b)`e`"),
+            ("[a](https://docs.example.com/a\\)`e`)", "https://docs.example.com/a\\)`e`"),
+        ],
+    )
+    def test_nested_and_escaped_parentheses_stay_in_the_destination(self, body: str, address: str) -> None:
+        assert address in markdown_prose(body)
+
+    def test_unbalanced_parentheses_end_no_destination(self) -> None:
+        assert "PROJ-1" not in markdown_prose("[a](https://x.example/a(b`PROJ-1` c)")
+
+    @pytest.mark.parametrize("spaces", [64, 256, 4096])
+    def test_a_link_tail_of_spaces_that_never_closes_is_read_once(self, spaces: int) -> None:
+        started = time.process_time()
+        assert "x" in markdown_prose("[x](" + " " * spaces + "x")
+        assert time.process_time() - started < 0.5
+
     def test_an_autolink_keeps_its_address_as_written(self) -> None:
         related = mentions_in(markdown_prose("See <https://docs.example.com/spec%20v2> and `<https://x.example/y>`"))
         assert [r.weburl for r in related] == ["https://docs.example.com/spec%20v2"]
@@ -340,7 +370,10 @@ class TestMarkdownProse:
         body = "\r\n" * 32760 + "`OPS-7 " + "a" * 10 + "`"
         assert "OPS-7" not in markdown_prose(body)
 
-    @pytest.mark.parametrize("unit", ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "](", '](x "', "a](b(", "[a](x"])
+    @pytest.mark.parametrize(
+        "unit",
+        ["a<?", "a<!--", "a<![CDATA[", "a<!A", "a<a ", "[a](", '[a](x "', "[a] a](b(", "[a](x", "[", "[[a](b(c"],
+    )
     def test_unclosed_raw_html_and_link_tails_below_the_limit_cost_linear_time(self, unit: str) -> None:
         # The control is the same marker at a quarter of the limit: linear time grows four-fold, a scan that runs to
         # the end of the text from each marker sixteen-fold.
