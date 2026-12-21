@@ -2586,7 +2586,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
         longer: the retirement then waits for the next start."""
         try:
-            await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
+            # An index still populating when the wait ends is an answer this step expects (the server fails the procedure call):
+            # the client's record is debug, and the INFO line below is the one that says it. Any other failure keeps its level.
+            with expecting("Neo.ClientError.Procedure.ProcedureCallFailed"):
+                await self.client.execute_query("CALL db.awaitIndexes($seconds)", parameters={"seconds": seconds})
         except Exception as exc:
             error_class.log_failure(self.logger, "graph.provider.step_failed", exc, include_error_text=False, level=logging.INFO,
                                     op="_await_indexes_online", step="await_indexes_online", seconds=seconds)
