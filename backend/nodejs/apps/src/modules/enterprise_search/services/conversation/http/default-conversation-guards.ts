@@ -182,10 +182,7 @@ export class DefaultConversationGuards implements IConversationGuards {
         const listAccess: ListAccess = {
           ...target,
           owned: includeOwned,
-          shareRows:
-            includeShared &&
-            options.shareRows !== 'never' &&
-            options.shareRows !== 'extendedOnly',
+          shareRows: includeShared && options.shareRows !== 'never',
           projectIds: includeShared ? accessibleProjectIds : [],
         };
         const sharedListAccess: ListAccess | undefined =

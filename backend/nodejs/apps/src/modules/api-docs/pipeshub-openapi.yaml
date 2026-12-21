@@ -62417,10 +62417,10 @@ paths:
       description: |
         Requires viewer access to the project. Returns both chat and agent
         sessions (`chatSessions`, discriminated by `sessionType`/`agentKey`)
-        that the caller may see: rows they own, plus rows with
-        `projectVisibility: project`. Access to the project is asserted
-        first, so a private conversation belonging to a *different* project
-        member never leaks through this endpoint.
+        that the caller may see: rows they own, rows shared with them by
+        name, and rows with `projectVisibility: project`. Access to the
+        project is asserted first, and a private conversation of another
+        project member is listed only for the people it is shared with.
 
         On rows the caller does not own, `conversationErrors`, `failReason` and
         `compactedSummary` are left out.

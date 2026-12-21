@@ -19,7 +19,6 @@ const OTHER_PROJECT = oid()
 const appConfig = { connectorBackend: 'http://connectors', jwtSecret: 'x', scopedJwtSecret: 'y' } as never
 
 type Handler = (req: never, res: never, next: never) => Promise<unknown>
-const LIST_OPTIONS = { shareRows: 'extendedOnly' } as const
 
 function seed(): InMemoryChatStore {
   const store = new InMemoryChatStore()
@@ -48,7 +47,7 @@ async function rows(user: Types.ObjectId, env: ListScopeEnv): Promise<Row[]> {
     body: {},
     user: { userId: String(user), orgId: String(ORG) },
   }
-  const handler = withListScope(getProjectConversations(appConfig) as Handler, 'any', LIST_OPTIONS, env)
+  const handler = withListScope(getProjectConversations(appConfig) as Handler, 'any', {}, env)
   await handler(req as never, res as never, sinon.stub() as never)
   return (res.jsonBody as { conversations: Row[] }).conversations
 }
@@ -71,7 +70,7 @@ async function projectCardCount(user: Types.ObjectId, env: ListScopeEnv, store: 
     body: {},
     user: { userId: String(user), orgId: String(ORG) },
   }
-  const handler = withListScope(listProjects(appConfig) as Handler, 'any', LIST_OPTIONS, env)
+  const handler = withListScope(listProjects(appConfig) as Handler, 'any', {}, env)
   await handler(req as never, res as never, sinon.stub() as never)
   return (res.jsonBody as { projects: { conversationCount: number }[] }).projects[0]!.conversationCount
 }
@@ -91,7 +90,7 @@ describe('project conversation list uses the shared list policy for both kinds',
 
   const env = (): ListScopeEnv => ({ projectIds: [String(PROJECT)] })
 
-  describe('owner rows plus project-visible rows, chat and agent, nothing shared directly', () => {
+  describe('owner rows, rows shared by name and project-visible rows, chat and agent', () => {
     it('the owner sees every live row of the project', async () => {
       expect(await list(OWNER, env())).to.deep.equal(['agent private', 'agent shared', 'agent visible', 'private', 'shared', 'visible'])
     })
@@ -100,8 +99,8 @@ describe('project conversation list uses the shared list policy for both kinds',
       expect(await list(MEMBER, env())).to.deep.equal(['agent visible', 'visible'])
     })
 
-    it('a direct recipient sees only the project-visible rows', async () => {
-      expect(await list(READER, env())).to.deep.equal(['agent visible', 'visible'])
+    it('a direct recipient also sees the rows shared with them', async () => {
+      expect(await list(READER, env())).to.deep.equal(['agent shared', 'agent visible', 'shared', 'visible'])
     })
   })
 

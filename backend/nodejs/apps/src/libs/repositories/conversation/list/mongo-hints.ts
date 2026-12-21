@@ -54,14 +54,13 @@ export const PROJECT_LIST_ORDER = { lastActivityAt: -1, _id: -1 } as const;
  * `own`, page and count: the caller's own chats in the project, and no others. `project`: the project's chats that
  * others may read, newest first, so a page stops once it has its rows and never reads the caller's private chats.
  * `shared` has none here: it is read whole, as ids (`readSharedSection`).
- * The whole list (no section): a page through the project's chats newest first, as before there were sections (left to
- * choose, MongoDB may read the caller's every newer private chat). Its count is left to the planner: it reads the
- * caller's own chats through their index and the others through `project_shared_chats`, where the project's index
- * would test every chat of the project against the whole filter. A hint changes no row.
+ * The whole list (no section), page and count: the project's chats newest first, as before there were sections. Left to
+ * choose, MongoDB may read the caller's every newer private chat for a page, and for a count every shared chat of the
+ * install (`isShared_1`, for the share rows' branch). A hint changes no row.
  */
 export function projectSectionIndexes(
   section: ConversationListSection | undefined,
-): { page: ListIndex; count?: ListIndex } {
+): { page: ListIndex; count: ListIndex } {
   if (section === 'own')
     return { page: OWN_PROJECT_CHATS_INDEX, count: OWN_PROJECT_CHATS_INDEX };
   if (section === 'project')
@@ -69,7 +68,7 @@ export function projectSectionIndexes(
       page: SHARED_PROJECT_CHATS_INDEX,
       count: SHARED_PROJECT_CHATS_INDEX,
     };
-  return { page: PROJECT_LIST_INDEX };
+  return { page: PROJECT_LIST_INDEX, count: PROJECT_LIST_INDEX };
 }
 
 type Clause = Record<string, unknown>;

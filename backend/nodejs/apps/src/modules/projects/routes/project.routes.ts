@@ -44,7 +44,6 @@ import { requireProjectsEnabled } from '../utils/projects-feature';
 // The project list counts exactly the chats the project conversation list shows: plain chats only, as agent chats
 // never go in a project (one left from before drops out).
 const PROJECT_CONVERSATIONS_SCOPE: ListScopeOptions = {
-  shareRows: 'extendedOnly',
   archived: 'exclude',
 };
 

@@ -39,15 +39,15 @@ const id = (): mongoose.Types.ObjectId => new mongoose.Types.ObjectId();
 /**
  * Seeds one caller's world in an org of its own. Readable by the caller: their own chats and, of the others', every
  * third one (open to the project). Every seventh of the others' is shared with people, the caller among them for half:
- * readable too when the list reads share rows (`shareRows`). Every fiftieth from the second has a share row naming the
- * caller but no `isShared` (written before the flag was kept with the rows): it names them only when the list reads
- * share rows. Of the caller's own in the project, the second is shared, the third is open to the project, and the fifth
- * has a share row but no `isShared`, which stays in their own section.
+ * readable too. Every fiftieth from the second has a share row naming the caller but no `isShared` (written before the
+ * flag was kept with the rows): it names them only for a list that reads such rows (`rowsWithoutFlag`). Of the caller's
+ * own in the project, the second is shared, the third is open to the project, and the fifth has a share row but no
+ * `isShared`, which stays in their own section.
  */
 export async function seedProjectWorld(
   caller: Caller,
   size: number,
-  { shareRows = false }: { shareRows?: boolean } = {},
+  { rowsWithoutFlag = false }: { rowsWithoutFlag?: boolean } = {},
 ): Promise<ProjectWorld> {
   const org = id(), me = id(), project = id(), elsewhere = id(), org2 = id();
   const others = Array.from({ length: 20 }, id);
@@ -86,12 +86,12 @@ export async function seedProjectWorld(
       projectVisibility: openToProject ? 'project' : 'private',
     });
     docs.push(doc);
-    const namesMe = hasRow && person === me && (isShared || shareRows);
+    const namesMe = hasRow && person === me && (isShared || rowsWithoutFlag);
     if (hasRow || openToProject) {
       sharedIndexSize++;
       if (open.length < 10) openPageKeys++;
     }
-    if (!isMine && !openToProject && !(shareRows && namesMe)) continue;
+    if (!isMine && !openToProject && !namesMe) continue;
     if (isMine && !isShared && !openToProject) own.push(String(doc._id));
     else if (isMine ? isShared : namesMe) shared.push(String(doc._id));
     else open.push(String(doc._id));

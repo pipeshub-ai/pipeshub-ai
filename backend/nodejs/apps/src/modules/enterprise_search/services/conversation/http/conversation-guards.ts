@@ -36,8 +36,8 @@ export interface ListScopeOptions {
   includeShared?: PerRequest;
   /** Whether chats shared to the caller's projects are listed. */
   includeProjects?: PerRequest;
-  /** `'extendedOnly'` lists `sharedWith` rows only under an extended policy; `'never'` lists owned and project chats only. */
-  shareRows?: 'always' | 'extendedOnly' | 'never';
+  /** `'never'` lists owned and project chats only. */
+  shareRows?: 'always' | 'never';
   /** Per-user archive scope; the default policy archives conversation-wide (`isArchived`) and ignores it. */
   archived?: ArchiveScope;
   /** Also builds `sharedListFilter`: chats shared to the caller by `sharedWith` rows only. */

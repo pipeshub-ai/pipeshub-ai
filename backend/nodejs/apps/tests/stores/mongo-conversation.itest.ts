@@ -394,11 +394,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
 
   describe("a project's chat list by section, as the project route lists it", () => {
     const repo = new MongoConversationRepository();
-    // The route's scope (any kind, the caller's own, the projects they can read, no share rows) and no count cap.
+    // The route's scope (any kind, the caller's own, those shared by name, the projects they can read) and no count cap.
     const listed = (w: ProjectWorld, section?: ConversationListSection) =>
       readsOf(() =>
         repo.listConversations({
-          scope: { access: { kind: 'any', owned: true, shareRows: false, projectIds: [w.project, w.elsewhere] } },
+          scope: { access: { kind: 'any', owned: true, shareRows: true, projectIds: [w.project, w.elsewhere] } },
           archived: 'any',
           projectFilter: { kind: 'project', id: w.project },
           ...(section && { section }),
@@ -455,26 +455,19 @@ describe('MongoConversationRepository against a real MongoDB', function () {
         }
         expect(w.openPageKeys, 'the world keeps the section close together').to.be.at.most(30);
 
-        // The whole list (the project page's one-row read): its page through the project's index, as before there were
-        // sections, so it stops at its page however the caller's chats lie.
+        // The whole list (the project page's one-row read): page and count through the project's index, as before there
+        // were sections, so a page stops at its rows and a count reads the project alone, however the caller's chats lie.
         const all = await listed(w);
         // The three sections split it.
         expect(all.result.total, caller).to.equal(w.own.length + w.shared.length + w.open.length);
-        expect(all.sent.find((s) => s.method === 'find')?.options.hint, `${caller} whole find hint`).to.deep.equal(PROJECT_LIST_INDEX);
-        const wholePage = await planOf(all.sent, 'find');
-        const pageSaid = `${caller} whole find ${JSON.stringify(wholePage)}`;
-        expect(wholePage.indexes, pageSaid).to.deep.equal(['projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1']);
-        expect(wholePage.sorted, pageSaid).to.equal(false);
-        expect(wholePage.keys, pageSaid).to.be.at.most(w.wholePageKeys + 1);
-        // Its count is left to the planner: the caller's own chats through their index and the project's readable ones
-        // through the index of the chats others may read, never the project's every chat against the whole filter.
-        const wholeCount = all.sent.find((s) => s.method === 'countDocuments');
-        expect(wholeCount?.options.hint, `${caller} whole count hint`).to.equal(undefined);
-        const wholeCounted = await planOf(all.sent, 'countDocuments');
-        const countSaid = `${caller} whole count ${JSON.stringify(wholeCounted)}`;
-        expect(wholeCounted.collscan, countSaid).to.equal(false);
-        expect(wholeCounted.keys, countSaid).to.be.at.most(w.mine + w.sharedIndexSize + 2);
-        expect(w.mine + w.sharedIndexSize, 'the bound is below the project').to.be.below(w.projectSize);
+        for (const method of ['find', 'countDocuments'] as const) {
+          expect(all.sent.find((s) => s.method === method)?.options.hint, `${caller} whole ${method} hint`).to.deep.equal(PROJECT_LIST_INDEX);
+          const plan = await planOf(all.sent, method);
+          const said = `${caller} whole ${method} ${JSON.stringify(plan)}`;
+          expect(plan.indexes, said).to.deep.equal(['projectId_1_orgId_1_isDeleted_1_lastActivityAt_-1__id_-1']);
+          expect(plan.sorted, said).to.equal(false);
+          expect(plan.keys, said).to.be.at.most(method === 'find' ? w.wholePageKeys + 1 : w.projectSize + 1);
+        }
       });
     }
 

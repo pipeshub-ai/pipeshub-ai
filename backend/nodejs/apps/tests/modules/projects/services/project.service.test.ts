@@ -312,9 +312,9 @@ describe('ProjectService', () => {
         const matched = chats.filter((chat) => matchesFilter(chat as never, pipeline[0]!.$match as never))
         return matched.length > 0 ? [{ _id: projectId, count: matched.length }] : []
       }) as never);
-      // The project list's own list scope (`shareRows: 'extendedOnly'`): owned chats and those of projects the caller sees.
+      // The project list's own list scope: owned chats, those shared by name and those of projects the caller sees.
       const visibleConversations = {
-        access: { kind: 'any' as const, owned: true, shareRows: false, projectIds: [String(projectId)] },
+        access: { kind: 'any' as const, owned: true, shareRows: true, projectIds: [String(projectId)] },
       };
 
       const { projects } = await ProjectService.list(ORG_ID, MEMBER_ID, {

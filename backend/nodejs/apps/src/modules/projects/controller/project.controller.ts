@@ -422,11 +422,11 @@ export const unpinProject =
 
 /**
  * GET /:projectId/conversations — chat + agent sessions in this project that
- * the caller may see: rows they own, plus rows with `projectVisibility:
- * 'project'` if they have at least viewer access to the project itself, plus
- * any other rows the conversation guard's list filter lets them see.
- * Access to the project has already been asserted, so a private chat that
- * belongs to a *different* project member never leaks here.
+ * the caller may see: rows they own, rows shared with them by name, and rows
+ * with `projectVisibility: 'project'`, as the conversation guard's list filter
+ * lets them.
+ * Access to the project is asserted first; another member's private chat is
+ * listed only for the people it is shared with.
  */
 export const getProjectConversations =
   (appConfig: AppConfig): ProjectRouteHandler =>
