@@ -12,17 +12,18 @@ export interface PluginContext {
   useHttpMiddleware(middleware: RequestHandler): void;
   /**
    * Mounts an Express router at `path`, next to the application's own routes.
-   * Routes may still be added to it from a start hook, once the application's
-   * services exist; the plug-in authenticates its own routes.
+   * Add its routes from `onRoutes`: the route inventory runs those hooks and no
+   * others, so a route added from a start hook is served but never listed. The
+   * plug-in authenticates its own routes.
    */
   useRouter(path: string, router: Router): void;
-  /** Runs once the application has configured its routes; in registration order. */
   /**
    * Fills a router this plug-in mounted (with `useRouter`). Runs at start before
    * the start hooks, and on its own when the route inventory is built
    * (scripts/route-inventory), so the routes it adds are listed there too.
    */
   onRoutes(hook: PluginHook): void;
+  /** Runs once the application has configured its routes; in registration order. */
   onStart(hook: PluginHook): void;
   /** Runs when the application stops; in reverse registration order. */
   onShutdown(hook: PluginHook): void;

@@ -1,11 +1,20 @@
 import { expect } from 'chai';
 import express, { Router } from 'express';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import {
   middlewareName,
   recordMountPaths,
   routeInventory,
 } from '../../scripts/route-inventory/walk';
+import {
+  inventoryPath,
+  requirePluginsBuilt,
+  SWITCH_FUNCTIONS,
+  SWITCHES_ON,
+} from '../../scripts/route-inventory/settings';
 import { servingRouter } from '../../src/libs/http/serving-router';
 import { AuthMiddleware } from '../../src/libs/middlewares/auth.middleware';
 import { requireScopes } from '../../src/libs/middlewares/require-scopes.middleware';
@@ -87,5 +96,62 @@ describe('route inventory: the Express layer walk', () => {
     expect(middlewareName(auth.scopedTokenValidator('scope'))).to.equal('scopedTokenValidator');
     expect(middlewareName(auth.authenticate)).to.equal('authenticate');
     expect(middlewareName(() => undefined)).to.equal('<anonymous>');
+  });
+});
+
+describe('route inventory: what the build is set up with', () => {
+  it('turns on the switch of every router configureRoutes mounts behind one', () => {
+    const app = fs.readFileSync(path.join(__dirname, '../../src/app.ts'), 'utf-8');
+    const body = app.slice(app.indexOf('private configureRoutes('));
+    const gated = [...body.matchAll(/if \((\w+)\(\)\) \{\s*this\.app\.use\(/g)].map((m) => m[1]!);
+    expect(gated).to.include('dataExplorerEnabled');
+    for (const fn of gated) {
+      const variable = SWITCH_FUNCTIONS[fn];
+      expect(variable, `${fn} is not in SWITCH_FUNCTIONS`).to.be.a('string');
+      expect(SWITCHES_ON[variable!], `${variable} is not in SWITCHES_ON`).to.equal('true');
+    }
+  });
+
+  it('stops when a plug-in failed to register or to build its routes', () => {
+    const failure = { plugin: 'telemetry', phase: 'start' as const, error: new Error('x') };
+    expect(() => requirePluginsBuilt({ loaded: ['telemetry'], failed: [] }, [])).not.to.throw();
+    expect(() => requirePluginsBuilt({ loaded: [], failed: [{ ...failure, phase: 'register' }] }, [])).to.throw(/telemetry \(register\)/);
+    expect(() => requirePluginsBuilt({ loaded: ['telemetry'], failed: [] }, [failure])).to.throw(/telemetry \(start\)/);
+  });
+
+  describe('picks the inventory file the way the suite reads it', () => {
+    let suite: string;
+    const extension = (name: string, withInventory: boolean): string => {
+      const dir = path.join(suite, name, 'suite_extensions');
+      fs.mkdirSync(dir, { recursive: true });
+      if (withInventory) fs.writeFileSync(path.join(dir, 'node_routes.json'), '{}');
+      return path.join(dir, 'node_routes.json');
+    };
+    beforeEach(() => {
+      suite = fs.mkdtempSync(path.join(os.tmpdir(), 'route-inventory-'));
+      fs.mkdirSync(path.join(suite, 'helper'));
+    });
+    afterEach(() => fs.rmSync(suite, { recursive: true, force: true }));
+
+    it('the suite\'s own with no extension', () => {
+      expect(inventoryPath(suite)).to.equal(path.join(suite, 'helper', 'node_routes.json'));
+    });
+    it('the one extension, whether or not it holds one yet', () => {
+      const own = extension('ext', false);
+      expect(inventoryPath(suite)).to.equal(own);
+    });
+    it('the extension that holds one, when several extensions exist', () => {
+      extension('a', false);
+      const holding = extension('b', true);
+      expect(inventoryPath(suite)).to.equal(holding);
+    });
+    it('refuses two inventories, or several extensions and none', () => {
+      extension('a', false);
+      extension('b', false);
+      expect(() => inventoryPath(suite)).to.throw(/no route inventory/);
+      extension('c', true);
+      extension('d', true);
+      expect(() => inventoryPath(suite)).to.throw(/more than one route inventory/);
+    });
   });
 });

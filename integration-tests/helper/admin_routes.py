@@ -360,7 +360,8 @@ def _tokens(path: str | None) -> tuple[tuple[str, ...], ...]:
         elif segment.startswith((":", "{")):
             tokens.append(_ONE)
         else:
-            tokens.append(("lit", segment))
+            # Express matches paths without regard to case (its routers' default, which this API keeps).
+            tokens.append(("lit", segment.lower()))
     return tuple(tokens)
 
 
@@ -438,6 +439,13 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
     return tuple(index)
 
 
+def _answering_methods(method: str) -> frozenset[str]:
+    """The route methods, lower case, that answer a request: its own, ``all``, and for HEAD also GET (Express serves a
+    HEAD request with a GET route when no HEAD route matches)."""
+    method = method.lower()
+    return frozenset({method, "all", *(("get",) if method == "head" else ())})
+
+
 def routes_serving_in_source(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
     """The source files with a route, admin-gated or not, that may answer ``method path``.
 
@@ -455,7 +463,7 @@ def routes_serving_in_source(method: str, path: str, node_src: Path = NODE_SRC) 
     listed = _tokens(path)
     found: set[str] = set()
     for verb, own, pinned, source in _route_index(node_src):
-        if verb not in ("all", method.lower()):
+        if verb not in _answering_methods(method):
             continue
         heads = [_tokens(prefix) for prefix in pinned] if pinned is not None else [(_ANY,)]
         if any(_overlap(head + _tokens(own), listed) for head in heads):
@@ -506,7 +514,7 @@ def routes_serving(method: str, path: str, inventory: list[dict] | None = None) 
     return sorted({
         f"{route['method']} {route['path']}"
         for route in (node_routes() if inventory is None else inventory)
-        if route["method"] in ("ALL", method.upper()) and _overlap(_tokens(route["path"]), listed)
+        if route["method"].lower() in _answering_methods(method) and _overlap(_tokens(route["path"]), listed)
     })
 
 

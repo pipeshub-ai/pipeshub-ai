@@ -14,22 +14,10 @@ import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
 import { prepareRoutesOfThisBuild } from './routes-of-this-build';
+import { inventoryPath, requirePluginsBuilt, SWITCHES_ON } from './settings';
 import { recordMountPaths, routeInventory } from './walk';
 
 const SUITE = path.resolve(__dirname, '../../../../../integration-tests');
-/** helper/node_routes.json, or the suite extension's copy when a build has one (helper/suite_extensions.py). */
-function outputPath(): string {
-  const extensions = fs
-    .readdirSync(SUITE, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && fs.existsSync(path.join(SUITE, entry.name, 'suite_extensions')))
-    .map((entry) => path.join(SUITE, entry.name, 'suite_extensions', 'node_routes.json'));
-  if (extensions.length > 1) throw new Error(`more than one suite extension: ${extensions.join(', ')}`);
-  return extensions[0] ?? path.join(SUITE, 'helper', 'node_routes.json');
-}
-// Every switch that adds routes, on: the inventory lists what an install can serve.
-const SWITCHES_ON: Record<string, string> = {
-  AGENT_HARNESS_WORKER_ENABLED: 'true',
-};
 // Read by router factories at build time; the value is never used to sign or encrypt anything here.
 const BUILD_ONLY_ENV: Record<string, string> = {
   SECRET_KEY: '0'.repeat(64),
@@ -107,7 +95,7 @@ async function build(): Promise<string> {
   const { Application } = require('../../src/app') as typeof import('../../src/app');
   const plugins = require('../../src/libs/plugins') as typeof import('../../src/libs/plugins');
   /* eslint-enable @typescript-eslint/no-require-imports */
-  await plugins.loadPlugins();
+  const loaded = await plugins.loadPlugins();
   const instance = new Application() as unknown as Record<string, unknown>;
   // Fields `initialize()` would set: containers and the logger, as stubs.
   const view = new Proxy(instance, {
@@ -117,7 +105,7 @@ async function build(): Promise<string> {
       return Reflect.get(target, key, receiver);
     },
   });
-  await plugins.buildPluginRoutes();
+  requirePluginsBuilt(loaded, await plugins.buildPluginRoutes());
   await prepareRoutesOfThisBuild(stub);
   (instance.configureRoutes as () => void).call(view);
   const { routes, handlers } = routeInventory(instance.app as never);
@@ -133,7 +121,7 @@ async function build(): Promise<string> {
 
 async function main(): Promise<void> {
   const text = await build();
-  const OUTPUT = outputPath();
+  const OUTPUT = inventoryPath(SUITE);
   if (process.argv.includes('--check')) {
     const current = fs.existsSync(OUTPUT) ? fs.readFileSync(OUTPUT, 'utf-8') : '';
     if (current !== text) {

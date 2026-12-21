@@ -370,6 +370,27 @@ def test_a_route_pinned_to_its_mounts_is_served_only_there(tmp_path: Path) -> No
     assert not routes_serving_in_source("PUT", "/api/v1/other/value", tmp_path)
 
 
+def test_a_route_answers_a_path_in_any_case_and_a_get_route_answers_head(tmp_path: Path) -> None:
+    """As Express dispatches: its routers ignore case, and a GET route serves HEAD."""
+    inventory = [{"method": "GET", "path": "/api/v1/orgAuthConfig/authMethods", "middleware": []}]
+    assert routes_serving("GET", "/api/v1/orgauthconfig/AUTHMETHODS", inventory) == ["GET /api/v1/orgAuthConfig/authMethods"]
+    assert routes_serving("HEAD", "/api/v1/orgAuthConfig/authMethods", inventory) == ["GET /api/v1/orgAuthConfig/authMethods"]
+    assert routes_serving("POST", "/api/v1/orgAuthConfig/authMethods", inventory) == []
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/orgAuthConfig', createOrgAuthRouter(container));
+    """)
+    _write(tmp_path, "routes.ts", """
+        export function createOrgAuthRouter() {
+          const router = Router();
+          router.get('/authMethods', handler);
+          return router;
+        }
+    """)
+    assert routes_serving_in_source("GET", "/api/v1/ORGAUTHCONFIG/authmethods", tmp_path)
+    assert routes_serving_in_source("HEAD", "/api/v1/orgAuthConfig/authMethods", tmp_path)
+    assert not routes_serving_in_source("POST", "/api/v1/orgAuthConfig/authMethods", tmp_path)
+
+
 def test_a_router_mounted_on_a_mounted_router_is_pinned_to_the_joined_prefix(tmp_path: Path) -> None:
     _write(tmp_path, "app.ts", """
         this.app.use('/api/v1/org', createOrgRouter(container));

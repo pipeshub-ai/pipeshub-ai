@@ -202,6 +202,15 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # Publishing is an admin's; a member is refused before the prompt is looked up.
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
+    # data_explorer/routes/data-explorer.routes.ts (router-level access check, userAdminCheck in this build); mounted
+    # only when the install sets DATA_EXPLORER_ENABLED. Every write's admin request is stopped by the query service's
+    # validation of its body.
+    AdminRoute("GET", "/api/v1/data-explorer/status"),
+    AdminRoute("POST", "/api/v1/data-explorer/session", admin="invalid"),
+    AdminRoute("POST", "/api/v1/data-explorer/graph/schema", admin="invalid"),
+    AdminRoute("POST", "/api/v1/data-explorer/graph/search", admin="invalid"),
+    AdminRoute("POST", "/api/v1/data-explorer/graph/node", admin="invalid"),
+    AdminRoute("POST", "/api/v1/data-explorer/graph/expand", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -638,6 +647,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
                 "the agent harness is off on this stack"),
     SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
                 "the agent harness is off for the test org"),
+    # app.ts mounts the data explorer only when the install sets DATA_EXPLORER_ENABLED; off, its paths are unknown.
+    SwitchedOff("/api/v1/data-explorer", 404, "Cannot",
+                "the data explorer is off on this stack"),
     # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
     SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
                 "the prompt library is off for the test org"),
