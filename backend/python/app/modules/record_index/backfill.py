@@ -189,15 +189,17 @@ class RecordIndexBackfill:
         return None if generation is None else (generation, mark, pending)
 
     async def _settle(self, org_id: str, connector_id: str, before: tuple[int | None, object, bool] | None,
-                      stamps: dict[str, dict[str, Any]], fence: int, cid: str) -> bool:
+                      stamps: dict[str, dict[str, Any]], fence: int, insert_id: str, cid: str) -> bool:
         """The stamps of the documents this page inserted on the marker, when the structure has not moved since ``before``. A change that
         committed after the second read, and whose rewrite finished before these documents existed, found nothing to restamp: they stay on
         the marker. The write is fenced at ``fence + 1``: it lands on the insert (stored ``fence``) and is refused wherever a scope job stamped
-        since, from a later read. One that does not finish leaves the marker, which the sweep redoes; the page is not written again for it,
-        as a retry would find the documents there and leave their scope part alone."""
+        since, from a later read. It also matches this page's ``insert_id``: a document deleted and inserted again by another page since, from
+        an older read at a lower fence, would pass the fence and take stamps for a scope part this page never wrote. One that does not finish
+        leaves the marker, which the sweep redoes; the page is not written again for it, as a retry would find the documents there and leave
+        their scope part alone."""
         if not _settled(before, await self._structure(connector_id)):
             return False
-        outcome = await self._index.write_scope(org_id, stamps, fence=fence + 1)
+        outcome = await self._index.write_scope(org_id, stamps, fence=fence + 1, insert_id=insert_id)
         if not outcome.completed:
             logger.warning("record_index.settle_incomplete",
                            extra={"run_id": cid, "connector_id": connector_id, "count": len(stamps), "status": outcome.status})
@@ -221,7 +223,7 @@ class RecordIndexBackfill:
             trusted = _settled(before, await self._structure(connector_id))
             marker = ScopeFields.stale().to_payload()
             for key in access.payloads:
-                if trusted:
+                if trusted and key not in access.undecided:
                     exact[key] = {k: v for k, v in access.payloads[key].items() if k in marker}
                 access.payloads[key] = {**access.payloads[key], **marker}
             report.legacy += len(access.legacy)
@@ -241,7 +243,8 @@ class RecordIndexBackfill:
             return False
         inserted = sorted(written.inserted & exact.keys())
         report.unsettled += len(written.inserted) - len(inserted)
-        if inserted and not await self._settle(org_id, connector_id, before, {r: exact[r] for r in inserted}, fence, cid):
+        if inserted and not await self._settle(org_id, connector_id, before, {r: exact[r] for r in inserted}, fence,
+                                                  written.insert_id, cid):
             report.unsettled += len(inserted)
         removed = await self._index.delete(org_id, sorted(set(gone)))
         if not removed.completed:

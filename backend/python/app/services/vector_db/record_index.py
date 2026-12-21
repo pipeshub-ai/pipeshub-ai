@@ -178,6 +178,8 @@ class WriteOutcome:
     status: str = ""
     #: The record ids an `upsert` inserted (absent before it, and not inserted first by another writer).
     inserted: frozenset[str] = frozenset()
+    #: The token an `upsert` stored with the documents it inserted, which `write_scope(..., insert_id=)` matches.
+    insert_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -236,10 +238,12 @@ class RecordIndex(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None) -> WriteOutcome:
+    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
+                          insert_id: str | None = None) -> WriteOutcome:
         """The scope part (``SCOPE_PART_KEYS``) of these records' documents, by record id, only where the stored ``scopeFence`` is below
         ``fence``; the stored fence becomes ``fence``. ``fence`` None writes whatever fence is stored and leaves it (the stale marker). A record
-        with no document gets none."""
+        with no document gets none. ``insert_id`` (an `upsert`'s ``WriteOutcome.insert_id``) also requires the document to be that call's
+        insert, in the same conditional write: one deleted and inserted again by another writer since is left alone."""
         raise NotImplementedError
 
     @abstractmethod

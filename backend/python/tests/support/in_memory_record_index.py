@@ -6,6 +6,7 @@ filters on attributes)."""
 from __future__ import annotations
 
 import copy
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.services.permissions.scope_fields import SCOPE_FENCE_FIELD
@@ -25,6 +26,9 @@ from app.services.vector_db.record_index import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+
+
+INSERT_ID = "insertId"
 
 
 class InMemoryRecordIndex(RecordIndex):
@@ -55,23 +59,25 @@ class InMemoryRecordIndex(RecordIndex):
 
     async def upsert(self, documents: Sequence[RecordIndexDocument], *, fence: int) -> WriteOutcome:
         await self._hook()
-        inserted = set()
+        inserted, token = set(), uuid.uuid4().hex
         for d in documents:
             payload = d.to_payload()
             key = (d.org_id, d.record_id)
             held = self.docs.get(key)
             if held is None:
-                self.docs[key] = {**payload, SCOPE_FENCE_FIELD: fence}
+                self.docs[key] = {**payload, SCOPE_FENCE_FIELD: fence, INSERT_ID: token}
                 inserted.add(d.record_id)
                 continue
             held.update({k: v for k, v in payload.items() if k not in SCOPE_PART_KEYS})
-        return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=frozenset(inserted))
+        return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=frozenset(inserted),
+                            insert_id=token)
 
-    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None) -> WriteOutcome:
+    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
+                          insert_id: str | None = None) -> WriteOutcome:
         await self._hook()
         for record_id, payload in payloads.items():
             held = self.docs.get((org_id, record_id))
-            if held is None or not self._fresh(held, fence):
+            if held is None or not self._fresh(held, fence) or (insert_id is not None and held.get(INSERT_ID) != insert_id):
                 continue
             held.update({k: copy.deepcopy(payload[k]) for k in SCOPE_PART_KEYS if k in payload})
             if fence is not None:

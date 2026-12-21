@@ -41,9 +41,11 @@ and is refused where the stored fence is as new or newer):
   its scope part, and a retry of the page leaves it alone. The backfill reads the connector's structure generation, unsafe mark
   and pending roots before it reads a page from the graph, again after, and a third time once the insert has landed. If all
   three agree and no root is pending, the documents this page inserted take the stamps it read, in one write fenced just above
-  the insert's fence: it lands on the marker the page inserted and never on a stamp a scope job wrote since. Otherwise, or if
-  that write does not finish, they stay on the marker until the sweep stamps them. A document another writer inserted first
-  keeps that writer's scope part and takes this write's attributes.
+  the insert's fence and matched to the insert's own token: it lands on the marker the page inserted, never on a stamp a scope
+  job wrote since, nor on a document another writer deleted and inserted again. Otherwise, or if that write does not finish,
+  they stay on the marker until the sweep stamps them. So does a record whose access could not be read (a failed graph read,
+  or one that moved between two reads): only a refusal by the stamp rules is settled as one. A document another writer
+  inserted first keeps that writer's scope part and takes this write's attributes.
 - **Rewrite.** `ScopeRewriteJob` stamps the documents of a rewritten subtree after its vector points, under the same epoch
   checks, reads them back, and leaves the root pending if any did not end exact. A change that names no structure but
   changes a named stamp keeps the root too.

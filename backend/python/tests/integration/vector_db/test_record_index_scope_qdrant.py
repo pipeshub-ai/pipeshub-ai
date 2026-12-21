@@ -134,6 +134,20 @@ async def test_a_scope_write_lands_only_above_the_stored_fence_and_the_marker_la
     assert (await index.read_scope(ORG, ["r1"]))["r1"]["scopeStamp"] == "legacy"
 
 
+async def test_a_settle_matches_its_own_insert_and_not_a_replacement_another_writer_inserted_at_a_lower_fence(index) -> None:
+    await index.ensure_collection()
+    mine = await index.upsert([_doc("r1", scopeStamp="container", scopeFieldsVersion=0)], fence=200)
+    assert mine.inserted == {"r1"} and mine.insert_id
+    assert (await index.delete(ORG, ["r1"])).completed
+    theirs = await index.upsert([_doc("r1", scopeStamp="container", scopeFieldsVersion=0, aclScope=["old"])], fence=100)
+    assert theirs.inserted == {"r1"} and theirs.insert_id != mine.insert_id
+    assert (await index.write_scope(ORG, {"r1": {"scopeFieldsVersion": 6}}, fence=201, insert_id=mine.insert_id)).completed
+    assert (await index.read_scope(ORG, ["r1"]))["r1"]["scopeFieldsVersion"] == 0      # not this write's insert: left alone
+    await index.write_scope(ORG, {"r1": {"scopeFieldsVersion": 6}}, fence=201, insert_id=theirs.insert_id)
+    held = (await index.read_scope(ORG, ["r1"]))["r1"]
+    assert held["scopeFieldsVersion"] == 6 and held["scopeFence"] == 201
+
+
 async def test_the_unstamped_listing_holds_what_carries_no_stamp_of_this_version_and_generation(index) -> None:
     await index.ensure_collection()
     await index.upsert([_doc("ok", scopeStamp="container", scopeFieldsVersion=6, scopeGeneration=2),

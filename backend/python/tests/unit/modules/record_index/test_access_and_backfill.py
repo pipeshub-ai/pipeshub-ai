@@ -120,7 +120,8 @@ class _Index:
             self.docs[d.record_id] = d
         return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=inserted)
 
-    async def write_scope(self, org_id: str, payloads: dict[str, dict[str, Any]], *, fence: int | None) -> WriteOutcome:
+    async def write_scope(self, org_id: str, payloads: dict[str, dict[str, Any]], *, fence: int | None,
+                          insert_id: str | None = None) -> WriteOutcome:
         self.scope_writes.append((dict(payloads), fence))
         if self.scope_write_pending:
             return WriteOutcome(completed=False, status="wait_timeout")
@@ -432,10 +433,11 @@ class _FlakyIndex(InMemoryRecordIndex):
             await hook(fence)
         return outcome
 
-    async def write_scope(self, org_id: str, payloads: Any, *, fence: int | None) -> WriteOutcome:  # noqa: ANN401
+    async def write_scope(self, org_id: str, payloads: Any, *, fence: int | None,  # noqa: ANN401
+                          insert_id: str | None = None) -> WriteOutcome:
         if self.stuck:
             return WriteOutcome(completed=False, status="wait_timeout")
-        return await super().write_scope(org_id, payloads, fence=fence)
+        return await super().write_scope(org_id, payloads, fence=fence, insert_id=insert_id)
 
 
 def _stored(index: InMemoryRecordIndex, record_id: str) -> str:
@@ -488,14 +490,61 @@ def test_a_settle_never_lands_on_a_document_a_scope_job_stamped_between_the_thir
     exact = ScopeFields(Stamp.OVERRIDE, acl_scope=("r0", "later")).to_payload()
     real_write = index.write_scope
 
-    async def rewrite_first(org_id: str, payloads: Any, *, fence: int | None) -> WriteOutcome:  # noqa: ANN401
+    async def rewrite_first(org_id: str, payloads: Any, *, fence: int | None, insert_id: str | None = None) -> WriteOutcome:  # noqa: ANN401
         index.write_scope = real_write
         assert (await real_write(ORG, {"r0": exact}, fence=fence)).completed      # a read after the insert's fence: the same or later
-        return await real_write(org_id, payloads, fence=fence)
+        return await real_write(org_id, payloads, fence=fence, insert_id=insert_id)
 
     index.write_scope = rewrite_first
     _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
     assert _stored(index, "r0") == "override:later,r0"
+
+
+def _unstamped(index: InMemoryRecordIndex) -> list[str]:
+    return _run(index.unstamped_ids(ORG, "jira-1", version=SCOPE_FIELDS_VERSION, generation=current_scope_generation(), limit=10))
+
+
+def test_a_record_whose_access_could_not_be_read_is_left_for_the_sweep_not_settled_as_refused() -> None:
+    """A failed permission read is no decision: settled as a refusal at the current version, no sweep would read it again and a rerun
+    writes attributes alone, so the record would stay hidden after the graph recovered."""
+    graph = _Graph([_doc("r0")])
+    index = _FlakyIndex()
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector(fail=True))  # type: ignore[arg-type]
+                  .run_connector(ORG, "jira-1"))
+    assert report.status is RunStatus.DONE and report.legacy == 1
+    assert _stored(index, "r0") == "stale" and _unstamped(index) == ["r0"]
+
+
+def test_a_record_the_stamp_rules_refuse_is_settled_as_a_decision() -> None:
+    graph = _Graph([_doc("r0")])
+    index = _FlakyIndex()
+    _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector(refused={"r0"}))  # type: ignore[arg-type]
+         .run_connector(ORG, "jira-1"))
+    assert index.docs[(ORG, "r0")]["scopeStamp"] == "legacy" and _unstamped(index) == []
+
+
+def test_a_settle_never_lands_on_another_writers_insert_that_replaced_this_one() -> None:
+    """Another page deletes the document once it is inserted and a delayed one inserts it again, from an older read at a lower fence: the
+    settle's fence admits that document, but it is not this call's insert, and its scope part is not what this page read."""
+    graph = _Graph([_doc("r0")])
+    index = _FlakyIndex()
+    inserted: list[Any] = []
+    real_upsert = index.upsert
+
+    async def capture(documents: Any, *, fence: int) -> WriteOutcome:  # noqa: ANN401
+        inserted.extend(documents)
+        return await real_upsert(documents, fence=fence)
+
+    async def replace_it(fence: int) -> None:
+        assert (await index.delete(ORG, ["r0"])).completed
+        assert (await InMemoryRecordIndex.upsert(index, inserted, fence=fence - 100)).inserted == {"r0"}
+
+    index.upsert = capture  # type: ignore[method-assign]
+    index.after_upsert = replace_it
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector())  # type: ignore[arg-type]
+                  .run_connector(ORG, "jira-1"))
+    assert report.status is RunStatus.DONE
+    assert _stored(index, "r0") == "stale"
 
 
 def test_a_third_structure_read_that_fails_after_the_insert_leaves_the_documents_on_the_marker_through_the_retry() -> None:

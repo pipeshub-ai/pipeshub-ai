@@ -251,8 +251,10 @@ class QdrantRecordIndex(RecordIndex):
         return outcome
 
     @staticmethod
-    def _selector(org_id: str, pid: str, fence: int | None) -> dict[str, Any]:
+    def _selector(org_id: str, pid: str, fence: int | None, insert_id: str | None = None) -> dict[str, Any]:
         selector: dict[str, Any] = {"must": [{"key": ORG_FIELD, "match": {"value": org_id}}, {"has_id": [pid]}]}
+        if insert_id is not None:
+            selector["must"].append({"key": INSERT_ID_FIELD, "match": {"value": insert_id}})
         if fence is not None:      # a stored fence at or above this one was written from a later graph read
             selector["must_not"] = [{"key": SCOPE_FENCE_FIELD, "range": {"gte": fence}}]
         return selector
@@ -284,14 +286,15 @@ class QdrantRecordIndex(RecordIndex):
             with_vectors=False)}
         lost = [d for d in fresh if (pid := point_id(d.org_id, d.record_id)) in stored and stored[pid] != token]
         inserted = frozenset(d.record_id for d in fresh if stored.get(point_id(d.org_id, d.record_id)) == token)
-        outcome = WriteOutcome(completed=True, written=outcome.written, status=outcome.status, inserted=inserted)
+        outcome = WriteOutcome(completed=True, written=outcome.written, status=outcome.status, inserted=inserted, insert_id=token)
         if not lost:
             return outcome
         logger.debug("record_index.insert_lost", extra={"count": len(lost)})
         retried = await self._batch([_attributes(d) for d in lost], len(lost), "upsert_attributes")
         return outcome if retried.completed else WriteOutcome(completed=False, status=retried.status)
 
-    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None) -> WriteOutcome:
+    async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None,
+                          insert_id: str | None = None) -> WriteOutcome:
         if not payloads:
             return WriteOutcome(completed=True)
         if not org_id:
@@ -303,7 +306,8 @@ class QdrantRecordIndex(RecordIndex):
             scope = {k: payload[k] for k in SCOPE_PART_KEYS if k in payload}
             if fence is not None:
                 scope[SCOPE_FENCE_FIELD] = fence
-            operations.append({"set_payload": {"payload": scope, "filter": self._selector(org_id, point_id(org_id, record_id), fence)}})
+            selector = self._selector(org_id, point_id(org_id, record_id), fence, insert_id)
+            operations.append({"set_payload": {"payload": scope, "filter": selector}})
         return await self._batch(operations, len(payloads), "write_scope")
 
     async def read_scope(self, org_id: str, record_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
