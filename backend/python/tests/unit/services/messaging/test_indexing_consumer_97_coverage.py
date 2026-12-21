@@ -691,3 +691,35 @@ class TestBackpressureAlreadyLogged:
         consumer._IndexingKafkaConsumer__apply_backpressure()
         consumer.consumer.resume.assert_not_called()
         assert consumer._backpressure_episode.open is False
+
+
+class TestConsumeLoopErrorLine:
+
+    @pytest.mark.asyncio
+    async def test_a_loop_error_without_text_is_logged_with_its_type_and_stack(
+        self, consumer: IndexingKafkaConsumer, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A timeout has no text: the line names its type and carries its stack, so it says what failed and where."""
+        consumer.running = True
+        mock_consumer = MagicMock()
+        calls = 0
+
+        async def getmany(**_kwargs: object) -> dict:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise TimeoutError
+            consumer.running = False
+            return {}
+
+        mock_consumer.getmany = getmany
+        mock_consumer.assignment.return_value = set()
+        mock_consumer.paused.return_value = set()
+        consumer.consumer = mock_consumer
+        with caplog.at_level(logging.ERROR, logger=consumer.logger.name), \
+             patch("asyncio.sleep", new_callable=AsyncMock):
+            await consumer._IndexingKafkaConsumer__consume_loop()
+
+        [line] = [r for r in caplog.records if r.getMessage().startswith("Error in consume_messages loop")]
+        assert "TimeoutError" in line.getMessage()
+        assert line.exc_info is not None and line.exc_info[0] is TimeoutError
