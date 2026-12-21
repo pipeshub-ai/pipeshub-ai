@@ -172,6 +172,9 @@ export function keepHeldQuestion({ slotId, question, attachments, mentionIds, tu
     queuedAt: Date.now(),
   });
   holdQueue(slotId);
+  // The chat page keeps the tab's copy, and it may not be the page in front.
+  const convId = slotOf(slotId)?.convId;
+  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**

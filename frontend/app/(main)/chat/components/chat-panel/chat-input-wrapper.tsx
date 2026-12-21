@@ -25,7 +25,7 @@ import { QueueList } from './queue-list';
 import { SetupRequiredCard } from '@/app/(main)/components/setup-required-card';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import type { HeldQuestion } from '@/lib/store/setup-required-store';
-import { settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
+import { applyCompareToRequest, onPrimarySettled, settleBeforeSend } from '@/app/(main)/chat/compare/compare-controller';
 import { useSetupCardComposer } from '@/lib/store/setup-required-store';
 import { streamMessageForSlot } from '../../streaming';
 import { ATTACHMENT_ONLY_STREAM_QUERY, buildStreamChatRequestForSlot } from '../../runtime';
@@ -196,7 +196,9 @@ export function ChatInputWrapper() {
     if (!request) return false;
     if (attachments?.length) request.attachments = attachments;
     Object.assign(request, turn);
-    void streamMessageForSlot(slotId, question, request);
+    const compared = applyCompareToRequest(slotId, request, question);
+    const run = streamMessageForSlot(slotId, question, request);
+    if (compared) void run.finally(() => onPrimarySettled(slotId));
     return true;
   };
 

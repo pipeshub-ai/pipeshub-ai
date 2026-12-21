@@ -81,9 +81,9 @@ function ResetPasswordContent() {
   // password form. We gate expiry before the form so users don't have to
   // submit a password just to discover the link is dead.
   const tokenLifetimeSeconds = user.iat && user.exp ? user.exp - user.iat : 0;
-  const isInviteToken = tokenLifetimeSeconds > INVITE_VS_RESET_LIFETIME_CUTOFF_SECONDS;
+  const isInviteToken = !user.isReset && tokenLifetimeSeconds > INVITE_VS_RESET_LIFETIME_CUTOFF_SECONDS;
   // A reset link can be configured past an hour; only an invite lasts the two days that make this a first visit.
-  const joining = tokenLifetimeSeconds >= INVITE_LIFETIME_SECONDS;
+  const joining = !user.isReset && tokenLifetimeSeconds >= INVITE_LIFETIME_SECONDS;
 
   let failureVariant: PasswordResetFailureVariant | null = null;
   if (!token) {

@@ -162,8 +162,10 @@ export function SetupPanel() {
   const close = React.useCallback(async () => {
     useSetupRequiredStore.getState().openPanel(null);
     void mutate(SETUP_STATUS_KEY);
+    const before = useSetupRequiredStore.getState().missing;
     const done = await readSetupDone().catch(() => null);
-    if (!done) return;
+    // A refusal that arrived during the read is newer than it.
+    if (!done || useSetupRequiredStore.getState().missing !== before) return;
     useSetupRequiredStore
       .getState()
       .resolve([
