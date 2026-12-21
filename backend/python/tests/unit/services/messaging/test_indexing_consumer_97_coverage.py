@@ -32,6 +32,7 @@ from app.services.messaging.kafka.consumer.indexing_consumer import (
 )
 from app.services.resource_governor.models import ParseTier
 from tests.support.eventually import until
+from tests.support.log_capture import logged_line
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -720,6 +721,6 @@ class TestConsumeLoopErrorLine:
              patch("asyncio.sleep", new_callable=AsyncMock):
             await consumer._IndexingKafkaConsumer__consume_loop()
 
-        [line] = [r for r in caplog.records if r.getMessage().startswith("Error in consume_messages loop")]
-        assert "TimeoutError" in line.getMessage()
+        line = logged_line(caplog.records, logging.ERROR, "Error in consume_messages loop")
+        assert "TimeoutError" in line.getMessage(), "in the line itself, not only in its stack"
         assert line.exc_info is not None and line.exc_info[0] is TimeoutError

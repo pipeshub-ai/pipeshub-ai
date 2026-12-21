@@ -10,6 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
+from tests.support.log_capture import logged_line
 from tests.unit.services.messaging.test_redis_read_phase_parse_failure import (
     LOGGER,
     Sink,
@@ -39,7 +40,6 @@ async def test_a_loop_error_without_text_is_logged_with_its_type_and_stack(caplo
     with caplog.at_level(logging.ERROR, logger=LOGGER):
         await asyncio.wait_for(consumer._consume_loop(), timeout=10)
 
-    [line] = [r for r in caplog.records if r.getMessage().startswith("Error in consume_messages loop")]
-    assert line.levelno == logging.ERROR
-    assert "TimeoutError" in line.getMessage()
+    line = logged_line(caplog.records, logging.ERROR, "Error in consume_messages loop")
+    assert "TimeoutError" in line.getMessage(), "in the line itself, not only in its stack"
     assert line.exc_info is not None and line.exc_info[0] is TimeoutError, "the stack says where it came from"
