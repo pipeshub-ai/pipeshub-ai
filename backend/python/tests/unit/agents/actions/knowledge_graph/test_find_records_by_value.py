@@ -331,7 +331,8 @@ async def test_a_page_stops_at_the_scan_budget_past_its_first_readable_record(
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"])
 
     assert ok and _listed(body) == ["r050"] and "More records may match: " in body
-    assert _cursor(body) == "9931:r069" and len(graph.access.batches) == 7
+    # Seven batches checked (to r069), and the cursor follows r050, the last listed: r069 is a record u1 cannot read.
+    assert _cursor(body) == "9950:r050" and len(graph.access.batches) == 7
     ok, body = await values.execute_find_records_by_value(_state(graph), kinds=["date"], cursor=_cursor(body))
     assert (ok, body) == (True, values.NO_FURTHER_RECORDS_MSG)
 

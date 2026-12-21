@@ -6,6 +6,7 @@ with none of V's record ids in it, whatever stopped the walk.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -144,7 +145,20 @@ async def test_the_scan_budget_of_a_page_starts_at_its_first_readable_hit(monkey
     page, cursor, stopped = await values._readable_page(graph, context, hits, "u1", "org", 0, 50)
     assert [h.record_id for h in page] == ["r005"] and stopped
     # 20 counted from r005 ends inside the third batch, so the page stops after r029, not after r019.
-    assert cursor is not None and cursor.endswith(":r029")
+    assert graph.access.batches[-1][-1] == "r029" and len(graph.access.batches) == 3
+    # The cursor follows the last listed hit: r029 is a record u1 cannot read, and its key would name it.
+    assert cursor is not None and cursor.endswith(":r005")
+
+
+async def test_a_page_cut_by_its_scan_budget_names_no_record_the_user_cannot_read(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(values, "_CHECK_BATCH", 10)
+    monkeypatch.setattr(values, "_MAX_SCAN", 20)
+    readable = {"r005", "r090"}
+    listed, bodies = await _follow(_graph(_rows(100), readable), kinds=["date"])
+    assert listed == ["r005", "r090"]
+    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} <= readable
 
 
 # --- a walk its deadline stops is not an answer -----------------------------------------
@@ -231,16 +245,30 @@ async def test_a_deadline_with_no_readable_hit_at_all_still_reads_as_unmentioned
     graph.get_accessible_virtual_record_copies.assert_awaited_once()
 
 
-async def test_a_readable_set_whose_records_the_check_refuses_still_reads_as_unmentioned(
-    env: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+def _revoked(graph: AsyncMock, count: int) -> AsyncMock:
+    """The readable-set read still holds every hit; the per-record check refuses those the test did not grant (a
+    grant revoked between the two reads)."""
+    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={f"v-r{i:03}": (f"r{i:03}",) for i in range(count)})
+    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={f"v-r{i:03}": f"r{i:03}" for i in range(count)})
+    return graph
+
+
+@pytest.mark.parametrize("still_readable", [{"r095"}, set()], ids=["later-hit", "all-revoked"])
+async def test_revoked_grants_ahead_of_a_readable_hit_never_end_the_lookup_early(
+    env: AsyncMock, monkeypatch: pytest.MonkeyPatch, still_readable: set[str],
 ) -> None:
-    # The readable-set read and the per-record check disagree (a grant revoked between them): the second walk runs
-    # out of time too, and the answer is still the one a value nobody mentions gets.
-    unknown = await _ask(_graph([]), kinds=["date"])
-    graph = _slow(_graph(_rows(100), set()), monkeypatch)
-    graph.get_accessible_virtual_record_copies = AsyncMock(return_value={f"v-r{i:03}": (f"r{i:03}",) for i in range(100)})
-    graph.get_accessible_virtual_record_ids = AsyncMock(return_value={f"v-r{i:03}": f"r{i:03}" for i in range(100)})
-    _assert_hidden(await _ask(graph, kinds=["date"]), unknown)
+    # The second walk runs out of time on hits whose grants went. It answers neither "no match" (a hit it has not
+    # checked may still be readable) nor a cursor naming a refused hit; followed to the end it lists what is still
+    # readable, and with nothing left it ends as a finished walk does.
+    graph = _revoked(_slow(_graph(_rows(100), still_readable), monkeypatch), 100)
+
+    listed, bodies = await _follow(graph, calls=20, kinds=["date"])
+
+    assert listed == sorted(still_readable)
+    assert all(values.NO_MATCH_MSG not in body for body in bodies)
+    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} <= still_readable
+    if not still_readable:
+        assert bodies[-1].startswith(values.NO_FURTHER_RECORDS_MSG)
 
 
 async def _follow(graph: AsyncMock, calls: int = 10, **args: object) -> tuple[list[str], list[str]]:
@@ -277,8 +305,10 @@ async def test_a_deadline_inside_a_selection_never_hides_the_one_record_the_sele
     listed, bodies = await _follow(selected(_slow(_graph(_rows(100)), monkeypatch)), kinds=["date"])
 
     assert listed == ["r090"] and all(values.NO_MATCH_MSG not in body for body in bodies)
-    # The pages before it say the walk is unfinished and hand back a cursor past the records it reached.
-    assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and _cursor(bodies[0]) == "9971:r029"
+    # The pages before it say the walk is unfinished and hand back a cursor past the records it reached: a position,
+    # since the key of any of them would name a record outside the selection.
+    assert bodies[0].startswith(values.NONE_LISTABLE_YET_MSG) and _cursor(bodies[0]) == "v30"
+    assert {found for body in bodies for found in re.findall(r"r\d{3}", body)} == {"r090"}
 
 
 async def test_a_deadline_lists_a_readable_copy_the_one_record_map_would_not_keep(
@@ -328,3 +358,28 @@ async def test_a_failed_readable_set_read_fails_the_lookup(
     graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=failure)
 
     assert await _ask(graph, kinds=["date"]) == (False, LOOKUP_FAILED_MSG)
+
+
+async def test_a_too_broad_value_in_one_source_is_matched_within_that_source_only(env: AsyncMock) -> None:
+    # u1 reads many copies in another app and one record in the asked source. Copies outside the asked source must
+    # not count towards the cap of the match within readable records, or they refuse a lookup the source answers.
+    other = "app-2"
+    env.return_value = _context(app_level_app_ids=frozenset({APP, other}))
+    graph = _graph([{"recordId": "r001", "sortTs": 1}], {"r001"})
+    copies = {"v-r001": ("r001",), **{f"v-o{i}": (f"o{i}",) for i in range(10)}}
+    app_of = {"r001": APP, **{f"o{i}": other for i in range(10)}}
+    graph.get_accessible_virtual_record_copies = AsyncMock(side_effect=lambda _u, _o, filters, **_: {
+        virtual: ids for virtual, ids in copies.items() if app_of[ids[0]] in filters["apps"]
+    })
+    graph.get_records_for_named_entities = AsyncMock(side_effect=lambda *_, within=None, **__: (
+        {"hits": [], "truncated": True} if within is None or len(within) > 3 else {
+            "hits": [{"recordId": r, "virtualRecordId": f"v-{r}", "connectorId": app_of[r], "sortTs": 1}
+                     for r in within],
+            "truncated": False,
+        }
+    ))
+
+    ok, body = await _ask(graph, kinds=["date"], source_ids=[APP])
+
+    assert ok and _listed(body) == ["r001"]
+    assert graph.get_accessible_virtual_record_copies.await_args.args[2] == {"apps": [APP]}
