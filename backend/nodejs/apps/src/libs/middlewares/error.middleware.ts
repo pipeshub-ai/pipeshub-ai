@@ -26,6 +26,7 @@ import {
   routeTemplate,
 } from './access-log.middleware';
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
+import { refusalReason } from '../services/audit';
 import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
 
 /**
@@ -263,7 +264,8 @@ export class ErrorMiddleware {
     markRequestError(res, errorClass);
     // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
     // lost every attempt is answered 409 but more likely a stuck store, so it alerts. A 401 for a request that sent
-    // no credential is routine too; a wrong submitted credential (`bad_request`) and a refused token stay at warn.
+    // no credential is routine too; a wrong submitted credential (`bad_request`), a refused token and a refusal an
+    // audit event names (a sign-in step sent without its session) stay at warn.
     const level =
       error instanceof ExpectedRefusalError
         ? 'info'
@@ -271,7 +273,8 @@ export class ErrorMiddleware {
           ? 'error'
           : status === 401 &&
               errorClass === 'auth_expired' &&
-              sentNoCredential(req)
+              sentNoCredential(req) &&
+              refusalReason(error) === undefined
             ? 'info'
             : levelFor(errorClass);
     this.logger[level]('http.request.error', {

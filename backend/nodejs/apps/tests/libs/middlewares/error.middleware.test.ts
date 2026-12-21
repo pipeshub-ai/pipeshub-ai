@@ -38,6 +38,7 @@ import { ConnectionError } from '../../../src/libs/errors/database.errors'
 import { handleBackendError, SERVICE_UNAVAILABLE_MESSAGE } from '../../../src/libs/errors/backend-error'
 import { INVALID_PATH_SEGMENT_MESSAGE } from '../../../src/libs/middlewares/safe-path-params.middleware'
 import { Logger } from '../../../src/libs/services/logger.service'
+import { refusal } from '../../../src/libs/services/audit'
 import { MongoNetworkError, MongoServerSelectionError } from 'mongodb'
 
 // ---------------------------------------------------------------------------
@@ -252,6 +253,7 @@ describe('ErrorMiddleware', () => {
       ['a refused bearer token', new UnauthorizedError('Invalid token'), { authorization: 'Bearer refused-token' }],
       ['a refused sign-in session token', new UnauthorizedError('Invalid session'), { 'x-session-token': 'ended' }],
       ['a wrong submitted credential without any header', new WrongCredentialError('Wrong sign-in code'), {}],
+      ['a sign-in step sent without its session, which an audit event names', refusal(new UnauthorizedError('Invalid session token'), 'no_session'), {}],
       ['a 403 without any header', new ForbiddenError('Access denied'), {}],
     ] as [string, Error, Record<string, string>][]) {
       it(`keeps ${label} at warn`, () => {
