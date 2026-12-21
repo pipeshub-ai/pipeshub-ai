@@ -749,6 +749,127 @@ describe('P7.3 memory service (SV)', () => {
       expect(await current()).to.deep.equal([june.memoryId]);
     });
 
+    describe('a store write that fails part way never leaves two current versions, or none for good', () => {
+      /** Fails the next write to `memoryId` that `when` matches; answers whether it did. */
+      const failOnce = (memoryId: string, when: (change: Parameters<InMemoryMemoryStore['update']>[2]) => boolean) => {
+        const update = store.update.bind(store);
+        const state = { failed: false };
+        store.update = async (orgId, id, change, expected) => {
+          if (!state.failed && id === memoryId && when(change)) {
+            state.failed = true;
+            throw new Error('store down');
+          }
+          return update(orgId, id, change, expected);
+        };
+        return state;
+      };
+      const failure = async (work: Promise<unknown>): Promise<string> => {
+        try {
+          await work;
+        } catch (error) {
+          return (error as Error).message;
+        }
+        return 'did not fail';
+      };
+
+      it('settling: the hold fails, the correction stays pending, and the next settlement holds it', async () => {
+        const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+        const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+        await service.settleRun(RUN, cleanOf());
+        const hold = failOnce(june.memoryId, (change) => change.settleReason === 'target_changed');
+        expect(await failure(service.settleRun(RUN2, cleanOf()))).to.equal('store down');
+        expect(hold.failed).to.equal(true);
+        expect((await store.get(ORG, june.memoryId))?.status, 'what the sweeper looks for').to.equal('pending');
+        expect(await current()).to.deep.equal([july.memoryId]);
+        await service.settleRun(RUN2, cleanOf());
+        expect(await store.get(ORG, june.memoryId)).to.deep.include({
+          status: 'proposed',
+          settleReason: 'target_changed',
+          currentHead: july.memoryId,
+          label: cleanOf(),
+        });
+      });
+
+      it('settling: the accept fails after the old memory was retired, and the next settlement finishes it', async () => {
+        const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+        const accept = failOnce(july.memoryId, (change) => change.status === 'accepted');
+        expect(await failure(service.settleRun(RUN, cleanOf()))).to.equal('store down');
+        expect(accept.failed).to.equal(true);
+        await service.settleRun(RUN, cleanOf());
+        expect(await store.get(ORG, july.memoryId)).to.deep.include({ status: 'accepted' });
+        expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+        expect(await current()).to.deep.equal([july.memoryId]);
+      });
+
+      it('settling: a correction the next settlement does not keep gives the old memory back', async () => {
+        for (const outcome of ['discarded', 'proposed'] as const) {
+          const old = await seed({ ownerId: 'alice', content: `Office: Porto (${outcome}).` });
+          const run = { ...RUN, runId: `run-d57-${outcome}` } as HarnessRun;
+          const fix = await correctAs(run, `Office: Lisbon (${outcome}).`, old.memoryId);
+          failOnce(fix.memoryId, (change) => change.status === 'accepted');
+          expect(await failure(service.settleRun(run, cleanOf()))).to.equal('store down');
+          // Meanwhile the person turned memory off, or the org sends everything to review.
+          await new MemoryService({
+            store,
+            settings: { read: async () => ({ mode: 'user', review: 'always' }) },
+            access: new SharedCitationService(records, logger),
+            runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+            choices: { memoryOff: async () => outcome === 'discarded', writeMemoryOff: async () => undefined },
+            logger,
+            now: () => 5_000,
+          }).settleRun(run, cleanOf());
+          expect((await store.get(ORG, fix.memoryId))?.status ?? 'discarded').to.equal(outcome);
+          expect(await current()).to.include(old.memoryId).and.not.include(fix.memoryId);
+        }
+      });
+
+      it('reviewing: the hold fails, the correction still waits, and the next accept answers MEMORY_CHANGED', async () => {
+        const fix = await seed({ ownerId: 'alice', status: 'proposed', replaces: april.memoryId, content: 'Starts in July.' });
+        const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+        await store.update(ORG, april.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+        const hold = failOnce(fix.memoryId, (change) => change.settleReason === 'target_changed');
+        expect(await failure(service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted'))).to.equal('store down');
+        expect(hold.failed).to.equal(true);
+        expect((await store.get(ORG, fix.memoryId))?.status).to.equal('proposed');
+        expect(await current()).to.deep.equal([newest.memoryId]);
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted'))).to.equal('MEMORY_CHANGED');
+        await service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted', newest.memoryId);
+        expect(await current()).to.deep.equal([fix.memoryId]);
+      });
+
+      it('reviewing: the accept fails after the old memory was retired; accepted again it is kept, rejected the old one is back', async () => {
+        for (const decision of ['accepted', 'rejected'] as const) {
+          const old = await seed({ ownerId: 'alice', content: `Office: Porto (${decision}).` });
+          const fix = await seed({ ownerId: 'alice', status: 'proposed', replaces: old.memoryId, content: `Office: Lisbon (${decision}).` });
+          failOnce(fix.memoryId, (change) => change.status === 'accepted');
+          expect(await failure(service.reviewOwn(viewerOf('alice'), fix.memoryId, 'accepted'))).to.equal('store down');
+          expect((await store.get(ORG, fix.memoryId))?.status).to.equal('proposed');
+          await service.reviewOwn(viewerOf('alice'), fix.memoryId, decision);
+          const kept = decision === 'accepted' ? fix.memoryId : old.memoryId;
+          const gone = decision === 'accepted' ? old.memoryId : fix.memoryId;
+          expect(await current()).to.include(kept).and.not.include(gone);
+        }
+      });
+    });
+
+    it('a correction overtaken while the first one is still being accepted names that one, not a deleted memory', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      const update = store.update.bind(store);
+      let raced = false;
+      store.update = async (orgId, id, change, expected) => {
+        if (id === july.memoryId && change.status === 'accepted' && !raced) {
+          raced = true;
+          await service.settleRun(RUN2, cleanOf());
+        }
+        return update(orgId, id, change, expected);
+      };
+      await service.settleRun(RUN, cleanOf());
+      expect(raced).to.equal(true);
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({ status: 'proposed', currentHead: july.memoryId });
+      expect(await current()).to.deep.equal([july.memoryId]);
+    });
+
     it('an edit that a correction overtook answers MEMORY_CHANGED and writes nothing', async () => {
       const update = store.update.bind(store);
       store.update = async (orgId, memoryId, change, expected) => {

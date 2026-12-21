@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50696,
+ "claimedTests": 50702,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10015,7 +10015,7 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 247,
+   "tests": 253,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
@@ -10024,7 +10024,7 @@
    "testsByLevel": {
     "contract": 19,
     "integration": 5,
-    "unit": 223
+    "unit": 229
    },
    "markers": {
     "memory_extraction": 1
@@ -10080,7 +10080,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 39
+     "tests": 45
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
