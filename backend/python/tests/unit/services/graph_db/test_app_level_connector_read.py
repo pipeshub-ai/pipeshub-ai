@@ -4,9 +4,9 @@ Every live path (cache off, a metadata filter, a time range, a shared timeline w
 ``_get_virtual_ids_for_connector``. For such an app it reads the app's records of the request's orgId, with the same filters and dates, in
 bounded pages, and keeps what ``check_access`` admits, instead of walking the inheritance edges, which leave out a record only filed under the
 app; a member of the app (check_access's open-app-member arm) is kept as read and never asked; with a row limit at most that many others are
-asked, and one left over raises ``ReadBudgetExceeded``; a failed read raises or answers nothing for that app, never a walk. The cached map holds
-the candidates by record id; each request reads them again and decides them (``_decide_app_candidates``). Real
-stores, each read against the reference model: ``tests/permissions/test_app_level_search_every_path.py``.
+asked, and one left over raises ``ReadBudgetExceeded``; a failed read raises or answers nothing for that app, never a walk. Such a connector is
+read live whether the accessible-records cache is on or off. Real stores, each read against the reference model:
+``tests/permissions/test_app_level_search_every_path.py``.
 """
 
 from __future__ import annotations
@@ -282,29 +282,8 @@ async def test_arango_keeps_only_what_the_access_check_admits_of_an_app_level_ap
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pinned", [None, ["v1", "v3"]])
-async def test_cached_candidates_are_read_again_by_id_and_only_non_members_are_asked(pinned: list[str] | None) -> None:
-    """The cache holds candidates by record id, the same for every user. Each request reads them again by id in one statement: one
-    no longer there (deleted, given another orgId, no longer indexed) is dropped, a member is kept as read, and only the others are
-    asked of check_access. The smallest admitted record of each vrid wins."""
-    provider, seen = _neo4j([{"rows": [["v1", "r1", True], ["v1", "r0", False], ["v3", "r3", False]] + (
-        [["v2", "r2", True]] if pinned is None else [])}])
-    provider._asking_user = AsyncMock(return_value={"id": "key-1"})
-    _deciding(provider, denied=frozenset({"r3"}))
-    cached = {"r0": "v1", "r1": "v1", "r2": "v2", "r3": "v3", "gone": "v9"}
-
-    out = await provider._decide_app_candidates("user-1", "org-1", "conn-app", cached, pinned)
-
-    assert out == ({"v1": "r0", "v2": "r2"} if pinned is None else {"v1": "r0"})
-    ((query, parameters),) = seen
-    assert query.lstrip().startswith("UNWIND $ids AS rid") and "BELONGS_TO]->(:App {id: $connectorId})" in query and "r.orgId = $orgId" in query
-    assert parameters["ids"] == (["gone", "r0", "r1", "r2", "r3"] if pinned is None else ["r0", "r1", "r3"])
-    assert provider.check_access.await_args.kwargs["node_ids"] == ["r0", "r3"]
-
-
-@pytest.mark.asyncio
 async def test_members_of_a_connector_the_seam_marks_are_asked_too(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subclass may require every candidate of a connector to be checked: then no member is kept as read, live or cached."""
+    """A subclass may require every candidate of a connector to be checked: then no member is kept as read."""
     _no_walk(monkeypatch)
     provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[True, "v1", "r1"], [True, "v2", "r2"]], "count": 2, "last": "e2"}])
     provider._app_members_need_no_check = AsyncMock(return_value=False)
@@ -312,26 +291,6 @@ async def test_members_of_a_connector_the_seam_marks_are_asked_too(monkeypatch: 
 
     assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
     assert provider.check_access.await_args.kwargs["node_ids"] == ["r1", "r2"]
-
-    provider, _ = _neo4j([{"rows": [["v1", "r1", True]]}])
-    provider._asking_user = AsyncMock(return_value={"id": "key-1"})
-    provider._app_members_need_no_check = AsyncMock(return_value=False)
-    _deciding(provider, denied=frozenset({"r1"}))
-    assert await provider._decide_app_candidates("user-1", "org-1", "conn-app", {"r1": "v1"}) == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("pinned", [None, ["v1"]])
-async def test_the_cached_map_holds_every_candidate_by_record_id(pinned: list[str] | None) -> None:
-    provider, seen = _neo4j([{"pairs": [["r1", "v1"], ["r0", "v1"], ["r2", None]]}])
-    provider._execute_hinted = AsyncMock(return_value=[{"pairs": [["r1", "v1"], ["r0", "v1"], ["r2", None]]}])
-
-    out = await provider._get_all_virtual_ids_for_connector("conn-app", pinned, org_id="org-1")
-
-    assert out == {"r1": "v1", "r0": "v1"}
-    if pinned is None:
-        ((query, parameters),) = seen
-        assert "r.orgId = $orgId" in query and parameters["orgId"] == "org-1" and "BELONGS_TO" not in query
 
 
 @pytest.mark.asyncio

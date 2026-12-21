@@ -189,7 +189,7 @@ class TestKeySchema:
     def test_keys_are_namespaced_and_org_scoped(self) -> None:
         cache = _cache()
         assert cache._kb_key(ORG, KB) == f"pipeshub:accessible_records:v1:kb:{ORG}:{KB}"
-        assert cache._app_connector_key(ORG, CONNECTOR) == f"pipeshub:accessible_records:v1:capp:c:{ORG}:{CONNECTOR}"
+        assert cache._app_connector_key(ORG, CONNECTOR) == f"pipeshub:accessible_records:v1:capp:{ORG}:{CONNECTOR}"
         assert cache._user_connector_key(ORG, CONNECTOR) == f"pipeshub:accessible_records:v1:cusr:{ORG}:{CONNECTOR}"
 
     def test_key_classes_do_not_collide(self) -> None:

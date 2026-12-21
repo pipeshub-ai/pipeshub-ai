@@ -243,8 +243,9 @@ def stale_world() -> World:
 
 
 async def test_neo4j_a_warm_cache_follows_each_change_to_a_cached_record(neo4j_provider, neo4j_settings) -> None:
-    """The cached candidates are read again on each request: after a record stops belonging to A, is deleted, deleted at the source, or
-    takes another orgId, and after u loses A's gate, the warm cached read (whole and pinned) equals check_access, with no invalidation."""
+    """With the accessible-records cache on, after a record stops belonging to A, is deleted, deleted at the source, or takes another
+    orgId, and after u loses A's gate, the read (whole and pinned) equals check_access, with no invalidation: an app-level connector is
+    read live, never from the cache."""
     layer = neo4j_layer(neo4j_provider, neo4j_settings)
     w = stale_world()
     kept = getattr(neo4j_provider, "accessible_records_cache", None)
