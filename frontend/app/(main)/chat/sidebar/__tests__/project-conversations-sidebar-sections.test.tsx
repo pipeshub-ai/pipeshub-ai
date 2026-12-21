@@ -643,6 +643,29 @@ describe('each section lists its own pages', () => {
     expect(more(yourSection())).toBeNull();
   });
 
+  it('keeps the project gone when a reload asked before More\'s 403 lands after it', async () => {
+    const rows = privateChats(13);
+    listRows(rows);
+    renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
+    // A reload goes out and is held; then More is refused.
+    const held: Array<() => void> = [];
+    h.listConversations.mockImplementation((_projectId: string, params: ListParams) =>
+      params.page === 1
+        ? new Promise((resolve) => held.push(() => resolve(pageOf(rows, params))))
+        : Promise.reject({ type: ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode: 403 }),
+    );
+    act(() => useChatStore.getState().bumpConversationsVersion());
+    await waitFor(() => expect(held).toHaveLength(2));
+
+    fireEvent.click(more(yourSection())!);
+    expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
+
+    await act(async () => held.forEach((answer) => answer()));
+    expect(screen.queryByText('chat.projects.unavailable')).not.toBeNull();
+    expect(titlesIn(yourSection())).toEqual([]);
+  });
+
   it('keeps a section with a next page, and its More, when every chat it shows moved out', async () => {
     const now = Date.now();
     // Eleven of my chats shared with people: page 1 holds ten, and each is open here, unshared since it loaded.

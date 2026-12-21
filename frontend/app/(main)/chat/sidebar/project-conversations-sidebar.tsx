@@ -329,6 +329,9 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       if (getCurrentUserId() !== userId || shownProject.current !== projectId || loadNo < projectRailShownLoad) return false;
       if (isGoneError(error)) {
         if (projectRailCache?.projectId === projectId) projectRailCache = null;
+        // Reads asked before this answer say nothing newer: only one asked after it can show the project again.
+        projectRailShownLoad = ++projectRailLoads;
+        setIsLoading(false);
         setListGone(true);
         setLists(NO_LISTS);
       } else if (!shown) {
@@ -376,6 +379,8 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
         // Deleted, or no longer theirs to open: gone, as a reload says it.
         if (isGoneError(error) && getCurrentUserId() === userId && projectRailShownLoad === shownLoad && shownProject.current === projectId) {
           if (projectRailCache?.projectId === projectId) projectRailCache = null;
+          // As in `load`: a reload asked before this answer does not show the project again.
+          projectRailShownLoad = ++projectRailLoads;
           setListGone(true);
           setLists(NO_LISTS);
         }
