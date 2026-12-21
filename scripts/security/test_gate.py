@@ -9,6 +9,7 @@ and the gate reads only repository-local rules and a profile set that cannot be 
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import io
 import json
@@ -315,7 +316,7 @@ class SummaryAndBaseTest(unittest.TestCase):
 class RelevanceTest(unittest.TestCase):
     def ctx(self, changed: list[str]) -> gate.Ctx:
         ctx = gate.Ctx(repo=Path("."), base="b")
-        ctx.changed = lambda deleted=False: changed  # type: ignore[method-assign]
+        ctx.changes = lambda: dict.fromkeys(changed, ("100644", "100644"))  # type: ignore[method-assign]
         return ctx
 
     def test_a_docs_only_change_skips_every_scanner_part(self) -> None:
@@ -350,13 +351,48 @@ class RelevanceTest(unittest.TestCase):
 
     def test_a_change_to_a_hardening_input_alone_runs_the_hardening_part(self) -> None:
         # The checker, the ownership file and the exception list it enforces decide the verdict as much as a workflow.
-        for path in ("scripts/workflow_lint.py", "scripts/ci/check_workflow_hardening.py", ".github/CODEOWNERS",
-                     "contracts/supply-chain/workflow-exceptions.json", "scripts/security/gate.py"):
+        for path in ("scripts/workflow_lint.py", "scripts/supply_chain.py", "scripts/ci/check_workflow_hardening.py",
+                     ".github/CODEOWNERS", "contracts/supply-chain/workflow-exceptions.json",
+                     "contracts/supply-chain/extra/workflow-exceptions.json", "scripts/security/gate.py"):
             with mock.patch.object(gate, "hardening_script", return_value=None):
                 with self.assertRaisesRegex(gate.GateError, "no workflow hardening check", msg=path):
                     gate.part_hardening(self.ctx([path]))
         for path in ("scripts/other.py", "docs/CODEOWNERS", ".github/dependabot.yml"):
             self.assertEqual(gate.part_hardening(self.ctx([path])).status, "skip", path)
+
+    def test_every_script_the_hardening_check_imports_is_a_hardening_input(self) -> None:
+        # Read from the checker this tree runs, so an import added there cannot be left out of the list.
+        repo = HERE.parents[1]
+        todo, seen = [gate.hardening_script(repo)], set()
+        while todo:
+            script = todo.pop()
+            if script in seen:
+                continue
+            seen.add(script)
+            for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"))):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+                todo += [f for n in names for d in {script.parent, repo / "scripts"} if (f := d / f"{n.split('.')[0]}.py").is_file()]
+        for script in seen:
+            self.assertRegex(script.relative_to(repo).as_posix(), gate.HARDENING_RE)
+
+    def test_a_rule_only_change_runs_semgrep(self) -> None:
+        for path in ("scripts/security/semgrep/injection.yml", "scripts/security/gate.py", "scripts/security/tools.lock"):
+            with mock.patch.object(gate, "python_tools", side_effect=gate.GateError("semgrep ran")):
+                with self.assertRaisesRegex(gate.GateError, "semgrep ran", msg=path):
+                    gate.part_semgrep(self.ctx([path]))
+
+    def test_every_rule_is_planted_and_a_missing_one_fails_semgrep(self) -> None:
+        self.assertEqual(gate.rule_ids(HERE / "semgrep"), set(gate.PLANTED_RULES))
+        text = (HERE / "semgrep" / "injection.yml").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "semgrep").mkdir()
+            (Path(tmp) / "semgrep" / "injection.yml").write_text(text.replace("- id: pipeshub-tls-verify-disabled", "- id: other"), encoding="utf-8")
+            ctx = self.ctx(["scripts/security/semgrep/injection.yml"])
+            ctx.config_dir = Path(tmp)
+            with mock.patch.object(gate, "python_tools", side_effect=AssertionError("scanned")), \
+                    self.assertRaisesRegex(gate.GateError, "missing .*: pipeshub-tls-verify-disabled$"):
+                gate.part_semgrep(ctx)
 
     def test_workflow_regex_covers_workflows_and_local_actions_only(self) -> None:
         for path in (".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/x/action.yml"):
@@ -436,8 +472,8 @@ class PartEdgeTest(unittest.TestCase):
             git("mv", "scripts/security/chart-exceptions/eks.txt", "docs/eks.txt")
             git("commit", "-q", "-m", "move")
             ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").stdout.decode().strip())
-            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed(deleted=True))
-            self.assertEqual(ctx.changed(), ["docs/eks.txt"])
+            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed())
+            self.assertIn("docs/eks.txt", ctx.changed())
             with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
                 with self.assertRaisesRegex(gate.GateError, "charts ran"):
                     gate.part_charts(ctx)
@@ -461,13 +497,54 @@ class PartEdgeTest(unittest.TestCase):
             git("commit", "-q", "-m", "type change")
             self.assertIn("T\tscripts/security/chart-exceptions/eks.txt", git("diff", "--name-status", "HEAD~1", "HEAD"))
             ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").strip())
-            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed(deleted=True))
+            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed())
             with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
                 with self.assertRaisesRegex(gate.GateError, "charts ran"):
                     gate.part_charts(ctx)
             with mock.patch.object(gate, "hardening_script", return_value=None):
                 with self.assertRaisesRegex(gate.GateError, "no workflow hardening check"):
                     gate.part_hardening(ctx)
+
+
+    def test_a_source_or_workflow_turned_into_a_symlink_fails_its_scanner(self) -> None:
+        # Neither scanner reads through the link, so a skip or an empty scan would pass what it points to.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",  # noqa: E731
+                                             "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout
+            git("init", "-q")
+            source, workflow = repo / "a.py", repo / ".github/workflows/ok.yml"
+            workflow.parent.mkdir(parents=True)
+            for path in (source, workflow, repo / "other.txt"):
+                path.write_text("x\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            source.unlink()
+            source.symlink_to("other.txt")
+            workflow.unlink()
+            workflow.symlink_to("../../other.txt")
+            git("add", "-A")
+            git("commit", "-q", "-m", "type change")
+            ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").strip())
+            with mock.patch.object(gate, "python_tools", side_effect=AssertionError("scanned")):
+                with self.assertRaisesRegex(gate.GateError, "not a regular file.*a.py"):
+                    gate.part_semgrep(ctx)
+                with self.assertRaisesRegex(gate.GateError, "not a regular file.*ok.yml"):
+                    gate.part_zizmor(ctx)
+            # Turned back into a file: the whole file is new to zizmor, as the link had no workflow text of its own.
+            workflow.unlink()
+            workflow.write_text("y\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "back")
+            ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").strip())
+            with mock.patch.object(gate, "python_tools", return_value=Path("bin")), \
+                    mock.patch.object(gate, "_zizmor_findings", return_value=set()) as found:
+                self.assertEqual(gate.part_zizmor(ctx).status, "pass")
+            found.assert_called_once_with("bin/zizmor", ctx, repo, [".github/workflows/ok.yml"])
+            workflow.unlink()
+            git("add", "-A")
+            git("commit", "-q", "-m", "delete")
+            self.assertEqual(gate.part_zizmor(gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").strip())).status, "skip")
 
 
 class OfflineAndProfilesTest(unittest.TestCase):

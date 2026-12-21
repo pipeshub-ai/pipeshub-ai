@@ -9,8 +9,10 @@ Parts (each reports pass, fail or skip with the reason; the gate fails when any 
 
   gitleaks   secrets in the commits the pull request adds (--redact; scripts/security/gitleaks.toml).
   semgrep    the repository's own rules in scripts/security/semgrep/ (never a registry pack), on findings the
-             change adds (--baseline-commit). Skipped when no Python, TypeScript or JavaScript file changed.
-  zizmor     workflow findings of high severity that the change adds, in the workflow files it touches.
+             change adds (--baseline-commit). A missing rule fails it, and so does a source file replaced by a symlink,
+             which semgrep does not follow. Skipped when no source file and none of its own files (SEMGREP_RE) changed.
+  zizmor     workflow findings of high severity that the change adds, in the workflow files it touches. A workflow
+             replaced by a symlink fails it.
   hardening  pinned actions, top-level permissions, least privilege (a check_workflow_hardening.py under scripts/
              when the repository has one, else scripts/workflow_lint.py). Skipped when no workflow and none of the files
              the check reads (HARDENING_RE) changed.
@@ -50,10 +52,15 @@ ZERO_SHA = re.compile(r"^0+$")
 CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 CHART_RE = re.compile(r"^(deployment/(?:[^/]+/)*helm/|scripts/security/(?:chart|tools|overlay/|overlay-required$))")
 WORKFLOW_RE = re.compile(r"^\.github/(workflows/[^/]+\.ya?ml|actions/.+\.ya?ml)$")
-# What the hardening check reads besides the workflows: the checker itself, the ownership file and the exception list it
-# enforces, and the gate's own files. A change to any of them alone must run it.
-HARDENING_RE = re.compile(r"^(?:scripts/security/|scripts/workflow_lint\.py$|scripts/(?:.+/)?check_workflow_hardening\.py$|"
-                          r"\.github/CODEOWNERS$|contracts/supply-chain/workflow-exceptions\.json$)")
+# What the semgrep part reads besides the sources: its rules, this file and the pinned version.
+SEMGREP_RE = re.compile(r"^scripts/security/(?:semgrep/|gate\.py$|tools\.lock$)")
+# What the hardening check reads besides the workflows: the checker itself and the scripts it imports, the ownership file
+# and the exception lists it enforces, and the gate's own files. A change to any of them alone must run it.
+HARDENING_RE = re.compile(r"^(?:scripts/security/|scripts/(?:workflow_lint|supply_chain)\.py$|"
+                          r"scripts/(?:.+/)?check_workflow_hardening\.py$|\.github/CODEOWNERS$|"
+                          r"contracts/supply-chain/(?:extra/)?workflow-exceptions\.json$)")
+REGULAR_MODES = ("100644", "100755")
+DELETED_MODE = "000000"
 
 
 class GateError(Exception):
@@ -86,18 +93,23 @@ class Ctx:
             raise GateError(f"git {' '.join(args)} failed: {res.stderr.strip()}")
         return res.stdout
 
-    def changed(self, deleted: bool = False) -> list[str]:
-        """Files the change adds, modifies or renames; with deleted=True every path the change touches in any way, for
-        relevance (a deleted exception file, or one turned into a symlink, changes what the gate reads). Scanners get the
-        default list: files that exist as regular content."""
+    def changes(self) -> dict[str, tuple[str, str]]:
+        """Every path the change touches in any way, with its git file mode before and after (DELETED_MODE: not there)."""
         if self.base is None:
             raise GateError("no base commit to measure the change from")
-        # Relevance takes no --diff-filter: a filter that lists statuses drops the ones it does not list (T, a file
-        # turned into a symlink, was one). --no-renames: a move out of the gate's paths also lists its old path.
-        flt = ["--no-renames"] if deleted else ["--diff-filter=AMR"]
-        # -z: git prints each path literally (no quoting of non-ASCII bytes), NUL-terminated.
-        out = self.git("diff", "--name-only", "-z", *flt, f"{self.base}", "HEAD")
-        return [path for path in out.split("\0") if path]
+        # No --diff-filter: one that lists statuses drops those it does not list (T, a file turned into a symlink, was
+        # one). --no-renames: a move also lists its old path. -z: paths are literal (non-ASCII bytes are not quoted).
+        out = self.git("diff", "--raw", "-z", "--no-renames", self.base, "HEAD").split("\0")
+        return {path: (meta[1:].split()[0], meta.split()[1]) for meta, path in zip(out[::2], out[1::2], strict=False)}
+
+    def changed(self) -> list[str]:
+        return list(self.changes())
+
+
+def unreadable(changes: dict[str, tuple[str, str]], paths: list[str]) -> list[str]:
+    """The paths that exist after the change but not as regular files: a scanner skips a symlink, so what it points to
+    would pass unread."""
+    return [p for p in paths if changes[p][1] not in (*REGULAR_MODES, DELETED_MODE)]
 
 
 # ---------------------------------------------------------------- tools
@@ -246,11 +258,20 @@ def part_gitleaks(ctx: Ctx) -> Result:
     return Result("gitleaks", "pass", f"no secret in {ctx.base[:10]}..HEAD", findings=0)
 
 
+def rule_ids(rules_dir: Path) -> set[str]:
+    return {m for f in sorted(rules_dir.glob("*.y*ml")) for m in re.findall(r"(?m)^\s*- id:\s*(\S+)", f.read_text(encoding="utf-8"))}
+
+
 def part_semgrep(ctx: Ctx) -> Result:
     if not ctx.full:
-        changed = [p for p in ctx.changed() if p.endswith(CODE_SUFFIXES)]
-        if not changed:
-            return Result("semgrep", "skip", "no Python, TypeScript or JavaScript file changed")
+        changes = ctx.changes()
+        sources = [p for p in changes if p.endswith(CODE_SUFFIXES)]
+        if not sources and not any(SEMGREP_RE.match(p) for p in changes):
+            return Result("semgrep", "skip", "no source file or semgrep rule changed")
+        if linked := unreadable(changes, sources):
+            raise GateError(f"not a regular file, so semgrep would not read it: {', '.join(linked[:20])}")
+    if gone := sorted(PLANTED_RULES.keys() - rule_ids(ctx.config_dir / "semgrep")):
+        raise GateError(f"semgrep rule(s) missing from scripts/security/semgrep/: {', '.join(gone)}")
     py = python_tools(ctx)
     out = Path(tempfile.mkdtemp(prefix="sg.")) / "semgrep.json"
     cmd = [str(py / "semgrep"), "scan", "--metrics=off", "--disable-version-check", "--quiet",
@@ -298,9 +319,13 @@ def part_zizmor(ctx: Ctx) -> Result:
         files = sorted(str(p.relative_to(ctx.repo)) for p in (ctx.repo / ".github" / "workflows").glob("*.y*ml"))
         found = _zizmor_findings(str(python_tools(ctx) / "zizmor"), ctx, ctx.repo, files) if files else set()
         return Result("zizmor", "pass", f"{len(found)} high finding(s) in all workflows (report only)", findings=len(found))
-    files = [p for p in ctx.changed() if WORKFLOW_RE.match(p)]
+    changes = ctx.changes()
+    touched = [p for p in changes if WORKFLOW_RE.match(p)]
+    if linked := unreadable(changes, touched):
+        raise GateError(f"not a regular file, so zizmor would not read the workflow: {', '.join(linked[:20])}")
+    files = [p for p in touched if changes[p][1] != DELETED_MODE]
     if not files:
-        return Result("zizmor", "skip", "no workflow changed")
+        return Result("zizmor", "skip", "no workflow changed, or only deleted")
     zizmor = str(python_tools(ctx) / "zizmor")
     now = _zizmor_findings(zizmor, ctx, ctx.repo, files)
     before: set[tuple] = set()
@@ -308,6 +333,8 @@ def part_zizmor(ctx: Ctx) -> Result:
         base_root = Path(tmp)
         kept = []
         for rel in files:
+            if changes[rel][0] not in REGULAR_MODES:
+                continue
             show = subprocess.run(["git", "-C", str(ctx.repo), "show", f"{ctx.base}:{rel}"], capture_output=True)
             if show.returncode == 0:
                 dest = base_root / rel
@@ -331,7 +358,7 @@ def hardening_script(repo: Path) -> Path | None:
 
 def part_hardening(ctx: Ctx) -> Result:
     if not ctx.full:
-        changed = ctx.changed(deleted=True)
+        changed = ctx.changed()
         if not any(WORKFLOW_RE.match(p) or HARDENING_RE.match(p) for p in changed):
             return Result("hardening", "skip", "no workflow or hardening input changed")
     script = hardening_script(ctx.repo)
@@ -348,7 +375,7 @@ def part_hardening(ctx: Ctx) -> Result:
 
 def part_charts(ctx: Ctx, profiles_dir: Path | None = None, exceptions_dir: Path | None = None) -> Result:
     if not ctx.full and profiles_dir is None:
-        changed = ctx.changed(deleted=True)
+        changed = ctx.changed()
         if not any(CHART_RE.match(p) for p in changed):
             return Result("charts", "skip", "no chart or gate file changed")
     ensure_pinned_binary(ctx, "trivy")
@@ -460,6 +487,17 @@ def cmd_summary(args: argparse.Namespace) -> int:
 
 # ---------------------------------------------------------------- selftest
 
+# One planted finding for each rule in scripts/security/semgrep/: the selftest proves each still fires, and the semgrep
+# part fails when one is gone. Assembled from parts, so this file does not match the rules it plants findings for.
+PLANTED_RULES = {
+    "pipeshub-cypher-fstring": ("planted.py", "def q(name):\n    return " + "f" + '"MATCH (n {{name: \'{name}\'}}) RETURN n"\n'),
+    "pipeshub-cypher-template-literal": ("planted.ts", "export const q = (x: string) => " + "`" + "MATCH (n {id: '${x}'}) RETURN n`;\n"),
+    "pipeshub-subprocess-shell-true": ("planted_shell.py", "import subprocess\n\n\ndef r(cmd):\n    subprocess" + ".run(cmd, shell=True)\n"),
+    "pipeshub-tls-verify-disabled": ("planted_tls.py", "import requests\n\n\ndef r(url):\n    return requests" + ".get(url, verify=False)\n"),
+    "pipeshub-unsafe-deserialization": ("planted_pickle.py", "import pickle\n\n\ndef r(data):\n    return pickle" + ".loads(data)\n"),
+}
+
+
 def build_repo(root: Path, planted: bool, token: str) -> None:
     """A throwaway repository: a clean base commit, then a commit that is benign or carries one planted finding per part."""
     def git(*a: str) -> None:
@@ -487,8 +525,8 @@ def build_repo(root: Path, planted: bool, token: str) -> None:
     put("clean.py", 'def q(name):\n    return ("MATCH (n {name: $name}) RETURN n", {"name": name})\n')
     if planted:
         put("planted_secret.txt", f"value = {token}\n")
-        # Assembled from parts so this file does not match the Cypher rule it plants a finding for.
-        put("planted.py", "def q(name):\n    return " + "f" + '"MATCH (n {{name: \'{name}\'}}) RETURN n"\n')
+        for rel, text in PLANTED_RULES.values():
+            put(rel, text)
         put("planted_multiline.py", "def q(kind):\n    return " + "f" + "'''\n    MATCH (n)\n    WHERE n.kind = {kind}\n    RETURN n\n'''\n")
         put("planted_create.py", "def q(x):\n    return " + "f" + '"create (n {{id: {x}}})"\n')
         put(".github/workflows/bad.yml",
@@ -529,6 +567,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
         for planted_file, form in (("planted_multiline.py", "multi-line"), ("planted_create.py", "lower-case CREATE")):
             if planted_file not in bad["semgrep"].detail:
                 problems.append(f"semgrep: the {form} Cypher f-string was not reported ({bad['semgrep'].detail})")
+        for rule, (planted_file, _) in PLANTED_RULES.items():
+            if not re.search(rf"{re.escape(planted_file)}:\d+ {re.escape(rule)}(?:;|$)", bad["semgrep"].detail):
+                problems.append(f"semgrep: {rule} did not report {planted_file} ({bad['semgrep'].detail})")
         # hardening reads the whole workflow set; the planted workflow has no permissions and an unpinned action.
         h_bad = execute(Ctx(repo=planted, base=base_p, full=True), ["hardening"])[0]
         if h_bad.status != "fail" or "bad.yml" not in h_bad.detail:
