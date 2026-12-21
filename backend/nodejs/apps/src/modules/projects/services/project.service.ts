@@ -548,17 +548,23 @@ export class ProjectService {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (deleted !== null && chatIds.length > 0) {
+    // Without a transaction a concurrent delete may mark the project after this one took its chats: read what it wrote.
+    const gone =
+      deleted ??
+      (chatIds.length > 0
+        ? await getProjectRepository().getDeleted(projectId)
+        : null);
+    if (gone !== null && chatIds.length > 0) {
       await this.tellChatsDeleted({
         orgId,
         projectId,
-        projectName: deleted.name,
+        projectName: gone.name,
         deletedBy,
         chatIds,
         access: {
-          userId: deleted.userId,
-          members: deleted.members,
-          visibility: deleted.visibility,
+          userId: gone.userId,
+          members: gone.members,
+          visibility: gone.visibility,
         },
       });
     }

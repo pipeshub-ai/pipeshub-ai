@@ -205,6 +205,28 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
     expect(told.callCount).to.equal(1);
   });
 
+  it('a concurrent delete that marked the project after this one took its chats: the extension still hears of them', async () => {
+    const p = live();
+    const took = [id(), id()];
+    // This call took the chats; the other call, finding none left, marked the project first (no transaction).
+    projects.markDeleted.resolves(null);
+    projects.getDeleted.resolves({ ...p, isDeleted: true } as never);
+    chats.softDeleteProjectSessions.resolves(took);
+
+    expect(await ProjectService.markDeletedFor(ORG, p._id, OWNER)).to.equal(false);
+
+    expect(projects.getDeleted.calledOnceWithExactly(p._id)).to.equal(true);
+    expect(told.callCount).to.equal(1);
+    expect(told.firstCall.args[0]).to.deep.equal({
+      orgId: ORG,
+      projectId: p._id,
+      projectName: 'Q4 Launch',
+      deletedBy: OWNER,
+      chatIds: took,
+      access: { userId: OWNER, members: p.members, visibility: 'private' },
+    });
+  });
+
   it('tells the extension nothing when no chat went with the project', async () => {
     const p = project([]);
 
