@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4620,
- "claimedTests": 50682,
+ "claimedTestFiles": 4621,
+ "claimedTests": 50686,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3840
+  "unit": 3841
  },
  "components": [
   {
@@ -28885,15 +28885,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 403,
-   "tests": 3020,
+   "files": 404,
+   "tests": 3024,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 387
+    "unit": 388
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2964
+    "unit": 2968
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29117,6 +29117,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-actions.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-mcp.test.tsx",
