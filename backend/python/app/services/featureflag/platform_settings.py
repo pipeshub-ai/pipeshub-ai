@@ -148,13 +148,10 @@ async def read_platform_feature_flags(
         if raise_on_error and error_class.retry_later(e):
             raise
         fallback = {name: False if fail_closed or name in closed_on_failure else default for name, default in defaults.items()}
-        logger.error(
-            "Failed to read %s for feature flags %s; using %s: %s",
-            PLATFORM_SETTINGS_KEY,
-            ", ".join(defaults),
-            fallback,
-            e,
-            exc_info=True,
+        # The defaults stand in: a store outage is a WARNING, anything else (a bug) an ERROR with its stack.
+        error_class.log_failure(
+            logger, "feature_flags.read_failed", e,
+            flags=",".join(defaults), fallback=",".join(f"{k}={v}" for k, v in fallback.items()),
         )
         return fallback
 

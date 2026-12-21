@@ -303,7 +303,12 @@ class TextFormatter(RedactingFormatter):
     def formatMessage(self, record: logging.LogRecord) -> str:
         # Here rather than in format(): the fields then come before the traceback.
         line = super().formatMessage(record)
-        pairs = [f"{k}={_text_value(v)}" for k, v in log_record_fields(record).items() if v is not None]
+        fields = log_record_fields(record)
+        # The line's own fields (outcome, reason, error_class, ...) before the bound context (org, topic, ids):
+        # a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+        bound = getattr(record, "_log_ctx", None) or {}
+        ordered = [k for k in fields if k not in bound] + [k for k in fields if k in bound]
+        pairs = [f"{k}={_text_value(fields[k])}" for k in ordered if fields[k] is not None]
         return f"{line} | {' '.join(pairs)}" if pairs else line
 
     def format(self, record: logging.LogRecord) -> str:

@@ -180,7 +180,8 @@ class TestRender:
         with oc.bind(oc.OrgContext("o1", "u1", "user", "jwt", "-")), log_fields(run_id="r 1", attempt=2):
             record = _record("tool_call.end", ok=True, skipped=None)
         text = TextFormatter().format(record)
-        assert text.endswith(' | org_id=o1 user_id=u1 run_id="r 1" attempt=2 ok=true')
+        # The line's own fields first, then the bound context: a cut preview still says what happened.
+        assert text.endswith(' | ok=true org_id=o1 user_id=u1 run_id="r 1" attempt=2')
         out = json.loads(JsonFormatter().format(record))
         assert {k: out[k] for k in ("org_id", "user_id", "run_id", "attempt", "ok")} == {
             "org_id": "o1", "user_id": "u1", "run_id": "r 1", "attempt": 2, "ok": True}

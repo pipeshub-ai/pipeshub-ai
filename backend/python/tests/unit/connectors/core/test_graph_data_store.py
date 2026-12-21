@@ -1855,7 +1855,8 @@ class TestAUniqueConstraintHitIsNoError:
             await store.execute_in_transaction(broken)
 
         provider.rollback_transaction.assert_awaited_once()
-        logger.error.assert_called_once()
+        (call,) = logger.log.call_args_list
+        assert call.args[0] == logging.ERROR and "connection reset" not in str(call)  # the kind, never the text
 
 
 class TestExecuteInTransactionRetriesTransientFailures:

@@ -216,3 +216,26 @@ def _end(current: _Delivery, disposition: str, **overrides: object) -> None:
         current.logger, EVENT_END, exc, level=level, error_class=cls,
         include_error_text=fields.get("reason") != "unparseable" and not _quotes_input(exc), **fields,
     )
+
+
+class LoopFailures:
+    """Failures of a consume loop that sleeps briefly and reads again: each one a WARNING with its type, and one ERROR
+    every ``ERROR_EVERY`` in a row (about half a minute of a broker or store that stays down). A pause of
+    ``STREAK_GAP_S`` without a failure starts the count again."""
+
+    ERROR_EVERY = 30
+    STREAK_GAP_S = 10.0
+
+    def __init__(self, logger: logging.Logger) -> None:
+        self.logger = logger
+        self.consecutive = 0
+        self._last = float("-inf")
+
+    def failed(self, exc: BaseException, *, retry_in_s: float) -> None:
+        now = time.monotonic()
+        self.consecutive = self.consecutive + 1 if now - self._last < self.STREAK_GAP_S else 1
+        self._last = now
+        level = logging.ERROR if self.consecutive % self.ERROR_EVERY == 0 else logging.WARNING
+        log_failure(self.logger, "consumer.loop_failed", exc, level=level,
+                    consecutive=self.consecutive, retry_in_s=retry_in_s, stacklevel=2)
+

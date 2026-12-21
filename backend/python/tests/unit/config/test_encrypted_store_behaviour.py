@@ -811,7 +811,7 @@ class TestAFailureIsLoggedOnce:
     async def test_a_failed_read_the_wrapper_swallows_is_logged_once(self, down, caplog) -> None:
         assert await down.store.get_key("/k") is None
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     # Decryption is patched: EncryptionService logs its own failure, which is not this wrapper's line.
     async def test_an_unreadable_value_raised_on_request_is_not_logged(self, etcd_harness, caplog) -> None:
@@ -840,7 +840,7 @@ class TestAFailureIsLoggedOnce:
     async def test_get_config_logs_one_error(self, down, caplog) -> None:
         assert await self._service(down.store).get_config("/k", default="d") == "d"
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     async def test_get_config_raising_on_request_logs_one_error(self, down, caplog) -> None:
         with pytest.raises(ConnectionError):

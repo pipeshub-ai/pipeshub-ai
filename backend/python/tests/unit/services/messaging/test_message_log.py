@@ -269,3 +269,30 @@ class TestBoundMessage:
         before = _state()
         with ML.bound_message(None):
             assert _state() == before
+
+
+class TestLoopFailures:
+    """A consume loop that sleeps and reads again: WARNING per failure, one ERROR every 30 in a row."""
+
+    def test_a_streak_warns_and_errors_once_every_thirty(self, caplog: pytest.LogCaptureFixture,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [0.0]
+        monkeypatch.setattr(ML.time, "monotonic", lambda: now[0])
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        for _ in range(60):
+            now[0] += 1.0
+            failures.failed(ConnectionError(), retry_in_s=1)  # empty text: the type still shows
+        lines = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert [r.levelno for r in lines].count(logging.ERROR) == 2 and len(lines) == 60
+        assert lines[29].levelno == logging.ERROR and log_record_fields(lines[29])["consecutive"] == 30
+        assert log_record_fields(lines[0])["error_type"] == "ConnectionError"
+
+    def test_a_quiet_gap_starts_the_count_again(self, caplog: pytest.LogCaptureFixture,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [0.0]
+        monkeypatch.setattr(ML.time, "monotonic", lambda: now[0])
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.failed(ConnectionError(), retry_in_s=1)
+        now[0] += ML.LoopFailures.STREAK_GAP_S + 1
+        failures.failed(ConnectionError(), retry_in_s=1)
+        assert failures.consecutive == 1

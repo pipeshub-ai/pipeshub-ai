@@ -45,7 +45,8 @@ Text (default):
 ```
 
 The `[req:…]` part appears only while a request, message or job context is bound. Fields come after ` | ` as `key=value`,
-separated by single spaces, in the order they were passed. A field whose value is `None` is left out. A traceback follows on
+separated by single spaces: first the line's own fields in the order they were passed, then the bound context (org, user,
+topic, message and record ids), so a reader, and an alert preview cut at a few hundred characters, sees what happened first. A field whose value is `None` is left out. A traceback follows on
 the next lines.
 
 JSON (`LOG_FORMAT=json`): one object per line.
@@ -469,6 +470,11 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 | --- | --- | --- |
 | `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
+- A consume loop that fails outside a delivery (a read, a drain, the broker or store down) sleeps briefly and reads again. Each
+  failure is `consumer.loop_failed` at WARNING with `consecutive` and `retry_in_s`, and every 30th in a row (half a minute
+  of a broker that stays down) is ERROR; a pause of 10 s without a failure starts the count again
+  (`message_log.LoopFailures`). A loop that ends on an error writes `consumer.loop_stopped` at ERROR. An entry the Redis
+  indexing loop could not start stays pending and is recovered later: `consumer.message_failed` at WARNING.
 - Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
   delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
   pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
@@ -800,7 +806,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
 | `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
-| `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
+| `title_lookup.failed` | `log_failure` policy (`EntitySearchTimedOut` is `timeout`, a WARNING) | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
 
 ## Credential refresh
 
@@ -1535,6 +1541,17 @@ At start-up the Node services read their broker, cache and database settings fro
 cannot be read or decrypted, the environment's defaults are used, as before, and one WARNING `Stored config unreadable; using
 the environment defaults` names the `path`. An unreadable deployment record is rewritten with the Node-owned keys only, with one
 WARNING. Neither line logs the error's message for a parse failure: it would quote the decrypted value.
+
+## Configuration store and graph transactions (Python)
+
+- A config read that fails writes one `config.read_failed` (`log_failure` with `config_path`, no error text): WARNING when
+  the store could not answer, ERROR otherwise. An encrypted store that answers `None` writes it; with `raise_on_error=True`
+  the store raises without logging and `ConfigurationService.get_config` writes it before raising, so a caller that logs the
+  raised error again with `log_failure` gets DEBUG.
+- A feature-flag read that fails answers the flags' defaults and writes `feature_flags.read_failed` (`log_failure` with
+  `flags` and `fallback`).
+- A connector graph transaction that fails is rolled back with one line naming the error's type and store code, never its
+  text: WARNING for a write conflict or an outage (the caller retries or reports it), ERROR for anything else.
 
 ## Redaction
 

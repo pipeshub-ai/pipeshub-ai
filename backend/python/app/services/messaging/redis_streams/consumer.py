@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from logging import Logger
 from typing import TYPE_CHECKING, Optional
 
@@ -16,6 +17,7 @@ from app.core.org_context import spawn_detached
 from app.services.messaging import broker_events, message_log
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
+from app.utils.error_class import log_failure
 from app.services.messaging.redis_streams.stream_read_planner import StreamReadPlanner
 from app.services.distributed.interface import IRetryTracker
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
@@ -479,6 +481,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             self.logger.info("Starting Redis Streams consumer loop")
             # Initial drain on startup
             await self._drain_pending()
+            failures = message_log.LoopFailures(self.logger)
             while self.running:
                 try:
                     if self.capacity_gate is not None and not self.capacity_gate():
@@ -510,15 +513,11 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(
-                        "Error in consume_messages loop: %s: %s", type(e).__name__, e
-                    )
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(
-                "Fatal error in consume_messages: %s: %s", type(e).__name__, e
-            )
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             await self.cleanup()
 

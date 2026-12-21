@@ -362,7 +362,12 @@ class ConfigurationService:
                     self._remember_unless_changed(key, value, read_from, read_started)
             return value
         except Exception as e:
-            self.logger.error("❌ Failed to get config %s: %s", key, type(e).__name__)
+            # Imported here: at top level it cycles (error_class -> base_client -> jwt -> this module).
+            from app.utils.error_class import log_failure
+
+            # A store that cannot answer is a WARNING; anything else is ERROR. A caller that logs the raised
+            # error again with log_failure gets DEBUG: the failure has its one line here.
+            log_failure(self.logger, "config.read_failed", e, include_error_text=False, config_path=key)
             if raise_on_error:
                 raise
             # Try environment variable fallback on error

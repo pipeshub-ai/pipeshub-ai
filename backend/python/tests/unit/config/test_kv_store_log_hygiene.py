@@ -21,6 +21,7 @@ from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyVal
 from app.config.providers.in_memory_store import InMemoryKeyValueStore
 from app.config.providers.redis.redis_store import RedisDistributedKeyValueStore
 from app.utils.encryption.encryption_service import DecryptionError, EncryptionService
+from app.utils.logger import log_record_fields
 from tests.unit.config.test_configuration_service import _build_service
 from tests.unit.config.test_encrypted_store_behaviour import (
     ETCD3_CLIENT,
@@ -54,8 +55,8 @@ class _Capture(logging.Handler):
 
     @property
     def text(self) -> str:
-        # Formatted with tracebacks: logger.exception() output counts too.
-        return "\n".join(self._formatter.format(r) for r in self.records)
+        # Formatted with tracebacks: logger.exception() output counts too; and with the fields (config_path, ...).
+        return "\n".join(f"{self._formatter.format(r)} {log_record_fields(r)}" for r in self.records)
 
 
 @pytest.fixture

@@ -58,6 +58,7 @@ from app.services.permissions.structure_generation import (
     ScopeGenerationConflict,
     new_unsafe_mark,
 )
+from app.utils.error_class import classify_error, level_for
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 _T = TypeVar("_T")
@@ -2005,7 +2006,9 @@ class GraphDataStore(DataStoreProvider):
             elif isinstance(e, Exception) and self.graph_provider.is_write_conflict(e):
                 self.logger.warning("Transaction hit a write conflict, rolling back: %s", _error_kind(e))
             elif isinstance(e, Exception):
-                self.logger.error(f"❌ Transaction error, rolling back: {str(e)}")
+                # The kind only: a driver's text quotes the query's values. An outage is a WARNING (the caller
+                # retries or reports it); anything else, our bug, is an ERROR.
+                self.logger.log(level_for(classify_error(e)), "Transaction failed, rolling back: %s", _error_kind(e))
             else:
                 self.logger.warning("Transaction interrupted (%s); rolling back", type(e).__name__)
             await self._mark_unsafe_after_failed_block(tx_store)
