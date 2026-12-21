@@ -73,9 +73,9 @@ def _scope(
 class MCPTokenRefreshService:
     """Manages background OAuth token refresh across all MCP server instances."""
 
-    def __init__(self, configuration_service: ConfigurationService, graph_provider: Any = None) -> None:  # noqa: ANN401
+    def __init__(self, configuration_service: ConfigurationService) -> None:
         self.configuration_service = configuration_service
-        self._graph_provider = graph_provider  # unused here; a subclass may read it
+        self._graph_provider: Any = None  # unused here; a subclass may read it
         self.logger = logger
         self._refresh_tasks: Dict[str, asyncio.Task] = {}
         self._background_tasks: list[asyncio.Task] = []
@@ -92,6 +92,11 @@ class MCPTokenRefreshService:
         if config_path not in self._credential_locks:
             self._credential_locks[config_path] = asyncio.Lock()
         return self._credential_locks[config_path]
+
+    def set_graph_provider(self, graph_provider: Any) -> None:  # noqa: ANN401
+        """Hand over the graph provider the startup service holds. Called before ``start()``; the constructor keeps
+        its one-argument form so a subclass that overrides ``__init__(self, configuration_service)`` still works."""
+        self._graph_provider = graph_provider
 
     def _get_schedule_lock(self, config_path: str) -> asyncio.Lock:
         if config_path not in self._schedule_locks:
