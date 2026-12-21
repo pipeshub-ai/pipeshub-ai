@@ -443,6 +443,11 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
     ``/``, ``path`` ends with it, or it cannot be read. Paths are compared as patterns (``_tokens``): they match when
     some path fits both, so a parameter on either side matches any one segment. What the reader cannot pin down reads
     as served, never as gone.
+
+    shortcut: only PATCH and PUT routes can be relied on to be proven unserved. A few routers have a root, template or
+    unreadable path behind a mount this reader does not follow, so GET and POST paths (and DELETE ones in some trees)
+    read as served and a NOT_SERVED entry for one fails. Replace this source reading with a generated route inventory
+    (issue #8323).
     """
     listed = _tokens(path)
     found: set[str] = set()
