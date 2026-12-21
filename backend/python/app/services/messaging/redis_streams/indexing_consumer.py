@@ -4319,8 +4319,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # whose whole body rides in the envelope, and parsing it inline
                 # blocks every other in-flight record on this one worker loop.
                 raw = await offload_if_large(decode_message, value_str)
-                # The entry id's time is the server's own at XADD: a newRecord signed inside the signature age of it
-                # is not stale for having waited behind a backlog since (envelope.fresh_when_accepted).
+                # The entry id's time is the server's own at XADD: an event that indexes a record (new, update, reindex),
+                # signed inside the signature age of it, is not stale for having waited behind a backlog since
+                # (envelope.fresh_when_accepted).
                 entry_ms = broker_events.stream_entry_ms(message_id)
                 return await open_stream_message(
                     stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
