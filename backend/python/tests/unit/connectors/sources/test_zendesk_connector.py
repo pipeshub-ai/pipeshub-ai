@@ -7556,6 +7556,13 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert graph.states[SYNC_POINT_KEY]["grantModel"] == 2
         assert await graph.connector._ticket_grants_outdated() is True
 
+        # The next run, with the store readable again, does the refresh it still owes and records the model.
+        mock_tx_store.get_records_by_record_type = AsyncMock(side_effect=working)
+        await graph.connector.run_sync()
+
+        assert graph.states[SYNC_POINT_KEY]["grantModel"] == TICKET_GRANT_MODEL
+        assert await graph.connector._ticket_grants_outdated() is False
+
     async def test_a_ticket_left_out_and_gone_at_lookup_is_still_unlinked(self, graph) -> None:
         self._add_ticket(graph, 103, 9)
         await self._seed(graph)
