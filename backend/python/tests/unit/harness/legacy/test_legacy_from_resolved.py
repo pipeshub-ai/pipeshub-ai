@@ -484,8 +484,11 @@ def test_cpd10_27_an_older_node_s_request_under_store_on_is_refused_never_served
 
 # -- CPD10-83 -----------------------------------------------------------------------------------------------------
 
-# v1.3.0 is the last release before the header (#6259). A tag on origin, so CI can fetch it; the unit job does.
+# v1.3.0 is the last release before the header (#6259). A tag on the public repo, so CI can fetch it; the unit job does.
 BASE_REF = "v1.3.0"
+# By URL, not origin: a fork or a downstream copy of the repo may not carry the tag.
+PUBLIC_REPO = "https://github.com/pipeshub-ai/pipeshub-ai.git"
+FETCH_BASE_REF = f"git fetch --no-tags --depth=1 {PUBLIC_REPO} +refs/tags/{BASE_REF}:refs/tags/{BASE_REF}"
 REPO = Path(__file__).resolve().parents[6]
 # Modules the release imported that main has since removed (#6448 moved telemetry into a plug-in). They are stubbed
 # so the release's own handler loads; none of them takes part in reading the request.
@@ -506,12 +509,12 @@ def _base_route_module(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
             capture_output=True, text=True, check=True, timeout=30,
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
-        pytest.fail(
-            f"the release {BASE_REF} is not readable here ({type(exc).__name__}): "
-            f"git fetch --no-tags --depth=1 origin +refs/tags/{BASE_REF}:refs/tags/{BASE_REF}"
-        )
+        pytest.fail(f"the release {BASE_REF} is not readable here ({type(exc).__name__}): {FETCH_BASE_REF}")
+    assert RESOLVED_TURN_HEADER.lower() not in source.lower(), f"{BASE_REF} already reads the header"
     for name in REMOVED_SINCE_BASE:
         monkeypatch.setitem(sys.modules, name, MagicMock(name=name))
+    # A real value, not a MagicMock, in the old handler's user_info["domain"].
+    sys.modules["app.telemetry.identity"].domain_from_email = lambda _email: None
     module = types.ModuleType("app.api.routes._agent_before_cpd10")
     module.__file__ = str(REPO / "backend/python/app/api/routes/agent.py")
     sys.modules[module.__name__] = module
@@ -526,7 +529,6 @@ def test_cpd10_83_the_route_of_the_release_before_ignores_the_header(world: Worl
     """Skew: a Node that sends the header with a query service that does not know it. The old handler never reads
     the header (FastAPI hands a handler only what it asks for), so the turn is served from its own reads."""
     base = _base_route_module(monkeypatch)
-    assert RESOLVED_TURN_HEADER not in (base.__loader__ or "") and "resolved" not in vars(base)
     rig = Rig(world, monkeypatch)
     monkeypatch.setattr(base, "run_agent_loop_stream", rig.loop)
     monkeypatch.setattr(base, "get_llm_for_chat", vars(sys.modules["app.api.routes.agent"])["get_llm_for_chat"])
@@ -552,7 +554,7 @@ def test_cpd10_83_the_route_of_the_release_before_ignores_the_header(world: Worl
 def test_cpd10_83_ci_fetches_the_release_it_loads(workflow: str) -> None:
     """A shallow checkout has no tags: every job that runs this file fetches the release, or the test above fails."""
     text = (REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
-    assert f"+refs/tags/{BASE_REF}:refs/tags/{BASE_REF}" in text
+    assert FETCH_BASE_REF in text
 
 
 # -- LEG-10a: the flow guard ---------------------------------------------------------------------------------------

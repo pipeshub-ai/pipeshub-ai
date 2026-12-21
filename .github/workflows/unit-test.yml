@@ -414,9 +414,10 @@ jobs:
 
       # The legacy skew test (CPD10-83) loads the agent route of the last release before the resolved-turn header from
       # git; the shallow checkout has no tags. It fails, never skips, without them.
+      # From the public repo by URL, not origin: a copy of this workflow in a repo without the tag (a fork) still works.
       - name: Fetch the release the legacy skew test loads
         if: ${{ matrix.shard == 'harness' }}
-        run: git fetch --no-tags --depth=1 origin +refs/tags/v1.3.0:refs/tags/v1.3.0
+        run: git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
 
       - name: Check whether this shard runs the BM25 golden test
         id: bm25

@@ -378,12 +378,20 @@ class TestNodeWorkspaceWritersContract(WorkspaceWritersContract):
 
 @pytest.mark.parametrize(
     "workspace",
-    [f"ws:{SESSION}", f"ws:{SESSION}:shared", f"ws:{SESSION}:fork:run-sibling", f"ws:{SESSION}:fork:run-wl-a"],
-    ids=["the session's", "a plain one under it", "a sibling's fork", "a fork named for its parent"],
+    [
+        f"ws:{SESSION}",
+        f"ws:{SESSION}:shared",
+        f"ws:{SESSION}:fork:run-sibling",
+        f"ws:{SESSION}:fork:run-wl-a",
+        # Ends in the child's own fork suffix, but forks are flat: its own fork of this is ws:S:fork:<child>.
+        f"ws:{SESSION}:fork:x:fork:{{child}}",
+    ],
+    ids=["the session's", "a plain one under it", "a sibling's fork", "a fork named for its parent", "a fork of a fork"],
 )
 async def test_wl8_a_child_is_refused_every_workspace_but_its_own_fork(world: _World, workspace: str) -> None:
     parent = await world.attempt("run-wl-a", ORG)
     child = await world.child(parent, "t1.0")
+    workspace = workspace.format(child=child.token.run_id)
     writers = NodeWorkspaceWriters(world.journal.attempt_route(child.token))
     with pytest.raises(WorkspaceAccessDenied, match="WORKSPACE_FORBIDDEN"):
         _ = await writers.acquire(child.scope, workspace, holder=child.token.run_id, ttl_ms=1_000)

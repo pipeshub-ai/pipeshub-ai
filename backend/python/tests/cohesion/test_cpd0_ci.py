@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from fnmatch import fnmatch
+from pathlib import Path
 from typing import Any
 
 import yaml
 
-from tests.cohesion.support import REPO_ROOT
+from tests.cohesion.support import PYTHON_ROOT, REPO_ROOT
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "contracts-codegen.yml"
 
@@ -38,20 +40,40 @@ def test_the_typescript_half_of_c5_cannot_skip() -> None:
     assert "tests/unit/contracts_harness" in step["run"]
 
 
-def test_the_node_workspace_contracts_run_with_node_required_and_no_unlisted_skip() -> None:
-    """The Python unit job has no Node, so the Node-backed workspace contracts skip there; this job is where they run."""
-    step = _run("Node-backed workspace contracts")
+def _node_server_files() -> list[str]:
+    """Every test file that starts Node through ``node_server``, but perf/ (timed load gates a shared runner cannot time)
+    and test_live_* (docker and a live model): the step's comment says why."""
+    return sorted(
+        str(path.relative_to(PYTHON_ROOT))
+        for path in (PYTHON_ROOT / "tests").rglob("test_*.py")
+        if path != Path(__file__).resolve()
+        and re.search(r"\bnode_server\b", path.read_text(encoding="utf-8"))
+        and "perf" not in path.parts
+        and not path.name.startswith("test_live_")
+    )
+
+
+def test_every_node_server_file_runs_with_node_required_and_no_unlisted_skip() -> None:
+    """The Python unit job has no Node, so a ``node_server`` test skips there; this step is where it runs. A new file
+    that is not named here would skip on every pull request, as WL-3..6 did."""
+    step = _run("Node-backed harness tests")
     assert step["env"]["PXH_REQUIRE_NODE"] == "1"
-    assert "tests/unit/harness/test_node_workspace_contract.py" in step["run"]
+    suite = re.search(r"suite=\((.*?)\)", step["run"], re.DOTALL)
+    assert suite is not None
+    files = _node_server_files()
+    assert "tests/unit/harness/test_node_workspace_contract.py" in files
+    assert sorted(suite.group(1).split()) == files
     assert "--collected" in step["run"]
     assert re.findall(r"--allow (\S+)", step["run"]) == [
-        "test_cw5_another_writer_holds_the_parent_workspace",
-        "test_wp56_unfin_5_another_writer_holds_the_parent_workspace",
+        "TestNodeChildWorkspacesContract::test_cw5_another_writer_holds_the_parent_workspace",
+        "TestNodeChildWorkspacesContract::test_wp56_unfin_5_another_writer_holds_the_parent_workspace",
+        "TestLiveNodeBudgetLedger::test_bac1_the_shared_table",
+        "TestLiveAttemptBudgetAccounts::test_bac1_the_shared_table",
     ]
     names = [s.get("name", "") for s in _steps()]
     assert names.index("Install Node dependencies") < names.index(step["name"])
-    paths = set(_workflow()[True]["pull_request"]["paths"])
-    assert "backend/python/tests/unit/harness/test_node_workspace_contract.py" in paths
+    paths = _workflow()[True]["pull_request"]["paths"]
+    assert all(any(fnmatch(f"backend/python/{f}", pattern) for pattern in paths) for f in files)
     assert "backend/nodejs/apps/src/modules/agent-harness/**" in paths
 
 
