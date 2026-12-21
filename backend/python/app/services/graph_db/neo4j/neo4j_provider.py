@@ -630,15 +630,16 @@ _CYPHER_APP_PLAIN = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDel
 # check_access's open-app-member arm for such a record of the app ``$connectorId``, which the user passes the gate of: filed under the app.
 # Such a record needs no check.
 _CYPHER_APP_MEMBER = f"({_CYPHER_APP_PLAIN} AND EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }})"
-# The hierarchy parents of such a record that is no member (``kh_member``, its member arm, in scope): the walk from the App reaches it when one
-# of them is in ``app_reach``.
-_CYPHER_APP_PARENTS = (f"CASE WHEN kh_member OR NOT {_CYPHER_APP_PLAIN} THEN []"
-                       " ELSE [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)] END")
-# Whether such a non-member (``kh_member`` and its parents ``kh_parents`` in scope) can be admitted by a grant on itself alone: no arm of
-# check_access but the seed starts from a record with no hierarchy parent that belongs to no record group (the walk from the App, a declared
-# group and below a seed all do), and a record that is not live, deleted at the source or a placeholder it never admits.
-_CYPHER_APP_ONLY_BY_GRANT = (f"CASE WHEN kh_member THEN false WHEN NOT {_CYPHER_APP_PLAIN} THEN true"
-                             " ELSE size(kh_parents) = 0 AND NOT EXISTS { (r)-[:BELONGS_TO]->(:RecordGroup) } END")
+# Of non-members of the app ``$connectorId`` by record id (``$ids``), read only for them: the hierarchy parents (the walk from the App reaches the
+# record when one of them is in ``app_reach``), and whether a grant on the record alone could admit it. No arm of check_access but the seed
+# starts from a record with no hierarchy parent that belongs to no record group (the walk from the App, a declared group and below a seed all
+# do), and one that is not live, deleted at the source or a placeholder it never admits.
+_CYPHER_APP_NON_MEMBERS = (
+    "UNWIND $ids AS kh_id MATCH (r:Record {id: kh_id}) WHERE r.connectorId = $connectorId AND r.orgId = $orgId "
+    "WITH r, [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)] AS kh_parents "
+    f"RETURN r.id AS id, kh_parents AS parents, NOT {_CYPHER_APP_PLAIN} OR (size(kh_parents) = 0 "
+    "AND NOT EXISTS { (r)-[:BELONGS_TO]->(:RecordGroup) }) AS onlyByGrant"
+)
 _CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
 
 
@@ -10727,20 +10728,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others
                 # are asked of check_access, and with a row limit at most that many of them (the read's budget).
                 trusted = await self._app_members_need_no_check(org_id, connector_id)
-                # Read whole, each row of a non-member also carries the record's hierarchy parents and whether only a grant on it could
-                # admit it. The records the walk from the App reaches (check_access's from-app arm, ``app_reach``) are admitted as one set,
-                # read once ``_APP_REACH_MIN`` non-members are left to ask, and one only a grant could admit is left out unless the user holds
-                # that grant. A bounded read, or an app whose members must each be checked, asks check_access of every non-member.
+                # Read whole, the non-members left to ask are read again for their hierarchy parents and whether only a grant on them could
+                # admit them (``_CYPHER_APP_NON_MEMBERS``): one only a grant could admit is left out unless the user holds that grant, and the
+                # records the walk from the App reaches (check_access's from-app arm, ``app_reach``) are admitted as one set, read once
+                # ``_APP_REACH_MIN`` non-members are left to ask. A bounded read, or an app whose members must each be checked, asks
+                # check_access of every non-member.
                 by_reach = trusted and limit is None
-                parents = _CYPHER_APP_PARENTS if by_reach else "[]"
-                only_by_grant = _CYPHER_APP_ONLY_BY_GRANT if by_reach else "false"
 
                 async def read_app_page(after: str, page: int) -> Read:
                     return await read(
                         f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND r.orgId = $orgId AND {matches} "
-                        f"WITH r ORDER BY elementId(r) LIMIT $page WITH r, {_CYPHER_APP_MEMBER} AS kh_member "
-                        f"WITH r, kh_member, {parents} AS kh_parents RETURN count(r) AS count, max(elementId(r)) AS last, "
-                        f"collect([kh_member, kh_parents, {only_by_grant}, {carried}]) AS leaves",
+                        "WITH r ORDER BY elementId(r) LIMIT $page "
+                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([{_CYPHER_APP_MEMBER}, {carried}]) AS leaves",
                         {"after": after, "page": page},
                     )
 
@@ -10778,9 +10777,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 budget = {"verified": 0, "over": False}
                 reach: set[str] | None = None
                 granted: list[set[str] | None] = []
+                facts: dict[str, tuple[list[str], bool]] = {}      # of a non-member read whole: its parents, and whether only a grant admits it
 
                 def in_reach(row: Sequence[Any]) -> bool:
-                    return reach is not None and any(p in reach for p in row[1])
+                    return reach is not None and any(p in reach for p in facts.get(str(row[2]), ((), False))[0])
+
+                async def read_facts() -> None:
+                    ids = [str(r[2]) for r in pending if str(r[2]) not in facts]
+                    for start in range(0, len(ids), _APP_CHECK_CHUNK):
+                        rows = await self.client.execute_query(
+                            _CYPHER_APP_NON_MEMBERS, parameters={**parameters, "ids": ids[start:start + _APP_CHECK_CHUNK]}, plain=True)
+                        facts.update({str(f["id"]): (list(f["parents"] or ()), bool(f["onlyByGrant"])) for f in rows or []})
 
                 async def grants() -> set[str] | None:
                     """The ids the user is granted, as check_access reads them; None where it reads them from the nodes (``probe``)."""
@@ -10793,20 +10800,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 async def ask(*, final: bool = False) -> None:
                     nonlocal reach
-                    if by_reach and user_key and any(r[2] for r in pending) and (held_ids := await grants()) is not None:
-                        pending[:] = [r for r in pending if not r[2] or str(r[4]) in held_ids]
-                    if by_reach and reach is None and len(pending) >= _APP_REACH_MIN:
-                        reach = await app_reach()
-                        found.extend(r[3:] for r in pending if in_reach(r))
-                        pending[:] = [r for r in pending if not in_reach(r)]
+                    if by_reach and pending:
+                        await read_facts()
+
+                        def only_by_grant(row: Sequence[Any]) -> bool:
+                            return facts.get(str(row[2]), ((), False))[1]
+                        if user_key and any(only_by_grant(r) for r in pending) and (held_ids := await grants()) is not None:
+                            pending[:] = [r for r in pending if not only_by_grant(r) or str(r[2]) in held_ids]
+                        if reach is None and len(pending) >= _APP_REACH_MIN:
+                            reach = await app_reach()
+                        if reach is not None:
+                            found.extend(r[1:] for r in pending if in_reach(r))
+                            pending[:] = [r for r in pending if not in_reach(r)]
                     if pending and (final or len(pending) >= _APP_CHECK_CHUNK):
-                        found.extend(await decide([r[3:] for r in pending]))
+                        found.extend(await decide([r[1:] for r in pending]))
                         pending.clear()
 
                 async def keep(got: Read) -> None:
                     for row in got.leaves:
                         if trusted and (row[0] or in_reach(row)):
-                            found.append(row[3:])
+                            found.append(row[1:])
                         elif limit is not None and budget["verified"] >= limit:
                             budget["over"] = True      # a record left to ask once the budget is spent
                         else:

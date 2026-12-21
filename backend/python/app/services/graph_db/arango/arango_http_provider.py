@@ -747,21 +747,20 @@ _AQL_APP_MEMBER = (
     f' AND LENGTH(FOR kh_ab IN {CollectionNames.BELONGS_TO.value} FILTER kh_ab._from == record._id'
     f' AND kh_ab._to == CONCAT("{CollectionNames.APPS.value}/", @connectorId) LIMIT 1 RETURN 1) > 0)'
 )
-# The hierarchy parents of such a record that is no member (``kh_member`` in scope): the walk from the App reaches it when one of them is in
-# ``_app_reach``.
-_AQL_APP_PARENTS = (
-    f"(FILTER NOT kh_member AND {_AQL_APP_PLAIN} FOR kh_rp IN {CollectionNames.NODE_RELATIONS.value}"
-    f" FILTER kh_rp._to == record._id AND kh_rp.relationshipType IN {_HIERARCHY_AQL} RETURN kh_rp._from)"
-)
-# Whether such a non-member (``kh_member`` and its parents ``kh_parents`` in scope) can be admitted by a grant on itself alone: no arm of
-# check_access but the seed starts from a record with no hierarchy parent that belongs to no record group (the walk from the App, a declared
-# group and below a seed all do), and a record that is not live, deleted at the source or a placeholder it never admits. Each subquery
-# filters before it reads: AQL runs both arms of a ternary.
-_AQL_APP_ONLY_BY_GRANT = (
-    f"(NOT kh_member AND (NOT {_AQL_APP_PLAIN} OR LENGTH(FILTER NOT kh_member AND LENGTH(kh_parents) == 0"
-    f" FOR kh_rg IN {CollectionNames.BELONGS_TO.value} FILTER kh_rg._from == record._id"
-    f' AND IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", kh_rg._to) LIMIT 1 RETURN 1) == 0 AND LENGTH(kh_parents) == 0))'
-)
+# Of non-members of the app ``@connectorId`` by key (``@keys``), read only for them: the hierarchy parents (the walk from the App reaches the
+# record when one of them is in ``_app_reach``), and whether a grant on the record alone could admit it. No arm of check_access but the seed
+# starts from a record with no hierarchy parent that belongs to no record group (the walk from the App, a declared group and below a seed all
+# do), and one that is not live, deleted at the source or a placeholder it never admits.
+_AQL_APP_NON_MEMBERS = f"""
+FOR kh_k IN @keys
+    LET record = DOCUMENT("{CollectionNames.RECORDS.value}", kh_k)
+    FILTER record != null AND record.connectorId == @connectorId AND record.orgId == @orgId
+    LET kh_parents = (FOR kh_rp IN {CollectionNames.NODE_RELATIONS.value}
+        FILTER kh_rp._to == record._id AND kh_rp.relationshipType IN {_HIERARCHY_AQL} RETURN kh_rp._from)
+    LET kh_grouped = LENGTH(FOR kh_rg IN {CollectionNames.BELONGS_TO.value} FILTER kh_rg._from == record._id
+        AND IS_SAME_COLLECTION("{CollectionNames.RECORD_GROUPS.value}", kh_rg._to) LIMIT 1 RETURN 1) > 0
+    RETURN {{key: record._key, parents: kh_parents, onlyByGrant: NOT {_AQL_APP_PLAIN} OR (LENGTH(kh_parents) == 0 AND NOT kh_grouped)}}
+"""
 # The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``_app_reach``); fewer are asked of
 # check_access in one call, which costs less than reading the hierarchy.
 _APP_REACH_MIN = _APP_CHECK_CHUNK
@@ -30434,12 +30433,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             if limit is not None:
                 bind_vars["wideLimit"] = int(limit) + 1
                 wide_cut = "FILTER record.virtualRecordId != null\n                        LIMIT @wideLimit"
-            # Read whole, each row of a non-member also carries the record's hierarchy parents, so that the records the walk from the App
-            # reaches can be admitted as one set (``_app_reach``).
-            wide_rows = (kept_rows(f"LET kh_member = {_AQL_APP_MEMBER}\n                        LET kh_parents = {_AQL_APP_PARENTS}",
-                                   f", member: kh_member, parents: kh_parents, onlyByGrant: {_AQL_APP_ONLY_BY_GRANT}")
-                         if limit is None and virtual_record_ids is None else kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}"))
-            wide_kept = "FILTER record.orgId == @orgId\n                        " + wide_rows
+            wide_kept = "FILTER record.orgId == @orgId\n                        " + kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}")
             seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
             pin_hint = ""
             if virtual_record_ids is None:
@@ -30576,20 +30570,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 trusted = await self._app_members_need_no_check(org_id, connector_id)
                 members = [r for r in results if r.get("member") and trusted]
                 rest = [r for r in results if not (r.get("member") and trusted)]
-                whole = trusted and limit is None and virtual_record_ids is None
                 access = None
-                # Read whole, a non-member only a grant on it could admit is left out unless the user holds that grant, and the records
-                # the walk from the App reaches (the check's from-app arm) are admitted as one set, read once ``_APP_REACH_MIN``
-                # non-members are left to ask.
-                if whole and answer.get("userKey") and any(r.get("onlyByGrant") for r in rest):
-                    access = await self.get_knowledge_hub_access_v3(answer["userKey"], org_id)
-                    if not access.get("probe"):
-                        held = {str(g) for ids in access["by_connector"].values() for g in ids}
-                        rest = [r for r in rest if not r.get("onlyByGrant") or str(r["recordId"]) in held]
-                if whole and len(rest) >= _APP_REACH_MIN:
-                    reach = await self._app_reach(connector_id)
-                    members += [r for r in rest if any(p in reach for p in r.get("parents") or ())]
-                    rest = [r for r in rest if not any(p in reach for p in r.get("parents") or ())]
+                # Read whole, the non-members are read again for their parents and whether only a grant on them could admit them
+                # (``_AQL_APP_NON_MEMBERS``): one only a grant could admit is left out unless the user holds that grant, and the records the
+                # walk from the App reaches (the check's from-app arm) are admitted as one set, read once ``_APP_REACH_MIN`` non-members
+                # are left to ask.
+                if trusted and limit is None and virtual_record_ids is None and rest:
+                    facts: dict[str, dict] = {}
+                    keys = [str(r["recordId"]) for r in rest]
+                    for start in range(0, len(keys), _APP_CHECK_CHUNK):
+                        facts.update({str(f["key"]): f for f in await self.execute_query(_AQL_APP_NON_MEMBERS, bind_vars={
+                            "keys": keys[start:start + _APP_CHECK_CHUNK], "connectorId": connector_id, "orgId": org_id}) or []})
+
+                    def only_by_grant(row: dict) -> bool:
+                        return bool(facts.get(str(row["recordId"]), {}).get("onlyByGrant"))
+                    if answer.get("userKey") and any(only_by_grant(r) for r in rest):
+                        access = await self.get_knowledge_hub_access_v3(answer["userKey"], org_id)
+                        if not access.get("probe"):
+                            held = {str(g) for ids in access["by_connector"].values() for g in ids}
+                            rest = [r for r in rest if not only_by_grant(r) or str(r["recordId"]) in held]
+                    if len(rest) >= _APP_REACH_MIN:
+                        reach = await self._app_reach(connector_id)
+
+                        def reached(row: dict) -> bool:
+                            return any(p in reach for p in facts.get(str(row["recordId"]), {}).get("parents") or ())
+                        members += [r for r in rest if reached(r)]
+                        rest = [r for r in rest if not reached(r)]
                 results = members + await self._admitted_rows(answer.get("userKey"), org_id, rest, access=access)
                 if cut and len(results) < limit:
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
