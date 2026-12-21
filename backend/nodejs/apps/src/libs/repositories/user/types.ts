@@ -26,7 +26,7 @@ export interface UserPurgeState {
   deleteData?: boolean;
   /**
    * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
-   * after: it answers that earlier request, never this one.
+   * after: it answers that earlier request, never this one. 0 for an answer without `at`.
    */
   retriedAnswerAt?: number;
 }

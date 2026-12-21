@@ -542,13 +542,14 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     if (!from || !to) return [];
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
-      // One statement moves them all: checked once, before it.
       signal?.throwIfAborted();
       const { rows } = await k.query<{ id: string }>(
         '/* pipeshub:content.project_transfer_owner */ UPDATE content.projects SET user_id = $3, updated_at = $4 WHERE org_id = $1 AND user_id = $2 AND NOT is_deleted AND ($5::text[] IS NULL OR id = ANY($5::text[])) RETURNING id',
         [k.orgId, from, to, new Date(), onlyIds ?? null],
       );
       const ids = rows.map((r) => r.id);
+      // Throwing here rolls the move back.
+      signal?.throwIfAborted();
       if (ids.length > 0)
         // The owner is implicit, never a member row.
         await k.query(

@@ -18,6 +18,9 @@ ORG_RESULTS_PREFIX = "/services/janitor/orgPurge/results/"
 # Node writes it before it asks for a live pass and removes it once the org is erased.
 ORG_REQUESTED_PREFIX = "/services/janitor/orgPurge/requested/"
 
+# Two writers at once are already rare (a redelivered event beside the request after it).
+_WRITE_ATTEMPTS = 5
+
 
 def user_result_key(org_id: str, user_id: str) -> str:
     return f"{RESULTS_PREFIX}{org_id}/{user_id}"
@@ -48,18 +51,20 @@ def _requested_at(value: object) -> int | float | None:
 
 async def write_user(config_service: ConfigurationService, org_id: str, user_id: str, result: dict[str, Any]) -> bool:
     """Stores the answer; False, storing nothing, when the key already holds the answer to a later request (a late
-    answer to an earlier one would replace it, and Node reads that only as the earlier request's answer). The key-value
-    store has no compare-and-set, so two answers written at the same moment can still cross; Node then asks again
-    after its wait."""
+    answer to an earlier one would replace it, and Node reads that only as the earlier request's answer). An answer
+    that names no request never replaces one that does.
+
+    Raises when the stored answer cannot be read or kept changing, so the event is redelivered."""
     key = user_result_key(org_id, user_id)
     mine = _requested_at(result)
-    if mine is not None:
-        # A failed read raises: the event is redelivered rather than an answer written over one it could not see.
-        theirs = _requested_at(await config_service.get_config(key, use_cache=False, raise_on_error=True))
-        if theirs is not None and theirs > mine:
+    for _ in range(_WRITE_ATTEMPTS):
+        stored = await config_service.get_config(key, use_cache=False, raise_on_error=True)
+        theirs = _requested_at(stored)
+        if theirs is not None and (mine is None or theirs > mine):
             return False
-    await _store(config_service, key, {**result, "at": get_epoch_timestamp_in_ms()}, "the user purge result")
-    return True
+        if await config_service.compare_and_set_config(key, stored, {**result, "at": get_epoch_timestamp_in_ms()}):
+            return True
+    raise RuntimeError("the user purge result was not stored")
 
 
 async def write_org(config_service: ConfigurationService, org_id: str, result: dict[str, Any]) -> None:

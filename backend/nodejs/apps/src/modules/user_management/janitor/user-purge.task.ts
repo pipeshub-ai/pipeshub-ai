@@ -411,7 +411,7 @@ export function createUserPurgeTask(
     const answer =
       result &&
       (result.requestedAt === undefined
-        ? result.at === undefined || result.at !== purge.retriedAnswerAt
+        ? (result.at ?? 0) !== purge.retriedAnswerAt
         : result.requestedAt === purge.requestedAt)
         ? result
         : null;
@@ -474,10 +474,8 @@ export function createUserPurgeTask(
     // commits, the connectors it hands back.
     // An answer that names no request is marked as retried, so it is not read as the answer to the next one too.
     const retried =
-      answer &&
-      answer.requestedAt === undefined &&
-      typeof answer.at === 'number'
-        ? { retriedAnswerAt: answer.at }
+      answer && answer.requestedAt === undefined
+        ? { retriedAnswerAt: answer.at ?? 0 }
         : {};
     await request(
       ctx,

@@ -235,13 +235,14 @@ describe('userPurge janitor task', () => {
 
   it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {
     const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 } });
-    w.kv.set(key, JSON.stringify({ state: 'busy', counts: { personalConnectors: 1 }, deleting: ['c-1'] }));
+    // Stamped with `at`, as the connectors service writes every answer.
+    w.kv.set(key, JSON.stringify({ state: 'busy', counts: { personalConnectors: 1 }, deleting: ['c-1'], at: NOW.getTime() - 3_000 }));
     await w.task.runBatch(ctx());
     expect(w.published).to.have.length(1);
     expect(w.published[0]!.payload).to.deep.include({ connectorDeletes: ['c-1'] });
     expect(w.row?.purge?.attempts).to.equal(2);
 
-    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'personalConnectors', deleting: ['c-1'] }));
+    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'personalConnectors', deleting: ['c-1'], at: NOW.getTime() + 30_000 }));
     await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60_000) }));
     expect(w.row?.purge?.lastError).to.equal('personalConnectors');
     expect(w.row?.purge?.attempts).to.equal(3);
@@ -885,6 +886,16 @@ describe('userPurge: an answer that names no request (from a service that does n
     w.kv.set(key, JSON.stringify({ state: 'done', counts: {}, at: NOW.getTime() + 50 * 60_000 }));
     await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + 60 * 60_000) }));
     expect(w.calls).to.include('hardDelete');
+  });
+
+  it('is not read twice either when it does not say when it was written', async () => {
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: sent, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'graph' }));
+    for (const after of [0, 15, 30, 45]) {
+      await w.task.runBatch(ctx(false, { now: new Date(NOW.getTime() + after * 60_000) }));
+    }
+    expect(w.published).to.have.length(1);
+    expect(w.row?.purge?.attempts).to.equal(2);
   });
 
   it("still counts for a request sent after a missing answer's wait", async () => {
