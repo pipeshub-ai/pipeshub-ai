@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import logging
 import re
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -167,6 +168,7 @@ from app.sources.client.linear.upload_urls import (
     is_linear_upload_url,
 )
 from app.sources.external.linear.linear import LinearDataSource
+from app.utils import error_class
 from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -180,6 +182,15 @@ PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
 TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
 # Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
 PENDING_PROJECTS_KEY = "projects-pending-write"
+
+
+class ProjectRefreshIncompleteError(Exception):
+    """Some projects of a refresh could not be read or stored; the others were. Raised from the first failure."""
+
+    def __init__(self, project_ids: list[str]) -> None:
+        super().__init__(f"{len(project_ids)} project(s) could not be refreshed")
+        self.project_ids = project_ids
+
 
 # The comparator each date filter's bounds send to Linear. ``_dates_in_scope`` reads the same table, so a record
 # whose date equals a bound is kept, or left out, by the listing and the in-process check alike.
@@ -2720,17 +2731,34 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.on_record_content_update(records[0][0])
 
     async def _refresh_projects(self, project_ids: list[str], scope: set[str]) -> None:
+        """Re-read and store these projects. A project whose read or write fails does not stop the ones after it: a
+        later project may be losing grants, and a project that fails on every sync (a pending one is retried each
+        time) would otherwise hold those grants for good. Every project is tried; then the failures are raised
+        together, with the failed projects still pending."""
+        failed: list[str] = []
+        first: Exception | None = None
         for project_id in project_ids:
-            known = await self.data_entities_processor.get_record_by_external_id(
-                connector_id=self.connector_id, external_record_id=project_id)
-            records = await self._project_to_records(project_id, scope)
-            # The project comes first; its links, documents and files follow it.
-            if not records or not self._in_date_scope(records[0][0]):
-                await self._save_pending_projects(await self._pending_project_ids() - {project_id})
-                continue
-            await self._write_project_records(project_id, records)
-            if known is not None:
-                await self.data_entities_processor.on_record_content_update(records[0][0])
+            try:
+                await self._refresh_project(project_id, scope)
+            except Exception as e:
+                if self._stops_the_sync(e):
+                    raise
+                failed.append(project_id)
+                first = first or e
+        if failed:
+            raise ProjectRefreshIncompleteError(failed) from first
+
+    async def _refresh_project(self, project_id: str, scope: set[str]) -> None:
+        known = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=project_id)
+        records = await self._project_to_records(project_id, scope)
+        # The project comes first; its links, documents and files follow it.
+        if not records or not self._in_date_scope(records[0][0]):
+            await self._save_pending_projects(await self._pending_project_ids() - {project_id})
+            return
+        await self._write_project_records(project_id, records)
+        if known is not None:
+            await self.data_entities_processor.on_record_content_update(records[0][0])
 
     async def _write_project_records(self, project_id: str, records: list[tuple[Record, list[Permission]]]) -> None:
         """Store a project with its links, documents and files. The processor commits them in slices, the project
@@ -4434,8 +4462,27 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             pending = await self._pending_project_ids()
             # A pending project Linear no longer lists was removed above, or is not ours to store.
             await self._save_pending_projects(pending & listed.keys())
-            await self._refresh_projects(sorted(set(changed) | (pending & listed.keys())), team_ids)
+            incomplete: ProjectRefreshIncompleteError | None = None
+            try:
+                await self._refresh_projects(sorted(set(changed) | (pending & listed.keys())), team_ids)
+            except ProjectRefreshIncompleteError as e:
+                incomplete = e
             await self._settle_project_stubs(listed, team_ids)
+            if incomplete is not None:
+                raise incomplete
+        except ProjectRefreshIncompleteError as e:
+            error_class.log_failure(self.logger, "linear.projects.refresh_incomplete", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id,
+                                    failed_count=len(e.project_ids))
+            await self.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=self._notification_title("couldn't update some projects"),
+                message=(
+                    f"{len(e.project_ids)} Linear project(s) could not be read or stored. Until a later sync stores "
+                    "them, their content and who can see them may be out of date."
+                ),
+            )
         except Exception as e:
             if self._stops_the_sync(e):
                 raise

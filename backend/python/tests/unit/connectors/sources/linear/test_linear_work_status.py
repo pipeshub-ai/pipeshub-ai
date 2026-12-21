@@ -11,7 +11,11 @@ import pytest
 
 from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.registry.filters import Filter, FilterCollection
-from app.connectors.sources.linear.connector import cycle_name, linear_calendar_date_ms
+from app.connectors.sources.linear.connector import (
+    ProjectRefreshIncompleteError,
+    cycle_name,
+    linear_calendar_date_ms,
+)
 from app.connectors.sources.linear.cycles import cycle_external_id
 from app.models.entities import DeliveryStatus, RecordType, Status
 from app.models.work_state import StateCategory
@@ -402,7 +406,7 @@ class TestPartlyWrittenProjects:
         connector = _make_connector()
         written = _projects_world(connector, listed={"p-1"}, fail_writes=1)
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(ProjectRefreshIncompleteError):
             await connector._refresh_projects(["p-1"], {"team-1"})
         _next_sync(connector)
         await connector._sync_deleted_projects([(_team_rg(), [])])
@@ -421,6 +425,69 @@ class TestPartlyWrittenProjects:
 
         assert written == ["p-1"]
         assert connector.projects_sync_point.store["projects-pending-write"] == {"ids": []}
+
+
+class TestOneFailingProjectStopsNoOther:
+    """A pending project is retried on every sync. If its write keeps failing, the projects after it in the refresh must
+    still be stored: one may be losing a team's grants, and only this refresh removes them."""
+
+    @staticmethod
+    def _world(connector) -> list[str]:
+        written: list[str] = []
+        current = MagicMock(external_record_id="p-1", external_revision_id="rev:s:g", is_placeholder=False)
+        regranted = MagicMock(external_record_id="p-2", external_revision_id="rev:s:old-grants", is_placeholder=False)
+        connector.projects_sync_point.store["projects-pending-write"] = {"ids": ["p-1"]}
+        connector._reconciler.run_projects = AsyncMock(
+            return_value=(0, {"p-1": {"id": "p-1"}, "p-2": {"id": "p-2"}}, {"p-1": current, "p-2": regranted}))
+        connector._project_children_stamp = lambda _project: "s"
+        connector._project_grants_stamp = lambda _project, _teams: "g"
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[])
+        connector._project_to_records = AsyncMock(side_effect=lambda project_id, _scope: [
+            (MagicMock(external_record_id=project_id, source_created_at=None, source_updated_at=None), [])])
+
+        async def write(records: list) -> None:
+            if records[0][0].external_record_id == "p-1":
+                raise RuntimeError("the second slice fails on every sync")
+            written.extend(r.external_record_id for r, _ in records)
+
+        connector.data_entities_processor.on_new_records = AsyncMock(side_effect=write)
+        return written
+
+    @pytest.mark.asyncio
+    async def test_a_project_that_keeps_failing_does_not_hold_back_a_later_projects_grants(self) -> None:
+        connector = _make_connector()
+        written = self._world(connector)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+        _next_sync(connector)
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert written == ["p-2", "p-2"]          # stored on both syncs, though p-1 failed before it each time
+        assert connector.projects_sync_point.store["projects-pending-write"] == {"ids": ["p-1"]}
+
+    @pytest.mark.asyncio
+    async def test_the_projects_left_unrefreshed_are_reported(self) -> None:
+        connector = _make_connector()
+        self._world(connector)
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        connector.notify.assert_awaited_once()
+        assert "1 Linear project(s)" in connector.notify.await_args.kwargs["message"]
+
+    @pytest.mark.asyncio
+    async def test_a_stub_whose_store_failed_keeps_its_placeholder_while_the_others_are_refreshed(self) -> None:
+        connector = _make_connector()
+        written = self._world(connector)
+        stub = MagicMock(record_type=RecordType.PROJECT, external_record_id="p-1", is_placeholder=True)
+        connector.data_entities_processor.get_placeholder_records = AsyncMock(return_value=[stub])
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stub)
+        connector._remover.remove_record = AsyncMock()
+
+        await connector._sync_deleted_projects([(_team_rg(), [])])
+
+        assert "p-2" in written
+        connector._remover.remove_record.assert_not_awaited()
 
 
 class TestProjectWorkStatus:
