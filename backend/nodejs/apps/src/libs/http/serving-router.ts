@@ -20,6 +20,19 @@ export function servingRouter<T extends RequestHandler>(
 }
 
 /**
+ * Marks a middleware `use`d at a path that serves no route of its own: it
+ * refuses, or does its work and passes the request on. The route inventory
+ * build accepts it; any other path-mounted function that is not a router fails
+ * that build. `why` says which it does.
+ */
+export function servesNoRoute<T extends RequestHandler>(
+  handler: T,
+  why: string,
+): T & { servesNoRoute: string } {
+  return Object.assign(handler, { servesNoRoute: why });
+}
+
+/**
  * A middleware that builds its router on the first request (so mounting needs
  * nothing from a container yet) and serves it. `routes` builds it too, for the
  * route inventory; nothing reads it while serving.

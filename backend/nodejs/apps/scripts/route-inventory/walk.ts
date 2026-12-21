@@ -6,7 +6,8 @@
  * `recordMountPaths()` must run before any router is built: it notes the path
  * each `use` was given on the layers it adds. A middleware that serves a
  * router of its own (a switch, a lazily built router) exposes it as `routes`
- * (`servingRouter` in src/libs/http/serving-router.ts) so the walk can follow it.
+ * (`servingRouter` in src/libs/http/serving-router.ts) so the walk can follow it;
+ * one that serves no route says so (`servesNoRoute`).
  */
 import type { Router } from 'express';
 
@@ -30,7 +31,11 @@ export interface Inventory {
 
 interface Layer {
   route?: { path: string | string[]; methods: Record<string, boolean>; stack: Layer[] };
-  handle: ((...args: unknown[]) => unknown) & { stack?: Layer[]; routes?: { stack?: Layer[] } };
+  handle: ((...args: unknown[]) => unknown) & {
+    stack?: Layer[];
+    routes?: { stack?: Layer[] };
+    servesNoRoute?: string;
+  };
   __mount?: unknown;
 }
 
@@ -118,7 +123,8 @@ function walk(stack: Layer[], prefixes: string[], inherited: Applied[], out: Inv
       const name = middlewareName(layer.handle);
       for (const mount of mounts) {
         applied.push({ name, mount });
-        if (mount !== '/' && !prefixes.includes(mount)) out.handlers.push({ path: mount, name });
+        const listed = mount !== '/' && !prefixes.includes(mount) && layer.handle.servesNoRoute === undefined;
+        if (listed) out.handlers.push({ path: mount, name });
       }
     }
   }
@@ -133,4 +139,26 @@ export function routeInventory(app: { _router?: { stack: Layer[] } } | Router): 
   out.routes.sort((a, b) => key(a).localeCompare(key(b)) || a.middleware.join().localeCompare(b.middleware.join()));
   out.handlers.sort((a, b) => key(a).localeCompare(key(b)) || a.name.localeCompare(b.name));
   return out;
+}
+
+export interface ModeRoute extends InventoryRoute {
+  modes: string[];
+}
+
+/**
+ * The routes of several builds, one per mode: a route served the same way (method, path and middleware) in several
+ * modes is listed once, with each mode that serves it in the order the builds are given.
+ */
+export function unionByMode(builds: readonly { mode: string; routes: readonly InventoryRoute[] }[]): ModeRoute[] {
+  const byKey = new Map<string, ModeRoute>();
+  for (const { mode, routes } of builds) {
+    for (const route of routes) {
+      const key = JSON.stringify([route.method, route.path, route.middleware]);
+      const known = byKey.get(key) ?? { ...route, middleware: [...route.middleware], modes: [] };
+      if (!known.modes.includes(mode)) known.modes.push(mode);
+      byKey.set(key, known);
+    }
+  }
+  const key = (r: InventoryRoute): string => `${r.path} ${r.method} ${r.middleware.join()}`;
+  return [...byKey.values()].sort((a, b) => key(a).localeCompare(key(b)));
 }

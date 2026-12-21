@@ -1,4 +1,11 @@
-import express, { Express, NextFunction, Request, Response } from 'express';
+import express, {
+  Express,
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+} from 'express';
+import { servesNoRoute } from '../../../libs/http/serving-router';
 import { Container } from 'inversify';
 import { HttpError } from '../../../libs/errors/http.errors';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -128,9 +135,8 @@ export function createAgentHarnessInternalApp(container: Container): Express {
 }
 
 /** Mounted at the internal prefix on the public app: says where the routes went instead of a bare 404. */
-export function internalRoutesElsewhere() {
-  // Named so the route inventory knows it refuses and serves nothing.
-  return function internalRoutesElsewhere(
+export function internalRoutesElsewhere(): RequestHandler {
+  return servesNoRoute(function internalRoutesElsewhere(
     _req: Request,
     _res: Response,
     next: NextFunction,
@@ -142,5 +148,5 @@ export function internalRoutesElsewhere() {
         HTTP_STATUS.NOT_FOUND,
       ),
     );
-  };
+  }, "refuses with 404: the harness's internal routes are served on their own port");
 }

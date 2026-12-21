@@ -8,6 +8,7 @@ import {
   middlewareName,
   recordMountPaths,
   routeInventory,
+  unionByMode,
 } from '../../scripts/route-inventory/walk';
 import {
   inventoryPath,
@@ -15,7 +16,7 @@ import {
   SWITCH_FUNCTIONS,
   SWITCHES_ON,
 } from '../../scripts/route-inventory/settings';
-import { servingRouter } from '../../src/libs/http/serving-router';
+import { servesNoRoute, servingRouter } from '../../src/libs/http/serving-router';
 import { AuthMiddleware } from '../../src/libs/middlewares/auth.middleware';
 import { requireScopes } from '../../src/libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../src/libs/middlewares/validation.middleware';
@@ -88,6 +89,14 @@ describe('route inventory: the Express layer walk', () => {
     expect(routeInventory(app).handlers).to.deep.equal([{ path: '/api/v1/off', name: 'answersNotFound' }]);
   });
 
+  it('accepts a path-mounted function marked as serving no route', () => {
+    const app = express();
+    app.use('/api/v1/gated', servesNoRoute((_req: Request, _res: Response, next: NextFunction) => {
+      next();
+    }, 'passes on'));
+    expect(routeInventory(app).handlers).to.deep.equal([]);
+  });
+
   it('names the scope, validation and bound middleware the way the inventory lists them', () => {
     expect(middlewareName(requireScopes())).to.equal('requireScopes');
     expect(middlewareName(ValidationMiddleware.validate(z.object({})))).to.equal('validateRequest');
@@ -96,6 +105,20 @@ describe('route inventory: the Express layer walk', () => {
     expect(middlewareName(auth.scopedTokenValidator('scope'))).to.equal('scopedTokenValidator');
     expect(middlewareName(auth.authenticate)).to.equal('authenticate');
     expect(middlewareName(() => undefined)).to.equal('<anonymous>');
+  });
+
+  it('lists a route served the same way in several modes once, with each mode', () => {
+    const get = { method: 'GET', path: '/a', middleware: ['authenticate'] };
+    const adminGet = { method: 'GET', path: '/a', middleware: ['authenticate', 'userAdminCheck'] };
+    const post = { method: 'POST', path: '/b', middleware: [] };
+    expect(unionByMode([
+      { mode: 'one', routes: [get, post] },
+      { mode: 'two', routes: [adminGet, post] },
+    ])).to.deep.equal([
+      { ...get, modes: ['one'] },
+      { ...adminGet, modes: ['two'] },
+      { ...post, modes: ['one', 'two'] },
+    ]);
   });
 });
 

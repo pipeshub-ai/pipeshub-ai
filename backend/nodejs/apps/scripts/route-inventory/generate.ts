@@ -13,28 +13,19 @@
 import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
-import { prepareRoutesOfThisBuild } from './routes-of-this-build';
+import { spawnSync } from 'child_process';
+import { randomBytes } from 'crypto';
+import * as os from 'os';
+import { BUILD_MODES, prepareRoutesOfThisBuild } from './routes-of-this-build';
 import { inventoryPath, requirePluginsBuilt, SWITCHES_ON } from './settings';
-import { recordMountPaths, routeInventory } from './walk';
+import { recordMountPaths, routeInventory, unionByMode } from './walk';
+import type { InventoryRoute, ModeRoute } from './walk';
 
 const SUITE = path.resolve(__dirname, '../../../../../integration-tests');
-// Read by router factories at build time; the value is never used to sign or encrypt anything here.
+// Read by router factories at build time; the value is never used to sign or encrypt anything here. Random, so it
+// passes the weak-key checks a build may run at start-up.
 const BUILD_ONLY_ENV: Record<string, string> = {
-  SECRET_KEY: '0'.repeat(64),
-};
-
-/**
- * Functions mounted at a path that are not routers and serve no route: each
- * refuses, or does its work and passes the request on. Any other such function
- * fails the build, since its routes would be missing from the inventory: wrap
- * it with `servingRouter` or `routerBuiltOnFirstUse` (src/libs/http/serving-router.ts),
- * or list it here with what it does.
- */
-const SERVES_NO_ROUTE: Record<string, string> = {
-  noStore: 'sets Cache-Control: no-store and passes on',
-  harnessNamespaceWhileOff: 'refuses with 404 while the agent harness is off, otherwise passes on',
-  harnessNamespaceUnmatched: 'answers 404 for a harness path no harness route matched',
-  internalRoutesElsewhere: "refuses with 404: the harness's internal routes are served on their own port",
+  SECRET_KEY: randomBytes(32).toString('hex'),
 };
 
 /** A stand-in for any service: every property, call or construction gives another stand-in. */
@@ -84,7 +75,7 @@ function stubContainers(): void {
   };
 }
 
-async function build(): Promise<string> {
+async function build(): Promise<InventoryRoute[]> {
   for (const [key, value] of Object.entries({ ...BUILD_ONLY_ENV, ...SWITCHES_ON })) {
     if (key in SWITCHES_ON || process.env[key] === undefined) process.env[key] = value;
   }
@@ -109,18 +100,39 @@ async function build(): Promise<string> {
   await prepareRoutesOfThisBuild(stub);
   (instance.configureRoutes as () => void).call(view);
   const { routes, handlers } = routeInventory(instance.app as never);
-  const unknown = handlers.filter((h) => !(h.name in SERVES_NO_ROUTE));
-  if (unknown.length > 0) {
+  if (handlers.length > 0) {
     throw new Error(
-      `functions mounted at a path that are not routers, so their routes cannot be listed: ${JSON.stringify(unknown)}. ` +
-        'Wrap each with servingRouter or routerBuiltOnFirstUse, or add it to SERVES_NO_ROUTE.',
+      `functions mounted at a path that are not routers, so their routes cannot be listed: ${JSON.stringify(handlers)}. ` +
+        'Wrap each with servingRouter or routerBuiltOnFirstUse, or mark it with servesNoRoute ' +
+        '(src/libs/http/serving-router.ts).',
     );
   }
-  return `${JSON.stringify({ routes }, null, 1)}\n`;
+  return routes;
+}
+
+/** One build per mode, each in its own process (a build changes module state), and their union. */
+function unionOfModes(): ModeRoute[] {
+  const builds = BUILD_MODES.map((mode) => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'route-inventory-')), 'routes.json');
+    const run = spawnSync(process.execPath, [...process.execArgv, __filename, '--routes-to', file], {
+      env: { ...process.env, ...mode.env },
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    if (run.status !== 0) throw new Error(`the ${mode.name} build failed (exit ${String(run.status)})`);
+    return { mode: mode.name, routes: JSON.parse(fs.readFileSync(file, 'utf-8')) as InventoryRoute[] };
+  });
+  return unionByMode(builds);
 }
 
 async function main(): Promise<void> {
-  const text = await build();
+  const routesTo = process.argv[process.argv.indexOf('--routes-to') + 1];
+  if (process.argv.includes('--routes-to') && routesTo) {
+    // One mode's build, for unionOfModes.
+    fs.writeFileSync(routesTo, JSON.stringify(await build()));
+    process.exit(0);
+  }
+  const routes = BUILD_MODES.length === 0 ? await build() : unionOfModes();
+  const text = `${JSON.stringify({ routes }, null, 1)}\n`;
   const OUTPUT = inventoryPath(SUITE);
   if (process.argv.includes('--check')) {
     const current = fs.existsSync(OUTPUT) ? fs.readFileSync(OUTPUT, 'utf-8') : '';

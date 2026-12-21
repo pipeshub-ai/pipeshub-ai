@@ -38,6 +38,18 @@ PYTHON_APP = REPO / "backend" / "python" / "app"
 # userAdminOrSelfCheck is left out on purpose: members pass it for their own id.
 # platformAdminCheck (config.ts) guards instance-wide figures; a member never passes it.
 ADMIN_MIDDLEWARES = frozenset({"userAdminCheck", "platformAdminCheck"})
+# A build whose admin check runs under a name of its own lists it in its suite extension's admin_routes.py, with any
+# admin route the source reader and the route inventory disagree on (SOURCE_READER_DIFFERS: route -> why).
+_EXTENSIONS = suite_extensions.modules("admin_routes")
+ADMIN_MIDDLEWARES = frozenset(
+    suite_extensions.add_rows(ADMIN_MIDDLEWARES, "ADMIN_MIDDLEWARES", _EXTENSIONS, key=lambda name: name))
+SOURCE_READER_DIFFERS: dict[tuple[str, str], str] = suite_extensions.add_items(
+    {
+        (method, f"/api/v1/data-explorer{path}"): "the router adds each route through a helper whose path is a variable"
+        for method, path in (("GET", "/status"), ("POST", "/session"), ("POST", "/graph/schema"),
+                             ("POST", "/graph/search"), ("POST", "/graph/node"), ("POST", "/graph/expand"))
+    },
+    "SOURCE_READER_DIFFERS", _EXTENSIONS)  # type: ignore[assignment]
 
 _METHODS = ("get", "post", "put", "patch", "delete")
 _ROUTE_CALL = re.compile(r"\brouter\s*\.\s*(get|post|put|patch|delete|use)\s*\(")
