@@ -7,6 +7,7 @@
  * when they were appended (a worker's clock), which need not be the order their writes committed in. A reader re-reads
  * the conversation's current state (`currentPartVersions`) for every row and never applies a row's kind as a delta.
  */
+import { withRequestIdHeader } from '../../context/request-context';
 import { BrokerTopic } from '../../types/messaging.types';
 import type { NewOutboxEvent } from '../outbox/types';
 import type { AudienceDescriptor, ConversationChange } from './types';
@@ -52,7 +53,8 @@ export function changeEvents(
         key: change.sessionId,
         orderingKey: `conversation:${change.orgId}:${change.sessionId}`,
         value: JSON.stringify({ eventType: CONVERSATION_CHANGED, payload }),
-        headers: { eventType: CONVERSATION_CHANGED },
+        // Here, not only in the outbox repository: the MongoDB writer queues these rows without going through it.
+        headers: withRequestIdHeader({ eventType: CONVERSATION_CHANGED }),
         status: 'pending',
         attempts: 0,
         nextAttemptAt: now,

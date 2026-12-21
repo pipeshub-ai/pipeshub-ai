@@ -1,5 +1,6 @@
 import type { QueryFilter, Types } from 'mongoose';
 import { escapeRegExp } from '../../../utils/escape-regexp';
+import { withRequestIdHeader } from '../../context/request-context';
 import { sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
@@ -91,17 +92,23 @@ function topicFilter(
 export class MongoOutboxRepository implements OutboxRepository {
   async append(event: NewOutboxEvent, tx?: Tx): Promise<void> {
     const session = sessionOf(tx);
-    await OutboxEvent.create([event], session ? { session } : {});
+    await OutboxEvent.create(
+      [{ ...event, headers: withRequestIdHeader(event.headers) }],
+      session ? { session } : {},
+    );
     outboxAppendedWith(session);
   }
 
   async appendMany(events: readonly NewOutboxEvent[], tx?: Tx): Promise<void> {
     if (events.length === 0) return;
     const session = sessionOf(tx);
-    await OutboxEvent.insertMany([...events], {
-      ordered: true,
-      ...(session ? { session } : {}),
-    });
+    await OutboxEvent.insertMany(
+      events.map((event) => ({
+        ...event,
+        headers: withRequestIdHeader(event.headers),
+      })),
+      { ordered: true, ...(session ? { session } : {}) },
+    );
     outboxAppendedWith(session);
   }
 
