@@ -105,3 +105,51 @@ def test_no_sweep_removes_a_history_for_a_missing_org_or_app() -> None:
     for path in (NEO4J, ARANGO, APP / "services/graph_db/postgres/record_history.py"):
         body = path.read_text().split("async def sweep_record_histories", 1)[1].split("\n    async def ", 1)[0]
         assert not re.search(r"ORGS|organizations|orgGone|:App\b|APPS|'apps'|@@apps", body), path.name
+
+
+_SET_CLAUSE = re.compile(r"\b(?:SET|REMOVE)\b([^\n)]*)")
+_MAP = re.compile(r"\{([^{}]*)\}")
+
+
+def _clauses(text: str) -> list[set[str]]:
+    """For each SET or REMOVE clause and each property map of ``text`` that writes ``hBin`` or ``hrev``: which of the two."""
+    out = [{p for p in ("hBin", "hrev") if re.search(rf"\.{p}\s*(=(?!=)|,|$)", c)} for c in _SET_CLAUSE.findall(text)]
+    out += [{p for p in ("hBin", "hrev") if re.search(rf"\b{p}\s*:", m)} for m in _MAP.findall(text)]
+    return [c for c in out if c]
+
+
+def _pair_writers(source: str) -> list[tuple[str, list[set[str]]]]:
+    """Each string or f-string in ``source`` that writes ``hBin`` or ``hrev``, with what each of its writing clauses writes."""
+    import ast
+
+    tree = ast.parse(source)
+    pieces = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in pieces:
+            text = node.value
+        else:
+            continue
+        clauses = _clauses(text)
+        if clauses:
+            out.append((text, clauses))
+    return out
+
+
+def test_a_planted_second_writer_or_a_half_write_is_caught() -> None:
+    one = 'q = """MATCH (h) SET h.hBin = row.d, h.hrev = h.hrev + 1 CREATE (:H {recordId: row.id, hBin: row.d, hrev: 1})"""\n'
+    assert [c for _, c in _pair_writers(one)] == [[{"hBin", "hrev"}, {"hBin", "hrev"}]]
+    assert [c for _, c in _pair_writers(one + 'p = "MATCH (h) SET h.hBin = $b"\n')] == [[{"hBin", "hrev"}, {"hBin", "hrev"}], [{"hBin"}]]
+    half = 'q = "MATCH (h) SET h.hBin = row.d, h.bytes = row.b CREATE (:H {hBin: row.d, hrev: 1})"\n'
+    assert [c for _, c in _pair_writers(half)] == [[{"hBin"}, {"hBin", "hrev"}]]
+    assert _pair_writers('r = "MATCH (h) WHERE h.hrev = $e RETURN h.hBin"\n') == []
+
+
+def test_exactly_one_neo4j_statement_writes_the_history_pair_and_it_writes_both() -> None:
+    """A write of one without the other is refused, re-read at the same revision, and reported as a gone record for ever: the
+    living record's events would be dropped with no error."""
+    writers = _pair_writers(NEO4J.read_text())
+    assert len(writers) == 1, f"{len(writers)} Neo4j statements write hBin or hrev: {[t[:120] for t, _ in writers]}"
+    assert all(c == {"hBin", "hrev"} for c in writers[0][1]), f"a clause writes one of the pair alone: {writers[0][1]}"
