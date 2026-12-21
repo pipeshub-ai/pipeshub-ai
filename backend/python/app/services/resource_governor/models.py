@@ -168,6 +168,21 @@ class ResourceSnapshot:
             return None
         return resident / self.mem_limit_bytes
 
+    @property
+    def mem_own_bytes(self) -> int | None:
+        """What this cgroup itself holds: the raw working set without the host's
+        shortfall (``mem_host_short_bytes``). The shortfall is room the host
+        cannot give now, not memory this process allocated: brakes and room
+        read the full raw figure, but anything learned from the reading (the
+        idle footprint, what a record costs) reads this one, or a busy host
+        would be remembered as this process's memory after it recovers."""
+        resident = self.mem_working_set_raw_bytes
+        if resident is None:
+            resident = self.mem_working_set_bytes
+        if resident is None:
+            return None
+        return max(0, resident - (self.mem_host_short_bytes or 0))
+
 
 @dataclass(frozen=True)
 class Ceilings:
