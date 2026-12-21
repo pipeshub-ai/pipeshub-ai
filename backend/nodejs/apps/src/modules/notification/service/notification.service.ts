@@ -49,8 +49,12 @@ interface QueuedNotification {
   event: string;
   data: any;
   timestamp: number;
+  /** Queue order in this process: batches queued in the same millisecond share a timestamp. */
+  seq: number;
   retryCount: number;
 }
+
+let queuedSeq = 0;
 
 /**
  * Between replicas, with Redis: a user has just connected on the replica that sends it, so each other replica sends
@@ -461,6 +465,7 @@ export class NotificationService {
       event,
       data,
       timestamp: Date.now(),
+      seq: queuedSeq++,
       retryCount: 0,
     });
 
@@ -592,8 +597,8 @@ export class NotificationService {
       this.notificationQueue.delete(userId);
       return;
     }
-    // Checks that overlap finish in any order: queue time, not finishing order, says which are oldest.
-    const items = [...unordered].sort((a, b) => a.timestamp - b.timestamp);
+    // Checks that overlap finish in any order: queue order, not finishing order, says which are oldest.
+    const items = [...unordered].sort((a, b) => a.seq - b.seq);
     const over = items.length - this.MAX_QUEUE_SIZE_PER_USER;
     if (over > 0) {
       this.logger.warn(

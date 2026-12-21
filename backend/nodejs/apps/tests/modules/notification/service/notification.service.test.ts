@@ -502,6 +502,36 @@ describe('NotificationService', () => {
       expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
     })
 
+    for (const first of ['older', 'newer'] as const) {
+      it(`two checks of batches queued in the same millisecond keep the newer at the per-user limit when the ${first} check finishes first`, async () => {
+        const answers: Array<() => void> = []
+        service.useQueuedPushCheck((_u, queued) => new Promise((resolve) => answers.push(() => resolve(queued.map(() => true)))))
+        const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+        const queueAt = (from: number) => {
+          for (let n = from; n < from + max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+          for (const q of (service as any).notificationQueue.get('user-1')) q.timestamp = 1000
+        }
+        connected()
+        queueAt(0) // A, older
+        ;(service as any).processQueuedNotificationsForUser('user-1')
+        queueAt(max) // B, newer, same timestamp
+        ;(service as any).processQueuedNotificationsForUser('user-1')
+        ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+        await settled()
+
+        const order = first === 'older' ? [0, 1] : [1, 0]
+        for (const i of order) {
+          answers[i]!()
+          await settled()
+        }
+
+        const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+        expect(held).to.have.lengthOf(max)
+        expect(held[0]?.data.n).to.equal(max)
+        expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
+      })
+    }
+
     describe('for a user another replica said it has', () => {
       /** No socket here; asked again after the check, the other replicas answer `answers`. */
       function elsewhere(answers: unknown[]) {
@@ -681,7 +711,7 @@ describe('NotificationService', () => {
     it('merges the unsent with what came since and drops the oldest past the limit', () => {
       const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
       ;(service as any).io = undefined // nothing can be sent: every item stays for a retry
-      const batch = Array.from({ length: max }, (_, n) => ({ userId: 'user-1', event: 'e', data: { n }, timestamp: 0, retryCount: 0 }))
+      const batch = Array.from({ length: max }, (_, n) => ({ userId: 'user-1', event: 'e', data: { n }, timestamp: 0, seq: n - max, retryCount: 0 }))
       for (let n = max; n < max + 10; n++) (service as any).queueNotification('user-1', 'e', { n })
 
       ;(service as any).deliverQueued('user-1', batch)
