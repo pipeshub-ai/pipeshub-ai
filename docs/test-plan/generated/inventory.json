@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4624,
- "claimedTests": 50702,
+ "claimedTestFiles": 4623,
+ "claimedTests": 50698,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3844
+  "unit": 3843
  },
  "components": [
   {
@@ -28897,15 +28897,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 405,
-   "tests": 3028,
+   "files": 404,
+   "tests": 3024,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 389
+    "unit": 388
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2972
+    "unit": 2968
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29129,6 +29129,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-actions.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-mcp.test.tsx",
@@ -29884,7 +29890,7 @@
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/disable-first-dialog.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 14
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/instance-card-removing.test.tsx",
@@ -30037,19 +30043,7 @@
      "tests": 28
     },
     {
-     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/records-when-off-section.test.tsx",
-     "level": "unit",
-     "markers": [],
-     "tests": 6
-    },
-    {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/remove-keeps-the-card.test.tsx",
-     "level": "unit",
-     "markers": [],
-     "tests": 1
-    },
-    {
-     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/settings-tab-records-when-off.test.tsx",
      "level": "unit",
      "markers": [],
      "tests": 1
