@@ -101,8 +101,9 @@ frontend vitest and Node mocha; `scripts/verify.sh --list` shows what would run.
    rows; the upgrade suite with runs in flight; isolation lane once QA-25's runner exists (until then the release
    notes say runc only was verified).
 5. **Counts only grow** (the execution plan §5 regression rule): a test removed must be named in the PR with the test
-   that replaces it; `scripts/harness_test_inventory.py --base` lists each removal in the PR's job summary, with a
-   warning on the PR.
+   that replaces it; `scripts/harness_test_inventory.py --base` lists files that are gone or have fewer tests in the
+   PR's job summary, with a warning on the PR. It compares counts per file, so it does not see one test swapped for
+   another in the same file.
 6. **Skips:** a real-service lane fails on any skip (backend matrix rule; `PXH_REQUIRE_DOCKER=1` for Docker). A
    platform skip (no `runsc`, no KVM) is allowed only with a reason string naming the
    lane that runs the case.
