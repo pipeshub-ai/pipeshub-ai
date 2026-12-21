@@ -2,12 +2,17 @@
 
 The ArangoDB and Neo4j clients decorate their query methods with :func:`query_logged`; the Postgres runtime calls
 :func:`query_ended` per statement. The record is an operation record: it does not mark the exception as logged, so the layer
-that handles the failure still writes its own line, with the one stack. It never carries the driver's text or the query.
+that handles the failure still writes its own line, with the one stack. It never carries the driver's text or a bound value: a
+statement is written as its template (:func:`statement_template`), with its fingerprint.
 """
 
 import functools
+import hashlib
+import inspect
+import json
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -38,6 +43,66 @@ def _threshold(environ: Mapping[str, str]) -> int:
 def slow_query_ms() -> int:
     """The current ``DB_SLOW_QUERY_MS``, read per call: some services import this module before they load ``.env``."""
     return _threshold(os.environ)
+
+
+def slow_query_level(default: int = logging.WARNING) -> int:
+    """``DB_SLOW_QUERY_LEVEL``: ``INFO`` or ``WARNING`` for every ``db.query.slow`` record; unset or anything else means
+    *default* (WARNING for the graph and Postgres clients, as before the setting existed)."""
+    return {"INFO": logging.INFO, "WARNING": logging.WARNING, "WARN": logging.WARNING}.get(
+        os.environ.get("DB_SLOW_QUERY_LEVEL", "").strip().upper(), default
+    )
+
+
+DB_SYSTEMS = {"arango": "arangodb", "postgres": "postgresql"}
+"""``db_system`` of a ``backend`` whose name differs from it: the store's name as every slow-query record spells it."""
+
+STATEMENT_CHARS = 2000
+PARAMETER_CHARS = 200
+# A backtick-quoted name is kept; a quoted string becomes "?".
+_LITERAL = re.compile(r"""(`(?:[^`]|``)*`)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*["]""", re.DOTALL)
+_NUMBER = re.compile(r"(?<![\w$`])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w`])")
+_LIST = re.compile(r"\[\s*\?(?:\s*,\s*\?)*\s*\]")
+
+
+def statement_template(text: str) -> str:
+    """A statement without its literals: every quoted string and number is ``?`` (a list of them ``[?..]``, whatever its length) and white space is
+    single, so one statement built with different values has one template. ``$name`` parameters stay as written.
+
+    It is a text rule, not a parser: a value written into a name (a label or property built from data), a comment or an
+    unterminated quote is not recognised as a literal and stays."""
+    text = _LITERAL.sub(lambda m: m.group(1) or "?", text)
+    return _LIST.sub("[?..]", " ".join(_NUMBER.sub("?", text).split()))
+
+
+def statement_fingerprint(template: str) -> str:
+    """Sixteen hex characters that name a statement template: the same for every run of one statement, in every process."""
+    return hashlib.sha256(template.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _statement_shown() -> bool:
+    """``DB_SLOW_QUERY_STATEMENT``: ``off`` leaves the template out and keeps the fingerprint."""
+    return os.environ.get("DB_SLOW_QUERY_STATEMENT", "").strip().lower() not in ("off", "false", "0", "fingerprint")
+
+
+def _parameters_shown() -> bool:
+    """``DB_SLOW_QUERY_PARAMETERS``: ``true`` adds the bound values. Off unless asked for: they are the deployment's data."""
+    return os.environ.get("DB_SLOW_QUERY_PARAMETERS", "").strip().lower() in ("true", "1", "on", "yes")
+
+
+def _statement_fields(text: object, parameters: object, facts: Mapping[str, object] | None, sent: int) -> dict[str, object]:
+    """The fields that name the statement of a call: its fingerprint, its template, and what the server said of it."""
+    if not isinstance(text, str) or not text:
+        return {}
+    template = statement_template(text)
+    fields: dict[str, object] = {"fingerprint": statement_fingerprint(template)}
+    if _statement_shown():
+        fields["statement"] = template if len(template) <= STATEMENT_CHARS else template[:STATEMENT_CHARS] + "..."
+    if facts:
+        fields.update(facts, statements=sent)
+    if isinstance(parameters, Mapping) and parameters and _parameters_shown():
+        shown = {str(k): (v if isinstance(v, (bool, int, float)) or v is None else str(v)[:PARAMETER_CHARS]) for k, v in parameters.items()}
+        fields["parameters"] = json.dumps(shown, default=str, sort_keys=True)[:STATEMENT_CHARS]
+    return fields
 
 
 CALLER_FRAME: ContextVar[FrameType | None] = ContextVar("db_query_caller_frame", default=None)
@@ -119,7 +184,7 @@ def query_ended(
             threshold = slow_query_ms()
             if not threshold or duration_ms < threshold:
                 return
-            event, level = "db.query.slow", logging.WARNING
+            event, level = "db.query.slow", slow_query_level()
             fields["threshold_ms"] = threshold
         else:
             code, cls, extra, hide_text = _described(describe, exc)
@@ -136,7 +201,10 @@ def query_ended(
         name = f"{caller.f_globals.get('__name__', '').rsplit('.', 1)[-1]}.{caller.f_code.co_qualname}" if caller else "unknown"
         record = logger.makeRecord(
             logger.name, level, where.f_code.co_filename, where.f_lineno, event, (), None, where.f_code.co_name,
-            event_fields(event, {"backend": backend, "op": op, **fields, "caller": name, "duration_ms": duration_ms}),
+            event_fields(event, {
+                "backend": backend, "db_system": DB_SYSTEMS.get(backend, backend), "op": op, **fields, "caller": name,
+                "duration_ms": duration_ms,
+            }),
         )
         logger.handle(record)
     except Exception:
@@ -150,11 +218,37 @@ def query_ended(
 _server_ms: ContextVar[list[int] | None] = ContextVar("db_query_server_ms", default=None)
 
 
-def note_server_ms(ms: int) -> None:
-    """Called by a client with the server-side time of one statement it ran for the call being timed."""
+# What the server's summary said of the statement the server spent longest on, for the same call: a holder for the same reason.
+_facts: ContextVar[dict[str, object] | None] = ContextVar("db_query_facts", default=None)
+
+
+def note_server_ms(ms: int, /, **facts: object) -> None:
+    """Called by a client with the server-side time of one statement it ran for the call being timed, and whatever else the
+    server's summary says of it (``rows``, ``database``, ``query_type``, ...; ``None`` values are left out)."""
     holder = _server_ms.get()
-    if holder is not None:
-        holder.append(max(0, int(ms)))
+    if holder is None:
+        return
+    ms = max(0, int(ms))
+    kept = _facts.get()
+    if kept is not None and facts and ms >= max(holder, default=0):
+        kept.clear()
+        kept.update({k: v for k, v in facts.items() if v is not None})
+    holder.append(ms)
+
+
+def _argument(method: Callable[..., object], names: tuple[str, ...]) -> tuple[str, int] | None:
+    """(name, position after ``self``) of the first parameter of *method* called one of *names*."""
+    try:
+        parameters = list(inspect.signature(method).parameters)[1:]
+    except (TypeError, ValueError):
+        return None
+    return next(((name, parameters.index(name)) for name in names if name in parameters), None)
+
+
+def _passed(where: tuple[str, int] | None, args: tuple[object, ...], kwargs: Mapping[str, object]) -> object:
+    if where is None:
+        return None
+    return kwargs[where[0]] if where[0] in kwargs else args[where[1]] if where[1] < len(args) else None
 
 
 def query_logged(
@@ -165,22 +259,36 @@ def query_logged(
     Placed outside the client's own retries, so a retry it wins writes nothing. A cancellation is not a query failure.
     """
     def wrap(method: Callable[..., Awaitable[_T]]) -> Callable[..., Awaitable[_T]]:
+        # A method that takes its statement as ``query`` has the record name it (``fingerprint``, ``statement``).
+        query_at, parameters_at = _argument(method, ("query",)), _argument(method, ("parameters", "bind_vars"))
+
+        def statement(args: tuple[object, ...], kwargs: Mapping[str, object], facts: Mapping[str, object], sent: int) -> dict[str, object]:
+            try:
+                return _statement_fields(_passed(query_at, args, kwargs), _passed(parameters_at, args, kwargs), facts, sent)
+            except Exception:
+                return {}  # a statement that cannot be described costs its fields, not the record
+
         @functools.wraps(method)
         async def run(self: Any, *args: object, **kwargs: object) -> _T:  # noqa: ANN401
             started = time.perf_counter()
             holder: list[int] = []
+            facts: dict[str, object] = {}
             token = _server_ms.set(holder)
+            noted = _facts.set(facts)
             try:
                 result = await method(self, *args, **kwargs)
             except Exception as e:
-                query_ended(self.logger, backend, op, started, e, describe=describe, skip=skip)
+                query_ended(self.logger, backend, op, started, e, describe=describe, skip=skip, **statement(args, kwargs, {}, 0))
                 raise
             finally:
                 _server_ms.reset(token)
+                _facts.reset(noted)
             threshold = slow_query_ms()
             if threshold and (time.perf_counter() - started) * 1000 >= threshold:
-                extra = {"server_ms": sum(holder)} if holder else {}
-                query_ended(self.logger, backend, op, started, describe=describe, skip=skip, **extra)
+                extra: dict[str, object] = {"server_ms": sum(holder)} if holder else {}
+                query_ended(
+                    self.logger, backend, op, started, describe=describe, skip=skip, **extra, **statement(args, kwargs, facts, len(holder)),
+                )
             return result
         return run
     return wrap
