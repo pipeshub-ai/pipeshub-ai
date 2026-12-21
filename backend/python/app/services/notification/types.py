@@ -33,6 +33,11 @@ class NotificationType(str, Enum):
     # Agent toolsets ("Actions") — distinct from connectors.
     TOOLSET_AUTH_ERROR = "TOOLSET_AUTH_ERROR"
     ARTIFACT_SHARED = "ARTIFACT_SHARED"
+    CONNECTOR_DELETED = "CONNECTOR_DELETED"
+    CONNECTOR_TOGGLED_BY_ADMIN = "CONNECTOR_TOGGLED_BY_ADMIN"
+    # A personal connector was shared with a user, or the share was taken away.
+    CONNECTOR_SHARED = "CONNECTOR_SHARED"
+    CONNECTOR_SHARE_REVOKED = "CONNECTOR_SHARE_REVOKED"
     # Code runs in chat kept waiting for a sandbox, were refused, or recovered.
     SANDBOX_CAPACITY_WARNING = "SANDBOX_CAPACITY_WARNING"
     SANDBOX_CAPACITY_CRITICAL = "SANDBOX_CAPACITY_CRITICAL"
@@ -40,6 +45,8 @@ class NotificationType(str, Enum):
     # Indexing: a model provider key put on hold after several documents kept failing on it, and its end.
     INDEXING_PROVIDER_ON_HOLD = "INDEXING_PROVIDER_ON_HOLD"
     INDEXING_PROVIDER_HOLD_RELEASED = "INDEXING_PROVIDER_HOLD_RELEASED"
+    # Chats kept failing on an org's AI model provider.
+    LLM_PROVIDER_FAILING = "LLM_PROVIDER_FAILING"
 
 class NotificationStatus(str, Enum):
     UNREAD = "unread"
