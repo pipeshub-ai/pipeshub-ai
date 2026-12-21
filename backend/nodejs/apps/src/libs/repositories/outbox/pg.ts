@@ -5,6 +5,7 @@
  * row is held back while an older one about the same entity (`ordering_key`) is undelivered.
  */
 import { system, orgContextStorage } from '../../context/orgContext';
+import { withRequestIdHeader } from '../../context/request-context';
 import { Tx as PgKernelTx, withJobsUow } from '../../db';
 import { InternalServerError } from '../../errors/http.errors';
 import { stripNul } from '../strip-nul';
@@ -96,7 +97,11 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
         throw new InternalServerError(
           'an outbox event is appended inside an organisation',
         );
-      const e = stripNul(event, 'outbox', 'event');
+      const e = stripNul(
+        { ...event, headers: withRequestIdHeader(event.headers) },
+        'outbox',
+        'event',
+      );
       wakeAfterCommit(k);
       await k.query(
         `/* pipeshub:platform.outbox_append */ INSERT INTO platform.outbox
@@ -125,7 +130,13 @@ export class PgOutboxRepository implements OutboxRepository, Importable {
         throw new InternalServerError(
           'an outbox event is appended inside an organisation',
         );
-      const rows = events.map((event) => stripNul(event, 'outbox', 'event'));
+      const rows = events.map((event) =>
+        stripNul(
+          { ...event, headers: withRequestIdHeader(event.headers) },
+          'outbox',
+          'event',
+        ),
+      );
       wakeAfterCommit(k);
       // One statement for the whole write, however many conversations it changed; ids follow the order given.
       await k.query(

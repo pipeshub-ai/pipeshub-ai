@@ -34,6 +34,14 @@ describe('conversation change rows on MongoDB (review of #8109)', () => {
     }
   });
 
+  it('a change row carries the id of the request that wrote it, so its delivery stays in that chain', async () => {
+    const insert = sinon.stub(OutboxEvent, 'insertMany').resolves([] as never);
+    const id = newRequestId('append');
+    await inRequestContext(id, () => appendChanges([change], undefined));
+    const [row] = insert.firstCall.args[0] as unknown as Array<{ headers: Record<string, string> }>;
+    expect(row!.headers).to.deep.equal({ eventType: 'conversation.changed', 'x-request-id': id });
+  });
+
   it('in a transaction a failed append fails it, so the write and its row roll back together', async () => {
     sinon
       .stub(transactionWrites, 'insert')

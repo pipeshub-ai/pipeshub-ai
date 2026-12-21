@@ -16,6 +16,11 @@ import {
 } from '../../../../src/libs/repositories/outbox';
 import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema';
 import { outboxAppended } from '../../../../src/libs/repositories/outbox/wake';
+import {
+  getRootId,
+  runWithRequestContext,
+  withRequestIdHeader,
+} from '../../../../src/libs/context/request-context';
 
 function makeLogger() {
   return {
@@ -107,6 +112,26 @@ describe('OutboxDispatcher', () => {
       value: '{"eventType":"userAdded"}',
     });
     expect(update.firstCall.args[1].$set.status).to.equal('published');
+  });
+
+  it('delivers an event under the id of the request that stored it, or a fresh sys- root', async () => {
+    const stored = runWithRequestContext({ rootId: 'web-abc' }, () =>
+      withRequestIdHeader({ eventType: 'userAdded' }),
+    );
+    expect(stored).to.deep.equal({ eventType: 'userAdded', 'x-request-id': 'web-abc' });
+    expect(withRequestIdHeader({ eventType: 'x' })).to.deep.equal({ eventType: 'x' });
+
+    stubClaims([row({ headers: stored }), row()]);
+    const seen: (string | undefined)[] = [];
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async () => {
+        seen.push(getRootId());
+      }),
+    });
+    await new OutboxDispatcher(producer as any, makeLogger() as any).drain();
+
+    expect(seen[0]).to.equal('web-abc');
+    expect(seen[1]).to.match(/^sys-/);
   });
 
   it('keeps a failed event for another try instead of losing it', async () => {
