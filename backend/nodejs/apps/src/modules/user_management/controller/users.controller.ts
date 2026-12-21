@@ -178,6 +178,7 @@ import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
+import { eventIsLive } from '../../notification/registry/notification-emitter';
 import {
   AUTH_ACCOUNT_UNLOCKED,
   USER_REMOVED,
@@ -3166,6 +3167,7 @@ export class UserController {
     orgId: string,
   ): Promise<void> {
     try {
+      if (!eventIsLive('user.invited')) return;
       if (!user.email || isDemoAccountEmail(user.email)) return;
       const authResult = await this.authService.passwordMethodEnabled(
         fetchConfigJwtGenerator(user._id, orgId, this.config.scopedJwtSecret),

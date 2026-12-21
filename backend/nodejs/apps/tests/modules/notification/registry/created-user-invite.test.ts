@@ -82,6 +82,20 @@ describe('a user created through POST /users gets the invite mail (S10)', () => 
     expect(unknown.sendMail.called).to.equal(false);
   });
 
+  it('sends nothing when the invite kind is switched off', async () => {
+    const { sendMail, invite } = fakeController({
+      statusCode: 200,
+      data: { isPasswordAuthEnabled: true },
+    });
+    process.env.NOTIFICATION_EVENTS_DISABLED = 'user.invited';
+    try {
+      await invite(USER);
+    } finally {
+      delete process.env.NOTIFICATION_EVENTS_DISABLED;
+    }
+    expect(sendMail.called).to.equal(false);
+  });
+
   it('never throws when the lookup fails', async () => {
     const { invite, self } = fakeController({ statusCode: 200 });
     self.authService.passwordMethodEnabled.rejects(new Error('down'));
