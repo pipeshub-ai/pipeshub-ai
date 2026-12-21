@@ -153,6 +153,12 @@ const EXEMPT: readonly Exempt[] = [
     line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
     why: 'text on a solid fill',
   },
+  { file: 'app/(main)/components/getting-started/guide.tsx', line: "color: 'var(--gray-1)',", why: 'text on a solid fill' },
+  {
+    file: 'app/(main)/components/getting-started/guide.tsx',
+    line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
+    why: 'text on a solid fill',
+  },
   { file: 'app/components/ui/segmented-tabs.tsx', line: "color: item.disabled ? 'var(--gray-7)'", why: 'disabled control' },
   {
     file: 'app/(main)/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel.tsx',
