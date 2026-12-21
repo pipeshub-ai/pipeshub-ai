@@ -148,6 +148,21 @@ async def test_a_notice_that_never_returns_does_not_hold_the_lease(stuck_at: str
 
 
 @pytest.mark.asyncio
+async def test_a_count_read_that_never_returns_leaves_the_stored_count() -> None:
+    async def stuck(*_: object, **__: object) -> None:
+        await asyncio.sleep(30)
+
+    graph = MagicMock()
+    graph.get_document = stuck
+    with patch.object(sync_runner, "_NOTICE_TIMEOUT_S", 0.01):
+        streak = await asyncio.wait_for(
+            sync_runner._failed_syncs_in_a_row(graph, LOG, "c1", SyncRunOutcome.FAILED), 5,
+        )
+
+    assert streak is None
+
+
+@pytest.mark.asyncio
 async def test_a_succeeded_run_ends_the_streak_and_mails_no_one() -> None:
     graph = _graph({ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: 5})
     with (

@@ -388,7 +388,7 @@ def resumes_interrupted_full_sync(app: dict | None) -> bool:
 # tens of seconds; a run that gives up leaves the connector showing a sync that
 # no longer runs, and the next one refused, until the service restarts.
 _IDLE_WRITE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
-# The lease is released after the failing-sync notice, so a slow broker must not hold it.
+# The lease is released after the failing-sync count and notice, so a slow graph or broker must not hold it.
 _NOTICE_TIMEOUT_S = 10.0
 
 
@@ -1079,7 +1079,8 @@ async def _failed_syncs_in_a_row(
     if outcome is not SyncRunOutcome.FAILED:
         return next_streak(None, outcome)
     try:
-        app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) or {}
+        read = graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        app = await asyncio.wait_for(read, _NOTICE_TIMEOUT_S) or {}
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="failed_syncs_read")
         return None
