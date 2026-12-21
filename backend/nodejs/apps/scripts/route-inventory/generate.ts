@@ -14,6 +14,7 @@ import 'reflect-metadata';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+import { randomBytes } from 'crypto';
 import * as os from 'os';
 import { BUILD_MODES, prepareRoutesOfThisBuild } from './routes-of-this-build';
 import { recordMountPaths, routeInventory, unionByMode } from './walk';
@@ -33,9 +34,10 @@ function outputPath(): string {
 const SWITCHES_ON: Record<string, string> = {
   AGENT_HARNESS_WORKER_ENABLED: 'true',
 };
-// Read by router factories at build time; the value is never used to sign or encrypt anything here.
+// Read by router factories at build time; the value is never used to sign or encrypt anything here. Random, so it
+// passes the weak-key checks a build may run at start-up.
 const BUILD_ONLY_ENV: Record<string, string> = {
-  SECRET_KEY: '0'.repeat(64),
+  SECRET_KEY: randomBytes(32).toString('hex'),
 };
 
 /** A stand-in for any service: every property, call or construction gives another stand-in. */
