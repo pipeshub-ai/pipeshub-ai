@@ -3564,7 +3564,6 @@ class TestVirtualAccessAndRecordLookup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method, args", [
-        ("_get_all_virtual_ids_for_connector", ("conn-1",)),
         ("_get_kb_virtual_ids_for_kb", ("kb-1",)),
     ])
     async def test_whole_scope_virtual_id_maps_read_one_row(

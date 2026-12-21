@@ -5,7 +5,7 @@ Every live path (cache off, a metadata filter, a time range, a shared timeline w
 bounded pages, and keeps what ``check_access`` admits, instead of walking the inheritance edges, which leave out a record only filed under the
 app; a member of the app (check_access's open-app-member arm) is kept as read and never asked; with a row limit at most that many others are
 asked, and one left over raises ``ReadBudgetExceeded``; a failed read raises or answers nothing for that app, never a walk. The cached map holds
-the members alone (``_app_non_members`` adds what the check admits of the rest). Real
+the candidates by record id; each request reads them again and decides them (``_decide_app_candidates``). Real
 stores, each read against the reference model: ``tests/permissions/test_app_level_search_every_path.py``.
 """
 
@@ -283,40 +283,55 @@ async def test_arango_keeps_only_what_the_access_check_admits_of_an_app_level_ap
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [None, ["v1", "v3"]])
-async def test_a_cached_app_level_map_of_members_gets_what_the_check_admits_of_the_rest(pinned: list[str] | None) -> None:
-    """The cached map holds the members, the same for every user; what the check admits of the other records is read live and merged,
-    the smallest record of each vrid winning."""
-    provider, _ = _neo4j()
-    provider._get_virtual_ids_for_connector = AsyncMock(return_value={"v1": "r0", "v3": "r3"})
-    cached = {"v2": "r2", "v1": "r1"} | ({neo4j_provider._APP_OTHERS: "1"} if pinned is None else {})
+async def test_cached_candidates_are_read_again_by_id_and_only_non_members_are_asked(pinned: list[str] | None) -> None:
+    """The cache holds candidates by record id, the same for every user. Each request reads them again by id in one statement: one
+    no longer there (deleted, given another orgId, no longer indexed) is dropped, a member is kept as read, and only the others are
+    asked of check_access. The smallest admitted record of each vrid wins."""
+    provider, seen = _neo4j([{"rows": [["v1", "r1", True], ["v1", "r0", False], ["v3", "r3", False]] + (
+        [["v2", "r2", True]] if pinned is None else [])}])
+    provider._asking_user = AsyncMock(return_value={"id": "key-1"})
+    _deciding(provider, denied=frozenset({"r3"}))
+    cached = {"r0": "v1", "r1": "v1", "r2": "v2", "r3": "v3", "gone": "v9"}
 
-    out = await provider._app_non_members("user-1", "org-1", "conn-app", cached, pinned)
+    out = await provider._decide_app_candidates("user-1", "org-1", "conn-app", cached, pinned)
 
-    assert out == {"v1": "r0", "v2": "r2", "v3": "r3"}
-    provider._get_virtual_ids_for_connector.assert_awaited_once_with(
-        "user-1", "org-1", "conn-app", None, raise_on_error=True, app_members=False,
-        **({} if pinned is None else {"virtual_record_ids": pinned}))
-
-
-@pytest.mark.asyncio
-async def test_a_cached_map_of_an_app_with_no_other_candidate_is_answered_without_a_read() -> None:
-    provider, _ = _neo4j()
-    provider._get_virtual_ids_for_connector = AsyncMock()
-
-    assert await provider._app_non_members("user-1", "org-1", "conn-app", {"v1": "r1"}) == {"v1": "r1"}
-    provider._get_virtual_ids_for_connector.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("others", "marked"), [(0, False), (2, True)])
-async def test_the_cached_map_holds_the_members_and_marks_other_candidates(others: int, marked: bool) -> None:
-    provider, seen = _neo4j([{"pairs": [["v1", "r1"]], "others": others}])
-
-    out = await provider._get_all_virtual_ids_for_connector("conn-app", org_id="org-1")
-
-    assert out == {"v1": "r1"} | ({neo4j_provider._APP_OTHERS: "1"} if marked else {})
+    assert out == ({"v1": "r0", "v2": "r2"} if pinned is None else {"v1": "r0"})
     ((query, parameters),) = seen
-    assert "AS member" in query and "BELONGS_TO]->(:App {id: $connectorId})" in query and parameters["orgId"] == "org-1"
+    assert query.lstrip().startswith("UNWIND $ids AS rid") and "BELONGS_TO]->(:App {id: $connectorId})" in query and "r.orgId = $orgId" in query
+    assert parameters["ids"] == (["gone", "r0", "r1", "r2", "r3"] if pinned is None else ["r0", "r1", "r3"])
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r0", "r3"]
+
+
+@pytest.mark.asyncio
+async def test_members_of_a_connector_the_seam_marks_are_asked_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subclass may require every candidate of a connector to be checked: then no member is kept as read, live or cached."""
+    _no_walk(monkeypatch)
+    provider, _ = _neo4j(WIDE_SEED, [{"leaves": [[True, "v1", "r1"], [True, "v2", "r2"]], "count": 2, "last": "e2"}])
+    provider._app_members_need_no_check = AsyncMock(return_value=False)
+    _deciding(provider, denied=frozenset({"r2"}))
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r1", "r2"]
+
+    provider, _ = _neo4j([{"rows": [["v1", "r1", True]]}])
+    provider._asking_user = AsyncMock(return_value={"id": "key-1"})
+    provider._app_members_need_no_check = AsyncMock(return_value=False)
+    _deciding(provider, denied=frozenset({"r1"}))
+    assert await provider._decide_app_candidates("user-1", "org-1", "conn-app", {"r1": "v1"}) == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [None, ["v1"]])
+async def test_the_cached_map_holds_every_candidate_by_record_id(pinned: list[str] | None) -> None:
+    provider, seen = _neo4j([{"pairs": [["r1", "v1"], ["r0", "v1"], ["r2", None]]}])
+    provider._execute_hinted = AsyncMock(return_value=[{"pairs": [["r1", "v1"], ["r0", "v1"], ["r2", None]]}])
+
+    out = await provider._get_all_virtual_ids_for_connector("conn-app", pinned, org_id="org-1")
+
+    assert out == {"r1": "v1", "r0": "v1"}
+    if pinned is None:
+        ((query, parameters),) = seen
+        assert "r.orgId = $orgId" in query and parameters["orgId"] == "org-1" and "BELONGS_TO" not in query
 
 
 @pytest.mark.asyncio
@@ -335,3 +350,48 @@ async def test_arango_asks_no_member_and_raises_when_a_bounded_read_is_cut() -> 
     with pytest.raises(ReadBudgetExceeded):     # three rows for a limit of two: cut, and only the member is admitted
         await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, with_dates=True, limit=2)
     assert provider.check_access.await_args.kwargs["node_ids"] == ["r1", "r2"]
+
+
+@pytest.mark.asyncio
+async def test_arango_asks_members_too_of_a_connector_the_seam_marks() -> None:
+    async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+        return [{"appWide": True, "userKey": "key-1", "rows": [
+            {"virtualRecordId": "v1", "recordId": "r1", "member": True}, {"virtualRecordId": "v2", "recordId": "r2", "member": True}]}]
+
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = execute_query
+    provider._app_members_need_no_check = AsyncMock(return_value=False)
+    _deciding(provider, denied=frozenset({"r2"}))
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r1", "r2"]
+
+
+class _Refused(Exception):
+    error_num = ArangoHTTPProvider._FORCED_HINT_REFUSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [False, True], ids=["hinted", "hint-refused"])
+async def test_an_arango_pinned_read_finds_its_records_by_the_virtual_record_id_index(refused: bool) -> None:
+    """The pinned read forces the (virtualRecordId, orgId) index, found by its fields: left to the planner it scanned the connector.
+    An index dropped after its name was found is read again without the hint, and looked up again later."""
+    hint = 'OPTIONS { indexHint: "idx_vrid_org", forceIndexHint: true }'
+    sent: list[str] = []
+
+    async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
+        sent.append(query)
+        if refused and hint in query:
+            raise _Refused("forced index hint refused")
+        return [{"appWide": False, "rows": [{"virtualRecordId": "v1", "recordId": "r1"}]}]
+
+    provider = ArangoHTTPProvider(MagicMock(), MagicMock())
+    provider.execute_query = execute_query
+    provider._records_index_hint = AsyncMock(return_value=hint)
+    provider._forget_records_index = MagicMock()
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn", raise_on_error=True, virtual_record_ids=["v1"]) == {"v1": "r1"}
+    provider._records_index_hint.assert_awaited_once_with(["virtualRecordId", "orgId"])
+    assert hint in sent[0] and "record.virtualRecordId == v AND record.orgId == @orgId" in sent[0]
+    assert len(sent) == (2 if refused else 1) and (not refused or hint not in sent[1])
+    assert provider._forget_records_index.call_count == (1 if refused else 0)

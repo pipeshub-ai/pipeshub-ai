@@ -738,6 +738,7 @@ def _aql_granted_hop(child: str, parent: str, tag: str, *, navigation: bool) -> 
 
 # Whether the App opens everything to whoever is gated in; `kh_app` must be in scope.
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
+_PINNED_INDEX_FIELDS = ["virtualRecordId", "orgId"]  # the index a pinned connector read finds its records by
 # check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a ``record`` of the app ``@connectorId`` with the request's orgId, which the
 # user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
 _AQL_APP_MEMBER = (
@@ -30208,6 +30209,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         bind_vars["anchorOrgId"] = org_id
         return f"FILTER {var}.userId == @userId FILTER {aql_user_in_org(var, '@anchorOrgId')} LIMIT 1"
 
+    async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
+        """Whether a member of this app-level connector (``_AQL_APP_MEMBER``) is admitted as read, without asking check_access.
+        Extension point: a subclass may require every candidate of a connector to be checked."""
+        return True
+
     async def _admitted_rows(self, user_key: str | None, org_id: str, rows: list[dict]) -> list[dict]:
         """Of these rows, those whose ``recordId`` ``check_access`` admits ``user_key`` (a placeholder is not admitted), asked in
         chunks; the user's grants are read once."""
@@ -30376,6 +30382,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 wide_cut = "FILTER record.virtualRecordId != null\n                        LIMIT @wideLimit"
             wide_kept = "FILTER record.orgId == @orgId\n                        " + kept_rows(wide_cut, f", member: {_AQL_APP_MEMBER}")
             seeds = "UNION_DISTINCT(directGrants, groupGrants, groupGrantsPermissionEdge, orgGrants, appGrant)"
+            pin_hint = ""
             if virtual_record_ids is None:
                 # Each arm filters before it reads: a subquery of a ternary is run whichever way it goes.
                 walk = f"""LET allPairs = APPEND((
@@ -30392,11 +30399,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ))"""
             else:
                 bind_vars["vrids"] = virtual_record_ids
+                # Each id read by the (virtualRecordId, orgId) index: left to the planner, the connector's index scans the connector.
+                pin_hint = await self._records_index_hint(_PINNED_INDEX_FIELDS)
                 walk = f"""LET seedIds = {seeds}
             LET allPairs = (
                 FOR v IN @vrids
-                    FOR record IN {CollectionNames.RECORDS.value}
-                        FILTER record.virtualRecordId == v
+                    FOR record IN {CollectionNames.RECORDS.value} {pin_hint}
+                        FILTER record.virtualRecordId == v AND record.orgId == @orgId
                         FILTER appWide ? record.orgId == @orgId : LENGTH(
                             FOR ancestor IN 0..{ACCESS_WALK_MAX_DEPTH} OUTBOUND record {CollectionNames.INHERIT_PERMISSIONS.value}
                                 OPTIONS {{uniqueVertices: "global", order: "bfs"}}
@@ -30487,14 +30496,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             """
 
             query_start = time.time()
-            answer = (await self.execute_query(query, bind_vars=bind_vars) or [{}])[0] or {}
+            try:
+                answer = (await self.execute_query(query, bind_vars=bind_vars) or [{}])[0] or {}
+            except Exception as refused:
+                # The forced index was dropped after its name was found: read without the hint, look the index up again later.
+                if not pin_hint or getattr(refused, "error_num", None) != self._FORCED_HINT_REFUSED:
+                    raise
+                self._forget_records_index(_PINNED_INDEX_FIELDS)
+                answer = (await self.execute_query(query.replace(pin_hint, ""), bind_vars=bind_vars) or [{}])[0] or {}
             results = answer.get("rows") or []
             if answer.get("appWide"):
                 # An app-level app admits a record the walk does not reach (RULE-K01, RULE-K02): its members are admitted as read,
                 # and check_access decides the other candidates, so the read is what the check admits.
                 cut = limit is not None and virtual_record_ids is None and len(results) > limit
-                members = [r for r in results if r.get("member")]
-                results = members + await self._admitted_rows(answer.get("userKey"), org_id, [r for r in results if not r.get("member")])
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                members = [r for r in results if r.get("member") and trusted]
+                results = members + await self._admitted_rows(answer.get("userKey"), org_id,
+                                                              [r for r in results if not (r.get("member") and trusted)])
                 if cut and len(results) < limit:
                     raise ReadBudgetExceeded()     # candidates left past the budget: the read cannot say it is complete
                 results = results if limit is None or not with_dates else results[:limit]
@@ -30975,6 +30993,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             return [], False
         wide = gate_opens_every_record(
             await self.get_gated_apps(str(user.get("_key") or user.get("id") or ""), org_id), connector_ids, exclude_app_ids)
+        # an app whose members must each be checked is read by the connector read above alone, which asks check_access of all of them
+        wide = [a for a in wide if await self._app_members_need_no_check(org_id, a)]
         members = await bounded_vrids(
             [functools.partial(self._app_member_rows, org_id, app_id, tr, row_limit, filed=filed)
              for app_id in wide for filed in (False, True)], tr, row_limit)

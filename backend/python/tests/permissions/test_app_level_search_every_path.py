@@ -134,17 +134,14 @@ async def listed(provider: Any, ns: Namespace, w: World, read: str, org: str | N
     return {ns.local(v): ns.local(r) for v, r in found.items()}
 
 
-def members(w: World, prefix: str) -> dict[str, str]:
-    """The records check_access admits by its open-app-member arm alone (R12), the smallest indexed one of each virtual record id: what
-    the cached map of A holds, the same for every user who passes A's gate."""
+def members(w: World, prefix: str) -> set[str]:
+    """The records of A check_access admits by its open-app-member arm (R12): what the read keeps without asking it, for every user who
+    passes A's gate."""
     graph, ns = compile_world(w, prefix), Namespace(prefix)
     store = oracle.Store(graph)
     who = oracle.viewer(store, ns.id(VIEWER), ns.org)
-    out: dict[str, str] = {}
-    for n in sorted((n for n in w.nodes if n.kind == "record" and n.connector == "A" and n.indexing == "COMPLETED"), key=lambda n: n.id):
-        if oracle.verdict(store, who, ns.id(n.id)).reason == "R12:open-app-member":
-            out.setdefault(n.vrid or f"v-{n.id}", n.id)
-    return out
+    return {n.id for n in w.nodes if n.kind == "record" and n.connector == "A"
+            and oracle.verdict(store, who, ns.id(n.id)).reason == "R12:open-app-member"}
 
 
 def findings(name: str, w: World, prefix: str, got: dict[str, Any]) -> list[str]:
@@ -204,11 +201,12 @@ async def test_neo4j_lists_what_the_access_check_admits_of_an_app_level_connecto
             neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
             got |= {f"cache on, {read}": await listed(neo4j_provider, ns, w, read) for read in CACHED_READS}
             found += findings(name, w, prefix, got)
-            # the member arm the read decides itself equals check_access's (the cached map holds it)
-            cached = await neo4j_provider._get_all_virtual_ids_for_connector(ns.id("A"), org_id=ns.org)
-            cached.pop(neo4j_module._APP_OTHERS, None)      # the mark that the app has other candidates, not a record
-            if {ns.local(v): ns.local(r) for v, r in cached.items()} != members(w, prefix):
-                found.append(f"{name} / members: got {cached}, check_access admits {members(w, prefix)} by membership")
+            # the member arm the read decides itself (_CYPHER_APP_MEMBER) equals check_access's
+            rows = await neo4j_provider.client.execute_query(
+                f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE r.orgId = $orgId AND {neo4j_module._CYPHER_APP_MEMBER} RETURN r.id AS id",
+                parameters={"connectorId": ns.id("A"), "orgId": ns.org}, plain=True)
+            if (got_members := {ns.local(r["id"]) for r in rows}) != members(w, prefix):
+                found.append(f"{name} / members: got {got_members}, check_access admits {members(w, prefix)} by membership")
         assert expected(ws["filed_and_walked"], layer._prefix[ws["filed_and_walked"]], "cache off") == {
             "v-alone": "alone", "v-filed": "filed", "v-walked": "walked"}
         assert not found, "\n".join(found)
@@ -234,3 +232,46 @@ async def test_arango_lists_what_the_access_check_admits_of_an_app_level_connect
             if w in layer._prefix:
                 await _drop_category_arango(arango_provider, layer._prefix[w])
         await layer.release(list(ws.values()))
+
+
+def stale_world() -> World:
+    """u passes A's gate; five records belong to A, and one sits under a group of A without belonging to A."""
+    return World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"),), nodes=(
+        A, *(Node(f"m{i}", "record", connector="A", belongs=("A",)) for i in range(1, 6)),
+        Node("S", "group", connector="A", parents=(Parent("A"),), belongs=("A",)),
+        Node("inS", "record", connector="A", parents=(Parent("S"),), belongs=("S",))))
+
+
+async def test_neo4j_a_warm_cache_follows_each_change_to_a_cached_record(neo4j_provider, neo4j_settings) -> None:
+    """The cached candidates are read again on each request: after a record stops belonging to A, is deleted, deleted at the source, or
+    takes another orgId, and after u loses A's gate, the warm cached read (whole and pinned) equals check_access, with no invalidation."""
+    layer = neo4j_layer(neo4j_provider, neo4j_settings)
+    w = stale_world()
+    kept = getattr(neo4j_provider, "accessible_records_cache", None)
+    neo4j_provider.accessible_records_cache = AccessibleRecordsCache(MagicMock(), FakeRedis(), 300, True)
+    try:
+        await layer.preload([w])
+        ns = Namespace(layer._prefix[w])
+
+        async def admitted() -> dict[str, str]:
+            return {v: r for v, r in (await layer.cited(w, VIEWER, _vrids(w), True)).items() if r}
+
+        assert await listed(neo4j_provider, ns, w, "cache off") == await admitted() != {}      # the entry is written
+        driver = AsyncGraphDatabase.driver(neo4j_settings["uri"], auth=(neo4j_settings["username"], neo4j_settings["password"]))
+        try:
+            async with driver.session(database=neo4j_settings["database"]) as session:
+                await session.run("MATCH (r:Record {id: $id})-[e:BELONGS_TO]->(:App) DELETE e", id=ns.id("m1"))
+                await session.run("MATCH (r:Record {id: $id}) SET r.isDeleted = true", id=ns.id("m2"))
+                await session.run("MATCH (r:Record {id: $id}) SET r.isDeletedAtSource = true", id=ns.id("m3"))
+                await session.run("MATCH (r:Record {id: $id}) SET r.orgId = $other", id=ns.id("m4"), other=f"{ns.org}-X")
+            want = await admitted()
+            assert await listed(neo4j_provider, ns, w, "cache off") == want
+            assert await listed(neo4j_provider, ns, w, "pinned") == want
+            async with driver.session(database=neo4j_settings["database"]) as session:
+                await session.run("MATCH (:User {id: $u})-[e:USER_APP_RELATION]->(:App {id: $a}) DELETE e", u=ns.id(VIEWER), a=ns.id("A"))
+            assert await listed(neo4j_provider, ns, w, "cache off") == {}
+        finally:
+            await driver.close()
+    finally:
+        neo4j_provider.accessible_records_cache = kept
+        await layer.release([w])
