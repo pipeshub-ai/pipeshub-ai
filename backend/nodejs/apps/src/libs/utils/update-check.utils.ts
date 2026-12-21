@@ -23,6 +23,8 @@ export interface UpdateStatus {
   latest: Release | null;
   updateAvailable: boolean;
   checkedAt: string | null;
+  /** The `--version` this Docker Compose install upgrades with: slim installs pull the `-slim` tag. */
+  upgradeTag: string | null;
 }
 
 export type FetchLatest = () => Promise<unknown>;
@@ -32,6 +34,16 @@ export function updateCheckEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return !OFF_VALUES.has((env.UPDATE_CHECK ?? '').trim().toLowerCase());
+}
+
+/** The slim release image says so (Dockerfile IMAGE_VARIANT), so a slim install stays on `X.Y.Z-slim`. */
+export function upgradeTag(
+  version: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return (env.PIPESHUB_IMAGE_VARIANT ?? '').trim() === 'slim'
+    ? `${version}-slim`
+    : version;
 }
 
 type Parsed = { core: [number, number, number]; pre: boolean };
@@ -121,6 +133,7 @@ export class UpdateChecker {
         latest: null,
         updateAvailable: false,
         checkedAt: null,
+        upgradeTag: null,
       };
     }
     // Awaited, so a stale answer is never served; failures retry at most hourly, so this waits rarely.
@@ -133,6 +146,8 @@ export class UpdateChecker {
         this.latest !== null && isNewer(this.latest.version, current),
       checkedAt:
         this.checkedAt === null ? null : new Date(this.checkedAt).toISOString(),
+      upgradeTag:
+        this.latest === null ? null : upgradeTag(this.latest.version, this.env),
     };
   }
 

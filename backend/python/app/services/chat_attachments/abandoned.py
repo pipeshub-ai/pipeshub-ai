@@ -22,6 +22,7 @@ from app.services.chat_attachments.erasure import AttachmentEraser
 from app.services.chat_attachments.uploads import AWAITING_SEND_FIELD
 from app.services.janitor.task import BatchResult, JanitorContext
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -59,7 +60,7 @@ class NodeCarriedLookup:
         try:
             async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    url, json={"recordIds": record_ids}, headers={"Authorization": f"Bearer {token}"},
+                    url, json={"recordIds": record_ids}, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                 )
         except httpx.HTTPError as exc:
             raise CarriedLookupError(type(exc).__name__) from exc

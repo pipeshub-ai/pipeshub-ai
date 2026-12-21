@@ -1568,9 +1568,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-es")
 
 
 async def _invalid_ai_mode_env(request: Request, exc: InvalidAiModeEnv) -> JSONResponse:

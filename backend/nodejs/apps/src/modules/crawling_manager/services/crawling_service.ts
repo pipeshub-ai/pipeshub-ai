@@ -9,6 +9,7 @@ import {
   getNextMillis,
 } from 'bullmq';
 import { Logger } from '../../../libs/services/logger.service';
+import { getRootId } from '../../../libs/context/request-context';
 import { withCause } from '../../../libs/errors/base.error';
 import {
   BadRequestError,
@@ -78,6 +79,12 @@ const connectorTypeKey = (connector: string): string =>
 /** Whether two spellings of a connector type name the same one. */
 const sameConnectorType = (a: string, b: string): boolean =>
   connectorTypeKey(a) === connectorTypeKey(b);
+
+/** Job data as the status endpoints return it: the scheduling request's id is for logs only. */
+function publicJobData(data: CrawlingJobData): CrawlingJobData {
+  const { requestId: _requestId, ...rest } = data;
+  return rest;
+}
 
 @injectable()
 export class CrawlingSchedulerService {
@@ -199,11 +206,19 @@ export class CrawlingSchedulerService {
   // but accepts/uses `number` in RepeatOptions input; we coerce to number.
   private repeatOptsMatch(
     a:
-      | { pattern?: string | null; every?: number | string | null; tz?: string | null }
+      | {
+          pattern?: string | null;
+          every?: number | string | null;
+          tz?: string | null;
+        }
       | null
       | undefined,
     b:
-      | { pattern?: string | null; every?: number | string | null; tz?: string | null }
+      | {
+          pattern?: string | null;
+          every?: number | string | null;
+          tz?: string | null;
+        }
       | null
       | undefined,
   ): boolean {
@@ -272,7 +287,9 @@ export class CrawlingSchedulerService {
         const inner = scheduleConfig.scheduleConfig;
         const intervalMinutes = Number(inner?.intervalMinutes);
         if (!Number.isFinite(intervalMinutes) || intervalMinutes < 1) {
-          throw new BadRequestError('intervalMinutes must be a positive integer');
+          throw new BadRequestError(
+            'intervalMinutes must be a positive integer',
+          );
         }
         return {
           every: Math.floor(intervalMinutes) * 60 * 1000,
@@ -326,6 +343,7 @@ export class CrawlingSchedulerService {
       userId,
       timestamp: new Date(),
       metadata: options.metadata,
+      requestId: getRootId(),
     };
 
     const jobOptions: JobsOptions = {
@@ -621,6 +639,7 @@ export class CrawlingSchedulerService {
         orgId,
         userId,
         timestamp: new Date(),
+        requestId: getRootId(),
       };
       await this.queue.add(jobName, jobData, {
         priority: 5,
@@ -848,7 +867,7 @@ export class CrawlingSchedulerService {
     const jobStatus: JobStatus = {
       id: mostRecentJob.id,
       name: mostRecentJob.name,
-      data: mostRecentJob.data,
+      data: publicJobData(mostRecentJob.data),
       progress: mostRecentJob.progress,
       delay: mostRecentJob.delay,
       timestamp: mostRecentJob.timestamp,
@@ -914,7 +933,7 @@ export class CrawlingSchedulerService {
         jobStatuses.push({
           id: job.id,
           name: job.name,
-          data: job.data,
+          data: publicJobData(job.data),
           progress: job.progress,
           delay: job.delay,
           timestamp: job.timestamp,
