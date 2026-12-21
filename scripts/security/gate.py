@@ -22,8 +22,9 @@ Parts (each reports pass, fail or skip with the reason; the gate fails when any 
 `--full` scans the whole tree instead of the change and reports the counts without failing on the backlog
 (the nightly run); hardening and charts still fail. Every scanner is pinned: gitleaks and Trivy by a sha256 in
 tools.json, semgrep, zizmor and PyYAML by the hashes in tools.lock. A wrong hash, a failed download or a missing tool
-fails the gate; nothing is skipped silently and no check retries until green. The gate reads no registry and no rule
-service: only the pinned downloads need the network.
+fails the gate; nothing is skipped silently and no check retries until green. Every file the gate reads or hands to
+a tool (its configs, pins, rules and scripts) must be a regular file, or its part fails. The gate reads no registry
+and no rule service: only the pinned downloads need the network.
 
 Environment: GATE_TOOLS_DIR (where the pinned tools are installed), GATE_TOOLS_FROM_PATH=1 (use the tools already on
 PATH instead of installing them: a laptop, never CI), GATE_TOOLS_JSON (a different pin file, for tests).
@@ -112,6 +113,29 @@ def unreadable(changes: dict[str, tuple[str, str]], paths: list[str]) -> list[st
     return [p for p in paths if changes[p][1] not in (*REGULAR_MODES, DELETED_MODE)]
 
 
+def gate_file(path: Path) -> Path:
+    """A file the gate reads or hands to a scanner or interpreter, refused unless it is a regular file. They all follow
+    a symlink, so a later edit of the link's target, outside the paths that decide which parts run, would change what
+    the gate accepts without a change to the gate."""
+    if path.is_symlink() or not path.is_file():
+        raise GateError(f"gate input is not a regular file: {path}")
+    return path
+
+
+def gate_tree(root: Path) -> Path:
+    """A directory the gate hands to a scanner whole (the semgrep pack): it and everything in it must be real
+    directories and regular files, for the same reason as gate_file."""
+    if root.is_symlink() or not root.is_dir():
+        raise GateError(f"gate input is not a directory: {root}")
+    for top, dirs, files in os.walk(root):
+        for name in dirs:
+            if (Path(top) / name).is_symlink():
+                raise GateError(f"gate input is not a directory: {Path(top) / name}")
+        for name in files:
+            gate_file(Path(top) / name)
+    return root
+
+
 # ---------------------------------------------------------------- tools
 
 def sha256_of(path: Path) -> str:
@@ -139,7 +163,7 @@ def ensure_pinned_binary(ctx: Ctx, name: str) -> str:
             raise GateError(f"missing tool: {name} (GATE_TOOLS_FROM_PATH=1 but it is not on PATH)")
         return found
     target = ctx.tools_dir / "bin" / name
-    pins = json.loads(ctx.pins.read_text(encoding="utf-8"))
+    pins = json.loads(gate_file(ctx.pins).read_text(encoding="utf-8"))
     if name not in pins:
         raise GateError(f"missing tool: {name} has no pin in {ctx.pins.name}")
     pin = pins[name]
@@ -184,7 +208,7 @@ def python_tools(ctx: Ctx) -> Path:
         return Path(sys.prefix) / "bin"
     venv = ctx.tools_dir / "py"
     marker = venv / ".installed"
-    lock = HERE / "tools.lock"
+    lock = gate_file(HERE / "tools.lock")
     stamp = sha256_of(lock)
     if marker.is_file() and marker.read_text() == stamp:
         return venv / "bin"
@@ -224,7 +248,7 @@ def run(cmd: list[str], ctx: Ctx, env: dict[str, str] | None = None, cwd: Path |
 
 def part_gitleaks(ctx: Ctx) -> Result:
     binary = ensure_pinned_binary(ctx, "gitleaks")
-    config = ctx.config_dir / "gitleaks.toml"
+    config = gate_file(ctx.config_dir / "gitleaks.toml")
     report = Path(tempfile.mkdtemp(prefix="gl.")) / "gitleaks.json"
     # The reviewed-false-positive list lives beside the config (code-owned). gitleaks also reads a .gitleaksignore in the
     # scanned tree whatever --gitleaks-ignore-path says, so any such file would let a change hide a secret: refuse it.
@@ -234,7 +258,7 @@ def part_gitleaks(ctx: Ctx) -> Result:
     if stray:
         raise GateError(f"a .gitleaksignore in the tree is not allowed ({', '.join(stray[:5])}); reviewed false "
                         f"positives go in scripts/security/gitleaksignore")
-    ignore = ctx.config_dir / "gitleaksignore"
+    ignore = gate_file(ctx.config_dir / "gitleaksignore")
     common = [binary, "--no-banner", "--redact", "-c", str(config), "--gitleaks-ignore-path", str(ignore),
               "--report-path", str(report)]
     if ctx.full or ctx.base is None:
@@ -270,7 +294,7 @@ def part_semgrep(ctx: Ctx) -> Result:
             return Result("semgrep", "skip", "no source file or semgrep rule changed")
         if linked := unreadable(changes, sources):
             raise GateError(f"not a regular file, so semgrep would not read it: {', '.join(linked[:20])}")
-    if gone := sorted(PLANTED_RULES.keys() - rule_ids(ctx.config_dir / "semgrep")):
+    if gone := sorted(PLANTED_RULES.keys() - rule_ids(gate_tree(ctx.config_dir / "semgrep"))):
         raise GateError(f"semgrep rule(s) missing from scripts/security/semgrep/: {', '.join(gone)}")
     py = python_tools(ctx)
     out = Path(tempfile.mkdtemp(prefix="sg.")) / "semgrep.json"
@@ -364,6 +388,7 @@ def part_hardening(ctx: Ctx) -> Result:
     script = hardening_script(ctx.repo)
     if script is None:
         raise GateError("no workflow hardening check found (scripts/workflow_lint.py)")
+    gate_file(script)
     py = python_tools(ctx)
     env = tool_env(ctx, py)
     env["REPO_ROOT"] = str(ctx.repo)
@@ -382,7 +407,7 @@ def part_charts(ctx: Ctx, profiles_dir: Path | None = None, exceptions_dir: Path
     if shutil.which("helm") is None:
         raise GateError("missing tool: helm")
     py = python_tools(ctx)
-    cmd = [str(py / "python"), "-I", str(HERE / "chart_scan.py")]
+    cmd = [str(py / "python"), "-I", str(gate_file(HERE / "chart_scan.py"))]
     if profiles_dir is not None:
         cmd += ["--profiles-dir", str(profiles_dir)]
     if exceptions_dir is not None:

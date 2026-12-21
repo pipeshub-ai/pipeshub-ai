@@ -506,6 +506,81 @@ class PartEdgeTest(unittest.TestCase):
                     gate.part_hardening(ctx)
 
 
+    def test_a_gate_input_turned_into_a_symlink_fails_its_part_before_a_tool_reads_it(self) -> None:
+        # Each tool follows the link, so a later edit of its target, outside scripts/security/, would change the gate
+        # without running the part that reads it.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            real = root / "real"
+            real.mkdir()
+            for name in ("gitleaks.toml", "gitleaksignore", "tools.json", "tools.lock", "chart_scan.py"):
+                (real / name).write_bytes((HERE / name).read_bytes())
+            (real / "semgrep").mkdir()
+            (real / "semgrep" / "injection.yml").write_bytes((HERE / "semgrep" / "injection.yml").read_bytes())
+
+            def config_dir(linked: str) -> Path:
+                """A copy of the gate's config directory with `linked` replaced by a symlink to an identical copy."""
+                conf = Path(tempfile.mkdtemp(dir=tmp))
+                for rel in ("gitleaks.toml", "gitleaksignore", "semgrep/injection.yml"):
+                    (conf / rel).parent.mkdir(exist_ok=True)
+                    (conf / rel).write_bytes((real / rel).read_bytes())
+                if linked == "semgrep":
+                    (conf / "semgrep" / "injection.yml").unlink()
+                    (conf / "semgrep").rmdir()
+                else:
+                    (conf / linked).unlink()
+                (conf / linked).symlink_to(real / linked)
+                return conf
+
+            scanned = AssertionError("a tool read the input")
+            for linked in ("gitleaks.toml", "gitleaksignore"):
+                ctx = gate.Ctx(repo=root, base="b" * 40, config_dir=config_dir(linked))
+                with self.subTest(linked), mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
+                        mock.patch.object(gate, "run", side_effect=scanned):
+                    with self.assertRaisesRegex(gate.GateError, f"not a regular file: .*{linked}$"):
+                        gate.part_gitleaks(ctx)
+            for linked, form in (("semgrep/injection.yml", "regular file"), ("semgrep", "directory")):
+                ctx = gate.Ctx(repo=root, base=None, full=True, config_dir=config_dir(linked))
+                with self.subTest(linked), mock.patch.object(gate, "python_tools", side_effect=scanned):
+                    with self.assertRaisesRegex(gate.GateError, f"not a {form}: .*{linked}$"):
+                        gate.part_semgrep(ctx)
+
+            links = root / "links"
+            links.mkdir()
+            for name in ("tools.json", "tools.lock", "chart_scan.py", "workflow_lint.py"):
+                (links / name).symlink_to(real / ("chart_scan.py" if name == "workflow_lint.py" else name))
+            ctx = gate.Ctx(repo=root, base=None, full=True, tools_dir=root / "tools", from_path=False,
+                           pins=links / "tools.json")
+            with self.subTest("tools.json"), mock.patch.object(gate, "fetch", side_effect=scanned):
+                with self.assertRaisesRegex(gate.GateError, "not a regular file: .*tools.json$"):
+                    gate.ensure_pinned_binary(ctx, "gitleaks")
+            with self.subTest("tools.lock"), mock.patch.object(gate, "HERE", links), \
+                    mock.patch.object(gate.subprocess, "run", side_effect=scanned):
+                with self.assertRaisesRegex(gate.GateError, "not a regular file: .*tools.lock$"):
+                    gate.python_tools(ctx)
+            with self.subTest("chart_scan.py"), mock.patch.object(gate, "HERE", links), \
+                    mock.patch.object(gate, "ensure_pinned_binary"), \
+                    mock.patch.object(gate.shutil, "which", return_value="helm"), \
+                    mock.patch.object(gate, "python_tools", return_value=Path("bin")), \
+                    mock.patch.object(gate, "run", side_effect=scanned):
+                with self.assertRaisesRegex(gate.GateError, "not a regular file: .*chart_scan.py$"):
+                    gate.part_charts(ctx)
+            with self.subTest("workflow_lint.py"), \
+                    mock.patch.object(gate, "hardening_script", return_value=links / "workflow_lint.py"), \
+                    mock.patch.object(gate, "python_tools", side_effect=scanned):
+                with self.assertRaisesRegex(gate.GateError, "not a regular file: .*workflow_lint.py$"):
+                    gate.part_hardening(ctx)
+
+    def test_the_committed_gate_inputs_are_regular_files(self) -> None:
+        for name in ("gitleaks.toml", "gitleaksignore", "tools.json", "tools.lock", "chart_scan.py"):
+            self.assertEqual(gate.gate_file(HERE / name), HERE / name)
+        self.assertEqual(gate.gate_tree(HERE / "semgrep"), HERE / "semgrep")
+        script = gate.hardening_script(HERE.parents[1])
+        self.assertIsNotNone(script)
+        gate.gate_file(script)
+
+
     def test_a_source_or_workflow_turned_into_a_symlink_fails_its_scanner(self) -> None:
         # Neither scanner reads through the link, so a skip or an empty scan would pass what it points to.
         with tempfile.TemporaryDirectory() as tmp:
