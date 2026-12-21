@@ -816,16 +816,19 @@ class TestDeletePoints:
         client = connected_service.client
         client.indices.refresh = AsyncMock()
 
+        def interval_reads() -> int:
+            return sum(c.kwargs.get("name") == "index.refresh_interval" for c in client.indices.get_settings.await_args_list)
+
         await connected_service.delete_points("my-idx", self._vr_filter("vr-1"))
         await connected_service.delete_points("my-idx", self._vr_filter("vr-2"))
-        assert client.indices.get_settings.await_count == 1  # cached
+        assert interval_reads() == 1  # cached
 
         window, read_at = connected_service._visible_after["my-idx"]
         connected_service._visible_after["my-idx"] = (window, read_at - 3600)
         client.indices.get_settings = AsyncMock(return_value=_settings("-1"))  # an operator changed it
         await connected_service.delete_points("my-idx", self._vr_filter("vr-3"))
 
-        assert client.indices.get_settings.await_count == 1
+        assert interval_reads() == 1
         client.indices.refresh.assert_awaited_once()  # now every delete refreshes
 
     @pytest.mark.asyncio

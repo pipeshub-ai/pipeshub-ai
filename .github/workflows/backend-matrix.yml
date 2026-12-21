@@ -99,7 +99,7 @@ on:
       - 'backend/python/app/modules/indexing/parse_now_marker.py'
       # The parser identity the promotion of queued duplicates is judged by (graph_db/test_parser_identity_fields.py).
       - 'backend/python/app/modules/pipeline/parser_identity.py'
-      - 'backend/python/app/telemetry/backend.py'
+      - 'backend/python/app/plugins/telemetry/backend.py'
       - 'backend/python/app/utils/time_conversion.py'
       # Entity search and named-entity linking: graph_db/test_permitted_entity_records_* reads through them.
       - 'backend/python/app/modules/retrieval/**'
@@ -283,8 +283,11 @@ on:
       - 'backend/python/tests/permissions/linked_readers.py'
       - 'backend/python/tests/permissions/kh_stub_worlds.py'
       - 'backend/python/tests/permissions/limit_reach.py'
+      - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
+      - 'backend/python/tests/permissions/test_app_level_read_scale.py'
       - 'backend/python/tests/permissions/conftest.py'
       - 'backend/python/tests/permissions/layers.py'
       - 'backend/python/tests/permissions/test_connector_gate_by_org.py'

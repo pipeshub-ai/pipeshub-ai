@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from app import platform_events
 from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
@@ -175,8 +176,6 @@ from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
@@ -187,6 +186,7 @@ from app.utils.attachment_mime_types import (
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.email_domain import domain_from_email
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
@@ -1833,6 +1833,7 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
 # The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
 # read deadline, so display data never decides whether the answer arrives.
@@ -2807,7 +2808,10 @@ async def _generate_chat_stream_via_agent_loop(
         except Exception as exc:
             # A turn that failed outside the agent loop (attachment check, prompts, the
             # bridge's own setup) still gets its end line; the error propagates as before.
-            log_turn_end(logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId)
+            log_turn_end(
+                logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId,
+                kind="chat", user=getattr(request.state, "user", None),
+            )
             raise
 
 
@@ -2894,7 +2898,9 @@ async def _stream_chat_via_agent_loop(
         for pending in background_tasks:
             pending.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
-        log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
+        log_turn_end(
+            logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId, kind="chat", user=user,
+        )
         error_code, user_message = classify_exception(exc)
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
@@ -3069,15 +3075,16 @@ async def _parse_chat_query(
     require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=bound_org_id()))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
-    record_event("chat_session_started", {
-        "orgId": _chat_user.get("orgId"),
-        "userId": _chat_user.get("userId"),
-        "email": _chat_email,
-        "domain": domain_from_email(_chat_email),
-        "mode": query_info.chatMode,
-        "search_type": _search_type,
-        "streaming": streaming,
-    })
+    platform_events.emit(
+        "chat.session.started",
+        org_id=_chat_user.get("orgId"),
+        user_id=_chat_user.get("userId"),
+        user_email=_chat_email,
+        email_domain=domain_from_email(_chat_email),
+        chat_mode=query_info.chatMode,
+        search_type=_search_type,
+        streaming=streaming,
+    )
     return query_info, resolved
 
 

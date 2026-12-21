@@ -321,7 +321,7 @@ def test_a_reserved_name_is_reported_before_an_unknown_one_after_it() -> None:
 
 # --- schema definition rules ---------------------------------------------------------------
 
-def test_facetable_implies_filterable_only_when_unset() -> None:
+def test_facetable_implies_filterable_only_mode() -> None:
     assert _p("a", PropertyType.STRING, facetable=True).filterable is True
     with pytest.raises(ValidationError, match="facetable requires filterable"):
         _p("a", PropertyType.STRING, facetable=True, filterable=False)

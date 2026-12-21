@@ -12,12 +12,11 @@ PY = Path(__file__).resolve().parents[3]
 PROBE = textwrap.dedent(
     """
     import sys
-    from app.telemetry.backend import PrometheusBackend
-    from app.telemetry.flag import set_collection_consent
-    # A build whose recording waits for an admin's consent gets it here.
-    set_collection_consent(True)
+    from app.plugins.telemetry.backend import PrometheusBackend
+    from app.plugins.telemetry.flag import set_collection_consent
+    set_collection_consent(True)  # where recording needs the admin's consent, whose default follows the edition
     if sys.argv[1] == "on":
-        from app.telemetry import ops_exporter  # noqa: F401  (imported; a collector is registered below)
+        from app.plugins.telemetry import ops_exporter  # noqa: F401  (imported; a collector is registered below)
         import tempfile
         e = ops_exporter.OpsExporter(service="indexing", run_dir=tempfile.mkdtemp(), port=19299, source=lambda: ({}, {}))
         e.writer.write()
