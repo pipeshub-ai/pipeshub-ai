@@ -396,7 +396,8 @@ async def test_a_pinned_read_of_members_asks_check_access_nothing_and_survives_a
         await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True, virtual_record_ids=["v1", "v2"])
 
 
-def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, fail_reach: bool = False) -> tuple[Neo4jProvider, list[str]]:
+def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, fail_reach: bool = False,
+                 moved: frozenset[str] = frozenset()) -> tuple[Neo4jProvider, list[str]]:
     """A Neo4j provider over one page of an app-level app and a hierarchy below the App. ``rows`` are ``[member, parents, only by grant,
     vrid, record id]``, read as the page returns them (a non-member's parents and flags in its second column). ``reach`` maps the parents of a
     level (element ids) to the nodes with children below them (the App is ``eA``). The statements it ran."""
@@ -414,6 +415,11 @@ def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, f
             return WIDE_SEED
         if query.startswith("OPTIONAL MATCH (kh_app"):
             return [{"leaves": [[r[0], non_member(r), *r[3:5]] for r in rows], "count": len(rows), "last": "e"}]
+        if query.startswith("UNWIND $ids AS kh_id MATCH (r) WHERE elementId(r) = kh_id MATCH (app:App"):
+            # the confirmation, by check_access's own walk over the hierarchy as it is now: a record in ``moved`` no longer reaches the App
+            assert "appOpensEverything" in query and parameters["grantedIds"] == []
+            provider.confirmed += parameters["ids"]
+            return [{"id": i} for i in parameters["ids"] if i.removeprefix("e-") not in moved]
         if fail_reach:
             raise ConnectionError("the store went away")
         if query.startswith("MATCH (r:App"):
@@ -422,6 +428,7 @@ def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, f
         return [{"inner": [[n, True, 1, n] for n in reach.get(tuple(parameters["ids"]), [])]}]
 
     provider.client.execute_query = execute_query
+    provider.confirmed = []
     return provider, sent
 
 
@@ -485,12 +492,16 @@ async def test_arango_admits_what_the_walk_from_the_app_reaches_as_one_set(monke
     monkeypatch.setattr(arango_http_provider, "_APP_REACH_MIN", 1)
     levels = {("apps/conn-app",): ["recordGroups/S"], ("recordGroups/S",): ["records/F"]}
     asked_levels: list[list[str]] = []
+    confirmed: list[str] = []
 
     async def execute_query(query: str, bind_vars: dict | None = None, **_: object) -> list:
         if "@frontier" in query:
             assert bind_vars["appKey"] == "conn-app" and "RECORD_GROUP_LEVEL" in query and "isDeleted != true" in query
             asked_levels.append(bind_vars["frontier"])
             return levels.get(tuple(bind_vars["frontier"]), [])
+        if "LET kh_opens = true" in query:
+            confirmed.extend(bind_vars["keys"])
+            return [k for k in bind_vars["keys"] if k not in {"r2"}]      # r2 was moved away after the set was read
         if "@keys" in query:
             return [{"key": r["recordId"], "parents": r["parents"], "plain": r.get("plain", True), "onlyByGrant": False}
                     for r in wide_rows if r["recordId"] in bind_vars["keys"]]
@@ -512,7 +523,9 @@ async def test_arango_admits_what_the_walk_from_the_app_reaches_as_one_set(monke
     found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
 
     assert found == {"vm": "rm", "v1": "r1", "v2": "r2", "v4": "r4"}
-    assert provider.check_access.await_args.kwargs["node_ids"] == ["r3", "r4", "r5"]
+    # r1 and r2 are confirmed by the walk over the hierarchy as it is now; r2, moved away meanwhile, is refused and asked of check_access
+    assert confirmed == ["r1", "r2"]
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r2", "r3", "r4", "r5"]
     assert asked_levels == [["apps/conn-app"], ["recordGroups/S"], ["records/F"]]      # a level at a time, each node once
 
 
@@ -589,3 +602,17 @@ async def test_a_placeholder_the_walk_from_the_app_reaches_is_never_admitted_by_
 
     assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
     provider.check_access.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_record_moved_after_the_set_was_read_is_asked_not_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The set was read from the parents on the page and the walk from the App, in other statements: a record moved in between is admitted
+    only if check_access's own walk over the hierarchy as it is now still reaches the App; otherwise check_access decides it."""
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 1)
+    rows = [[False, ["eA"], False, "v1", "r1"], [False, ["eA"], False, "v2", "r2"]]
+    provider, _ = _neo4j_reach(rows, {}, moved=frozenset({"r2"}))
+    _deciding(provider, denied=frozenset({"r2"}))
+
+    assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
+    assert sorted(provider.confirmed) == ["e-r1", "e-r2"]      # each confirmed once
+    assert provider.check_access.await_args.kwargs["node_ids"] == ["r2"]

@@ -10784,6 +10784,29 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 def in_reach(row: Sequence[Any]) -> bool:
                     return reach is not None and bool(row[1]) and row[1][2] and any(p in reach for p in row[1][1])
 
+                # A record the set admits was read with its parents and the set in other statements, so a move in between could leave it
+                # admitted under a parent it no longer has: each is confirmed, in one statement a chunk, by check_access's own from-app walk
+                # over the hierarchy as it is now. One the walk no longer takes is asked of check_access with the rest.
+                check_hop = self._kh_v3_check_hop("kh_cc", "kh_pc", "kh_hc", grant_once=False)
+                from_app = self._kh_v3_reached("r", check_hop, "rc", child="kh_cc", parent="kh_pc", rel="kh_hc")
+                confirm = (
+                    "UNWIND $ids AS kh_id MATCH (r) WHERE elementId(r) = kh_id MATCH (app:App {id: $connectorId}) "
+                    f"WITH r, app, true AS appOpensEverything WHERE {_CYPHER_APP_PLAIN} AND r.orgId = $orgId AND r.connectorId = $connectorId "
+                    f"AND app IN {from_app} RETURN elementId(r) AS id"  # vocabulary: closed (built from constants by the check's own walk helpers)
+                )
+
+                tried: set[str] = set()      # confirmed once: one the walk refused is asked, never confirmed again
+
+                async def confirmed(rows: Sequence[Sequence[Any]]) -> set[str]:
+                    ids = [str(r[1][0]) for r in rows]
+                    tried.update(ids)
+                    out: set[str] = set()
+                    for start in range(0, len(ids), _APP_CHECK_CHUNK):
+                        got = await self.client.execute_query(
+                            confirm, parameters={**parameters, "ids": ids[start:start + _APP_CHECK_CHUNK], "grantedIds": []}, plain=True)
+                        out.update(str(g["id"]) for g in got or [])
+                    return out
+
                 def only_by_grant(row: Sequence[Any]) -> bool:
                     return bool(row[1]) and (not row[1][2] or (not row[1][1] and not row[1][3]))
 
@@ -10803,16 +10826,17 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             pending[:] = [r for r in pending if not only_by_grant(r) or str(r[3]) in held_ids]
                         if reach is None and len(pending) >= _APP_REACH_MIN:
                             reach = await app_reach()
-                        if reach is not None:
-                            found.extend(r[2:] for r in pending if in_reach(r))
-                            pending[:] = [r for r in pending if not in_reach(r)]
+                        if reach is not None and (candidates := [r for r in pending if in_reach(r) and str(r[1][0]) not in tried]):
+                            sure = await confirmed(candidates)
+                            found.extend(r[2:] for r in candidates if str(r[1][0]) in sure)
+                            pending[:] = [r for r in pending if not (bool(r[1]) and str(r[1][0]) in sure)]
                     if pending and (final or len(pending) >= _APP_CHECK_CHUNK):
                         found.extend(await decide([r[2:] for r in pending]))
                         pending.clear()
 
                 async def keep(got: Read) -> None:
                     for row in got.leaves:
-                        if trusted and (row[0] or in_reach(row)):
+                        if trusted and row[0]:
                             found.append(row[2:])
                         elif limit is not None and budget["verified"] >= limit:
                             budget["over"] = True      # a record left to ask once the budget is spent

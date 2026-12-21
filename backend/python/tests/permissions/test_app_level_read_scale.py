@@ -54,6 +54,8 @@ CEILING = 50
 PINS = 50
 BUDGET_SECONDS = 30.0  # a warm bounded read gives up after a few statements: measured under a second at 50,000 records
 RUNS = int(os.environ.get("APP_READ_SCALE_RUNS", "2"))  # the first read of each kind is cold, the others warm
+if RUNS < 1:  # the PostgreSQL file imports RUNS too: neither may run no read and pass
+    raise pytest.UsageError(f"APP_READ_SCALE_RUNS must be at least 1, got {RUNS}")
 MIXES = {"members": 0, "mixed": NONMEMBER_EVERY}
 CHUNK = {"neo4j": neo4j_module._APP_CHECK_CHUNK, "arango": arango_http_provider._APP_CHECK_CHUNK}
 REACH_MIN = {"neo4j": neo4j_module._APP_REACH_MIN, "arango": arango_http_provider._APP_REACH_MIN}

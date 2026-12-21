@@ -98,3 +98,57 @@ async def test_a_whole_read_admits_what_the_walk_from_the_app_reaches_and_asks_t
         assert not found, "\n".join(found)
     finally:
         await layer.release([w])
+
+
+async def test_a_record_moved_after_the_set_is_read_is_not_admitted_by_it(store: tuple[Any, GraphCheckLayer], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The set is read from the parents on the page and the walk from the App, in other statements. ``rev`` is moved from under S (which the
+    walk reaches) to under Z (which it does not) right after the walk is read and before anything is admitted: it must not be admitted by the
+    set, and check_access, asked about it, denies it."""
+    provider, layer = store
+    w = world()
+    await layer.preload([w])
+    ns = Namespace(layer._prefix[w])
+    moved: list[bool] = []
+    edge = next(e for e in layer._compiled(w)["edges"] if e["type"] == "NODE_RELATION" and e["from"] == ns.id("S") and e["to"] == ns.id("rev"))
+
+    async def move() -> None:
+        if not moved:
+            assert await provider.delete_edge(ns.id("S"), "recordGroups", ns.id("rev"), "records", "nodeRelations")
+            assert await provider.batch_create_edges([{"from_id": ns.id("Z"), "from_collection": "recordGroups", "to_id": ns.id("rev"),
+                                                      "to_collection": "records", **edge["props"]}], "nodeRelations")
+            moved.append(True)
+
+    if hasattr(provider, "client"):      # Neo4j: the walk from the App is read through walk_inheritance
+        real_walk = neo4j_provider.walk_inheritance
+
+        async def walk_then_move(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+            walked = await real_walk(*a, **k)
+            await move()
+            return walked
+        monkeypatch.setattr(neo4j_provider, "walk_inheritance", walk_then_move)
+    else:
+        real_reach = provider._app_reach
+
+        async def reach_then_move(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+            reach = await real_reach(*a, **k)
+            await move()
+            return reach
+        monkeypatch.setattr(provider, "_app_reach", reach_then_move)
+    handed: list[str] = []
+    real = provider.check_access
+
+    async def counted(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+        handed.extend(ns.local(i) for i in k.get("node_ids") or ())
+        return await real(*a, **k)
+
+    monkeypatch.setattr(provider, "check_access", counted)
+    try:
+        with world_org(ns):
+            ids = await provider.get_accessible_virtual_record_ids(ns.id(VIEWER), ns.org, raise_on_error=True)
+        monkeypatch.setattr(provider, "check_access", real)
+        assert moved == [True]
+        assert "rev" not in {ns.local(r) for r in ids.values()}
+        assert "rev" in handed and "rev" not in await layer.admitted(w, VIEWER, ["rev"])
+        assert {"inS", "f", "att"} <= {ns.local(r) for r in ids.values()}      # the set still admits what the walk reaches now
+    finally:
+        await layer.release([w])
