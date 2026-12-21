@@ -7,13 +7,19 @@ from app.services.vector_db.models import SearchFailureKind
 from redis.exceptions import (
     AuthenticationError,
     AuthorizationError,
+    ResponseError,
 )
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+# How a server that fails a query past its TIMEOUT says so (``search-on-timeout FAIL`` on Redis, valkey-search always): a ResponseError.
+_SERVER_TIMEOUT_TEXTS = ("Timeout limit was reached", "Search operation cancelled due to timeout")
+
 
 def classify_redis_search_error(error: BaseException) -> SearchFailureKind | None:
     if isinstance(error, RedisTimeoutError):
+        return SearchFailureKind.TIMEOUT
+    if isinstance(error, ResponseError) and any(text in str(error) for text in _SERVER_TIMEOUT_TEXTS):
         return SearchFailureKind.TIMEOUT
     # redis-py derives both from ConnectionError; a wrong password is not transient.
     if isinstance(error, (AuthenticationError, AuthorizationError)):

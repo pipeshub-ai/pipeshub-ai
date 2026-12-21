@@ -590,7 +590,11 @@
     "sortDescending": "降序",
     "otherMembers": "其他成员",
     "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
-    "authorsMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
+    "authorsMore": "显示前 {{count}} 人。输入姓名以查找其他人。",
+    "modifier": "最后修改者",
+    "modifiers": "修改者",
+    "modifiersNone": "没有匹配的最后修改者。请输入更多姓名。",
+    "modifiersLimit": "最多可按 {{max}} 人筛选，仅使用前 {{max}} 人。"
   },
   "form": {
     "leaveBlankToKeep": "留空则保留现有值。",
@@ -778,7 +782,8 @@
     "redo": "重做",
     "discard": "放弃",
     "showDetails": "查看详情",
-    "clearAll": "全部清除"
+    "clearAll": "全部清除",
+    "discardChanges": "放弃更改"
   },
   "units": {
     "bytes": "字节",
@@ -875,6 +880,7 @@
     "emptyCollection": "此集合为空",
     "addFirstItem": "添加您的第一个项目以开始使用",
     "folderEmpty": "此文件夹为空",
+    "emptyPageMore": "此页没有项目，后面可能还有。",
     "itemStats": "此集合文件夹内有 {{collections}} 个集合、{{files}} 个文件",
     "searchPlaceholder": "例如：销售文档",
     "searchMinChars": "搜索至少需要输入 2 个字符",
@@ -884,6 +890,7 @@
     "noRecords": "未找到记录",
     "collectionsLoadFailed": "无法加载您的合集。请检查网络连接，然后选择“{{action}}”。",
     "searchEmptyHint": "未找到您要查找的内容。请尝试搜索其他内容。",
+    "filtersUnread": "部分筛选条件暂时无法检查。可检查后此列表会立即加载，也可以清除筛选条件查看全部内容。",
     "adjustFiltersHint": "请选择其他来源或调整筛选条件",
     "addFromCollectionsHint": "您可以从合集中添加公司的文件或文件夹",
     "addFilesHint": "添加您的文件或文件夹",
@@ -962,7 +969,9 @@
     "uploadExtrasNotice": "优先索引这些文件",
     "uploadExtrasNoticeEnterprise": "选择先为哪些上传文件建立索引属于企业版。",
     "replaceFileWrongType": "请选择一个 .{{extension}} 文件来替换此文件。",
-    "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。"
+    "authorFilterEmptyHint": "所选作者的内容中没有符合这些筛选条件的。请选择其他作者或清除筛选条件。",
+    "modifierFilterEmptyHint": "所选人员最后修改的内容中没有符合这些筛选条件的。请选择其他人员或清除筛选条件。",
+    "peopleFilterEmptyHint": "没有同时符合所选作者和最后修改者的内容。请更改选择或清除筛选条件。"
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2282,7 +2291,7 @@
     "composerFilters": {
       "button": "筛选",
       "buttonWithCount_other": "筛选，已设置 {{count}} 项",
-      "tooltip": "筛选：仅根据你选择的作者回答",
+      "tooltip": "筛选：仅根据您选择的人员和日期回答",
       "title": "仅根据以下内容回答",
       "helper": "应用于你的下一个问题，在你移除前一直有效。",
       "author": "作者",
@@ -2293,20 +2302,43 @@
       "people_other": "{{count}} 人",
       "setCount_other": "已设置 {{count}} 项",
       "peopleMinChars": "至少输入 2 个字符来查找人员。",
-      "peopleNone": "没有匹配的作者",
-      "peopleError": "无法加载人员。请重试。",
+      "peopleNone": "没有匹配的人员。请输入更多姓名。",
+      "peopleTypeMore": "没有匹配的人员。输入至少 3 个字符可搜索姓名的一部分。",
+      "peopleError": "无法加载人员。",
       "unnamedPerson": "未命名人员",
       "otherPeople": "人员",
-      "peopleLimit_other": "最多可以选择 {{count}} 位作者。",
       "searchPeople": "搜索人员",
       "groupPeople": "人员",
       "cleared": "筛选已清除",
-      "clearedDescription": "您的下一个问题不再受作者限制。",
+      "clearedDescription": "您的下一个问题不再受人员或日期限制。",
       "removeChip": "移除 {{name}}",
       "selectedCount_other": "已选择 {{count}} 项",
       "groupOtherMembers": "其他成员",
       "otherMembersNote": "你在此可访问的近期内容中没有他们的内容。",
-      "peopleMore": "显示前 {{count}} 人。输入姓名以查找其他人。"
+      "peopleMore": "显示前 {{count}} 人。输入姓名以查找其他人。",
+      "dateCreated": "创建日期",
+      "dateModified": "最后更新",
+      "dateRange": "{{from}} 至 {{to}}",
+      "noEditorNote": "设置“最后修改者”后，未记录最后修改者的来源将被排除。",
+      "peopleLimit_one": "最多可选择 {{count}} 人。",
+      "peopleLimit_other": "最多可选择 {{count}} 人。",
+      "anyone": "任何人",
+      "anyDate": "任何时间",
+      "anyValue": "任意",
+      "valueAndMore_one": "{{first}} 及另外 {{count}} 项",
+      "valueAndMore_other": "{{first}} 及另外 {{count}} 项",
+      "backToFilters": "返回筛选",
+      "showAll": "显示 {{kind}} 中的全部",
+      "clearDate": "清除日期",
+      "searchIn": "在{{kind}}中搜索",
+      "tryAgain": "重试",
+      "rowLabel": "{{kind}}：{{value}}",
+      "dateGroup": "日期",
+      "dateOp_on": "等于",
+      "dateOp_before": "早于",
+      "dateOp_after": "晚于",
+      "dateRefused": "无法使用该日期筛选。请修改或清除后重新发送。",
+      "dateRefusedFuture": "日期不能从未来开始。请选择今天或更早的日期后重新发送。"
     },
     "quickFilters": {
       "tab": "快速筛选",
@@ -2452,7 +2484,8 @@
         "pending": "待处理",
         "expired": "已过期",
         "deactivated": "已停用",
-        "blocked": "已封锁"
+        "blocked": "已封锁",
+        "inactive": "不活跃"
       },
       "invite": {
         "title": "邀请用户",
@@ -4184,6 +4217,7 @@
         "saveSuccessDescription": "您以后可以随时更改此限制",
         "languageSaveSuccess": "回复语言已保存",
         "languageSaveSuccessDescription": "从下一条消息起，新的回答将使用该语言",
+        "saveWarning": "已保存，但有一条警告",
         "saveError": "更新实验室设置失败",
         "discardSuccess": "已放弃编辑",
         "discardSuccessDescription": "您的更改已被还原"
@@ -4605,6 +4639,9 @@
             "retrying": "重试中",
             "failed": "失败",
             "too_large": "过大",
+            "partial": "部分已构建",
+            "waiting_on_memory": "等待内存",
+            "deferred_disk": "等待磁盘空间",
             "unknown": "未知"
           }
         },
@@ -5355,6 +5392,8 @@
         "apiToken": "API 令牌",
         "credentialsHeading": "凭证（可选）",
         "credentialsHint": "现在添加，或稍后在服务器页面登录。",
+        "credentialsHeadingRequired": "凭证",
+        "credentialsHintRequired": "保存此服务器前必须填写。",
         "multiEnvIncomplete": "请填写所有必需的环境变量，或全部留空以便稍后连接。",
         "oauthPairRequired": "请同时输入客户端 ID 和客户端密钥，或两者都留空。",
         "timeoutsHeading": "超时",
@@ -5581,6 +5620,12 @@
         "addedSignIn": "已添加 {{name}}。在列表中登录后即可使用它的工具。",
         "emptyBuilder": "还没有 MCP 服务器。添加一个，让这个智能体使用 Linear、Slack 或 GitHub 等应用的工具。",
         "noAddedMatch": "你的服务器中没有匹配项。"
+      },
+      "authModes": {
+        "none": "无需身份验证",
+        "apiToken": "API 令牌",
+        "oauth": "OAuth 2.0",
+        "headers": "自定义标头"
       }
     },
     "bots": {
@@ -6126,7 +6171,20 @@
         "title": "网络搜索尚未设置。",
         "description": "请在下方选择一个提供商来开启。在此之前，组织中的任何人都无法在聊天中搜索网络。"
       },
-      "loadError": "无法加载网页搜索设置。"
+      "loadError": "无法加载网页搜索设置。",
+      "providersHeading": "网络搜索提供商",
+      "providersSubtitle": "配置所需的提供商，然后选择一个作为默认值",
+      "providerDescriptions": {
+        "duckduckgo": "免费，无需 API 密钥",
+        "serper": "快速的 Google 搜索 API，免费额度充足",
+        "tavily": "为 AI 优化的搜索 API",
+        "exa": "基于神经网络的网页搜索 API",
+        "brave": "拥有自有 API 的独立网页索引",
+        "searxng": "自托管元搜索，无需 API 密钥",
+        "firecrawl": "搜索并读取网页，包括大量使用 JavaScript 的网站",
+        "keenable": "网页搜索 API；无需密钥即可使用，提供密钥可提高速率限制",
+        "crawl4ai": "适用于大量使用 JavaScript 网站的自托管网页阅读器"
+      }
     },
     "profile": {
       "subtitle": "在此管理您的所有个人资料信息",
@@ -8197,6 +8255,12 @@
       "mismatch": "两次输入的密码不一致。"
     }
   },
+  "dateRangePicker": {
+    "on": "当天",
+    "before": "之前",
+    "after": "之后",
+    "between": "之间"
+  },
   "filterDropdown": {
     "selectedCount": "已选择 {{count}} 项",
     "is": "等于",
@@ -8376,6 +8440,9 @@
       "building": "图谱正在构建，当前显示的内容可能不完整。",
       "retrying": "图谱构建遇到问题，正在重试。",
       "failed": "上一次图谱构建失败，此视图可能已过时。",
+      "partial": "图的一部分仍在构建中，部分链接可能缺失。",
+      "waiting_on_memory": "图正在等待主机内存，因此所见内容可能不完整。",
+      "deferred_disk": "图正在等待主机磁盘空间，因此所见内容可能不完整。",
       "unknown": "无法读取此图谱的状态。"
     },
     "empty": {
@@ -11673,5 +11740,17 @@
       "hideDetails": "隐藏详情",
       "showDetails": "显示详情"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} 已发布。您当前使用的是 {{current}}。",
+    "whatsNew": "新功能",
+    "howToUpgrade": "如何升级",
+    "hideSteps": "隐藏步骤",
+    "comparePlans": "比较方案",
+    "composeSteps": "请先备份数据。然后在 install.sh 所在的文件夹中运行：",
+    "copy": "复制",
+    "copied": "已复制",
+    "otherInstalls": "通过其他方式安装（例如 Helm）？请按照发行说明中的升级步骤操作。",
+    "dismiss": "关闭"
   }
 }

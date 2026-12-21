@@ -15,8 +15,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 
+from app.connectors.core.sync.resume_claim import StartOutcome
 from app.services.messaging.config import MessageBrokerType
 from tests.support.host_header import POISONED_HOSTS, request_with_host
+from tests.support.platform_event_capture import event_calls
+
 
 @pytest.fixture(autouse=True)
 def _no_inherited_worker_healthcheck_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -67,6 +70,11 @@ def _client_with_open_driver(run=None):
     return client, session
 
 
+
+_STARTED = StartOutcome.STARTED
+_FAILED = StartOutcome.FAILED
+
+
 def _make_container():
     """Build a mock ConnectorAppContainer with common providers."""
     container = MagicMock()
@@ -109,6 +117,18 @@ def _mock_os_getenv(data_store="arangodb"):
 # ---------------------------------------------------------------------------
 # get_initialized_container
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _no_claim_store():  # noqa: ANN202
+    """One process: no claim store to open (a configured store that cannot be reached is waited for, which these tests are not about).
+    The boot resume's state is the process's: each test starts and leaves it clean."""
+    from app.connectors.core.sync.resume_claim import STATUS
+
+    STATUS.reset()
+    with patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)):
+        yield
+    STATUS.reset()
+
 class TestGetInitializedContainer:
     """Tests for get_initialized_container()."""
 
@@ -256,7 +276,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=mock_connector,
+            return_value=(mock_connector, _STARTED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
@@ -266,7 +286,8 @@ class TestResumeSyncServices:
 
     async def test_connector_owed_a_full_sync_is_published_not_started(self) -> None:
         """Started here it would sync incrementally; only the event path runs
-        the full sync its pendingFullSync flag asks for."""
+        the full sync its pendingFullSync flag asks for. Every connector goes that way now: one start path, and the licence travels
+        with the event."""
         from app.connectors_main import resume_sync_services
 
         mock_container = _make_container()
@@ -285,15 +306,15 @@ class TestResumeSyncServices:
             patch(
                 "app.connectors_main.ConnectorFactory.create_and_start_sync",
                 new_callable=AsyncMock,
-                return_value=MagicMock(),
+                return_value=(MagicMock(), _STARTED),
             ) as create,
             patch("app.connectors_main._publish_startup_resync", new_callable=AsyncMock) as publish,
         ):
             assert await resume_sync_services(mock_container, ds) is True
 
         started = {c.kwargs["connector_id"]: c.kwargs["start_sync"] for c in create.await_args_list}
-        assert started == {"owed": False, "plain": True}
-        assert [c.kwargs["connector_id"] for c in publish.await_args_list] == ["owed"]
+        assert started == {"owed": False, "plain": False}, "phase A builds every connector and starts none"
+        assert sorted(c.kwargs["connector_id"] for c in publish.await_args_list) == ["owed", "plain"], "phase B hands every start to the event path"
 
     async def test_boot_logs_user_count_not_user_details(self, caplog: pytest.LogCaptureFixture) -> None:
         """Every boot walks every org's users; only their count may reach the log."""
@@ -316,7 +337,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=MagicMock(),
+            return_value=(MagicMock(), _STARTED),
         ):
             assert await resume_sync_services(mock_container, ds) is True
 
@@ -342,7 +363,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=None,
+            return_value=(None, _FAILED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
@@ -392,7 +413,7 @@ class TestResumeSyncServices:
         with patch(
             "app.connectors_main.ConnectorFactory.create_and_start_sync",
             new_callable=AsyncMock,
-            return_value=mock_connector,
+            return_value=(mock_connector, _STARTED),
         ):
             result = await resume_sync_services(mock_container, ds)
 
@@ -401,6 +422,122 @@ class TestResumeSyncServices:
         assert "existing" in mock_container.connectors_map
         assert "app1" in mock_container.connectors_map
 
+
+    # -- the claim around the boot resume ------------------------------------------------------------
+
+    @staticmethod
+    def _boot_inputs(apps):  # noqa: ANN205
+        mock_container = _make_container()
+        mock_container.connectors_map = {}
+        gp = _make_graph_provider()
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org1"}])
+        gp.get_org_apps = AsyncMock(return_value=apps)
+        gp.get_users = AsyncMock(return_value=[{"_key": "user1"}])
+        gp.update_node = AsyncMock()
+        gp.get_document = AsyncMock(side_effect=lambda cid, *a, **k: next((x for x in apps if x["_key"] == cid), None))
+        return mock_container, _make_data_store(gp), gp
+
+    async def test_a_failed_start_is_queued_when_there_is_no_claim_store(self) -> None:
+        """One process (no store): every connector resumes, and a start that fails is left for the drain."""
+        from app.connectors_main import resume_sync_services
+
+        container, ds, gp = self._boot_inputs([{"_key": "owed", "type": "Slack", "pendingFullSync": True}])
+        with (
+            patch("app.connectors_main._open_claim_store", AsyncMock(return_value=None)),
+            patch("app.connectors_main.ConnectorFactory.create_and_start_sync", AsyncMock(return_value=(MagicMock(), _STARTED))),
+            patch("app.connectors_main._publish_startup_resync", AsyncMock(return_value=_FAILED)),
+            patch(
+                "app.connectors_main.spawn_detached",
+                side_effect=lambda coro, name=None, **_k: asyncio.ensure_future(coro) if name == "resume_claim_store" else (coro.close(), MagicMock())[1],
+            ),
+        ):
+            container.resume_store_task = None
+            assert await resume_sync_services(container, ds) is True
+        queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]
+        assert queued and queued[0].args[2]["pendingResync"] is True, "the failed start is left for the drain"
+
+    async def test_phase_a_builds_every_connector_and_starts_none(self) -> None:
+        from app.connectors_main import _build_connectors
+
+        container, ds, _ = self._boot_inputs([{"_key": "a", "type": "Slack"}, {"_key": "b", "type": "Slack"}])
+        create = AsyncMock(return_value=(MagicMock(), StartOutcome.NOT_REQUESTED))
+        with patch("app.connectors_main.ConnectorFactory.create_and_start_sync", create):
+            built = await _build_connectors(container, ds)
+        assert sorted(b.connector_id for b in built) == ["a", "b"]
+        assert set(container.connectors_map) == {"a", "b"}
+        assert all(c.kwargs["start_sync"] is False for c in create.await_args_list), "phase A never starts a sync"
+
+    async def test_the_boot_resume_runs_in_this_order(self) -> None:
+        """Build, consumers, the drain; the claim detached behind them, never awaited by them."""
+        import inspect
+
+        from app.connectors_main import _start_services_after_resume
+
+        src = inspect.getsource(_start_services_after_resume)
+        assert src.index("_build_connectors") < src.index("start_kafka_consumers") < src.index("drain_queued_syncs")
+        assert "spawn_detached(_resume_phase" in src and "await _resume_phase" not in src
+
+    async def test_post_startup_runs_the_ordered_services(self) -> None:
+        import inspect
+
+        import app.connectors_main as cm
+
+        assert "await _start_services_after_resume(" in inspect.getsource(cm.lifespan)
+
+    async def test_shutdown_stops_the_consumers_then_the_resume_tasks_then_closes_the_claim(self) -> None:
+        from app.connectors_main import shutdown_container_resources
+
+        container = _make_container()
+        waiter = asyncio.create_task(asyncio.sleep(60))
+        container.resume_takeover_tasks = {waiter}
+        claim = MagicMock()
+        claim.close = AsyncMock()
+        container.resume_claim = claim
+        order: list[str] = []
+
+        async def stop_consumers(_c):  # noqa: ANN202
+            order.append("waiter cancelled" if waiter.cancelled() else "waiter running")
+
+        with patch("app.connectors_main.stop_kafka_consumers", stop_consumers), patch(
+            "app.connectors_main.stop_sync_reaper", AsyncMock()
+        ):
+            with contextlib.suppress(Exception):
+                await shutdown_container_resources(container)
+        assert order == ["waiter running"], "the consumers stop first"
+        assert waiter.cancelled()
+        claim.close.assert_awaited_once()
+
+
+    async def test_shutdown_cancels_the_stale_repairs_drain_wake_before_the_producer_closes(self) -> None:
+        """A wake the periodic stale repair started is detached: the repair loop's cancel does not end it. Shutdown cancels it
+        with the resume tasks, after the consumers stop and before the producer closes, so it publishes nothing into the unwind."""
+        import app.connectors_main as cm
+        from app.connectors_main import shutdown_container_resources
+
+        container = _make_container()
+        wake = asyncio.create_task(asyncio.sleep(420))
+        cm._REPAIR_WAKES.add(wake)
+        wake.add_done_callback(cm._REPAIR_WAKES.discard)
+        order: list[str] = []
+
+        async def stop_consumers(_c):  # noqa: ANN202
+            order.append("wake cancelled" if wake.done() else "wake running")
+
+        async def stop_producer(*_a, **_k):  # noqa: ANN202
+            order.append("wake cancelled" if wake.done() else "wake running")
+
+        try:
+            with patch("app.connectors_main.stop_kafka_consumers", stop_consumers), patch(
+                "app.connectors_main.stop_sync_reaper", AsyncMock()
+            ), patch("app.connectors_main.stop_messaging_producer", stop_producer):
+                with contextlib.suppress(Exception):
+                    await shutdown_container_resources(container)
+            assert order[0] == "wake running", "the consumers stop first"
+            assert wake.cancelled(), "the repair's wake outlived shutdown"
+            assert "wake running" not in order[1:], "the producer closed while the wake could still publish"
+        finally:
+            wake.cancel()
+            cm._REPAIR_WAKES.discard(wake)
 
 # ---------------------------------------------------------------------------
 # initialize_connector_registry
@@ -1337,7 +1474,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_excluded_path_health(self):
         """Health check path is excluded from auth."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/health"
@@ -1355,7 +1492,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_success(self):
         """Authenticated request is forwarded to call_next."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1377,7 +1514,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_http_exception(self):
         """HTTPException during auth returns JSON error response."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1402,7 +1539,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_auth_unexpected_exception(self):
         """Not caught here: the request's http.request.end logs it once and answers the 500."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/connectors"
@@ -1421,7 +1558,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_non_excluded_path_requires_auth(self):
         """Non-excluded paths go through auth middleware."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         mock_request = MagicMock()
         mock_request.url.path = "/api/some/endpoint"
@@ -1440,7 +1577,7 @@ class TestAuthenticateRequestsMiddleware:
     @pytest.mark.parametrize("host", POISONED_HOSTS)
     async def test_poisoned_host_header_does_not_skip_auth(self, host):
         """A Host header naming an excluded path does not replace the request path."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         request = request_with_host("/api/v1/x", host)
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
@@ -1453,7 +1590,7 @@ class TestAuthenticateRequestsMiddleware:
 
     async def test_health_path_of_a_real_request_skips_auth(self):
         """The exclusion still applies to a real request for /health."""
-        from app.connectors_main import authenticate_requests, app
+        from app.connectors_main import app, authenticate_requests
 
         request = request_with_host("/health")
         mock_call_next = AsyncMock(return_value=MagicMock(spec=JSONResponse))
@@ -2584,7 +2721,7 @@ class TestRefreshConnectorMetrics:
         gp.count_active_apps_by_type = lambda: IGraphDBProvider.count_active_apps_by_type(gp)
         logger = MagicMock()
 
-        with patch("app.connectors_main.set_connector_active") as mock_set, \
+        with event_calls("connector.inventory.counted", "active_by_type") as mock_set, \
              patch("app.connectors_main.asyncio.sleep", new_callable=AsyncMock, side_effect=asyncio.CancelledError):
             with pytest.raises(asyncio.CancelledError):
                 await refresh_connector_metrics(gp, logger, interval_s=60)
@@ -2612,7 +2749,7 @@ class TestRefreshConnectorMetrics:
             after.append(peek())
             raise asyncio.CancelledError
 
-        with patch("app.connectors_main.set_connector_active") as mock_set, \
+        with event_calls("connector.inventory.counted", "active_by_type") as mock_set, \
              patch("app.connectors_main.asyncio.sleep", side_effect=stop):
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.create_task(refresh_connector_metrics(gp, MagicMock(), interval_s=60), context=contextvars.Context())
@@ -2632,7 +2769,7 @@ class TestRefreshConnectorMetrics:
         sleeps = AsyncMock(side_effect=[None, asyncio.CancelledError])
 
         with caplog.at_level(logging.DEBUG, logger=logger.name), \
-             patch("app.connectors_main.set_connector_active") as mock_set, \
+             event_calls("connector.inventory.counted", "active_by_type") as mock_set, \
              patch("app.connectors_main.asyncio.sleep", sleeps):
             with pytest.raises(asyncio.CancelledError):
                 await refresh_connector_metrics(gp, logger, interval_s=60)

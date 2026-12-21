@@ -16,7 +16,7 @@ from app.services.graph_db.postgres.base import _pgbool
 from app.services.graph_db.postgres.kg.reader import seeks
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 
     from app.core.db import Tx
 
@@ -87,6 +87,23 @@ async def _declared_groups(tx: Tx, org: str, app_id: str) -> list[str]:
 _VRID_SQL = "/* pipeshub:graph.records_by_virtual_id */ SELECT node_id, doc, doc->>'connectorId' AS app_id FROM graph.records_by_virtual_id($1::text[])"       # the vetted read of graph_0004
 _VRID_PAGE = 5000
 _VRID_IDS = 1000        # the most ids the vetted read takes in one call
+
+
+async def record_ids_by_virtual_id(tx: Tx, vrids: Sequence[str]) -> list[str] | None:
+    """The ids of the records that carry these virtual record ids, through the vetted read (an index probe per id, a page of
+    ``_VRID_IDS`` ids per call), or None where it cannot answer whole (an id over 200 characters, or a page reaching its row cap)."""
+    uniq = list(dict.fromkeys(vrids))
+    if not all(0 < len(v) <= 200 for v in uniq):
+        return None
+    ids: set[str] = set()
+    for k in range(0, len(uniq), _VRID_IDS):
+        raw = await tx.fetch(_VRID_SQL, uniq[k:k + _VRID_IDS])
+        if len(raw) >= _VRID_PAGE:
+            return None
+        ids.update(r["node_id"] for r in raw)
+    return sorted(ids)
+
+
 _TARGETS_SQL = """/* pipeshub:graph.access_targets */ SELECT t.coll, t.id, t.doc, CASE WHEN t.coll = 'apps' THEN t.id ELSE t.doc->>'connectorId' END AS app_id
     FROM graph.nodes t
     WHERE t.org_id = $1 AND t.doc->>'orgId' = $1 AND NOT coalesce((t.doc->>'isDeleted')::boolean, false)
@@ -481,11 +498,17 @@ CHILDREN = """/* pipeshub:graph.access_children */ SELECT e.from_coll, e.from_id
 
 
 def _paged(sql: str, name: str, after: tuple[int, int], limit: int) -> str:
-    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``)."""
+    """``sql`` read after a child key (``$after[0]``, ``$after[1]``: the collection and id of the last child of the previous page), in key order, ``limit`` rows (``$limit``).
+    The whole read of a child (its edge, node and inherit edge, and the tests on them), the order and the limit sit in one lateral on the parent, whose edge scan gives
+    that order: the page ends the scan, and only the children it reads are looked up. Ordered and limited outside it (``unnest`` gives no order), each page sorted every
+    child after the key, each looked up first. Called with one parent, so the rows come out in the lateral's order."""
     key = 'AND e.from_id COLLATE "C" = k.i COLLATE "C" AND e.doc->>\'relationshipType\' = ANY($4::text[])'
-    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1
-    return (sql.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
-            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}').replace("pipeshub:graph.access_children", name, 1))
+    head = 'FROM unnest($2::text[], $3::text[]) AS k(c, i) CROSS JOIN LATERAL ('
+    assert sql.count(key) == 1 and sql.count(f"LIMIT ${limit}") == 1 and sql.count(head) == 1
+    cols, rest = sql.split(head)
+    rest = (rest.replace(key, key + f' AND (e.to_coll COLLATE "C", e.to_id COLLATE "C") > (${after[0]}::text, ${after[1]}::text)')
+            .replace(f"LIMIT ${limit}", f'ORDER BY e.to_coll COLLATE "C", e.to_id COLLATE "C" LIMIT ${limit}) p'))
+    return f"/* {name} */ SELECT p.* {head}\n    SELECT {cols.split(' SELECT ', 1)[1]} FROM ({rest}"
 
 
 # The children of one parent a page at a time, for a parent with more than a page of them: the statements above with a keyset on the child key ($8 and $9 of

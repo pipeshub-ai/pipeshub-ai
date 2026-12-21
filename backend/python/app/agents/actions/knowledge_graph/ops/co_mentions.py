@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
     ENTITY_INDEX_CACHE_KEY,
+    dates_note,
     load_entity_access_context,
     remember_entities,
 )
@@ -156,7 +157,8 @@ async def execute_find_co_mentioned_entities(
     deadline = time.monotonic() + DEADLINE_SECONDS
     readable = _Readable()
     try:
-        context = await load_entity_access_context(state)
+        # The turn's dates hold the records read, so names, counts and examples come from records inside them.
+        context = await load_entity_access_context(state, turn_dates=True)
         org_id = context.org_id
         # An id from an earlier answer may have been merged since: list the node it moved to.
         redirects = await graph.resolve_named_entity_redirects(org_id, ids) or {}
@@ -170,7 +172,7 @@ async def execute_find_co_mentioned_entities(
         if not readable.records:
             # The same reply for an unknown id, one the user cannot reach, one with no
             # readable records and one whose scan ran out first: none may be told apart.
-            return True, NO_RECORDS_MSG
+            return True, " ".join(filter(None, (NO_RECORDS_MSG, dates_note(context))))
         rows = await asyncio.wait_for(
             graph.get_named_entity_mentions_from_records(org_id, [r["_key"] for r in readable.records]),
             max(deadline - time.monotonic(), 1.0),
@@ -182,10 +184,11 @@ async def execute_find_co_mentioned_entities(
         return False, LOOKUP_FAILED_MSG
     names = {i: n for i in ids if (n := (remembered.get(i) or {}).get("name"))}
     names.update(await _organization_names(graph, context, [i for i in ids if i not in names], readable))
-    return True, await _render(
+    text = await _render(
         state, context, ids, readable, rows or [], wanted_kinds, kind_notes, limit, shortener,
         [names[i] for i in ids if i in names],
     )
+    return True, "\n".join(filter(None, (text, dates_note(context))))
 
 
 async def _organization_names(

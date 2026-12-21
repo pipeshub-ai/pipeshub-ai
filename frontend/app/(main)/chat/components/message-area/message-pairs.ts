@@ -343,6 +343,14 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  * The user message that asks a failed turn again, with its attachments and knowledge scope: the scope it was sent with
  * (`resendFilters`, folders, records and groups included), not what the composer has selected since.
  */
+/** A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts). */
+export function allProjectSourcesOff(
+  slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
+  appliedFilters: MessagePair['appliedFilters'],
+): boolean {
+  return Boolean(slot?.projectId && !slot.threadAgentId && appliedFilters && !hasAnyFilter(appliedFilters));
+}
+
 export function retryTurnMessage(turn: RetryTurn) {
   // Reloaded turns carry only `appliedFilters`; the send path reads `collections`.
   const collections: ChatCollectionAttachment[] = turn.collections?.length

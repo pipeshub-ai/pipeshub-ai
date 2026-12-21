@@ -45,6 +45,7 @@ from app.connectors.sources.localKB.handlers.kh_listing_ext import (
     EXT_CURSOR_MAX_AGE,
     LISTING_UNAVAILABLE_DETAIL,
     NO_LISTING,
+    KnowledgeHubListing,
     listing_unavailable,
 )
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -118,7 +119,7 @@ class Source:
         )
 
 
-class Listing:
+class Listing(KnowledgeHubListing):
     """An active listing extension that admits the rows ``rule(item)`` says."""
 
     active = True
@@ -344,8 +345,8 @@ class TestEveryPathIsRefilled:
         ({"cursor": "signed.cursor"}, "a cursor that is not a bounded one, at the root"),
         ({"cursor": "signed.cursor", "parent_id": PARENT}, "the same below a parent"),
         ({"cursor": _token(_lim1(m="browse"))}, "a forged browse cursor"),
-        ({"cursor": _token(_lim1(m="named"))}, "a forged named cursor"),
-        ({"cursor": _token(_lim1(m="named")), "parent_id": PARENT, "q": "a"}, "a forged named cursor below a parent with q"),
+        ({"cursor": _token(_lim1(m="named", o=[PARENT, "recordGroup"])), "parent_id": PARENT}, "a named cursor below a parent"),
+        ({"cursor": _token(_lim1(m="named", f={"listing_ext": "1", "q": "ab"}))}, "a named cursor that carries a search"),
         ({"page": 2}, "page 2 without a cursor"),
         ({"page": 2, "parent_id": PARENT}, "page 2 below a parent"),
     ])
@@ -512,7 +513,7 @@ class TestCursorRefusals:
 
     @pytest.mark.parametrize("edit", [
         {"n": -1}, {"n": "1"}, {"p": 0}, {"s": -1}, {"c": 7}, {"f": {"listing_ext": 1}},
-        {"f": {"nope": "x"}}, {"b": "0" * 16}, {"b": None}, {"m": "browse"}, {"m": "named"}, {"m": "x"},
+        {"f": {"nope": "x"}}, {"b": "0" * 16}, {"b": None}, {"m": "browse"}, {"m": "x"},
         {"t": int(time.time()) - EXT_CURSOR_MAX_AGE - 5}, {"t": None}, {"t": True},
     ])
     async def test_a_tampered_cursor_is_a_400(self, edit: dict) -> None:
@@ -925,3 +926,24 @@ class TestAnchor:
         without = encode_bounded_cursor("search", 1, Position("c", 2, 3, anchor="n9"), {"q": "ab"})
         assert decode_bounded_cursor(without).position.anchor is None
         assert kh_bounded.is_bounded_cursor(with_ext)
+
+
+class TestCountsCoverTheWholeAnswer:
+    """``counts`` of a page whose one read covered the whole answer count every row that read kept, as they always did, not the page's rows."""
+
+    async def test_the_refill_counts_what_it_read_not_the_page(self) -> None:
+        with _with_listing(Listing(lambda item: True)):
+            page = await _call(Source(10), request=_request({"k": "1"}), include="counts", limit=3)
+        assert page.pagination.totalItems == 10
+        assert page.counts is not None and page.counts.total == 10
+
+    async def test_the_connection_limited_search_counts_what_it_read_not_the_page(self) -> None:
+        source = Source(10)
+        request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
+        query = {**BASE_ARGS, "limit": 3, "include": ["counts"], "q": "x", "org_id": "o1", "user_id": "u1"}
+        with patch.object(knowledge_hub_router, "ids_outside_connection", AsyncMock(return_value=set())):
+            page = await knowledge_hub_router._search_inside_connection(
+                request, source, query, frozenset({"a"}), seen=0, position=Position(), by_cursor=False, params={},
+            )
+        assert page.counts is not None and page.counts.total == page.pagination.totalItems == 10

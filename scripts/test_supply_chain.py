@@ -289,6 +289,18 @@ class TestSecSc08LockAgreesWithPyproject(SupplyChainCase):
         findings = self.assertOnly("PY-LOCK-AGREE")
         self.assertIn("pytest is required but not locked", findings[0].message)
 
+    def test_sec_sc_08_the_project_naming_its_own_extra_needs_what_the_extra_requires(self) -> None:
+        own = PYPROJECT.replace('    "requests==2.34.2",\n', '    "fixture[http]",\n').replace(
+            'dev = ["pytest"]', 'dev = ["pytest"]\nhttp = ["requests==2.34.2"]')
+        self.fx.write("backend/python/pyproject.toml", own)
+        self.fx.write_locks()
+        self.assertEqual(self.fx.rules(), [])
+        self.fx.locks["runtime"] = _pin("litellm", "1.106.2", H2)
+        self.fx.locks["dev"] = self.fx.locks["runtime"] + _pin("pytest", "9.1.1", H3)
+        self.fx.write_locks()
+        findings = self.assertOnly("PY-LOCK-AGREE")
+        self.assertIn("requests is required but not locked", findings[0].message)
+
     def test_sec_sc_08_an_excluded_dependency_in_a_lock_fails(self) -> None:
         self.fx.locks["runtime"] += _pin("cchardet", "2.4.0", H1)
         self.fx.locks["dev"] += _pin("cchardet", "2.4.0", H1)
