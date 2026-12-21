@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 from markdown_it import MarkdownIt
+from markdown_it.common import html_re
 
 from app.config.constants.arangodb import RecordRelations
 from app.models.entities import RecordType, RelatedExternalRecord
@@ -235,23 +236,37 @@ def _walk_text(body: object, texts: list[str], urls: list[str], depth: int = 0) 
 
 # CommonMark, as GitHub renders an issue or pull request body: a parser, not patterns, decides what is code, so a fence
 # inside a list or a quote, an escaped backtick and a code span that would cross paragraphs read as GitHub shows them.
-# Links, images, emphasis, autolinks and entities stay text: mentions_in reads addresses and keys from the raw link
-# syntax, and their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them
-# the scan is linear, so one long body cannot stall the event loop this runs on.
-_MARKDOWN = MarkdownIt("commonmark").disable(["link", "image", "reference", "emphasis", "autolink", "entity"])
+# Links, images, emphasis and entities stay text: mentions_in reads addresses and keys from the raw link syntax, and
+# their label and delimiter scans are what makes a run of "[" or "![" cost quadratic time. Without them the scan is
+# linear, so one long body cannot stall the event loop this runs on. Autolinks stay on: "<" bounds their scan, and an
+# autolink outranks a code span that starts inside it ("<https://x/a`b`c>" is one address).
+_MARKDOWN = MarkdownIt("commonmark").disable(["link", "image", "reference", "emphasis", "entity"])
+# GitHub's limit on an issue or pull request body. Longer text is cut to it before parsing: markdown-it-py's scan
+# grows faster than linearly on a long run of "<" or "[", and this bounds it to a fraction of a second.
+MAX_MARKDOWN_CHARS = 65536
+# A whole tag, so a "<!--" inside a quoted attribute value is not read as a comment.
+_HTML_TAG = re.compile(f"{html_re.open_tag}|{html_re.close_tag}")
 
 
 def _without_comments(html: str) -> str:
-    """Raw HTML without its comments; an unclosed one runs to the end, as in an HTML block."""
+    """Raw HTML without its comments; an unclosed one runs to the end, as in an HTML block. "<!-->" and "<!--->"
+    are whole comments (CommonMark 0.31)."""
     kept: list[str] = []
     at = 0
-    while (start := html.find("<!--", at)) != -1:
+    while (start := html.find("<", at)) != -1:
         kept.append(html[at:start])
-        end = html.find("-->", start + 4)
-        if end == -1:
-            return " ".join(kept)
-        kept.append(" ")
-        at = end + 3
+        if html.startswith("<!--", start):
+            end = html.find("-->", start + 2)
+            if end == -1:
+                return "".join(kept)
+            kept.append(" ")
+            at = end + 3
+        elif tag := _HTML_TAG.match(html, start):
+            kept.append(tag.group())
+            at = tag.end()
+        else:
+            kept.append("<")
+            at = start + 1
     kept.append(html[at:])
     return "".join(kept)
 
@@ -265,6 +280,8 @@ def _inline_prose(children: list[Token]) -> str:
             parts.append("\n")
         elif child.type == "html_inline":
             parts.append(" " if child.content.startswith("<!--") else child.content)
+        elif child.type in ("link_open", "link_close"):
+            parts.append(" ")  # an autolink: its text child is the address as written
         elif child.type == "code_inline":
             parts.append(" ")
     return "".join(parts)
@@ -276,7 +293,7 @@ def markdown_prose(text: str) -> str:
     example links in comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something
     the author meant to point at."""
     parts: list[str] = []
-    for token in _MARKDOWN.parse(text):
+    for token in _MARKDOWN.parse(text[:MAX_MARKDOWN_CHARS]):
         if token.type == "inline":
             parts.append(_inline_prose(token.children or []))
         elif token.type == "html_block":

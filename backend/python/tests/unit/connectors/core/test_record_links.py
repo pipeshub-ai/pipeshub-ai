@@ -8,6 +8,7 @@ from app.config.constants.arangodb import RecordRelations
 from app.connectors.core.base.data_processor.record_links import (
     MAX_ISSUE_KEYS,
     MAX_LINKED_URLS,
+    MAX_MARKDOWN_CHARS,
     addresses_linking_to,
     canonical_address,
     link_target,
@@ -279,13 +280,36 @@ class TestMarkdownProse:
         prose = markdown_prose("`PROJ-1\\` then OPS-9")
         assert "PROJ-1" not in prose and "OPS-9" in prose
 
-    @pytest.mark.parametrize("unit", ["`", "a `", "[", "![", "<a ", "*", "_a ", "\\"])
-    def test_a_long_body_of_one_marker_is_read_in_linear_time(self, unit: str) -> None:
-        # A quadratic scan of 128 KiB takes tens of seconds; mentions_in runs on the connector's event loop.
-        body = (unit * (131072 // len(unit) + 1))[:131072]
-        started = time.monotonic()
-        markdown_prose(body)
-        assert time.monotonic() - started < 5
+    @pytest.mark.parametrize("unit", ["`", "a `", "[", "![", "<", "<a ", "a <", "*", "_a ", "\\", '<a b="'])
+    def test_a_body_past_the_limit_costs_no_more_than_one_at_it(self, unit: str) -> None:
+        # The control is the same marker at the limit, timed here: a scan that grows with the text past the limit
+        # (a quadratic one grows sixteen-fold) fails, whatever the machine's speed. mentions_in runs on the event loop.
+        def cost(chars: int) -> float:
+            body = (unit * (chars // len(unit) + 1))[:chars]
+            runs = []
+            for _ in range(3):
+                started = time.process_time()
+                markdown_prose(body)
+                runs.append(time.process_time() - started)
+            return min(runs)
+
+        at_limit = cost(MAX_MARKDOWN_CHARS)
+        assert cost(4 * MAX_MARKDOWN_CHARS) < 2 * at_limit + 0.05
+
+    def test_autolink_outranks_a_code_span_that_starts_inside_it(self) -> None:
+        related = mentions_in(markdown_prose("See <https://github.com/acme/api/issues/2`b`c> and OPS-9"))
+        assert {r.external_record_id for r in related} >= {"OPS-9"}
+        assert any("issues/2" in (r.weburl or r.external_record_id) for r in related)
+        assert "issues/2`b`c" in markdown_prose("See <https://github.com/acme/api/issues/2`b`c>")
+
+    @pytest.mark.parametrize("body", ['<div title="<!--">OPS-7</div>', 'a <span title="<!--">OPS-7</span>'])
+    def test_a_comment_marker_in_a_quoted_attribute_is_not_a_comment(self, body: str) -> None:
+        assert "OPS-7" in markdown_prose(body)
+
+    @pytest.mark.parametrize("comment", ["<!-->", "<!--->"])
+    def test_a_short_comment_is_closed_and_the_html_after_it_kept(self, comment: str) -> None:
+        prose = markdown_prose(f"<div>\n{comment}\nSee OPS-9\n\nafter")
+        assert "OPS-9" in prose and "after" in prose
 
     def test_prose_is_kept(self) -> None:
         body = "Fixes [OPS-7](https://acme.atlassian.net/browse/OPS-7), see https://drive.google.com/file/d/abc/view"
