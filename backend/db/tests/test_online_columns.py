@@ -1,6 +1,8 @@
 """db.migrate's ONLINE_COLUMNS step (kg_0035 adds kg.records.hdepth with it): a nullable column with no default is added before the upgrade's transaction, so that an
 ONLINE_INDEXES entry of the same revisions can key on it and be built without blocking writers; any other column is refused; a column added for an upgrade that did
 not commit is dropped again, and a run that commits leaves the surface the snapshot names."""
+import pathlib
+
 import pytest
 
 from db import migrate
@@ -25,6 +27,10 @@ def test_anything_but_a_nullable_column_with_no_default_is_refused(col):
     with pytest.raises((migrate.RunnerError, ValueError)) as e:
         migrate._online_column(col)
     assert not isinstance(e.value, migrate.RunnerError) or e.value.code == migrate.EXIT_CONFIG
+
+
+# the kg branch's head epoch: the newest kg revision, so a later revision does not break the check that a committed run reaches the head
+KG_HEAD = max(int(p.name[:4]) for p in (pathlib.Path(__file__).resolve().parents[1] / "versions" / "kg").glob("[0-9][0-9][0-9][0-9]_*.py"))
 
 
 def _hdepth(c) -> bool:
@@ -59,7 +65,7 @@ def test_a_column_added_for_an_upgrade_that_did_not_commit_is_dropped_and_a_comm
     assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _hdepth(c)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 37
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == KG_HEAD
 
 
 def _rv(c) -> bool:
