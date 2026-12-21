@@ -6,6 +6,9 @@
     scripts/harness_test_inventory.py --check         # non-zero if a harness file, staged or not, is unclaimed
                                                       # (affected_tests.py --unclaimed), the gap totals
                                                       # (gap_totals.py) are stale, or an inventory file is committed
+    scripts/harness_test_inventory.py --base REF      # also report what the change since REF takes out of the
+                                                      # inventory: tests gone, new unmapped files, new stale globs
+                                                      # (with --check, the check runs too)
     scripts/harness_test_inventory.py --component ADM # print one component's tests
 
 The component map is data: docs/test-plan/data/components.json gives each component's source and test
@@ -31,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import warnings
 from functools import lru_cache
 from collections import Counter
@@ -46,6 +50,11 @@ COMPONENTS = ROOT / "docs/test-plan/data/components.json"
 EXTRA_COMPONENTS = ROOT / "docs/test-plan/data/extra-components.json"
 OUT_DIR = ROOT / "docs/test-plan/generated"
 OUTPUTS = ("inventory.json", "inventory.md")
+# What points git at another repository, index or config. git exports some of them to its hooks, and cwd does not
+# override them, so a git call that inherits them reads or writes the caller's repository instead of the one in cwd.
+GIT_CALLER_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT",
+                             "GIT_CONFIG_PARAMETERS"})
 
 TEST_ROOTS = (
     "backend/python/tests",
@@ -145,16 +154,16 @@ def is_test_file(rel: str) -> bool:
     return False
 
 
-def walk() -> list[str]:
+def walk(repo: Path = ROOT) -> list[str]:
     found = []
     for root in TEST_ROOTS:
-        base = ROOT / root
+        base = repo / root
         if not base.exists():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
             for f in sorted(filenames):
-                rel = os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/")
+                rel = os.path.relpath(os.path.join(dirpath, f), repo).replace(os.sep, "/")
                 if is_test_file(rel):
                     found.append(rel)
     return sorted(set(found))
@@ -315,8 +324,8 @@ def classify(rel: str, markers: list[str]) -> str:
     return "unit"
 
 
-def inspect(rel: str) -> TestFile:
-    text = read_text(ROOT / rel)
+def inspect(rel: str, root: Path = ROOT) -> TestFile:
+    text = read_text(root / rel)
     if rel.endswith(".py"):
         markers, names = python_facts(text)
         return TestFile(rel, "python", classify(rel, markers), markers, len(names), names)
@@ -326,15 +335,15 @@ def inspect(rel: str) -> TestFile:
     return TestFile(rel, "shell", classify(rel, []), [], None, [])
 
 
-def build() -> dict:
-    data = load_components()
-    rels = walk()
-    suite_modules = [p for p in (ROOT / "backend/python/harness_core/testing").rglob("*.py")]
-    suite_modules += [ROOT / r for r in rels if r.endswith(".py")]
-    suite_modules += list((ROOT / "backend/python/tests").rglob("*contract*.py"))
+def build(root: Path = ROOT) -> dict:
+    data = load_components(root)
+    rels = walk(root)
+    suite_modules = [p for p in (root / "backend/python/harness_core/testing").rglob("*.py")]
+    suite_modules += [root / r for r in rels if r.endswith(".py")]
+    suite_modules += list((root / "backend/python/tests").rglob("*contract*.py"))
     CLASS_INDEX.clear()
     CLASS_INDEX.update(class_index(sorted(set(suite_modules))))
-    files = {rel: inspect(rel) for rel in rels}
+    files = {rel: inspect(rel, root) for rel in rels}
     all_paths = None
     claimed: set[str] = set()
     components = []
@@ -344,7 +353,7 @@ def build() -> dict:
         claimed.update(mine)
         dead_test_globs = [g for g, rx in test_res if not any(rx.match(rel) for rel in files)]
         if all_paths is None:
-            all_paths = source_paths()
+            all_paths = source_paths(root)
         dead_source = [g for g in comp["source"] if not _matches_any(glob_to_regex(g), all_paths)]
         levels = Counter()
         tests_by_level = Counter()
@@ -380,7 +389,7 @@ def _matches_any(rx: re.Pattern[str], paths: list[str]) -> bool:
     return any(rx.match(p) for p in paths)
 
 
-def source_paths() -> list[str]:
+def source_paths(root: Path = ROOT) -> list[str]:
     paths = []
     for top in ("backend/python/app", "backend/python/harness_core", "backend/python/harness_engines",
                 "backend/nodejs/apps/src", "frontend/app", "frontend/lib", "contracts", "deployment", "scripts",
@@ -388,13 +397,13 @@ def source_paths() -> list[str]:
                 "backend/nodejs/apps/tests/modules/agent-harness", "backend/nodejs/apps/tests/modules/control-plane",
                 "backend/python/tests/unit/harness", "backend/python/tests/unit/harness_core",
                 "backend/python/tests/unit/harness_engines"):
-        base = ROOT / top
+        base = root / top
         if not base.exists():
             continue
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if d not in {"node_modules", "__pycache__", ".git", ".next"}]
             for f in filenames:
-                paths.append(os.path.relpath(os.path.join(dirpath, f), ROOT).replace(os.sep, "/"))
+                paths.append(os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, "/"))
     return paths
 
 
@@ -443,12 +452,80 @@ def render_md(inv: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def git_env() -> dict[str, str]:
+    """The environment for git in ``cwd``'s repository: without what points it at the caller's repository or index.
+
+    Every git call here and in affected_tests.py uses it, so the checks agree on one repository and a base checkout
+    cannot rewrite what a hook's caller staged."""
+    return {k: v for k, v in os.environ.items() if k not in GIT_CALLER_VARS}
+
+
 def committed_inventory(root: Path = ROOT) -> list[str]:
     """Inventory files git tracks. None should be: every pull request that adds a test would rewrite them."""
+    import affected_tests  # imports this module, so not at the top
+
     rel = OUT_DIR.relative_to(ROOT)
-    out = subprocess.run(["git", "ls-files", "-z", "--", *(f"{rel}/{name}" for name in OUTPUTS)], cwd=root,
-                         check=True, capture_output=True, text=True).stdout
-    return sorted(p for p in out.split("\0") if p)
+    return sorted(affected_tests.git_paths("ls-files", "--", *(f"{rel}/{name}" for name in OUTPUTS), cwd=root))
+
+
+def build_at(ref: str, root: Path = ROOT) -> dict | None:
+    """The inventory of the commit HEAD and ``ref`` share, or None when that commit's own map does not load (a change
+    that repairs the map must still pass)."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, env=git_env(), check=True, stdout=subprocess.PIPE,
+                              text=True).stdout.strip()
+
+    sha = git("merge-base", ref, "HEAD")
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp).resolve() / "base"
+        git("worktree", "add", "--quiet", "--detach", str(tree), sha)
+        try:
+            return build(tree)
+        # load_components reads the map as plain JSON: a malformed entry surfaces as any of these.
+        except (SystemExit, AttributeError, KeyError, TypeError, ValueError, OSError) as e:
+            print(f"the map at {sha} does not load, nothing to compare with: {type(e).__name__}: {e}", file=sys.stderr)
+            return None
+        finally:
+            git("worktree", "remove", "--force", str(tree))
+
+
+def losses(base: dict, now: dict) -> list[str]:
+    """What the inventory had at the base and lacks now, and the files and globs that newly match nothing. Counts are
+    per file, so one test swapped for another in the same file is not seen."""
+    def counts(inv: dict) -> dict[str, int | None]:
+        return {tf["path"]: tf["tests"] for c in inv["components"] for tf in c["testFiles"]}
+
+    def stale(inv: dict) -> set[tuple[str, str]]:
+        return {(c["id"], g) for c in inv["components"] for g in (*c["unmatchedTestGlobs"], *c["unmatchedSourceGlobs"])}
+
+    before, after = counts(base), counts(now)
+    old_unmapped, unmapped = set(base["unmappedHarnessTestFiles"]), set(now["unmappedHarnessTestFiles"])
+    out = []
+    for path in sorted((before.keys() | old_unmapped) - after.keys() - unmapped):
+        n = before.get(path)
+        out.append(f"gone (deleted, moved or no longer claimed): `{path}`" + (f", {n} tests" if n is not None else ""))
+    for path in sorted(before.keys() & after.keys()):
+        if (after[path] or 0) < (before[path] or 0):
+            out.append(f"fewer tests: `{path}`, {before[path]} -> {after[path]}")
+    out += [f"no component claims: `{p}`" for p in sorted(unmapped - old_unmapped)]
+    out += [f"glob of {cid} now matches nothing: `{g}`" for cid, g in sorted(stale(now) - stale(base))]
+    return out
+
+
+def report_losses(ref: str, now: dict) -> None:
+    """Print them as Markdown (CI adds it to the job summary). A test may be removed on purpose, so this never fails
+    the run; on GitHub it is also a warning on the pull request."""
+    base = build_at(ref)
+    if base is None:
+        return
+    found = losses(base, now)
+    print("### Test inventory: lost since the base\n")
+    print("\n".join(f"- {line}" for line in found) or "Nothing.")
+    if found and os.environ.get("GITHUB_ACTIONS") == "true":
+        # stderr: stdout goes to the job summary, where a workflow command would show as text.
+        print(f"::warning title=Test inventory::{len(found)} losses against the base (tests gone, files no component "
+              "claims, or stale globs). They are listed in the job summary; name each removed test in the pull request.",
+              file=sys.stderr)
 
 
 def check(root: Path = ROOT) -> int:
@@ -469,9 +546,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--check", action="store_true",
                     help="fail if a harness file has no component, the gap totals are stale, or an inventory file is committed")
+    ap.add_argument("--base", metavar="REF", help="also write the inventory and report the tests, claims and globs lost "
+                    "since this commit or branch; it never fails the run")
     ap.add_argument("--component", help="print the test files of one component id")
     args = ap.parse_args(argv)
-    if args.check:
+    if args.check and not args.base:
         return check()
     inv = build()
     if args.component:
@@ -489,8 +568,10 @@ def main(argv: list[str] | None = None) -> int:
     jpath.write_text(js)
     mpath.write_text(md)
     print(f"{inv['claimedTestFiles']} files, {inv['claimedTests']} tests over {len(inv['components'])} components; "
-          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files")
-    return 0
+          f"{len(inv['unmappedHarnessTestFiles'])} unmapped harness files\n")
+    if args.base:
+        report_losses(args.base, inv)
+    return check() if args.check else 0
 
 
 if __name__ == "__main__":

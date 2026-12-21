@@ -138,8 +138,8 @@ class ExtraComponentsTest(unittest.TestCase):
             inv.load_components(self.root)
 
 
-class CheckTest(unittest.TestCase):
-    """``--check`` run as CI runs it, in a small repository of its own."""
+class RepoFixture:
+    """The script run as CI runs it, in a small repository of its own."""
 
     CLAIMED = "backend/python/tests/unit/harness/test_claimed.py"
 
@@ -165,9 +165,17 @@ class CheckTest(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=self.root, env=fixture_git_env(), check=True, capture_output=True,
                               text=True).stdout
 
-    def inventory(self, *args: str) -> subprocess.CompletedProcess:
+    def inventory(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "scripts/harness_test_inventory.py", *args], cwd=self.root,
-                              env=fixture_git_env(), capture_output=True, text=True)
+                              env={**fixture_git_env(), **env}, capture_output=True, text=True)
+
+    def commit(self) -> None:
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+
+
+class CheckTest(RepoFixture, unittest.TestCase):
+    """``--check``."""
 
     def test_passes_with_no_inventory_in_the_repository(self) -> None:
         done = self.inventory("--check")
@@ -213,9 +221,11 @@ class CheckTest(unittest.TestCase):
         index = caller / "hook-index"
         self.write("backend/python/tests/unit/harness/test_new.py", "def test_b():\n    pass\n")
 
-        with unittest.mock.patch.dict(os.environ, {"GIT_DIR": str(caller / ".git"), "GIT_INDEX_FILE": str(index)}):
+        callers = {"GIT_DIR": str(caller / ".git"), "GIT_WORK_TREE": str(caller), "GIT_INDEX_FILE": str(index)}
+        with unittest.mock.patch.dict(os.environ, callers):
             self.git("add", ".")
-            done = self.inventory("--check")
+        # The check itself gets the caller's variables, as a hook would: it must still read this tree.
+        done = self.inventory("--check", **callers)
 
         self.assertFalse(index.exists())
         self.assertEqual(subprocess.run(["git", "ls-files"], cwd=caller, env=fixture_git_env(), check=True,
@@ -244,6 +254,114 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("git rm --cached docs/test-plan/generated/inventory.json", done.stderr)
         self.assertIn("git rm --cached docs/test-plan/generated/inventory.md", done.stderr)
+
+    def test_a_committed_inventory_is_found_whatever_repository_the_caller_names(self) -> None:
+        self.write("docs/test-plan/generated/inventory.md", "kept by a merge\n")
+        self.git("add", "-f", ".")
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], env=fixture_git_env(), check=True, capture_output=True)
+
+            done = self.inventory("--check", GIT_DIR=f"{other}/.git", GIT_WORK_TREE=other)
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("git rm --cached docs/test-plan/generated/inventory.md", done.stderr)
+
+
+class BaseReportTest(RepoFixture, unittest.TestCase):
+    """``--base REF``: the tests a change takes out of the inventory, reported and never failing the run."""
+
+    OTHER = "backend/python/tests/unit/harness/test_other.py"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write("docs/test-plan/data/components.json", json.dumps({"owners": {}, "components": [
+            {"id": "RTE", "name": "Routes", "status": "built", "source": [], "tests": [self.CLAIMED, self.OTHER]}]}))
+        self.write(self.CLAIMED, "def test_a():\n    pass\ndef test_b():\n    pass\n")
+        self.write(self.OTHER, "def test_c():\n    pass\n")
+        self.commit()
+
+    def test_the_base_comparison_lists_what_was_lost_and_does_not_fail(self) -> None:
+        (self.root / self.OTHER).unlink()
+        self.write(self.CLAIMED, "def test_a():\n    pass\n")
+        self.write("backend/python/tests/cohesion/test_d.py", "def test_d():\n    pass\n")
+        self.commit()
+
+        done = self.inventory("--check", "--base", "HEAD^1", GITHUB_ACTIONS="true")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"gone (deleted, moved or no longer claimed): `{self.OTHER}`, 1 tests", done.stdout)
+        self.assertIn(f"fewer tests: `{self.CLAIMED}`, 2 -> 1", done.stdout)
+        self.assertIn("no component claims: `backend/python/tests/cohesion/test_d.py`", done.stdout)
+        self.assertIn(f"glob of RTE now matches nothing: `{self.OTHER}`", done.stdout)
+        self.assertIn("::warning title=Test inventory::4 losses", done.stderr)
+        self.assertNotIn("::warning", done.stdout)
+        self.assertEqual(len(self.git("worktree", "list").splitlines()), 1)
+
+    def test_added_tests_are_no_loss(self) -> None:
+        self.write(self.OTHER, "def test_c():\n    pass\ndef test_e():\n    pass\n")
+        self.commit()
+
+        done = self.inventory("--check", "--base", "HEAD^1", GITHUB_ACTIONS="true")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Nothing.", done.stdout)
+        self.assertNotIn("::warning", done.stderr)
+
+    def test_the_base_report_writes_the_inventory_and_the_check_still_runs(self) -> None:
+        new = "backend/python/tests/unit/harness/test_new.py"
+        self.write(new, "def test_f():\n    pass\n")
+
+        done = self.inventory("--check", "--base", "HEAD")
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"unclaimed harness file: {new}", done.stderr)
+        self.assertEqual(json.loads((self.root / "docs/test-plan/generated/inventory.json").read_text())["claimedTests"], 3)
+        self.assertEqual(self.git("ls-files", "docs/test-plan/generated"), "")
+
+    def test_a_change_that_repairs_the_base_map_passes(self) -> None:
+        sound = (self.root / "docs/test-plan/data/components.json").read_text()
+        self.write("docs/test-plan/data/components.json", "{")
+        self.commit()
+        self.write("docs/test-plan/data/components.json", sound)
+        self.commit()
+
+        done = self.inventory("--check", "--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("nothing to compare with", done.stderr)
+
+    def test_a_base_whose_extra_map_has_a_malformed_entry_is_nothing_to_compare_with(self) -> None:
+        extra = "docs/test-plan/data/extra-components.json"
+        self.write(extra, '{"components": [null]}')
+        self.commit()
+        (self.root / extra).unlink()
+        self.commit()
+
+        done = self.inventory("--check", "--base", "HEAD^1")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("nothing to compare with", done.stderr)
+
+    def test_a_malformed_extra_map_in_this_tree_still_fails(self) -> None:
+        self.write("docs/test-plan/data/extra-components.json", '{"components": [null]}')
+
+        self.assertNotEqual(self.inventory("--check", "--base", "HEAD").returncode, 0)
+
+    def test_the_base_comparison_leaves_the_callers_index_alone(self) -> None:
+        # git exports GIT_INDEX_FILE to its hooks, which may run this check; what the caller staged must survive.
+        self.write(self.CLAIMED, "def test_a():\n    pass\n")
+        self.commit()
+        self.write(self.OTHER, "def test_staged():\n    pass\n")
+        self.git("add", "-A")
+        staged = self.git("ls-files", "--stage")
+
+        done = self.inventory("--check", "--base", "HEAD^1", GIT_INDEX_FILE=str(self.root / ".git" / "index"))
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.git("ls-files", "--stage"), staged)
+
+    def test_an_unknown_base_fails(self) -> None:
+        self.assertNotEqual(self.inventory("--check", "--base", "no-such-ref").returncode, 0)
 
 
 if __name__ == "__main__":

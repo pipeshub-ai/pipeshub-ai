@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness_test_inventory import ROOT, glob_to_regex, load_components, walk  # noqa: E402
+from harness_test_inventory import ROOT, git_env, glob_to_regex, load_components, walk  # noqa: E402
 
 BASE = os.environ.get("AFFECTED_TESTS_BASE", "origin/main")
 LANE = os.environ.get("PXH_LANE", "")
@@ -343,12 +343,14 @@ def unclaimed_harness_files(cwd: Path = ROOT, untracked: bool = False) -> list[s
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True, text=True).stdout
 
 
 def git_paths(command: str, *args: str, cwd: Path = ROOT) -> list[str]:
-    """The paths a git command lists, whole: ``-z`` keeps a name with a space, tab or non-ASCII character in one piece."""
-    return [p for p in git(command, "-z", *args, cwd=cwd).split("\0") if p]
+    """The paths a git command lists, whole: ``-z`` keeps a name with a space, tab or non-ASCII character in one piece.
+    Names are bytes to git, so they are decoded as the file system does: one that is not UTF-8 is still a path."""
+    out = subprocess.run(["git", command, "-z", *args], cwd=cwd, env=git_env(), check=True, capture_output=True).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def default_range(cwd: Path = ROOT, base: str = BASE) -> str:

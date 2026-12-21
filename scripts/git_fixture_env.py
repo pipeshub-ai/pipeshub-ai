@@ -7,9 +7,7 @@ files into the caller's index or read the caller's repository.
 
 import os
 
-GIT_CALLER_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-                             "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG_COUNT",
-                             "GIT_CONFIG_PARAMETERS"})
+from harness_test_inventory import GIT_CALLER_VARS
 
 
 def fixture_git_env() -> dict[str, str]:
