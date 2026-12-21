@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -200,6 +201,42 @@ class TestLogOnce:
         monkeypatch.setattr(F, "_log_once_last", {})
         assert F.log_once("a") is True and F.log_once("a") is False
         assert F.log_once("b") is True
+
+    def test_two_threads_at_the_same_moment_get_one_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The second thread arrives after the first has read the last time and before it writes the new one."""
+        second_arrived = threading.Event()
+        answers: list[bool] = []
+
+        class _Lock:
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+
+            def __enter__(self) -> None:
+                if not self._lock.acquire(blocking=False):
+                    second_arrived.set()  # held by the first thread: the second waits for it
+                    self._lock.acquire()
+
+            def __exit__(self, *exc: object) -> None:
+                self._lock.release()
+
+        class _Last(dict[str, float]):
+            def get(self, key: str, default: float | None = None) -> float | None:  # type: ignore[override]
+                last = super().get(key, default)
+                if threading.current_thread() is second:
+                    second_arrived.set()  # read with no lock held: the first thread has not written yet
+                else:
+                    second.start()
+                    assert second_arrived.wait(5)
+                return last
+
+        second = threading.Thread(target=lambda: answers.append(F.log_once("k", 30)))
+        monkeypatch.setattr(F, "_log_once_last", _Last())
+        monkeypatch.setattr(F, "_log_once_lock", _Lock())
+
+        answers.append(F.log_once("k", 30))
+        second.join(5)
+
+        assert sorted(answers) == [False, True]
 
 
 @pytest.mark.parametrize("value", ["ts-1", "65f0a1b2c3d4e5f6a7b8c9d0", "3fa85f64-5717-4562-b3fc-2c963f66afa6", "all_ab:c.d", "a" * 128])
