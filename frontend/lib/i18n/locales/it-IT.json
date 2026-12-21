@@ -4127,7 +4127,8 @@
         "notSet": "Non impostata",
         "copy": "Copia versione e commit",
         "copied": "Versione e commit copiati",
-        "copyFailed": "Impossibile copiare. Seleziona il testo."
+        "copyFailed": "Impossibile copiare. Seleziona il testo.",
+        "readFailed": "Impossibile leggere la versione in uso ora sul server."
       }
     },
     "mcpAccess": {

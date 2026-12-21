@@ -41,9 +41,10 @@ export interface BuildInfoSource {
  * one as the one running.
  */
 export function useBuildInfoSource(isAdmin: boolean): BuildInfoSource {
-  const { data, error, mutate } = useSWR(isAdmin ? KEY : null, fetchBuildInfo, SWR_POLICY.list30s);
+  // A read that fails after one that succeeded keeps what that one read: SWR keeps its data beside the error.
+  const { data, mutate } = useSWR(isAdmin ? KEY : null, fetchBuildInfo, SWR_POLICY.list30s);
   return {
-    info: error ? undefined : data,
+    info: data,
     readNow: async () => {
       const fresh = await fetchBuildInfo();
       await mutate(fresh, { revalidate: false });

@@ -121,7 +121,7 @@ describe('WorkspaceVersionSection', () => {
     const down = { statusCode: 503 };
     get.mockRejectedValue(down);
     fireEvent.click(button);
-    await waitFor(() => expect(toastApiFailure).toHaveBeenCalledWith(down, V.copyFailed));
+    await waitFor(() => expect(toastApiFailure).toHaveBeenCalledWith(down, V.readFailed));
     expect(writeText).not.toHaveBeenCalled();
   });
 
@@ -162,6 +162,30 @@ describe('SidebarVersionLine', () => {
       vi.advanceTimersByTime(31_000); // past the 30 s a read is reused for
       window.dispatchEvent(new Event('focus'));
       expect(await screen.findByText(NEXT.slice(0, 10))).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps showing the build it read when a later read fails', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <SWRConfig value={{ provider: () => new Map(), focusThrottleInterval: 0 }}>
+          <Theme>
+            <SidebarVersionLine isAdmin />
+            <WorkspaceVersionSection />
+          </Theme>
+        </SWRConfig>,
+      );
+      expect(await screen.findAllByText('e95035cfd1')).toHaveLength(2);
+      get.mockRejectedValue({ statusCode: 503 });
+      vi.advanceTimersByTime(31_000);
+      window.dispatchEvent(new Event('focus'));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.getAllByText('e95035cfd1')).toHaveLength(2);
+      expect(screen.getByTestId('workspace-version-section')).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

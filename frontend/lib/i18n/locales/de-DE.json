@@ -3949,7 +3949,8 @@
         "notSet": "Nicht gesetzt",
         "copy": "Version und Commit kopieren",
         "copied": "Version und Commit kopiert",
-        "copyFailed": "Kopieren fehlgeschlagen. Markieren Sie den Text stattdessen."
+        "copyFailed": "Kopieren fehlgeschlagen. Markieren Sie den Text stattdessen.",
+        "readFailed": "Die Version, die der Server gerade ausführt, konnte nicht gelesen werden."
       }
     },
     "mcpAccess": {

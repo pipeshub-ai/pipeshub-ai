@@ -4001,7 +4001,8 @@
         "notSet": "Sin definir",
         "copy": "Copiar versión y commit",
         "copied": "Versión y commit copiados",
-        "copyFailed": "No se pudo copiar. Seleccione el texto."
+        "copyFailed": "No se pudo copiar. Seleccione el texto.",
+        "readFailed": "No se pudo leer la versión que ejecuta ahora el servidor."
       }
     },
     "mcpAccess": {

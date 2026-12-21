@@ -4027,7 +4027,8 @@
         "notSet": "未设置",
         "copy": "复制版本和提交",
         "copied": "已复制版本和提交",
-        "copyFailed": "无法复制，请手动选择文本。"
+        "copyFailed": "无法复制，请手动选择文本。",
+        "readFailed": "无法读取服务器当前运行的版本。"
       }
     },
     "mcpAccess": {

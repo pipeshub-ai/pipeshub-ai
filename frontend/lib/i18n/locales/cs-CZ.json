@@ -4191,7 +4191,8 @@
         "notSet": "Nenastaveno",
         "copy": "Kopírovat verzi a commit",
         "copied": "Verze a commit zkopírovány",
-        "copyFailed": "Kopírování se nezdařilo. Označte text ručně."
+        "copyFailed": "Kopírování se nezdařilo. Označte text ručně.",
+        "readFailed": "Nepodařilo se načíst verzi, kterou server právě používá."
       }
     },
     "mcpAccess": {

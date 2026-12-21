@@ -29,7 +29,7 @@ export function WorkspaceVersionSection() {
       // build running now. A read that fails copies nothing rather than the build read earlier.
       current = await readNow();
     } catch (error) {
-      toastApiFailure(error, t('workspace.general.version.copyFailed'));
+      toastApiFailure(error, t('workspace.general.version.readFailed'));
       return;
     }
     if (!current) return; // this build no longer shows its version: the section is gone with the answer

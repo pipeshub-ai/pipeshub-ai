@@ -4063,7 +4063,8 @@
         "notSet": "Not set",
         "copy": "Copy version and commit",
         "copied": "Version and commit copied",
-        "copyFailed": "Couldn't copy. Select the text instead."
+        "copyFailed": "Couldn't copy. Select the text instead.",
+        "readFailed": "Couldn't read the version this server runs now."
       }
     },
     "mcpAccess": {
