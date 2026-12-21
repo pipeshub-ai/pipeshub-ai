@@ -58,6 +58,7 @@ from app.services.vector_db.strategy import (
     DeleteScope,
     RecordContext,
 )
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Module-level stub to allow tests to patch FastEmbedSparse even though
 # it is only lazily imported inside VectorStore (not used here directly).
@@ -367,7 +368,7 @@ class IndexingPipeline:
         mapping = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         if row is None:
             await self.graph_provider.create_node_if_absent(
-                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id}
+                virtual_record_id, mapping, {"id": virtual_record_id, "orgId": org_id, "updatedAt": get_epoch_timestamp_in_ms()}
             )
         elif not _mapping_row_org(row):
             await self.graph_provider.update_node_fields_if_match(

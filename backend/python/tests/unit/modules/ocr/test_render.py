@@ -8,6 +8,7 @@ import asyncio
 import io
 import json
 import math
+import mmap
 import os
 import signal
 import subprocess
@@ -256,12 +257,16 @@ def test_a_render_whose_peak_came_near_its_limit_is_suspect() -> None:
     from PIL import Image
 
     blank = render._image({"mode": "L", "width": 2, "height": 1, "stride": 2}, b"\xff\xff", grayscale=True)
+    freed = mmap.mmap(-1, 4 * MIB)
+    freed.write(b"x" * (4 * MIB))
     start = render._peak_reset()
-    held = bytearray(96 * MIB)
+    # The rest of a busy worker frees memory after the reset, so the peak gains less than the render holds: the
+    # render holds 32 MiB more than the margin needs (with 1 MiB to spare, 4 MiB freed here hid the peak).
+    freed.close()
+    held = bytearray(128 * MIB)
     held[:: 4096] = b"x" * len(held[:: 4096])  # touched: resident
 
-    assert render._suspect(_Bitmap(blank), start, 96 * MIB + render._SUSPECT_MARGIN - MIB, has_images=False) == (
-        "near_limit")
+    assert render._suspect(_Bitmap(blank), start, 96 * MIB + render._SUSPECT_MARGIN, has_images=False) == "near_limit"
     assert render._suspect(_Bitmap(blank), start, 1 << 30, has_images=True) is None
     assert render._suspect(_Bitmap(Image.new("RGB", (4, 4))), start, 1 << 30, has_images=True) == "black"
     del held

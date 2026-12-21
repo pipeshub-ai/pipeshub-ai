@@ -6,6 +6,7 @@ import { threadId } from 'worker_threads';
 import { parseEnvFlag } from '../utils/env-flags';
 import { FileSink, SinkReport } from './log-file-sink';
 import {
+  currentChannel,
   currentDisplayId,
   getRequestContext,
   LOG_CONTEXT_KEYS,
@@ -14,6 +15,7 @@ import { BaseError } from '../errors/base.error';
 import {
   axiosErrorForLog,
   redactLogMetadata,
+  SAFE_LOG_FIELD_NAMES,
   redactSecretsInText,
 } from '../utils/log-redaction.utils';
 import { getProvider } from './structured-logging';
@@ -73,16 +75,9 @@ const SENSITIVE_KEY_FRAGMENTS = [
   'salt',
 ];
 
-/** Decoded claims and scope lists are not credentials and stay useful in logs. */
-const SAFE_KEY_EXCEPTIONS = new Set([
-  'tokenpayload',
-  'tokenscopes',
-  'tokenusage',
-]);
-
 function isSensitiveKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (SAFE_KEY_EXCEPTIONS.has(normalized)) {
+  if (SAFE_LOG_FIELD_NAMES.has(normalized)) {
     return false;
   }
   return SENSITIVE_KEY_FRAGMENTS.some((fragment) =>
@@ -157,12 +152,14 @@ const EVENT_FIELD_KEYS = [
 const TEXT_FIELD_KEYS = [
   'org_id',
   'user_id',
+  'channel',
   ...LOG_CONTEXT_KEYS,
   ...EVENT_FIELD_KEYS,
 ] as const;
 
 /** The top-level JSON keys after `request_id`, in order. */
 const JSON_FIELD_KEYS = [
+  'channel',
   'org_id',
   'user_id',
   'organization_id_hash',
@@ -360,8 +357,10 @@ function recordFields(
     user_id: store?.userId ?? (userId as string | undefined) ?? undefined,
   });
   if (!store) return { ...own, ...identity };
+  const channel = currentChannel();
   return {
     request_id: currentDisplayId(),
+    ...(channel ? { channel } : {}),
     thread_id: threadId,
     ...store.logFields,
     ...own,

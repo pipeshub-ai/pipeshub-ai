@@ -535,10 +535,10 @@
       "status": 409,
       "retryable": false,
       "group": "conflict",
-      "meaning": "The run's engine needs a sandbox runtime this server does not offer: gVisor (runsc) on a production install (policy/release.json engineIsolation); an admin installs it.",
+      "meaning": "The run's engine needs a sandbox runtime this server does not offer: gVisor (runsc) at or above the release floor on a production install (policy/release.json engineIsolation); an admin installs or upgrades it.",
       "nextAction": {
         "kind": "ask_admin",
-        "text": "Coding engines need a sandbox runtime this server does not have. Ask your admin to install it."
+        "text": "Coding engines need a sandbox runtime this server does not have. Ask your admin to install or upgrade it."
       }
     },
     {

@@ -721,3 +721,180 @@ class TestScoreReadIsOneStep:
         tracker._client().hgetall = original_hgetall  # type: ignore[method-assign]
         assert score == ATTEMPT_UNIT  # the one real crash; the running attempt is left out
         assert calls == ["script"]
+
+
+async def _duplicates_die(tracker: RetryManager, record: str, epoch: str, copies: int, others: list[str] | None = None) -> None:
+    """A process (*epoch*) running *copies* overlapping attempts of *record* (and *others*, one attempt each) when it is killed."""
+    for copy in range(copies):
+        await tracker.start_charged_attempt(record, epoch, f"{epoch}-t{copy}")
+    for other in others or []:
+        await tracker.start_charged_attempt(other, epoch, f"{epoch}-{other}")
+
+
+class TestOneCrashPerDeadProcess:
+    """Several attempts of one record in one process (the in-process claim goes before the tracker cleanup) die together: one crash, not one each."""
+
+    async def test_three_duplicates_that_die_together_are_charged_as_one_crash(self, tracker) -> None:
+        for record in ("r", "x1", "x2", "x3", "x4", "x5"):
+            await tracker.start_charged_attempt(record, "D", f"D-{record}")  # one crash in company six: the first, at its floor
+        await _duplicates_die(tracker, "r", "E", copies=3)  # E died running r three times, nothing else
+        charged = await tracker.start_charged_attempt("r", "G", "G-t")
+        assert charged == FIRST_CHARGE_FLOOR + attempt_charge(0, first=False) < LIMIT  # not 3 x ATTEMPT_UNIT on top of D's
+        assert await tracker.unfinished_attempts("r") == 5  # the count is still every attempt (an image that does not weight reads it)
+
+    async def test_the_crash_is_charged_by_the_company_the_process_kept(self, tracker) -> None:
+        await _duplicates_die(tracker, "r", "E", copies=3, others=["a", "b", "c", "d", "e"])
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR  # six records were running, however many attempts of r
+
+    async def test_each_dead_process_is_one_crash_whatever_it_ran_of_the_record(self, tracker) -> None:
+        await _duplicates_die(tracker, "r", "E", copies=3)
+        await _duplicates_die(tracker, "r", "F", copies=2)
+        assert await tracker.unfinished_score("r") == 2 * ATTEMPT_UNIT == LIMIT  # two crashes of a record alone: given up, as before
+
+    async def test_a_lone_record_with_duplicates_is_still_given_up_on_after_two_kills(self, tracker) -> None:
+        survived = 0
+        while await tracker.start_charged_attempt("poison", f"p{survived}", f"p{survived}-0") < LIMIT:
+            for copy in (1, 2):
+                await tracker.start_charged_attempt("poison", f"p{survived}", f"p{survived}-{copy}")
+            survived += 1
+            assert survived < 50
+        assert survived == 2
+
+    async def test_a_crowded_record_with_duplicates_is_still_given_up_on_after_five_kills(self, tracker) -> None:
+        survived = 0
+        while True:
+            epoch = f"p{survived}"
+            if await tracker.start_charged_attempt("poison", epoch, f"{epoch}-0") >= LIMIT:
+                break
+            await _duplicates_die(tracker, "poison", epoch, copies=2, others=[f"{epoch}-o{i}" for i in range(5)])
+            survived += 1
+            assert survived < 50
+        assert survived == 5
+
+    async def test_duplicates_whose_latest_attempt_finished_are_still_one_crash(self, tracker) -> None:
+        """The latest attempt's entry went with its finish; the older registrations of the same process still name it."""
+        for token in ("A", "B", "C"):
+            await tracker.start_charged_attempt("r", "E", token)
+        await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="C")
+        assert await tracker.unfinished_attempts("r") == 2
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # A and B died with E: one crash, and r was alone in E
+
+    async def test_attempts_an_older_image_left_beside_a_dead_process_are_still_whole_attempts(self, tracker) -> None:
+        await tracker.start_attempt("r")  # an image without epochs
+        await _duplicates_die(tracker, "r", "E", copies=3)
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT + attempt_charge(0, first=False)
+
+    async def test_registrations_an_earlier_build_wrote_without_an_epoch_are_whole_attempts_each(self, tracker) -> None:
+        client, entries = tracker._client(), tracker._entries_key("r")
+        await client.set(tracker._build_key("r", prefix=RetryManager.UNFINISHED_KEY_PREFIX), 2)
+        await client.hset(entries, mapping={"_seq": 2, "~old1": "1", "~old2": "2"})
+        assert await tracker.unfinished_score("r") == 2 * ATTEMPT_UNIT
+
+    async def test_the_duplicates_of_this_process_are_still_no_crash(self, tracker) -> None:
+        await _duplicates_die(tracker, "r", "live", copies=3)
+        assert await tracker.unfinished_score("r", "live") == 0
+        assert await tracker.unfinished_score("r") == ATTEMPT_UNIT  # another process meets them as one crash, alone
+
+    async def test_a_lone_record_whose_later_duplicate_finished_is_still_given_up_on_after_two_kills(self, tracker) -> None:
+        """A duplicate that finishes must not empty the process's running set while an older attempt of the record still runs."""
+        survived = 0
+        while True:
+            epoch = f"p{survived}"
+            if await tracker.start_charged_attempt("poison", epoch, f"{epoch}-0") >= LIMIT:
+                break
+            await tracker.start_charged_attempt("poison", epoch, f"{epoch}-1")
+            await tracker.finish_charged_attempt("poison", settled=False, epoch=epoch, token=f"{epoch}-1")
+            survived += 1
+            assert survived < 50
+        assert survived == 2
+
+    async def test_a_count_below_the_registrations_charges_the_newest_epochs_only(self, tracker) -> None:
+        """Older registrations the count no longer covers are stale: the newest epoch is charged, the older one not."""
+        await _duplicates_die(tracker, "r", "E", copies=3)  # alone: 6000 if it were charged
+        await _duplicates_die(tracker, "r", "F", copies=1, others=["a", "b", "c", "d", "e"])  # company of six: 1200
+        await tracker._client().set(tracker._build_key("r", prefix=RetryManager.UNFINISHED_KEY_PREFIX), 1)
+        assert await tracker.unfinished_score("r") == FIRST_CHARGE_FLOOR
+
+    async def test_a_survivor_that_finishes_before_the_repoint_leaves_no_running_member(self, tracker) -> None:
+        """Order B-start, B-finish script, A-finish (whole), A's release, B's release: B's release names a survivor that is gone."""
+        await tracker.start_charged_attempt("r", "E", "A")
+        await tracker.start_charged_attempt("r", "E", "B")
+        original, interleaved = tracker._script, False
+
+        def script(source: str) -> object:
+            real = original(source)
+            if source != _release_source():
+                return real
+
+            async def call(*, keys: list, args: list) -> object:
+                nonlocal interleaved
+                if not interleaved and args[1] == "B":
+                    interleaved = True
+                    await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="A")  # A runs to its end first
+                return await real(keys=keys, args=args)
+
+            return call
+
+        tracker._script = script
+        await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="B")
+        assert interleaved
+        running = tracker._build_key("E", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)
+        assert await tracker._client().hget(running, "r") is None
+        await tracker.start_charged_attempt("r", "E", "C")  # a lone record later in E is alone
+        assert await tracker._client().hlen(running) == 1
+
+    async def test_a_finish_never_repoints_to_another_process_attempt(self, tracker) -> None:
+        await tracker.start_charged_attempt("r", "E", "e1")
+        await tracker.start_charged_attempt("r", "F", "f1")
+        await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="e1")
+        assert await tracker._client().hget(tracker._build_key("E", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "r") is None
+        assert await tracker._client().hget(tracker._build_key("F", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX), "r") is not None
+
+    async def test_the_release_script_without_a_survivor_deletes(self, tracker) -> None:
+        key = tracker._build_key("E", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)
+        await tracker._client().hset(key, "r", "tok")
+        assert await tracker._script(_release_source())(keys=[key], args=["r", "tok"]) == 1
+        assert await tracker._client().hget(key, "r") is None
+
+
+def _release_source() -> str:
+    from app.services.messaging.retry_manager import _HDEL_IF_TOKEN_SCRIPT
+
+    return _HDEL_IF_TOKEN_SCRIPT
+
+
+class TestAThirdCopyKeepsTheRunningMember:
+    """Three copies of one record in one process: the copy a finish hands the running member to finishes first, and the third still runs."""
+
+    @pytest.mark.parametrize("others", [0, 1])
+    async def test_the_third_copy_still_counts_as_running_and_the_crash_is_one(self, tracker, others: int) -> None:
+        for token in ("A", "B", "C"):
+            await tracker.start_charged_attempt("r", "E", token)
+        for i in range(others):
+            await tracker.start_charged_attempt(f"x{i}", "E", f"E-x{i}")
+        original, handed_to = tracker._script, ""
+
+        def script(source: str) -> object:
+            real = original(source)
+            if source != _release_source():
+                return real
+
+            async def call(*, keys: list, args: list) -> object:
+                nonlocal handed_to
+                if not handed_to and args[1] == "C":
+                    handed_to = args[2]
+                    await tracker.finish_charged_attempt("r", settled=False, epoch="E", token=handed_to)  # the survivor ends first
+                return await real(keys=keys, args=args)
+
+            return call
+
+        tracker._script = script
+        await tracker.finish_charged_attempt("r", settled=False, epoch="E", token="C")
+        tracker._script = original
+        assert handed_to in ("A", "B")
+        third = "B" if handed_to == "A" else "A"
+        running = tracker._build_key("E", prefix=RetryManager.EPOCH_RUNNING_KEY_PREFIX)
+        assert await tracker._client().hget(running, "r") == third.encode()  # the third copy still runs: the record stays in E's set
+        assert await tracker._client().hlen(running) == 1 + others
+        # E dies with the third copy running: one crash, by the company E kept
+        assert await tracker.unfinished_score("r") == attempt_charge(others, first=True)

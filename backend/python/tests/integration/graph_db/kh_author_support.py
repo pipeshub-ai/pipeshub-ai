@@ -32,6 +32,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.services.graph_db.common.utils import KH_DATES_RECORDS_ONLY
 from tests.permissions.kh_layer import _Config
 
 if TYPE_CHECKING:
@@ -77,6 +78,8 @@ class Kit:
     # A bound on the rows groups hiding their children hide, set below the world's hidden rows: PostgreSQL's former ``HIDDEN_MAX``,
     # patched where it exists, so a run on a tree that still has it shows the refusal and a run on one without it shows none.
     hidden_cap: Callable[[], AbstractContextManager[object]] = contextlib.nullcontext
+    # The store's bound on a view too wide, set to ``n`` rows (PostgreSQL's ``SCOPE_MAX``); None where the store has none (the case then runs without it).
+    scope_cap: Callable[[int], AbstractContextManager[object]] | None = None
     run: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     # Ids written beyond the fixed world (cleared with it), and the people of org A that exist: the ids an echo keeps.
     extra_ids: list[str] = field(default_factory=list)
@@ -90,7 +93,7 @@ class Kit:
 
     def twin(self) -> Kit:
         """An empty world on the same store, for the unreadable-records comparison."""
-        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap)
+        return Kit(self.provider, self.scope, self.after_load, self.low_caps, self.hidden_cap, self.scope_cap)
 
     def id(self, name: str) -> str:
         if name in UUID_NAMES:      # the route asks a parent's id to be a UUID
@@ -319,6 +322,22 @@ OPTION_QUERIES = ("priya", "arjun", "mei", "sam", "lena", "example")
 
 async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
                   knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool]]:
+    """The Author options the filter offers from records (``linked`` true), in a request as the filter sends it
+    (``members=true``); ``directory`` answers the same request's other members."""
+    return [(name, mine) for name, mine, linked in await _option_rows(
+        kit, viewer, parent=parent, parent_type=parent_type, knowledge_limit=knowledge_limit) if linked]
+
+
+async def directory(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
+                    knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool]]:
+    """The "Other members" the Author filter lists after those options (``linked`` false): org-wide, so ``parent`` and
+    ``knowledge_limit`` narrow the people found on records and not this list."""
+    return [(name, mine) for name, mine, linked in await _option_rows(
+        kit, viewer, parent=parent, parent_type=parent_type, knowledge_limit=knowledge_limit) if not linked]
+
+
+async def _option_rows(kit: Kit, viewer: str, *, parent: str | None = None, parent_type: str = "app",
+                       knowledge_limit: dict[str, list[str]] | None = None) -> list[tuple[str, bool, bool]]:
     """The Author options the Knowledge listing's filter offers: ``GET /search/people`` (the route itself) asked for
     each name in ``OPTION_QUERIES``, inside the open app (``connectorIds``) when ``parent`` is an app; the union, the
     caller first, then by name. With ``knowledge_limit`` asked by a connected app holding that limit (names in the
@@ -338,7 +357,7 @@ async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_ty
     request.state.user = user
     request.app.container.logger.return_value = MagicMock()
     within = kit.id(parent) if parent and parent_type == "app" else None
-    found: dict[str, tuple[str, bool]] = {}
+    found: dict[str, tuple[str, bool, bool]] = {}
     # As the route runs: the token's org bound for the request (PostgreSQL also binds it in ``kit.scope``).
     with kit.scope(org_id), bind(OrgContext(org_id, user_id, "user", "jwt", "req-kh-options")):
         filters = await _turn_scope(kit.provider, user_id, org_id, {}, connection_limit(user))
@@ -346,11 +365,12 @@ async def options(kit: Kit, viewer: str, *, parent: str | None = None, parent_ty
         with patch.object(et, "_entity_state", AsyncMock(side_effect=lambda *_: dict(state))):
             for q in OPTION_QUERIES:
                 for person in await et.search_people(
-                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, graph_provider=kit.provider,
+                    request, q=q, agentKey=None, role="author", limit=20, connectorIds=within, members=True,
+                    graph_provider=kit.provider,
                 ):
-                    found[person.id] = (person.name, person.isCurrentUser)
+                    found[person.id] = (person.name, person.isCurrentUser, person.linked)
     ordered = sorted(found.items(), key=lambda kv: (not kv[1][1], kv[1][0].casefold(), kv[0]))
-    return [(kit.name_of(pid), mine) for pid, (_, mine) in ordered]
+    return [(kit.name_of(pid), mine, linked) for pid, (_, mine, linked) in ordered]
 
 
 # ---- the cases ----------------------------------------------------------------------------------------------------
@@ -361,6 +381,157 @@ async def check_author_ids_lists_p1_k1(kit: Kit) -> None:
     assert sorted(await listing(kit, "arjun", author_ids=[kit.id("priya")])) == sorted(PRIYA_AUTHORED)
     assert sorted(await listing(kit, "arjun", author_ids=[kit.id("priya"), kit.id("lena")])) == sorted(PRIYA_AUTHORED | {"P2"})
     assert await listing(kit, "arjun", author_ids=[f"nobody-{kit.run}"]) == []
+
+
+
+async def _browse(kit: Kit, viewer: str, *, parent: str, parent_type: str, flattened: bool, **filters: Any) -> list[str]:  # noqa: ANN401
+    """Every row of one listing under ``parent``, by name, paged by cursor."""
+    hub = KnowledgeHubService(logger, kit.provider, _Config())
+    rows: list[str] = []
+    cursor: str | None = None
+    for _ in range(100):
+        with kit.scope(kit.org_a):
+            page = await hub.get_nodes(
+                user_id=f"tok-{kit.id(viewer)}", org_id=kit.org_a, limit=5, sort_by="name", sort_order="asc",
+                **({"cursor": cursor} if cursor else {"parent_id": kit.id(parent), "parent_type": parent_type, "flattened": flattened, **filters}),
+            )
+        assert page.success, page.error
+        rows += [kit.name_of(item.id) for item in page.items]
+        cursor = page.pagination.nextCursor
+        if not cursor:
+            return rows
+    raise AssertionError("the listing did not end")
+
+
+async def check_dates_hold_records_not_containers(kit: Kit) -> None:
+    """A date window marked records-only (what a chat turn's dates send) bounds records alone: the old folder OLDF, holding
+    NEWIN (inside the dates) and OLDOUT (before them), is listed in a browse of its group and opens onto NEWIN alone; the
+    group's other records (all dated before the window) are not listed, F1 (a folder) is. A flat listing of the Drive lists
+    NEWIN and the folders, never OLDOUT. Unmarked, the window bounds every node as before: OLDF itself is left out. Paging by
+    cursor keeps the mark."""
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in ("OLDF", "NEWIN", "OLDOUT")]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "CONNECTOR", "connectorName": "DRIVE",
+                 "connectorId": i("app"), "externalRecordId": f"ext-{i(n)}", "mimeType": FOLDER_MIME if n == "OLDF" else "application/pdf",
+                 "indexingStatus": "COMPLETED", "virtualRecordId": f"v-{i(n)}", "sizeInBytes": None if n == "OLDF" else 5, "version": 1,
+                 "sourceCreatedAtTimestamp": ts, "sourceLastModifiedTimestamp": ts, "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
+                for n, ts in (("OLDF", 10), ("NEWIN", 5000), ("OLDOUT", 100))
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (GROUPS, i("g"))) for n in ("OLDF", "NEWIN", "OLDOUT")], CollectionNames.BELONGS_TO.value)
+            await g.batch_create_edges([_e((RECS, i("OLDF")), (RECS, i(n)), relationshipType="PARENT_CHILD") for n in ("NEWIN", "OLDOUT")],
+                                       CollectionNames.NODE_RELATIONS.value)
+            # A grant on the group too, so it can be opened as the start of a browse.
+            await g.batch_create_edges([_e((USERS, i(u)), (RECS, i(n)), type="USER", role="READER") for n in ("OLDF", "NEWIN", "OLDOUT") for u in A_USERS]
+                                       + [_e((USERS, i(u)), (GROUPS, i("g")), type="USER", role="READER") for u in A_USERS],
+                                       CollectionNames.PERMISSION.value)
+
+    await load(kit, extra=extra)
+    marked = {"gte": 4000, "lte": 6000, KH_DATES_RECORDS_ONLY: True}
+    group = await _browse(kit, "arjun", parent="g", parent_type="recordGroup", flattened=False, created_at=marked)
+    assert {"OLDF", "F1"} <= set(group), group
+    assert not set(group) & ({*RECORDS} - {"F1"} | {"OLDOUT"}), group
+    assert await _browse(kit, "arjun", parent="OLDF", parent_type="folder", flattened=False, created_at=marked) == ["NEWIN"]
+    assert await _browse(kit, "arjun", parent="OLDF", parent_type="folder", flattened=False,
+                         updated_at={"gte": 4000, KH_DATES_RECORDS_ONLY: True}) == ["NEWIN"]
+    flat = await _browse(kit, "arjun", parent="app", parent_type="app", flattened=True, created_at=marked)
+    assert "NEWIN" in flat and "OLDOUT" not in flat and {"OLDF", "F1"} <= set(flat), flat
+    assert not set(flat) & ({*RECORDS} - {"F1"}), flat
+    unmarked = await _browse(kit, "arjun", parent="g", parent_type="recordGroup", flattened=False, created_at={"gte": 4000, "lte": 6000})
+    assert "OLDF" not in unmarked and "F1" not in unmarked, unmarked
+
+
+async def _dated_rows(kit: Kit, *, page_size: int, sort_by: str, sort_order: str, **filters: Any) -> list[tuple[str, int, int]]:  # noqa: ANN401
+    """Every row of Arjun's flat listing of the Collection as (name, createdAt, updatedAt), in page order, ``page_size`` rows a page by cursor."""
+    hub = KnowledgeHubService(logger, kit.provider, _Config())
+    rows: list[tuple[str, int, int]] = []
+    cursor: str | None = None
+    for _ in range(100):
+        with kit.scope(kit.org_a):
+            page = await hub.get_nodes(
+                user_id=f"tok-{kit.id('arjun')}", org_id=kit.org_a, limit=page_size, sort_by=sort_by, sort_order=sort_order,
+                **({"cursor": cursor} if cursor else {"parent_id": kit.id("kb"), "parent_type": "app", "flattened": True, **filters}),
+            )
+        assert page.success, page.error
+        rows += [(kit.name_of(item.id), item.createdAt, item.updatedAt) for item in page.items]
+        cursor = page.pagination.nextCursor
+        if not cursor:
+            return rows
+    raise AssertionError("the listing did not end")
+
+
+async def check_dated_listing_keeps_one_clock(kit: Kit, *, page_size: int = 2) -> None:
+    """A dated listing filters, prints and sorts each row by one date: every row it keeps shows a date inside the window, and the
+    page order is the order of the printed dates. Collection items carry a file date (``sourceCreatedAtTimestamp``) and an added
+    date (``createdAtTimestamp``) that disagree: KSRCOUT (file 100, added 5000), KSRCIN (file 5000, added 100), KZERO (file 5000,
+    added 0). Whichever date the store reads, a filter on one date with the other printed or sorted fails here. Marked records-only
+    (a chat turn's dates) or not, created and updated, each sort direction. ``page_size``: rows a page (2 pages the order by cursor too)."""
+    stamps = {"KSRCOUT": (100, 5000), "KSRCIN": (5000, 100), "KZERO": (5000, 0)}
+
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in stamps]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "UPLOAD", "connectorName": "KB",
+                 "connectorId": i("kb"), "externalRecordId": f"ext-{i(n)}", "mimeType": "application/pdf", "indexingStatus": "COMPLETED",
+                 "virtualRecordId": f"v-{i(n)}", "sizeInBytes": 5, "version": 1, "sourceCreatedAtTimestamp": source,
+                 "sourceLastModifiedTimestamp": source, "createdAtTimestamp": added, "updatedAtTimestamp": added}
+                for n, (source, added) in stamps.items()
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (APPS, i("kb"))) for n in stamps], CollectionNames.BELONGS_TO.value)
+
+    await load(kit, extra=extra)
+    for marked in (True, False):
+        mark = {KH_DATES_RECORDS_ONLY: True} if marked else {}
+        for label, field_, at in (("created_at", "createdAt", 1), ("updated_at", "updatedAt", 2)):
+            for window, inside in (({"gte": 4000}, lambda v: v >= 4000), ({"lte": 3000}, lambda v: v <= 3000)):
+                for order in ("asc", "desc"):
+                    rows = [r for r in await _dated_rows(kit, page_size=page_size, sort_by=field_, sort_order=order, **{label: {**window, **mark}}) if r[0] in {*stamps, "C1"}]
+                    case = (label, window, marked, order, rows)
+                    assert rows, case          # the fixture puts rows on both sides of each window, by either date
+                    assert all(inside(r[at]) for r in rows), case
+                    dates = [r[at] for r in rows]
+                    assert dates == sorted(dates, reverse=order == "desc"), case
+
+
+async def check_linked_records_keep_to_the_dates(kit: Kit) -> None:
+    """The opened record's linked records under a chat turn's dates: the dates are applied in the store's read, before its cut, so
+    links outside them (AOUT, BOUT, which sort first) never fill the first page and hide the one inside (ZIN), and are never
+    returned. Without dates the read is as before: every link, cut at the limit."""
+    names = ("SRC", "AOUT", "BOUT", "ZIN")
+    stamps = {"SRC": 5000, "AOUT": 100, "BOUT": 100, "ZIN": 5000}
+
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in names]
+        with k.scope(k.org_a):
+            await g.batch_upsert_nodes([
+                {"_key": i(n), "orgId": k.org_a, "recordName": n, "recordType": "FILE", "origin": "CONNECTOR", "connectorName": "DRIVE",
+                 "connectorId": i("app"), "externalRecordId": f"ext-{i(n)}", "mimeType": "application/pdf", "indexingStatus": "COMPLETED",
+                 "virtualRecordId": f"v-{i(n)}", "sizeInBytes": 5, "version": 1, "sourceCreatedAtTimestamp": ts, "sourceLastModifiedTimestamp": ts,
+                 "createdAtTimestamp": ts, "updatedAtTimestamp": ts}
+                for n, ts in stamps.items()
+            ], RECS)
+            await g.batch_create_edges([_e((RECS, i(n)), (GROUPS, i("g"))) for n in names], CollectionNames.BELONGS_TO.value)
+            await g.batch_create_edges([_e((RECS, i("SRC")), (RECS, i(n)), relationshipType="LINKED_TO") for n in ("AOUT", "BOUT", "ZIN")],
+                                       CollectionNames.RECORD_LINKS.value)
+            await g.batch_create_edges([_e((USERS, i(u)), (RECS, i(n)), type="USER", role="READER") for n in names for u in A_USERS],
+                                       CollectionNames.PERMISSION.value)
+
+    await load(kit, extra=extra)
+    with kit.scope(kit.org_a):
+        async def linked(**dates: Any) -> list[str]:  # noqa: ANN401
+            got = await kit.provider.get_linked_records(kit.id("SRC"), kit.org_a, kit.id("arjun"), ["LINKED_TO"], limit=1, **dates)
+            return [kit.name_of(r["id"]) for r in got]
+        assert await linked(created_at={"gte": 4000, "lte": 6000}) == ["ZIN"]
+        assert await linked(updated_at={"gte": 4000}) == ["ZIN"]
+        assert await linked(created_at={"lte": 3000}) in (["AOUT"], ["BOUT"])
+        assert await linked(created_at={"gte": 7000}) == []
+        undated = await kit.provider.get_linked_records(kit.id("SRC"), kit.org_a, kit.id("arjun"), ["LINKED_TO"], limit=10)
+        assert sorted(kit.name_of(r["id"]) for r in undated) == ["AOUT", "BOUT", "ZIN"]
 
 
 async def check_record_rows_carry_people(kit: Kit) -> None:
@@ -453,6 +624,10 @@ async def check_options_only_from_listable_records(kit: Kit) -> None:
     await load(kit)
     assert await options(kit, "arjun") == [("LENA", False), ("PRIYA", False)]
     assert await options(kit, "mei") == [("MEI", True), ("LENA", False), ("PRIYA", False)]
+    # The filter also asks for the org's other members, listed apart ("Other members", ``linked`` false): the caller
+    # (no record of theirs is readable by them) and Mei, though no record Arjun can read links her. Org B's people
+    # are never members here.
+    assert await directory(kit, "arjun") == [("ARJUN", True), ("MEI", False)], await directory(kit, "arjun")
 
 
 async def check_options_caller_first(kit: Kit) -> None:
@@ -525,10 +700,17 @@ async def check_options_keep_to_whole_apps_of_a_limit(kit: Kit) -> None:
     assert ("ZED", False) in await options(kit, "arjun")
     assert ("ZED", False) in await options(kit, "arjun", parent="jira")
     assert ("ZED", False) not in await options(kit, "arjun", parent="app")
+    # The members list is the org's, not the open app's: inside the Drive Zed is no option from a record (above) but is
+    # still listed under "Other members", as are Arjun and Mei; inside the second app Zed is an option and not a member row.
+    in_drive = [("ARJUN", True), ("MEI", False), ("ZED", False)]
+    assert await directory(kit, "arjun", parent="app") == in_drive, await directory(kit, "arjun", parent="app")
+    assert ("ZED", False) not in await directory(kit, "arjun", parent="jira")
     to_drive = {"apps": ["app"], "recordGroups": [], "records": []}
     for parent in ("app", None):
         got = await options(kit, "arjun", parent=parent, knowledge_limit=to_drive)
         assert got == await options(bare, "arjun", parent=parent) == [("LENA", False), ("PRIYA", False)], parent
+        # An app's token without the user scope is given no members list.
+        assert await directory(kit, "arjun", parent=parent, knowledge_limit=to_drive) == [], parent
 
 
 async def check_hidden_and_internal_records_alike(kit: Kit) -> None:

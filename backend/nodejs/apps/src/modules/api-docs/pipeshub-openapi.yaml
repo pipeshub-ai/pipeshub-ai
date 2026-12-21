@@ -421,26 +421,10 @@ tags:
     description: Manage web search providers (DuckDuckGo, Serper, Tavily, Exa) and settings for internet search.
   - name: Metrics Collection
     description: |
-      Configure telemetry and metrics collection for application monitoring and analytics.
+      The Data Collection setting: whether this deployment collects usage data.
 
-      PipesHub collects anonymized usage metrics to help improve the product. Metrics are pushed
-      to a configurable remote server at regular intervals.
-
-      **Collected Metrics:**
-      - API request counts and response times
-      - User activity patterns (anonymized)
-      - Feature usage statistics
-      - Error rates and types
-
-      **Configuration Options:**
-      - Enable/disable metrics collection entirely
-      - Configure push interval (minimum 1 second, default 60 seconds)
-      - Set custom metrics server URL for self-hosted analytics
-
-      **Privacy:**
-      - All metrics are anonymized before collection
-      - No personally identifiable information (PII) is collected
-      - Organization can disable collection at any time
+      A build without usage data collection serves only the read, which answers that nothing is
+      collected. A build with it also serves the switch, the push interval and the collector address.
   - name: MCP
     description: |
       Model Context Protocol (MCP) endpoints for AI tool integration.
@@ -3728,6 +3712,14 @@ components:
           description: |
             How long each knowledge search waits for its keyword matches, as the chat routes take it: `short` caps
             the wait, `full` (or leaving it out) waits for all of them. Kept while a live worker reads it.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
 
     ModelAccessView:
       type: object
@@ -4761,8 +4753,8 @@ components:
           enum: [answer, needs_input]
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
-          description: Set on a completed run whose work a limit cut short (BUDGETEND) — its spending limit, turn limit or working time; it still answered, from what it had gathered
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+          description: Set on a completed run whose work was cut short (BUDGETEND) — its spending limit (`budget`), turn limit (`turns`) or working time (`time`) ran out, its steps repeated without progress (`stall`), a model provider stayed unavailable (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model request was blocked because it looked like it carried a secret (`secret_blocked`); it still answered, from what it had gathered
         gates:
           allOf:
             - $ref: '#/components/schemas/TurnRunGates'
@@ -6881,7 +6873,7 @@ components:
             nextCursor: { type: string, description: "Opaque. Present only when `truncated` is true." }
         graphStatus:
           type: string
-          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, unknown]
+          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
           description: The least ready state among the anchors' repositories.
     PermissionExplainContainer:
       type: object
@@ -7316,7 +7308,7 @@ components:
       type: object
       description: |
         OAuth 2.0 Token Response (RFC 6749 Section 5.1).
-        Contains the access token and optional refresh/ID tokens.
+        Contains the access token and an optional refresh token.
       properties:
         access_token:
           type: string
@@ -7583,6 +7575,7 @@ components:
         error_description:
           type: string
           description: Human-readable error description
+          x-speakeasy-error-message: true
         error_uri:
           type: string
           format: uri
@@ -8238,7 +8231,7 @@ components:
           description: OAuth client ID (unchanged)
         clientSecret:
           type: string
-          description: New client secret (store securely; previous secret is invalidated)
+          description: New client secret (store securely; previous secret is invalidated and tokens issued under it are revoked)
     UpdateOAuthAppResponse:
       type: object
       description: |
@@ -8360,34 +8353,6 @@ components:
     # introspect, register and device_authorization 429s; delete it once they move to the OAuth error body.
     OAuthClientManagementRateLimitError:
       $ref: '#/components/schemas/RateLimitErrorResponse'
-    ApplicationJsonErrorResponse:
-      type: object
-      description: |
-        Standard JSON error envelope from `ErrorMiddleware` for `BaseError` subclasses (`error.middleware.ts`).
-        Returned for most API 4xx errors (unauthorized, forbidden, not found, validation failures, etc.).
-      required:
-        - error
-      properties:
-        error:
-          type: object
-          required:
-            - code
-            - message
-          properties:
-            requestId:
-              type: string
-              description: |
-                Identifier for this request, echoed so a bug report can quote it.
-                Absent when the request never reached the middleware that assigns one.
-            code:
-              type: string
-              description: Machine-readable code (e.g. `HTTP_UNAUTHORIZED`, `HTTP_FORBIDDEN`).
-            message:
-              type: string
-            metadata:
-              type: object
-              description: Optional; may appear in non-production for some errors.
-              additionalProperties: true
     RateLimitErrorResponse:
       type: object
       description: >-
@@ -13305,6 +13270,12 @@ components:
                   description: The author ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
                   items:
                     type: string
+                modifierIds:
+                  type: array
+                  nullable: true
+                  description: The last modified by ids the listing used (the cursor's, when one was sent), as sent, whether or not an id names anyone. Absent or `null` when none.
+                  items:
+                    type: string
                 indexingStatus:
                   type: array
                   nullable: true
@@ -13694,8 +13665,8 @@ components:
         them. A selected node that does not exist or that the caller cannot read contributes
         nothing; when nothing valid remains the turn searches nothing. `/search` answers 404
         for that; a chat turn is not failed, its search simply finds nothing.
-        At most 200 ids may be sent in one request, counted across all keys (the `ids` and
-        `emails` inside `people` count too), and every id in the lists above must be a valid UUID.
+        At most 200 ids may be sent in one request, counted across the id lists above (`people`
+        has its own limits and does not count), and every id in the lists above must be a valid UUID.
         A key this schema does not list is refused with 400; the message names the key and lists
         the allowed ones. A value of the wrong type is refused with 400 too.
 
@@ -14046,6 +14017,28 @@ components:
                 items:
                   type: string
                   maxLength: 200
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+    TurnDateBound:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: |
+        A date bound on the source's own date, held by the turn's knowledge search and exact record query (a request filter, not
+        something the model chooses). `YYYY-MM-DD` (a day in UTC: an `...After` bound starts it, a `...Before`
+        bound includes all of it), or an ISO 8601 datetime with a timezone offset such as `2025-01-15T08:00:00-07:00`
+        or `2025-01-15T00:00:00Z`. A datetime without an offset, any other text, year 0000, an `...After` bound later
+        than its `...Before` bound, and an `...After` bound in the future (more than 5 minutes after the server's
+        clock, so `createdAfter` of tomorrow in UTC) are refused with 400 and the message `<field> cannot be in the
+        future.` for the last. A `...Before` bound in the future is accepted. `createdAfter` / `createdBefore` bound when the source record was
+        created; `modifiedAfter` / `modifiedBefore` bound when it last changed. The same values `POST /search` takes.
+      example: '2025-03-31'
     ChatAttachmentRef:
       type: object
       additionalProperties: false
@@ -14183,6 +14176,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14335,10 +14336,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -14660,6 +14668,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -14811,10 +14827,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -14904,6 +14927,12 @@ components:
           question, the answer is regenerated for it and the stored question is
           replaced once the new answer is saved; a failed run keeps the original
         - `filters` — optional `{ apps?, kb? }` filter object
+        - `noSources` — optional; the question was asked in a project with every
+          one of its sources turned off, so only the project's own files are searched
+        - `createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore` — optional date bounds the
+          regenerated answer's searches stay inside, as the stream routes take them. Like `filters`, they are
+          taken as sent: a bound that is omitted is not reused from the original message, and the regenerated
+          answer's searches have no bound on that date
         - `chatMode` — optional; one of the assistant's modes, the same the stream routes take
         - `modelKey`, `modelName`, `modelFriendlyName` —
           optional non-empty model override fields
@@ -14917,6 +14946,22 @@ components:
         - `answers` — optional changed answers to the question card the reply
           followed; the turn is re-run with them and they replace the saved ones
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         query:
           type: string
           minLength: 1
@@ -15115,6 +15160,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15230,10 +15283,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15389,6 +15449,14 @@ components:
       required:
         - query
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -15511,10 +15579,17 @@ components:
             answer sooner, such as agents calling chat over MCP. `full`, or
             leaving it out, waits for all of it. Deployments running
             `HIGH_ACCURACY_MODE` always wait in full.
+        createdAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        createdBefore:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedAfter:
+          $ref: '#/components/schemas/TurnDateBound'
+        modifiedBefore:
+          $ref: '#/components/schemas/TurnDateBound'
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -15675,15 +15750,77 @@ components:
             child parts nested under a `sub_agent`.
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
           description: |
-            On the final `text` part (BUDGETEND): a limit (the spending limit, the turn limit or the working
-            time) cut the run's work short, and the answer is what it had gathered. The chat shows a notice.
+            On the final `text` part (BUDGETEND): the run's work was cut short, and the answer is what it
+            had gathered. The chat shows a notice. The values are those of `truncatedBy` on `Message`.
         parts:
           type: array
           description: Nested transcript of a `sub_agent` part.
           items:
             $ref: '#/components/schemas/MessagePart'
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
+    RunOutcome:
+      type: object
+      description: |
+        How the run that wrote this answer ended. Set on an answer from a durable run; absent on
+        older answers.
+      properties:
+        kind:
+          type: string
+          description: '`completed`, `partial` or `failed`.'
+        reason:
+          type: string
+          description: |
+            Why a partial or failed run ended: a limit (`time`, `budget`, ...), `unfinished`, or the
+            failure's code.
+        action:
+          type: string
+          description: 'What the reader can do next: `continue`, `retry` or `none`.'
+        file:
+          type: object
+          description: The file the run delivered.
+          properties:
+            name:
+              type: string
+            by:
+              type: string
+              description: 'Who wrote it: `engine`, or `wrap_up` when the wrap-up wrote it in its place.'
+        missing:
+          type: string
+          description: The file the run still owes, when nothing stands in for it.
+        sources:
+          type: integer
+          description: How many sources the run gathered.
+        kept:
+          type: boolean
+          description: The run's work was saved for the run that continues it.
+        answered:
+          type: boolean
+          description: The answer stands although the file it owes is not written.
+        opening:
+          type: boolean
+          description: The answer is the opening of the file, which holds the whole result.
+        closing:
+          type: string
+          description: A closing sentence in English for surfaces with no UI, or a failed run's message.
+        servers:
+          type: array
+          items:
+            type: string
+          description: A run that failed because a server withdrew a tool names those servers by label.
+        stop:
+          type: object
+          description: A run an operator stopped carries the control's scope and reason.
+          properties:
+            scope:
+              type: string
+            reason:
+              type: string
+        memoryLimitMb:
+          type: integer
+          description: A run that ran out of memory carries the sandbox's memory limit in MB.
 
     UnavailableTool:
       type: object
@@ -15792,11 +15929,14 @@ components:
             absent on messages of other paths and on copied messages.
         truncatedBy:
           type: string
-          enum: [budget, turns, time]
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
           description: |
-            Set on an answer a limit cut short (BUDGETEND): the spending limit (`budget`), the turn limit
-            (`turns`) or the working time (`time`) ran out, and the run answered from what it had gathered.
-            The web app and the Slack bot show a notice with the answer.
+            Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+            the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+            its steps repeated without progress (`stall`), a model provider stayed unavailable
+            (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+            request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+            app and the Slack bot show a notice with the answer.
         content:
           type: string
           description: The message text content
@@ -15950,6 +16090,8 @@ components:
         updatedAt:
           type: string
           format: date-time
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
     HiddenAnswer:
       type: object
       additionalProperties: false
@@ -17484,7 +17626,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17622,6 +17763,14 @@ components:
         `outsideDates` is omitted.
       required: [query]
       properties:
+        noSources:
+          type: boolean
+          description: |
+            Inside a project: the caller turned every one of the project's
+            sources off. Empty `filters` then search only the project's own
+            uploaded files instead of its whole scope. Left out, empty
+            `filters` in a project mean the whole project. Ignored outside a
+            project.
         query:
           type: string
           minLength: 1
@@ -17693,7 +17842,6 @@ components:
         codeVectorScope:
           type: string
           enum: [units, summary]
-          default: units
           description: >-
             Experiment, for measuring retrieval on source code. `units` (the default, also when left
             out) searches every point an indexed code file has: one per function or class, plus the
@@ -17744,6 +17892,22 @@ components:
             stored and the response has no `searchId`. A server older than this field
             ignores it and saves the search.
           example: true
+        projectId:
+          type: string
+          format: objectId
+          pattern: '^[0-9a-fA-F]{24}$'
+          description: |
+            Search inside a project: only the project's sources (its connectors,
+            collections, record groups and records) and its own uploaded files are
+            searched, as in a chat in the project. `filters` can then only narrow
+            that scope; an id outside it is dropped, and a record group, folder or
+            record the project does not list itself is dropped too. Left out, the
+            search is not limited to a project.
+            The caller needs at least viewer access, checked as for starting a chat
+            in the project: a project the caller cannot see answers `404`, an
+            archived one `409`, and with Projects turned off, `403`. An OAuth token
+            or PAT also needs `project:read`.
+          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -21959,6 +22123,29 @@ components:
         updatedAt:
           type: string
           format: date-time
+        errorCode:
+          type: string
+          description: |
+            Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+            A model call that failed has a lower-case code, among them:
+            - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+            - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+            - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+            - `model_unreachable`: the connection to the model's server never opened.
+            The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
+        truncatedBy:
+          type: string
+          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+          description: |
+            Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+            the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+            its steps repeated without progress (`stall`), a model provider stayed unavailable
+            (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+            request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+            app and the Slack bot show a notice with the answer.
+        runOutcome:
+          $ref: '#/components/schemas/RunOutcome'
     AgentConversationDetailPagination:
       type: object
       additionalProperties: false
@@ -22100,6 +22287,12 @@ components:
           description: |
             The conversation's change counter when the page was read. A client that follows
             changes asks for those after this value.
+        activeRunId:
+          type: string
+          nullable: true
+          description: |
+            The run still answering in this conversation, which the caller can follow; `null` when none
+            is. Absent when the server does not run conversations as durable runs.
     AgentConversationDetailMeta:
       type: object
       additionalProperties: false
@@ -23293,6 +23486,7 @@ components:
       type: object
       properties:
         sync:
+          required: [values]
           type: object
           properties:
             values:
@@ -23300,6 +23494,7 @@ components:
               additionalProperties:
                 $ref: '#/components/schemas/ConnectorFilterValue'
         indexing:
+          required: [values]
           type: object
           properties:
             values:
@@ -24642,54 +24837,20 @@ components:
           type: string
           description: Human-readable status (empty list vs populated providers)
 
-    # Metrics Collection Schemas
-    MetricsCollectionConfig:
+    # Data Collection Schemas
+    DataCollectionStatus:
       type: object
       description: |
-        Configuration for application telemetry and metrics collection.
-        Metrics are collected anonymously and pushed to a remote server for analytics.
+        The Data Collection setting as a build without usage data collection answers it: nothing is
+        collected.
+      required: [enableMetricCollection]
       properties:
         enableMetricCollection:
           type: string
-          description: |
-            Master switch for metrics collection. When disabled, no metrics are collected or pushed.
-            Default: "true"
-          example: "true"
-        pushIntervalMs:
-          type: string
-          description: |
-            Interval in milliseconds between metrics pushes to the remote server.
-            Minimum: 1000ms (1 second), Default: 60000ms (1 minute)
-          example: "60000"
-        serverUrl:
-          type: string
-          format: uri
-          description: |
-            URL of the metrics collection server. For self-hosted analytics, point this
-            to your own Prometheus-compatible endpoint.
-          example: "https://metrics-collector.example.com/collect-metrics"
-        apiKey:
-          type: string
-          description: |
-            API key for authenticating with the metrics server. Auto-generated if not provided.
-          example: "54523f794e23d96e"
-        installId:
-          type: string
-          format: uuid
-          description: |
-            Random identifier of this installation, generated once on first start and sent
-            with every metrics push.
-          example: "ad9f6060-622e-4b62-b00c-fdfb760f3bae"
-        appVersion:
-          type: string
-          description: Current application version for metrics tagging.
-          example: "1.0.0"
+          enum: ["false"]
+          description: Always `"false"`.
       example:
-        enableMetricCollection: "true"
-        pushIntervalMs: "60000"
-        serverUrl: "https://metrics-collector.example.com/collect-metrics"
-        apiKey: "54523f794e23d96e"
-        appVersion: "1.0.0"
+        enableMetricCollection: "false"
 
     # Feature Flags Schema
     FeatureFlag:
@@ -27189,6 +27350,10 @@ components:
         - value
         - type
       properties:
+        key:
+          type: string
+          description: The filter's name. Leave it out, or set it to the filter's key in the map; when set, it is the
+            name the server reads.
         operator:
           type: string
           description: One of the field's `operators`, for example `in` or `is_after`
@@ -27568,6 +27733,7 @@ components:
           type: string
           description: Human-readable explanation of the error
           example: Bearer token required
+          x-speakeasy-error-message: true
         scope:
           type: string
           description: Space-separated scopes the route requires. Only present with `insufficient_scope`.
@@ -30727,7 +30893,8 @@ components:
             type: string
           description: |
             Present only when there is something to warn about: today, local storage on a deployment that
-            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1).
+            may run more than one app replica (`PIPESHUB_APP_MAX_REPLICAS` above 1), whether or not the
+            replicas share one folder (on a shared folder, folder moves are not coordinated across replicas).
     ServicesHealthResponse:
       type: object
       description: |
@@ -32268,7 +32435,7 @@ components:
           $ref: '#/components/schemas/LocalRepoCommit'
         note:
           type: string
-          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept.
+          description: Present when the state is `ready` and `indexing.failed` is not zero; says how many files failed to index. A failed file that was never indexed cannot be searched; one that was indexed before may stay searchable with its earlier copy, if that copy was kept. The note also says so while part of the code graph is still to be built, and links through some files may be missing until it is.
         failedFiles:
           type: array
           maxItems: 50
@@ -32323,7 +32490,7 @@ components:
               description: Files left out altogether, by reason (the client's counts, and the server's `sensitive`, `ignored_path`, `generated`, and `gitattributes`, for files the root `.gitattributes` marks `linguist-generated` or `linguist-vendored`). The server does not apply a pushed `.gitignore`, so it reports no `gitignore` reason; the `gitignore` count is the client's, for files it did not push. A reason both sides use is one count, their sum.
         codeGraph:
           type: string
-          description: Status of the repository's code graph (`ready`, `building`, `no_code`, ...)
+          description: Status of the repository's code graph (`ready`, `building`, `partial`, `waiting_on_memory`, `deferred_disk`, `no_code`, ...)
     LocalRepoRegistered:
       allOf:
         - $ref: '#/components/schemas/LocalRepoStatus'
@@ -32862,6 +33029,63 @@ paths:
                     type: string
                     enum:
                       - alive
+  /health/ready:
+    get:
+      tags:
+        - Health
+      summary: Readiness of this instance to serve requests
+      description: |
+        Answers `503` until each Python service that runs beside this Node.js process, and that it
+        sends requests to, has answered its own `/health` once with a `2xx` whose `status` is
+        `healthy` or `degraded` (up, with an optional part missing): the query, connectors and
+        indexing services, and the Knowledge Hub read service when one is configured.
+        A service whose address is on another host is not waited for. From then on it answers `200`
+        from memory, without asking any service again, so a slow or unavailable dependency shared by
+        every instance cannot take them all out of rotation; use `GET /health` and
+        `GET /health/services` for the current state. Each service is asked for at most 2 seconds,
+        all at once. Meant for a container orchestrator's readiness probe.
+
+        No authentication is required, and the request is not counted by the rate limiter.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: Every local service has come up; the instance can serve requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - ready
+        '503':
+          description: At least one local service has not answered that it is up yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                  - waitingFor
+                properties:
+                  status:
+                    type: string
+                    enum:
+                      - starting
+                  waitingFor:
+                    type: array
+                    description: The services that have not answered that they are up yet.
+                    items:
+                      type: string
+                      enum:
+                        - query
+                        - connector
+                        - indexing
+                        - kh_read
   /csp-report:
     post:
       tags:
@@ -32908,6 +33132,78 @@ paths:
           description: The body is not JSON.
         '413':
           description: The body is larger than 16 KB.
+  /health/updates:
+    get:
+      tags:
+        - Health
+      summary: Whether a newer release is available
+      description: |
+        Compares the running version with the latest published release of
+        `pipeshub-ai/pipeshub-ai` on GitHub, for the admin's update notice. Each app process asks
+        GitHub at most once a day (once an hour after a failure), only when this route is called,
+        with no information about the install; replicas keep separate answers and a restart clears
+        them. `UPDATE_CHECK=off` turns the check off: nothing is sent and
+        `enabled` is false. `updateAvailable` is false when the running version is not a release
+        (a local build). Guarded by `platformAdminCheck`. Answered with `Cache-Control: no-store`.
+      operationId: getUpdateStatus
+      security:
+        - bearerAuth: []
+        - oauth2: [config:read]
+      responses:
+        '200':
+          description: The running version and the latest release
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, current, latest, updateAvailable, checkedAt, upgradeTag]
+                properties:
+                  enabled:
+                    type: boolean
+                  current:
+                    type: string
+                    nullable: true
+                    example: 1.3.0
+                  latest:
+                    type: object
+                    nullable: true
+                    required: [version, name, url, publishedAt]
+                    properties:
+                      version:
+                        type: string
+                        example: 1.4.0
+                      name:
+                        type: string
+                      url:
+                        type: string
+                        description: The release page on GitHub
+                      publishedAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+                  updateAvailable:
+                    type: boolean
+                  checkedAt:
+                    type: string
+                    format: date-time
+                    nullable: true
+                  upgradeTag:
+                    type: string
+                    nullable: true
+                    description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on the slim image)
+                    example: 1.4.0-slim
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller is not allowed past `platformAdminCheck`, or an OAuth token lacks `config:read`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health/services/extra:
     get:
       tags:
@@ -32946,6 +33242,14 @@ paths:
                   details:
                     type: object
                     description: A short reason per check, present only when at least one check gives one
+                    additionalProperties:
+                      type: string
+                  reasons:
+                    type: object
+                    description: |
+                      A machine-readable reason code per check that is not ok, present only when at
+                      least one check gives one. The Services page uses it to word the reason in the
+                      reader's language.
                     additionalProperties:
                       type: string
         '400':
@@ -36687,13 +36991,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36753,19 +37057,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the application allows client_credentials and the caller is not an organisation administrator, or the application allows client_credentials and sets a `knowledgeLimit` (`An application that uses client_credentials cannot be given a knowledge limit. ...`)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: >-
             The selected tokenIdentityUserId is malformed, or does not name a service
@@ -36773,7 +37077,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36832,13 +37136,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36886,25 +37190,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -36991,19 +37295,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account, or the update adds `client_credentials` and the caller is not an organisation administrator, or the app allows `client_credentials` after the update and the update sets a new or different `knowledgeLimit` or adds the grant to an app and keeps a limit on it (`An application that uses client_credentials cannot be given a knowledge limit. ...`; an app that already had the grant keeps its limit unchanged and may remove it with `null`; an update that adds the grant may also remove the limit with `null`). An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: >-
             OAuth app not found or not visible to this caller (only its creator may change it,
@@ -37012,7 +37316,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
             The request sends `knowledgeLimit` or `allowedGrantTypes`, and the app's limit, or
@@ -37021,7 +37325,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37072,25 +37376,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37110,7 +37414,9 @@ paths:
       description: |
         Generates a fresh client secret for an OAuth app. The previous secret is invalidated immediately — any client still presenting it will fail token exchange at `POST /oauth2/token` until updated.
 
-        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app. If the rotation was triggered by a suspected leak, also call `POST /oauth-clients/{appId}/revoke-all-tokens` to invalidate already-issued access and refresh tokens instead of waiting for their natural expiry.
+        The new secret is returned in this response **only** and cannot be retrieved later. Pair this call with credential propagation to every integration that uses the app.
+
+        Every access and refresh token already issued to the app is revoked in the same call, so tokens obtained with the old secret stop working at once; integrations must obtain new tokens with the new secret. There is no need to call `POST /oauth-clients/{appId}/revoke-all-tokens` as well. If the tokens cannot be revoked, the call fails with `500` and returns no secret. The old secret stays invalid and the app accepts no secret until you regenerate it again, which also retries the revocation.
 
         Creator-only, for org admins too: an admin can view, suspend, activate or delete another person's app, but changing it could redirect the codes of everyone who consents to it or mint tokens that act as its creator. An admin gets `404`, as a member does.
       operationId: regenerateOAuthAppSecret
@@ -37140,25 +37446,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. An app the caller did not create is 404, not 403, for an org admin too.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (only its creator may change it, even for an org admin)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37208,32 +37514,32 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The app is already suspended (`HTTP_CONFLICT`, "OAuth app is already suspended").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37283,25 +37589,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The app is already active (`HTTP_CONFLICT`, "OAuth app is already active"). A revoked app
@@ -37309,7 +37615,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37359,25 +37665,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37432,25 +37738,25 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token is an OAuth access token or personal access token rather than a user session, or the caller is a service account. For a member, an app they did not create is 404, not 403.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: OAuth app not found or not visible to this caller (a member only sees apps they created; an org admin sees every app of the organization)
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37478,6 +37784,8 @@ paths:
 
         Shares the same per-user rate limiter as `/oauth-clients/*`
         (default 1000 req/min, `MAX_OAUTH_CLIENT_REQUESTS_PER_MINUTE`).
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: listPersonalAccessTokens
       x-pipeshub-sdk: true
       security:
@@ -37496,7 +37804,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token or a personal access token rather than an interactive user session, or the caller is a service account
           content:
@@ -37575,19 +37883,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37613,6 +37921,8 @@ paths:
         leaves out.
         Unlike that route, it is **not** grouped by category. The handler reads no query
         parameters and ignores any that are sent.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: listPersonalAccessTokenScopes
       x-pipeshub-sdk: true
       security:
@@ -37631,7 +37941,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37712,7 +38022,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37747,6 +38057,8 @@ paths:
         `pat-system:<orgId>` client. Revocation takes effect immediately: the
         token's next verification attempt fails, including one already in
         flight.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: revokePersonalAccessToken
       x-pipeshub-sdk: true
       security:
@@ -37790,7 +38102,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The bearer token is an OAuth access token, a personal access token (`phpat_`) or a service token (`phsvc_`) rather than an interactive user session
           content:
@@ -37811,7 +38123,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
   /personal-access-tokens/admin:
@@ -37834,6 +38146,8 @@ paths:
         `403` even for an invalid `page` or `limit`. Query parameters other than
         `page` and `limit` are ignored. A page past the end answers `200` with an
         empty `data` array.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminListPersonalAccessTokens
       x-pipeshub-sdk: true
       security:
@@ -37871,19 +38185,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The caller is not an admin of this organization, or the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37906,6 +38220,8 @@ paths:
         `DELETE /personal-access-tokens/{tokenId}`. Requires org-admin
         privileges (`userAdminCheck`); a non-admin caller gets `403`
         (`ForbiddenError`), same as `GET /personal-access-tokens/admin`.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: adminRevokePersonalAccessToken
       x-pipeshub-sdk: true
       security:
@@ -37943,19 +38259,19 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Unauthorized
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The caller is not an admin of this organization, or the bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -37970,7 +38286,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ApplicationJsonErrorResponse'
+                $ref: '#/components/schemas/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimited'
 
@@ -38715,7 +39031,10 @@ paths:
       tags:
         - User Account
       summary: Get password status
-      description: Returns whether the authenticated user has a password set. Users who signed in only through SSO do not.
+      description: |
+        Returns whether the authenticated user has a password set. Users who signed in only through SSO do not.
+
+        Needs an interactive user session: an OAuth access token or a personal access token gets `403`.
       operationId: getPasswordStatus
       x-pipeshub-sdk: true
       security:
@@ -44651,7 +44970,7 @@ paths:
                     example: true
                   telemetry:
                     type: boolean
-                    description: Whether this deployment records telemetry, so the sign-up page shows what creating a workspace shares with PipesHub
+                    description: Whether this deployment records usage data, so the sign-up page shows what creating a workspace shares with PipesHub
                     example: true
         '400':
           $ref: '#/components/responses/XssRejected'
@@ -45746,7 +46065,7 @@ paths:
                   type: boolean
                   description: |
                     True when the admin ticked "Don't email me" in the sign-up notice. Recorded on the
-                    workspace-created telemetry event so PipesHub does not email them; any other value is ignored.
+                    workspace-created usage event so PipesHub does not email them; any other value is ignored.
                 sendEmail:
                   type: boolean
                   description: When true, an account-creation mail is sent to `contactEmail` after the org is created.
@@ -51561,6 +51880,9 @@ paths:
         **Warning:** This action is irreversible. Consider exporting data before deletion.
 
         **Request:** only the `kbId` path parameter is read; any query string or body is ignored.
+
+        **Scope:** `kb:delete`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: deleteKnowledgeBase
       x-pipeshub-sdk: true
       security:
@@ -54833,6 +55155,19 @@ paths:
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -55399,6 +55734,19 @@ paths:
           schema:
             type: string
           example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
+        - name: modifierIds
+          in: query
+          required: false
+          description: |
+            Comma-separated user or person ids, at most 20, in the same format as `authorIds`. Lists the records last
+            modified by any of them (OR). It combines with `authorIds` and the other filters as AND, turns on the
+            flattened search like the other content filters, and rides in the cursor. Apps, record groups and folders
+            have no last editor, so none is listed. An id of another organisation, or one that does not exist, lists
+            nothing. More ids, or an id in another format, is answered `400`. Find the people to pass with
+            `GET /search/people?role=editor`.
+          schema:
+            type: string
+          example: 0b9a4f1e-2c3d-4e5f-8a9b-0c1d2e3f4a5b
         - name: indexingStatus
           in: query
           required: false
@@ -55879,11 +56227,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -56465,10 +56821,24 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -56478,15 +56848,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /conversations:
     get:
       tags:
@@ -57987,6 +58372,68 @@ paths:
                             updatedAt:
                               type: string
                               format: date-time
+                            runId:
+                              type: string
+                              description: |
+                                The durable run that wrote this answer (UX5), so the activity panel
+                                finds the run after a reload. Always a run of this conversation;
+                                absent on messages of other paths and on copied messages.
+                            errorCode:
+                              type: string
+                              description: |
+                                Present only on an `error` message: the machine code of why the answer failed. When the AI service refused with a code (an upper-case code such as `AI_MODE_AGENTS_OFF` or `AI_MODE_PLACEMENT_REFUSED`), the same request gets the same refusal, so clients should not offer to try again; `content` says what to do instead.
+
+                                A model call that failed has a lower-case code, among them:
+                                - `model_timeout` / `model_timeout_cpu`: the model did not start answering in time.
+                                - `answer_cut_off` / `answer_cut_off_cpu`: the model stopped mid-answer. `content` is the part it had written, not an error sentence; show it as cut off, never as a complete answer. The conversation's `failReason` holds a fixed sentence, never this text.
+                                - `model_busy` / `model_busy_cpu`: every slot of the local model stayed busy past the call's time limit.
+                                - `model_unreachable`: the connection to the model's server never opened.
+                                The `_cpu` forms are the same failures in the Private CPU mode, which is meant for evaluation; their wording points at a GPU deployment. Trying again can help with any of these.
+                            truncatedBy:
+                              type: string
+                              enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+                              description: |
+                                Set on an answer whose run was cut short (BUDGETEND) and answered from what it had gathered:
+                                the spending limit (`budget`), the turn limit (`turns`) or the working time (`time`) ran out,
+                                its steps repeated without progress (`stall`), a model provider stayed unavailable
+                                (`provider`), the coding engine ended on an error of its own (`engine_error`), or a model
+                                request was blocked because it looked like it carried a secret (`secret_blocked`). The web
+                                app and the Slack bot show a notice with the answer.
+                            answerHidden:
+                              $ref: '#/components/schemas/HiddenAnswer'
+                            activityWithheld:
+                              type: boolean
+                              description: |
+                                On another person's answer: true when its reasoning, tool steps or
+                                tool results were left out of this view. Only its asker sees them.
+                                Absent when there were none, and on the asker's own answers.
+                            foreignTurn:
+                              type: boolean
+                              description: |
+                                Set on a conversation continued privately: this message stands for
+                                another participant's turn, whose content was not copied.
+                            answerMatchType:
+                              type: string
+                              enum: [Capability Card]
+                              description: |
+                                Present only on an answer produced by an extension instead of the model. It is not a search answer, so clients should not show confidence or sources for it.
+                            copied:
+                              type: boolean
+                              description: |
+                                Set on a message a fork copied from another conversation (either
+                                fork route). Its saved steps (`parts`) are kept, but it names none
+                                of the original's runs: their timeline, follow-ups and activity are
+                                read only through the conversation they ran in.
+                            senderId:
+                              type: string
+                              format: objectId
+                              description: |
+                                Who sent the turn, when it was not the conversation's owner: a
+                                collaborator's question, and the answer their run wrote. Absent on
+                                the owner's turns. The owner reads such an answer's citations and
+                                artifacts as checked against their own access.
+                            runOutcome:
+                              $ref: '#/components/schemas/RunOutcome'
                       modelInfo:
                         $ref: '#/components/schemas/ConversationModelInfo'
                       pagination:
@@ -58041,6 +58488,12 @@ paths:
                           Change counter of the conversation, read before its messages. It moves on
                           every change to the conversation or its messages, so a later read showing a
                           higher value means something changed since this response.
+                      activeRunId:
+                        type: string
+                        nullable: true
+                        description: |
+                          The run still answering in this conversation, which the caller can follow; `null` when none
+                          is. Absent when the server does not run conversations as durable runs.
                   filters:
                     type: object
                     additionalProperties: false
@@ -58501,6 +58954,10 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /conversations/{conversationId}/messages:
     post:
       tags:
@@ -58634,11 +59091,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -60151,12 +60616,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: Conversation or message not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
             The durable agent harness refused the regenerate before any SSE
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -62707,6 +63180,9 @@ paths:
         outside `A-Za-z0-9._:-` removed and cut to 64 characters (`trace/42`
         comes back as `trace42`), or a new one when none was sent or nothing
         usable is left. Quote it when reporting a problem.
+
+        **Scope:** `semantic:write`. A token holding only `semantic:read` gets `403`, unlike
+        `POST /search`.
       operationId: retrieve
       x-pipeshub-sdk: true
       x-speakeasy-usage-example:
@@ -62864,14 +63340,13 @@ paths:
         `GET /search`. With `saveHistory: false` nothing is saved and
         there is no `searchId`.
 
-        **Scopes:** an OAuth token needs `semantic:write`. The gateway also lets a token holding
-        only `semantic:read` through, but the search service then refuses it with the same `403`
-        ("Insufficient scope. Required: semantic:write"). Known defect.
+        **Scopes:** an OAuth token needs `semantic:read` or `semantic:write`; either one is enough, so
+        the requirement below names the smaller one.
       operationId: search
       x-pipeshub-sdk: true
       security:
         - bearerAuth: []
-        - oauth2: [semantic:write]
+        - oauth2: [semantic:read]
       requestBody:
         required: true
         description: "Request payload"
@@ -62954,11 +63429,11 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: |
-            Bearer token lacks the `semantic:write` scope. A token holding neither `semantic:read`
-            nor `semantic:write` is refused by the gateway ("Insufficient scope. Required:
-            semantic:read or semantic:write"), before the body is validated. One holding only
-            `semantic:read` passes the gateway and the body check, and is then refused by the
-            search service ("Insufficient scope. Required: semantic:write").
+            Bearer token holds neither `semantic:read` nor `semantic:write`. The gateway refuses
+            it before the body is validated ("Insufficient scope. Required: semantic:read or
+            semantic:write").
+            Also returned for a search with `projectId` when Projects is turned off, or when an
+            OAuth token or PAT lacks `project:read`.
           content:
             application/json:
               schema:
@@ -62973,10 +63448,20 @@ paths:
             selected below app level exists or is readable by the caller
             ("Nothing in your selection is available to search"). The
             search is not persisted in this case.
+            Also returned, before any search runs, for a `projectId` the caller
+            cannot see (`Project not found`).
 
             The body is the usual error envelope. When a source the caller can search is still
             syncing or updating permissions, it also carries `accessNotices` (codes only, no
             record, container or person), so a client can say why nothing was found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The `projectId` names an archived project; a search cannot be run in it, as a
+            chat cannot be started in it.
           content:
             application/json:
               schema:
@@ -63005,6 +63490,10 @@ paths:
         '502':
           description: |
             The upstream AI search service returned an invalid response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The upstream AI search service is temporarily unavailable, or
@@ -63545,6 +64034,9 @@ paths:
         `isArchived: false`; an archived or already-deleted row is `404`.
         The optional `shared`, `startDate` and `endDate` query filters must
         also match, otherwise `404`; `search` is validated but has no effect.
+
+        **Scope:** `semantic:delete`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: deleteSearchById
       x-pipeshub-sdk: true
       security:
@@ -64198,6 +64690,9 @@ paths:
         - Customer support bot with product knowledge
         - Code review assistant with repository access
         - HR assistant with policy documents
+
+        **Scope:** `agent:write`. The default scope set of a new personal access token leaves it
+        out; ask for it when creating the token.
       operationId: createAgent
       x-pipeshub-sdk: true
       security:
@@ -65697,13 +66192,21 @@ paths:
         '409':
           description: >
             A sent message carries the attachment, so it is kept and removed with that
-            conversation instead. Forwarded from the query service with an empty body.
+            conversation instead. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: |
-            The record exists but is not a chat attachment, or is not owned by
-            the caller (for example another member's upload). Forwarded from
-            the query service with an empty body. An id that names no record
-            answers 204.
+            No chat attachment of the caller's has this id: it names no record, a
+            record that is not a chat attachment, another organization's record, or
+            another member's upload. All four get the same answer, so an id is never
+            confirmed. Forwarded from the query service with its reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error.
@@ -65713,15 +66216,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: |
+            The query service failed while deleting the attachment (it answered `500` or
+            another server error). The attachment may still be there; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The graph store could not be read while checking that the caller uploaded the
-            attachment, so nothing was deleted. Forwarded from the query service with an empty
-            body; try again later.
+            The check that no sent message carries the attachment, or a store, could not
+            answer. When the check could not answer, nothing was deleted. When a store
+            failed during the delete, the file's contents may already be gone while the
+            attachment itself remains. Try again later. The message is the gateway's own,
+            not the query service's reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           description: >
-            Other status codes are forwarded from the query service (e.g. 404) with an **empty**
-            response body from this route.
+            Another status the query service answers is forwarded. A `4xx` carries the
+            query service's reason when the gateway keeps its status, and has no body
+            otherwise.
   /agents/{agentKey}/conversations/stream:
     post:
       tags:
@@ -66191,6 +66709,10 @@ paths:
             byte (`error.code`): `HTTP_AGENT_HARNESS_REGENERATE_NOT_LAST`
             (not the conversation's last answer) or
             `HTTP_AGENT_HARNESS_RUN_ACTIVE` (a turn is still running).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
             The server is shutting down and starts no new answers. Retry after the
@@ -66683,11 +67205,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -67619,6 +68149,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            Conversation not found: it does not exist, is already deleted, belongs to another agent, or the
+            caller can neither own nor see it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: |
             Internal server error while deleting the agent conversation.
@@ -68063,11 +68601,19 @@ paths:
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The model provider's content filter blocked the request.
           headers:
             X-Conversation-Id:
               $ref: '#/components/headers/X-Conversation-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '424':
           description: |
             No usable LLM — none is configured for the organization, the
@@ -68792,6 +69338,11 @@ paths:
         1. OAuth only: `GET /{id}/oauth/authorize`, then `GET /oauth/callback`
         2. Optionally set sync and filters via `PUT /{id}/config/filters-sync`
         3. Turn sync on via `POST /{id}/toggle`
+
+        **Tokens:** with an OAuth access token or a personal access token, only `connectorType`,
+        `instanceName`, `scope`, `authType` and `config.sync` / `config.filters` may be sent, and
+        `config.auth` only when empty; any other key gets `403`. Sending credentials needs an
+        interactive user session.
       operationId: createConnectorInstance
       x-pipeshub-sdk: true
       security:
@@ -74534,7 +75085,11 @@ paths:
         Same response shape as GET /toolsets/my-toolsets (pagination, filterCounts, toolsets), except
         there is no `authStatus` filter. Any user who can see the agent may call it (a service-account
         agent is shared with the whole organization as reader); the agent's saved credentials (`auth`)
-        are returned only to users who can edit the agent. Query parameters other than the five below
+        are returned only to users who can edit the agent, and even then masked: every value is `••••••••`
+        except fields the toolset's auth schema declares and does not mark secret (such as a base URL or
+        an email). OAuth client secrets, fields the schema does not declare, and nested objects (stored
+        tokens) are always masked. Sending `••••••••` back on a credentials update keeps the stored value;
+        a masked value cannot be used to authenticate. Query parameters other than the five below
         are dropped without an error, and each parameter may be sent once only.
       operationId: getAgentToolsets
       security:
@@ -75355,6 +75910,12 @@ paths:
             this action: ...`), an `OAUTH` one lacks `clientId` or `clientSecret` (`Enter the client ID
             and client secret of your own OAuth app.`), an address is not public or a URL is not http(s),
             or the toolset connects to a server by host name, which only an administrator can add.
+            For any instance whose auth type is not `OAUTH` (`HTTP_BAD_REQUEST`, `Missing required settings:
+            ...` naming each one): `authConfig` lacks a setting the toolset marks required for setup, such as
+            a Jira or Confluence `baseUrl`, a MariaDB or Redshift `host`, or a Redshift `database`. A
+            database's `port` may be left out (its client default is used), a field with a default value is
+            not checked, and a setting counts under the other names its client reads: `hostname` for
+            MariaDB, `hostname` or `endpoint` for Redshift, `db` or `databaseName` for a database.
 
             A Jira Cloud toolset that uses `API_TOKEN` is refused a `baseUrl` that is not an Atlassian
             Cloud site (`The Jira Cloud site URL must be your Atlassian site, like https://your-company.atlassian.net`).
@@ -85404,9 +85965,10 @@ paths:
             failed capability and its reason.
 
             Saving local storage on a deployment that may run more than one app replica
-            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused (`HTTP_BAD_REQUEST`, `Local storage keeps
-            files on each server's own disk, and this deployment runs up to <n> app replicas: ... Use S3
-            or Azure Blob storage, or run a single replica.`).
+            (`PIPESHUB_APP_MAX_REPLICAS` above 1) is refused unless every replica shares the one folder
+            (`PIPESHUB_LOCAL_STORAGE_SHARED` is `true` and `PIPESHUB_LOCAL_STORAGE_DIR` is set)
+            (`HTTP_BAD_REQUEST`, `Local storage keeps files on each server's own disk, and this deployment
+            runs up to <n> app replicas: ... Use S3 or Azure Blob storage, or run a single replica.`).
 
             A local storage `mountName` that is not one folder name is refused (`VALIDATION_ERROR`,
             `A mount name is one folder name of at most 255 bytes: no /, \ or :, no control characters, not
@@ -85582,11 +86144,18 @@ paths:
             Every string is trimmed before validation, so text of only whitespace counts as
             empty.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when the
+            `host` or `port` changes while `username` or `password` is sent as the mask
+            `****************`: the saved login is not sent to a new host or port (the port also picks
+            TLS). Send them in full. Host names are compared ignoring case and a trailing dot.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorResponse'
+                oneOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '401':
           description: Unauthorized
           content:
@@ -88296,6 +88865,11 @@ paths:
             unreachable one 500 with the same body. A missing API key for serper, tavily, exa
             or brave is refused by the health check itself, before any outside call.
 
+            `error_code: credential_reentry_required` (`CredentialReentryRequiredError`) when
+            `apiKey` is sent as the mask `****************` while `provider` or
+            `configuration.baseUrl` changes: the saved key is not sent to a new address. Send the
+            key in full. Nothing is checked or stored.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:
@@ -88303,6 +88877,7 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/WebSearchHealthCheckError'
+                  - $ref: '#/components/schemas/CredentialReentryRequiredError'
         '408':
           description: |
             The provider health check did not get an answer in time (DuckDuckGo within 20
@@ -89162,6 +89737,21 @@ paths:
                   settings:
                     type: object
                     description: The settings every reader now sees (as GET returns them)
+                  warnings:
+                    type: array
+                    description: |
+                      Present only when the settings were saved but part of the save could not be completed.
+                      Each `message` is written for the admin and can be shown as is.
+                    items:
+                      type: object
+                      required: [code, message]
+                      properties:
+                        code:
+                          type: string
+                          description: Stable identifier of the warning
+                        message:
+                          type: string
+                          minLength: 1
         '400':
           description: |
             Invalid settings.
@@ -89673,17 +90263,15 @@ paths:
     get:
       tags:
         - Metrics Collection
-      summary: Get metrics collection configuration
+      summary: Get whether usage data is collected
       description: |
-        Retrieve the current metrics collection configuration including:
-        - Whether collection is enabled
-        - Push interval settings
-        - Server URL configuration
-        - Instance identification
+        Whether this deployment collects usage data, as the Data Collection section of the settings page reads it.
 
-        The stored object is returned decrypted and as it is: every value is a string (the
-        write routes store the switch and the interval in their string form), and `{}` is
-        returned when nothing has been stored. The query string is not read.
+        A build without usage data collection always answers `"enableMetricCollection": "false"`
+        (`DataCollectionStatus`), whatever was stored, and none of the other Data Collection routes
+        exist there (they answer `404`). A build with it
+        answers the stored setting instead, and its API reference describes that answer. The query
+        string is not read.
 
         **Admin Access Required:** This endpoint requires administrator privileges.
       operationId: getMetricsCollection
@@ -89692,17 +90280,11 @@ paths:
         - oauth2: [config:read]
       responses:
         '200':
-          description: Metrics configuration retrieved successfully
+          description: The Data Collection setting
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/MetricsCollectionConfig'
-              example:
-                enableMetricCollection: "true"
-                pushIntervalMs: "60000"
-                serverUrl: "https://metrics-collector.example.com/collect-metrics"
-                apiKey: "54523f794e23d96e"
-                appVersion: "1.0.0"
+                $ref: '#/components/schemas/DataCollectionStatus'
         '400':
           $ref: '#/components/responses/XssRejected'
         '401':
@@ -89716,102 +90298,6 @@ paths:
             Forbidden - Admin access required
 
             Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/toggle:
-    put:
-      tags:
-        - Metrics Collection
-      summary: Enable or disable metrics collection
-      description: |
-        Toggle the master switch for metrics collection.
-
-        **When Enabled:**
-        - Application metrics are collected in the background
-        - Metrics are pushed to the configured server at regular intervals
-        - Activity counters track API usage patterns
-
-        **When Disabled:**
-        - No metrics are collected or stored
-        - No data is sent to the metrics server
-        - Existing scheduled push jobs are stopped
-
-        The value is stored as the string `"true"` or `"false"`; the other stored keys are
-        kept. Body fields other than `enableMetricCollection` are dropped by the validator.
-
-        **Admin Access Required:** This endpoint requires administrator privileges.
-      operationId: toggleMetricsCollection
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required:
-                - enableMetricCollection
-              properties:
-                enableMetricCollection:
-                  type: boolean
-                  description: |
-                    Set to true to enable metrics collection, false to disable. A JSON boolean
-                    only: the string form the store holds (`"true"`) and `null` are refused.
-                  example: true
-            examples:
-              enable:
-                summary: Enable metrics collection
-                value:
-                  enableMetricCollection: true
-              disable:
-                summary: Disable metrics collection
-                value:
-                  enableMetricCollection: false
-      responses:
-        '200':
-          description: Metrics collection toggled successfully
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: "Metrics collection toggled successfully"
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `enableMetricCollection` is missing or is not a boolean.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized - Valid authentication required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -90501,167 +90987,6 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No Slack bot config has this id, including one already deleted
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/pushInterval:
-    patch:
-      tags:
-        - Configuration Manager
-      summary: Set metrics push interval
-      description: |
-        Configure the interval, in milliseconds, for pushing metrics to the collection
-        server. The number is stored in its string form (`300000.5` is stored as
-        `"300000.5"`); there is no lower or upper bound and fractions are accepted. The other
-        stored keys are kept. Body fields other than `pushIntervalMs` are dropped by the
-        validator.
-      operationId: setMetricsCollectionPushInterval
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [pushIntervalMs]
-              properties:
-                pushIntervalMs:
-                  type: number
-                  description: Push interval in milliseconds. A JSON number; a numeric string or `null` is refused.
-                  example: 300000
-      responses:
-        '200':
-          description: Push interval updated
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: Metrics collection push interval set successfully
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `pushIntervalMs` is missing or is not a number.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '500':
-          description: |
-            Internal server error.
-
-            A JSON body larger than 10 MB, or a form-encoded body larger than 100 KB or with more than 1000 fields, is answered `413` by the app-wide body parsers instead, also before authentication.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /configurationManager/metricsCollection/serverUrl:
-    patch:
-      tags:
-        - Configuration Manager
-      summary: Set metrics remote server URL
-      description: |
-        Configure the remote server URL for metrics collection. The value is stored as sent
-        (after the request-wide trim); the other stored keys are kept. Body fields other than
-        `serverUrl` are dropped by the validator.
-      operationId: setMetricsCollectionRemoteServer
-      security:
-        - bearerAuth: []
-      requestBody:
-        required: true
-        description: "Request payload"
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [serverUrl]
-              properties:
-                serverUrl:
-                  type: string
-                  format: uri
-                  pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
-                  description: |
-                    An absolute URL: anything the WHATWG `URL` parser accepts, so it must start
-                    with a scheme. Any scheme is accepted, not only `http(s)`.
-                  example: "https://metrics-collector.example.com/collect-metrics"
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
-              required: [serverUrl]
-              properties:
-                serverUrl:
-                  type: string
-                  format: uri
-                  pattern: '^[A-Za-z][A-Za-z0-9+.-]*:'
-                  description: |
-                    An absolute URL: anything the WHATWG `URL` parser accepts, so it must start
-                    with a scheme. Any scheme is accepted, not only `http(s)`.
-                  example: "https://metrics-collector.example.com/collect-metrics"
-      responses:
-        '200':
-          description: Server URL updated
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required: [message]
-                properties:
-                  message:
-                    type: string
-                    example: Metrics collection remote server set successfully
-        '400':
-          description: |
-            `VALIDATION_ERROR`: `serverUrl` is missing, is not a string, or is not an absolute URL.
-
-            Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '401':
-          description: Unauthorized
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: |
-            The bearer token is an OAuth access token, a personal access token or a service token rather than an interactive user session (`HTTP_FORBIDDEN`, "This endpoint requires an interactive user session; OAuth access tokens and personal access tokens are not accepted"), whatever scopes it holds.
-
-            Forbidden - Admin access required
           content:
             application/json:
               schema:
@@ -92225,7 +92550,7 @@ paths:
                           description: The commit the connector last synced the repository to. Absent until a sync records it.
                         graph_status:
                           type: string
-                          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, unknown]
+                          enum: [never_built, building, ready, stale, waiting_on_indexing, retrying, failed, too_large, partial, waiting_on_memory, deferred_disk, unknown]
                           description: State of the repository's code graph; `unknown` when its build state could not be read.
                         last_built_at:
                           type: integer
@@ -95781,8 +96106,8 @@ paths:
                         errorType: { type: string, pattern: '^[a-z][a-z0-9_]{0,63}$' }
                         truncatedBy:
                           type: string
-                          enum: [budget, turns, time]
-                          description: An answered completion whose work a limit cut short (BUDGETEND); journaled on run.completed. Refused on any other transition.
+                          enum: [budget, turns, time, stall, provider, engine_error, secret_blocked]
+                          description: An answered completion whose work was cut short (BUDGETEND); journaled on run.completed. Refused on any other transition.
                         childResult:
                           type: object
                           additionalProperties: false
@@ -102155,18 +102480,46 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: The connected app's knowledge limit is too large to resolve.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '501':
           description: This deployment does not keep records on local file storage. Use `POST /search`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The AI search service is temporarily unavailable or could not be reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities:
     post:
@@ -102221,14 +102574,34 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: Entity search is not available in this deployment, could not reach the AI search service, or timed out before the access check finished. This is not an empty result; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities/neighbors:
     post:
@@ -102279,14 +102652,34 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: Bearer token lacks the `semantic:read` or `semantic:write` scope.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Unexpected server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '504':
           description: The AI search service did not answer in time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: The AI search service could not be reached, or the lookup failed or timed out. This is not an empty result; try again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /search/entities/capabilities:
     get:

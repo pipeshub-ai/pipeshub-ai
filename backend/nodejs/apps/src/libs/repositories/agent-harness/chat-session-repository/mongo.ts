@@ -16,7 +16,8 @@ import {
   createInTransaction,
   transactionWrites,
 } from '../transaction-writes/mongo';
-import { accountedOf, ownedSessionKey } from '../history-source/mongo';
+import { accountedOf } from '../history-source/mongo';
+import { ownedSessionKey } from '../../conversation/durable-rows/mongo';
 import { readByOthers } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import { getConversationRepository } from '../../conversation';

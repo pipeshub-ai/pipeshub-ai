@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_AUTHOR_IDS,
   authorIdsOverCap,
+  modifierIdsOverCap,
   parseAllRecordsParams,
   parseCollectionsParams,
   serializeAllRecordsParams,
@@ -85,5 +86,56 @@ describe('authorIds from a pasted link (fix round 1)', () => {
     expect(authorIdsOverCap(ids(MAX_AUTHOR_IDS))).toBe(false);
     expect(authorIdsOverCap(`${ids(MAX_AUTHOR_IDS)},u-0,a%20b,<x>`)).toBe(false);
     expect(authorIdsOverCap(null)).toBe(false);
+  });
+});
+
+describe('modifierIds in the URL and the listing request', () => {
+  const PAGER = { ...PAGE, totalItems: 0, startIndex: 0, endIndex: 0, hasNext: false, hasPrev: false, nextCursor: null, prevCursor: null };
+
+  it('round-trips URL and request params (All records), beside authorIds', () => {
+    const url = new URLSearchParams(
+      serializeAllRecordsParams(
+        { authorIds: ['u-a'], modifierIds: ['u-priya', 'u-arjun'] },
+        { field: 'name', order: 'asc' },
+        PAGE,
+        '',
+      ),
+    );
+    expect(url.get('modifierIds')).toBe('u-priya,u-arjun');
+    expect(url.get('authorIds')).toBe('u-a');
+
+    const { filter } = parseAllRecordsParams(url);
+    expect(filter.modifierIds).toEqual(['u-priya', 'u-arjun']);
+    const params = buildAllRecordsFilterParams(filter, { field: 'name', order: 'asc' }, PAGER);
+    expect(params.modifierIds).toBe('u-priya,u-arjun');
+    expect(params.authorIds).toBe('u-a');
+  });
+
+  it('Collections keep none: not written, not read, not sent', () => {
+    const url = new URLSearchParams(
+      serializeCollectionsParams({ modifierIds: ['u-priya'], recordTypes: ['FILE'] }, { field: 'name', order: 'asc' }, PAGE, ''),
+    );
+    expect(url.has('modifierIds')).toBe(false);
+    expect(parseCollectionsParams(new URLSearchParams('modifierIds=u-priya&recordTypes=FILE')).filter.modifierIds).toBeUndefined();
+    expect(buildFilterParams({ modifierIds: ['u-priya'] }, { field: 'name', order: 'asc' }, PAGE).modifierIds).toBeUndefined();
+  });
+
+  it('sends nothing when none is chosen', () => {
+    expect(new URLSearchParams(serializeAllRecordsParams({}, { field: 'name', order: 'asc' }, PAGE, '')).has('modifierIds')).toBe(false);
+    expect(parseAllRecordsParams(new URLSearchParams('modifierIds=')).filter.modifierIds).toBeUndefined();
+  });
+
+  it('drops malformed, empty and repeated ids and keeps at most the cap', () => {
+    const many = Array.from({ length: 30 }, (_, i) => `u-${i}`);
+    const { filter } = parseAllRecordsParams(new URLSearchParams({ modifierIds: [' u-0 ', '', 'a b', 'u-0', ...many].join(',') }));
+    expect(filter.modifierIds).toHaveLength(MAX_AUTHOR_IDS);
+    expect(new Set(filter.modifierIds).size).toBe(MAX_AUTHOR_IDS);
+    expect(modifierIdsOverCap(many.join(','))).toBe(true);
+    expect(modifierIdsOverCap(many.slice(0, 20).join(',') + ',u-0')).toBe(false);
+  });
+
+  it('a last-editor filter lists records, not collection folders', () => {
+    expect(hasKnowledgeHubFlatteningFilters({ modifierIds: ['u-priya'] })).toBe(true);
+    expect(hasKnowledgeHubFlatteningFilters({ modifierIds: [] })).toBe(false);
   });
 });
