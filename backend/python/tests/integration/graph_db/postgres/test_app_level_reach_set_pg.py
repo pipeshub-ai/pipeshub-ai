@@ -68,7 +68,7 @@ async def test_postgres_admits_what_the_walk_from_the_app_reaches_and_asks_the_r
             admitted = await layer.admitted(w, VIEWER, records(w))
             for read, got in (("ids", ids), ("copies", {v: rs[0] for v, rs in copies.items()})):
                 local = {ns.local(v): ns.local(r) for v, r in got.items()}
-                found += [f"{'after' if changed else 'before'} the change, {read}: {f}" for f in findings(local, admitted, handed, changed=changed)]
+                found += [f"{'after' if changed else 'before'} the change, {read}: {f}" for f in findings(local, admitted, handed, changed=changed, asks_ungranted=True)]
         assert not found, "\n".join(found)
     finally:
         await layer.release([w])

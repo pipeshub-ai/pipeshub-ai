@@ -7,13 +7,15 @@ the walk reaches must never be handed to the check; and the check still decides 
 
 from __future__ import annotations
 
-from tests.permissions.model import Gate, Node, Parent, Principal, World
+from tests.permissions.model import Gate, Grant, Node, Parent, Principal, World
 
 VIEWER = "u"
 DEPTH = 50      # the access check's walk from the app goes this many hierarchy hops
 
 # Reached by the walk from A: under a group, under a group under it, as an attachment of a record, DEPTH hops down.
 REACHED = ("inS", "f", "att", "rev", "gone", f"x{DEPTH}")
+# No hierarchy parent and no record group: only a grant on it admits it. ``gorph`` is granted to the viewer, ``orph`` is not.
+GRANTED_ALONE = "gorph"
 # Never admitted: no edge at all, under a group that is not under A, under a deleted group, deleted, a placeholder, only a hierarchy child of a
 # declared group, one hop past DEPTH, of another org.
 DENIED = ("orph", "sib", "underdel", "delrec", "ph", "inG", f"x{DEPTH + 1}", "foreign")
@@ -26,7 +28,7 @@ DELETED_AT_SOURCE = "Dsg"
 
 def world() -> World:
     chain = [Node(f"C{i}", "group", connector="A", parents=(Parent(f"C{i - 1}" if i > 1 else "A"),)) for i in range(1, DEPTH + 1)]
-    return World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"),), nodes=(
+    return World(principals=(Principal(VIEWER),), gates=(Gate(VIEWER, "A"),), grants=(Grant(VIEWER, GRANTED_ALONE),), nodes=(
         Node("A", "app", model="APP_LEVEL"),
         Node("m", "record", connector="A", rule="RESTRICTED", belongs=("A",)),
         Node("S", "group", connector="A", rule="RESTRICTED", parents=(Parent("A"),), belongs=("A",)),
@@ -40,6 +42,9 @@ def world() -> World:
         Node(f"x{DEPTH}", "record", connector="A", rule="RESTRICTED", parents=(Parent(f"C{DEPTH - 1}"),)),
         Node(f"x{DEPTH + 1}", "record", connector="A", rule="RESTRICTED", parents=(Parent(f"C{DEPTH}"),)),
         Node("orph", "record", connector="A", rule="RESTRICTED"),
+        Node(GRANTED_ALONE, "record", connector="A"),
+        # an inheritance edge to A and nothing else (no hierarchy parent, no membership): whatever check_access says of it, the read says
+        Node("inh", "record", connector="A", inherits=("A",)),
         Node("Z", "group", connector="A", rule="RESTRICTED"),
         Node("sib", "record", connector="A", rule="RESTRICTED", parents=(Parent("Z"),)),
         Node("Dg", "group", connector="A", rule="RESTRICTED", parents=(Parent("A"),), deleted=True),
@@ -59,9 +64,10 @@ def records(w: World) -> list[str]:
     return [n.id for n in w.nodes if n.kind == "record"]
 
 
-def findings(read: dict[str, str], admitted: set[str], handed: list[str], *, changed: bool) -> list[str]:
+def findings(read: dict[str, str], admitted: set[str], handed: list[str], *, changed: bool, asks_ungranted: bool = False) -> list[str]:
     """What is wrong with one read: ``read`` the ``{vrid: record}`` it answered, ``admitted`` the records check_access admits, ``handed``
-    the records the read asked check_access about (local ids)."""
+    the records the read asked check_access about (local ids). ``asks_ungranted``: the store asks check_access even of a record only a grant
+    the user does not hold could admit (PostgreSQL); otherwise it must not."""
     out: list[str] = []
     want = {f"v-{r}": r for r in admitted}
     if read != want:
@@ -73,6 +79,10 @@ def findings(read: dict[str, str], admitted: set[str], handed: list[str], *, cha
         out.append(f"admitted although nothing places them under the app: {sorted(over)}")
     if asked := (reached | {"m"}) & set(handed):
         out.append(f"asked check_access about records the read admits as a set: {sorted(asked)}")
-    if "orph" not in handed:
-        out.append("the record nothing places under the app was not asked of check_access")
+    if GRANTED_ALONE not in admitted:
+        out.append(f"check_access does not admit {GRANTED_ALONE}, which only its grant places under the app")
+    if missed := {"sib", GRANTED_ALONE} - set(handed):
+        out.append(f"not asked of check_access although only it decides them: {sorted(missed)}")
+    if not asks_ungranted and "orph" in handed:
+        out.append("asked check_access about a record only a grant the user does not hold could admit")
     return out
