@@ -26,14 +26,19 @@ from __future__ import annotations
 
 import ast
 import re
+import sys
 import textwrap
 from pathlib import Path
 
 import pytest
 
 from helper.admin_route_table import (
+    AdminRoute,
+    NotServed,
     ADMIN_BODIES,
+    LISTED_NODE_ADMIN_ROUTES,
     NODE_ADMIN_ROUTES,
+    NOT_SERVED,
     PYTHON_ADMIN_ROUTES,
     PYTHON_BEHIND_NODE_ADMIN,
     PYTHON_CONDITIONAL_ADMIN,
@@ -51,6 +56,7 @@ from helper.admin_routes import (
     discover_python_admin_handlers,
     discover_python_routes,
     router_mounts,
+    routes_serving,
 )
 from helper.admin_route_conditional_table import (
     ADMIN,
@@ -160,6 +166,77 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
         if row.admin == "same" and row.method != "GET" and ":" not in row.path
     ]
     assert not blind_writes, f"admin writes with no id to aim at: {blind_writes}"
+
+
+def _unserved_problems(
+    entries: tuple[NotServed, ...], rows: tuple[AdminRoute, ...], node_src: Path = NODE_SRC,
+) -> list[str]:
+    """What is wrong with each ``NOT_SERVED`` entry: no reason, no row it takes out, or a route the tree still serves."""
+    listed = {row.key for row in rows}
+    problems = []
+    for entry in entries:
+        if not entry.why:
+            problems.append(f"{entry.id}: says no reason")
+        if entry.key not in listed:
+            problems.append(f"{entry.id}: names no row of the table")
+        if served := routes_serving(entry.method, entry.path, node_src):
+            problems.append(f"{entry.id}: is served by {served}")
+    return problems
+
+
+def test_every_unserved_entry_takes_out_a_row_whose_route_is_not_served() -> None:
+    # Taking a row out is safe only while nothing serves its route: one that is served, with or without an
+    # admin check, keeps its row and its live test.
+    assert not _unserved_problems(NOT_SERVED, LISTED_NODE_ADMIN_ROUTES), (
+        "These NOT_SERVED entries no longer hold; remove each, or put its route back:\n  "
+        + "\n  ".join(_unserved_problems(NOT_SERVED, LISTED_NODE_ADMIN_ROUTES))
+    )
+
+
+def test_an_unserved_entry_fails_while_any_router_serves_its_route(tmp_path: Path) -> None:
+    _write(tmp_path, "app.ts", """
+        this.app.use('/api/v1/settings', createSettingsRouter(container));
+    """)
+    _write(tmp_path, "settings.routes.ts", """
+        export function createSettingsRouter() {
+          const router = Router();
+          router.put('/value', userAdminCheck, ValidationMiddleware.validate(schema), handler);
+          router.patch('/open', handler);
+          return router;
+        }
+    """)
+    _write(tmp_path, "loose.routes.ts", """
+        export function createLooseRouter() {
+          const router = Router();
+          router.delete('/settings/elsewhere', handler);
+          return router;
+        }
+    """)
+    rows = tuple(AdminRoute(method, f"/api/v1/settings/{name}") for method, name in (
+        ("PUT", "value"), ("PATCH", "open"), ("DELETE", "elsewhere"), ("POST", "gone"), ("GET", "gone")))
+    entries = (
+        NotServed("PUT", "/api/v1/settings/value", "replaced"),  # still served, with its admin check
+        NotServed("PATCH", "/api/v1/settings/open", "replaced"),  # still served, its admin check dropped
+        NotServed("DELETE", "/api/v1/settings/elsewhere", "replaced"),  # served by a router whose mount is unread
+        NotServed("POST", "/api/v1/settings/gone", ""),
+        NotServed("POST", "/api/v1/settings/never-listed", "replaced"),
+        NotServed("GET", "/api/v1/settings/gone", "replaced"),  # the one entry that holds
+    )
+    problems = [p.replace(f"{tmp_path}/", "") for p in _unserved_problems(entries, rows, tmp_path)]
+    assert problems == [
+        "PUT /api/v1/settings/value: is served by ['settings.routes.ts']",
+        "PATCH /api/v1/settings/open: is served by ['settings.routes.ts']",
+        "DELETE /api/v1/settings/elsewhere: is served by ['loose.routes.ts']",
+        "POST /api/v1/settings/gone: says no reason",
+        "POST /api/v1/settings/never-listed: names no row of the table",
+    ]
+
+
+def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    gone = AdminRoute("PATCH", "/api/v1/configurationManager/no-such-route")
+    monkeypatch.setattr(sys.modules[__name__], "NODE_ADMIN_ROUTES", NODE_ADMIN_ROUTES + (gone,))
+    with pytest.raises(AssertionError, match="no-such-route"):
+        test_every_node_admin_route_has_a_row()
 
 
 def _write(tmp_path: Path, name: str, body: str) -> Path:

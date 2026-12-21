@@ -301,6 +301,35 @@ def discover_admin_routes(node_src: Path = NODE_SRC) -> list[DiscoveredRoute]:
     return routes
 
 
+def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[str]:
+    """The source files with a route, admin-gated or not, that may answer ``method path``.
+
+    A router whose mount prefix is read matches the full path. One whose prefix cannot be read matches when the
+    route's own path ends ``path``, so an unread mount reads as served, never as gone.
+    """
+    mounts = router_mounts(node_src)
+    replaced = replaced_router_factories(node_src)
+    found: list[str] = []
+    for source in _sources(node_src):
+        text = _strip_comments(source.read_text(encoding="utf-8"))
+        for factory, start, end in _factory_spans(text):
+            if factory in replaced:
+                continue
+            prefixes = mounts.get(factory, set())
+            for match in _ROUTE_CALL.finditer(text, start, end):
+                args = _call_arguments(text, match.end() - 1) if match.group(1).upper() == method else []
+                literal = _STRING.match(args[0]) if args else None
+                if literal is None:
+                    continue
+                own = _join("", literal.group(2))
+                if (path in {_join(prefix, own) for prefix in prefixes}) if prefixes else (
+                    own != "/" and path.endswith(own)
+                ):
+                    found.append(_source(source))
+                    break
+    return sorted(set(found))
+
+
 # Calls that ask whether the caller is an org admin in the Python services.
 PYTHON_ADMIN_CHECKS = frozenset({
     "is_request_admin",

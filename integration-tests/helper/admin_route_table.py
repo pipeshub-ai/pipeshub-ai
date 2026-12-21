@@ -71,6 +71,28 @@ class AdminRoute:
         return re.sub(r":\w+|\{\w+\}", value, self.path)
 
 
+@dataclass(frozen=True)
+class NotServed:
+    """A row's route that this build does not serve at all, and why.
+
+    The row is taken out of ``NODE_ADMIN_ROUTES``, so no test calls it.
+    ``unit/test_admin_route_inventory.py`` fails while any router still serves the
+    route, admin-gated or not, so an entry cannot hide a dropped admin check.
+    """
+
+    method: str
+    path: str
+    why: str
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.method, self.path
+
+    @property
+    def id(self) -> str:
+        return f"{self.method} {self.path}"
+
+
 def _no_admin(method: str, path: str, why: str, **kw: Any) -> AdminRoute:
     return AdminRoute(method, path, admin=None, why_no_admin=why, **kw)
 
@@ -639,5 +661,11 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY = suite_extensions.add_items(
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY, "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY", _extensions)
 SWITCHED_OFF = suite_extensions.add_rows(
     SWITCHED_OFF, "SWITCHED_OFF", _extensions, key=lambda rule: rule.path_prefix)
+# This tree serves every row; a downstream build that replaces a router lists the routes it no longer serves.
+NOT_SERVED: tuple[NotServed, ...] = suite_extensions.add_rows(
+    (), "NOT_SERVED", _extensions, key=lambda entry: entry.key)
+# Every row, served or not: the inventory checks each NOT_SERVED entry against these.
+LISTED_NODE_ADMIN_ROUTES = NODE_ADMIN_ROUTES
+NODE_ADMIN_ROUTES = tuple(row for row in NODE_ADMIN_ROUTES if row.key not in {entry.key for entry in NOT_SERVED})
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))
