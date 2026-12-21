@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4620,
- "claimedTests": 50675,
+ "claimedTests": 50676,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
