@@ -124,9 +124,10 @@ def log_once(key: str, interval_s: float = math.inf) -> bool:
     """True the first time ``key`` is seen, then again only once ``interval_s`` seconds have
     passed. Keys are process-wide: prefix them with the module, and keep their number bounded
     (no record or user ids in them)."""
-    now = time.monotonic()
     # The read and the write are one step: of two threads here at the same moment, one gets True.
     with _log_once_lock:
+        # Read under the lock: a time taken before a wait for the lock would be stored already old.
+        now = time.monotonic()
         last = _log_once_last.get(key)
         if last is not None and now - last < interval_s:
             return False

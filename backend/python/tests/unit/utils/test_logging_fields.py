@@ -202,6 +202,27 @@ class TestLogOnce:
         assert F.log_once("a") is True and F.log_once("a") is False
         assert F.log_once("b") is True
 
+    def test_the_time_stored_is_the_one_after_the_wait_for_the_lock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = [100.0]
+
+        class _SlowLock:
+            def __enter__(self) -> None:
+                now[0] = 159.0  # the caller waited 59 seconds for the lock
+
+            def __exit__(self, *exc: object) -> None:
+                pass
+
+        monkeypatch.setattr(F, "_log_once_last", {})
+        monkeypatch.setattr(F.time, "monotonic", lambda: now[0])
+        monkeypatch.setattr(F, "_log_once_lock", _SlowLock())
+        assert F.log_once("k", 60) is True
+
+        monkeypatch.setattr(F, "_log_once_lock", threading.Lock())
+        now[0] = 160.0
+        assert F.log_once("k", 60) is False
+        now[0] = 219.0
+        assert F.log_once("k", 60) is True
+
     def test_two_threads_at_the_same_moment_get_one_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The second thread arrives after the first has read the last time and before it writes the new one."""
         second_arrived = threading.Event()
