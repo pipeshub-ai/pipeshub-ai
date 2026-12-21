@@ -334,9 +334,7 @@ class GroundingGate:
     async def _probe(self, subject: str) -> PrefetchResult | None:
         """One search for the subject alone, within the turn's own knowledge filters. Its results are read here and
         not added to the run's citation state: the model never saw them."""
-        from app.agents.actions.knowledge_graph.ops.turn_people import (
-            ids_by_turn_people,
-        )
+        from app.agents.actions.knowledge_graph.ops.scope import ids_by_turn_filters
         from app.agents.chat_modes.prefetch import prefetch_retrieval
         from app.harness.knowledge.caller import caller_user_id_of
         from app.modules.retrieval.retrieved_review import mark_review_notice_due
@@ -365,7 +363,7 @@ class GroundingGate:
                 # A copy: what the review notes on the request's state is not the run's (the model never saw this).
                 review_context=dict(self._context.tool_state),
                 time_range=query_info.get(TURN_TIME_RANGE_KEY),
-                admit_ids=lambda ids: ids_by_turn_people(
+                admit_ids=lambda ids: ids_by_turn_filters(
                     self._context.tool_state, chat.graph_provider, self._context.org_id, ids,
                 ),
             )

@@ -48,6 +48,7 @@ from app.models.entities import (
     Record,
     RecordType,
     TicketRecord,
+    clean_edition_fields,
     edition_fields_of,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
@@ -1061,6 +1062,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 connector_id=connector_id,
                 **_record_date_args(record_dict),
                 semantic_metadata=SemanticMetadata(**(record_dict.get("semantic_metadata") or {})),
+                edition_fields=clean_edition_fields(record_dict.get("edition_fields")) or None,
                 parent_external_record_id=record_dict.get("parent_external_record_id"),
             )
         except Exception as e:
@@ -1086,6 +1088,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "weburl": record_dict.get("weburl", ""),
             "hide_weburl": bool(record_dict.get("hide_weburl")),
             "semantic_metadata": SemanticMetadata(**(record_dict.get("semantic_metadata") or {})),
+            "edition_fields": clean_edition_fields(record_dict.get("edition_fields")) or None,
             "parent_external_record_id": record_dict.get("parent_external_record_id"),
         }
 
@@ -1306,6 +1309,8 @@ def _merge_graph_into_blob_record(
     # record's copy does not hide this one's.
     stored_hides = not copy_of_another and merged.get("hide_weburl")
     merged["hide_weburl"] = bool(stored_hides or base_doc.get("hideWeburl"))
+    # The source's fields are this record's own in the graph; a stored copy's are never used.
+    merged["edition_fields"] = edition_fields_of(base_doc)
     return merged
 
 def as_blob_record(record: dict[str, Any]) -> dict[str, Any]:
@@ -1351,6 +1356,7 @@ def _build_record_dict_from_graph_base(base_doc: dict[str, Any]) -> dict[str, An
     record_dict["hide_weburl"] = bool(base_doc.get("hideWeburl"))
     record_dict["location"] = base_doc.get("location") or ""
     record_dict["parent_external_record_id"] = base_doc.get("externalParentId")
+    record_dict["edition_fields"] = edition_fields_of(base_doc)
     sem: dict[str, Any] = {}
     if base_doc.get("summary"):
         sem["summary"] = base_doc["summary"]
@@ -3352,12 +3358,14 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
     sorted_new_type_results = sorted(new_type_results, key=lambda x: not x.get("metadata", {}).get("isBlockGroup", False))
     rows_to_be_included = defaultdict[Any, list](list)
 
-    records_to_fetch = set()
-    for result in sorted_new_type_results:
+    # Insertion-ordered, and in the order of the hits (not the group-first order above, which is only how they are expanded): the records
+    # come back in retrieval's order, the same on every run, not in the process's hash order or the group-first one.
+    records_to_fetch: dict[str, None] = {}
+    for result in new_type_results:
         virtual_record_id = result["metadata"].get("virtualRecordId")
 
         if virtual_record_id and virtual_record_id not in virtual_record_id_to_result:
-            records_to_fetch.add(virtual_record_id)
+            records_to_fetch[virtual_record_id] = None
 
     # Fetch frontend URL once for all records
     #!!!
@@ -3412,6 +3420,10 @@ async def get_flattened_results(result_set: list[dict[str, Any]], blob_store: Bl
             virtual_record_id_to_result[virtual_record_id] = None
 
     await asyncio.gather(*[_fetch_record(virtual_record_id) for virtual_record_id in records_to_fetch])
+    # The fetches finish in any order; keep the records in the order they were requested in, which is the same on every replica.
+    for virtual_record_id in records_to_fetch:
+        if virtual_record_id in virtual_record_id_to_result:
+            virtual_record_id_to_result[virtual_record_id] = virtual_record_id_to_result.pop(virtual_record_id)
     # Prefetch reconciliation metadata in parallel (records were fully fetched above).
     vrids_needing_recon: set = set[Any]()
 
@@ -4231,6 +4243,9 @@ async def get_record(virtual_record_id: str,virtual_record_id_to_result: dict[st
     try:
         record = await record_artifact_reader(blob_store).read_record(virtual_record_id, org_id, lookup=lookup_result)
         if record:
+            # A stored copy's source fields are never this record's: the content is one copy for every record with the
+            # same bytes. They come from the record's own graph document below, or the record holds none.
+            record.pop("edition_fields", None)
             graphDb_record = (virtual_to_record_map or {}).get(virtual_record_id)
             if graphDb_record:
                 record_type = graphDb_record.get("recordType")

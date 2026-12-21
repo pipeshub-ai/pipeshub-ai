@@ -183,6 +183,7 @@ import {
   ClaimingWorker,
   missingFor,
   requirementsOf,
+  RESOLVED_NOTES_FEATURE,
   unattemptedRelease,
   WorkerFeature,
   workerIncompatible,
@@ -924,9 +925,29 @@ export class MongoExecutionStore
               ...(unattemptedRelease(command.reason)
                 ? {
                     attempts: {
-                      $max: [
-                        0,
-                        { $subtract: [{ $ifNull: ['$attempts', 0] }, 1] },
+                      $cond: [
+                        // The stored attempt's features decide, as `unattemptedRelease` does on the other stores.
+                        unattemptedRelease(command.reason, [
+                          RESOLVED_NOTES_FEATURE,
+                        ])
+                          ? true
+                          : {
+                              $not: [
+                                {
+                                  $in: [
+                                    RESOLVED_NOTES_FEATURE,
+                                    { $ifNull: ['$attemptFeatures', []] },
+                                  ],
+                                },
+                              ],
+                            },
+                        {
+                          $max: [
+                            0,
+                            { $subtract: [{ $ifNull: ['$attempts', 0] }, 1] },
+                          ],
+                        },
+                        '$attempts',
                       ],
                     },
                   }

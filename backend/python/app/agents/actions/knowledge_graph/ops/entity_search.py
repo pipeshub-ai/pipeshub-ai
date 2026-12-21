@@ -24,6 +24,7 @@ from app.agents.actions.knowledge_graph.ops.entity_discovery import (
     NAMED_ENTITIES_DISABLED_MSG,
 )
 from app.agents.actions.knowledge_graph.ops.entity_filters import (
+    dates_note,
     limited_scope_note,
     load_entity_access_context,
 )
@@ -127,7 +128,8 @@ async def execute_search_by_entities(
     started = time.monotonic()
     try:
         context, config = await asyncio.gather(
-            load_entity_access_context(state), load_named_entity_config(state.get("config_service")),
+            # The turn's dates hold the names' links, their record counts and the records searched, in the store's query.
+            load_entity_access_context(state, turn_dates=True), load_named_entity_config(state.get("config_service")),
         )
         linker = build_linker(state, graph, context, aliases=config.link_aliases)
         linking = await asyncio.wait_for(
@@ -151,6 +153,9 @@ async def execute_search_by_entities(
         logger.exception("search_by_entities: lookup failed")
         return False, LOOKUP_FAILED_MSG
 
+    if note := dates_note(context):
+        # The counts above are the dated records' only.
+        notes.append(note)
     shortener = get_record_id_shortener_if_enabled(state)
     together = _together_records(scope)
     remember_record_ids(state, together, names={key: scope.record_names.get(key, "") for key in together})
@@ -162,7 +167,8 @@ async def execute_search_by_entities(
 
     if not scope.virtual_record_ids:
         return True, " ".join(filter(None, (
-            preamble + _nothing_to_search(linking, match_all=match_all), limited_scope_note(context),
+            preamble + _nothing_to_search(linking, match_all=match_all),
+            limited_scope_note(context),
         )))
 
     # Every name asked, linked or not: an unlinked one may still be in the text.

@@ -98,6 +98,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
     ...(message.attachments?.length ? { attachments: message.attachments } : {}),
     ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
     ...chatExtension.queue.itemFields(message),
+    ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
     clientMessageId: newQueuedId(),
     queuedAt: Date.now(),
   };

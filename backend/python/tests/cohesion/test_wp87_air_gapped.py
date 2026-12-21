@@ -216,12 +216,13 @@ def test_ag3_c_a_copy_under_a_mirror_name_is_not_used_and_its_engine_is_unavaila
 
 def test_ag4_the_offline_and_no_pull_settings_reach_what_reads_them() -> None:
     app_env = [str(e) for e in yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["pipeshub-ai"]["environment"]]
-    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TELEMETRY_COLLECTION_FLAG"):
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "TELEMETRY_COLLECTION_FLAG", "UPDATE_CHECK"):
         assert f"{name}=${{{name}:-}}" in app_env, name
         assert f"`{name}" in _guide(), name
     installer = (REPO_ROOT / "deployment/docker-compose/install.sh").read_text(encoding="utf-8")
     assert "--no-pull)" in installer and "PIPESHUB_NO_PULL" in installer
-    assert re.search(r'APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-pipeshubai/pipeshub-ai\}"', installer)
+    assert re.search(r'^DEFAULT_APP_IMAGE_REPO="pipeshubai/pipeshub-ai"$', installer, re.M)
+    assert re.search(r'^APP_IMAGE_REPO="\$\{PIPESHUB_IMAGE:-\$DEFAULT_APP_IMAGE_REPO\}"$', installer, re.M)
     # The installer's own no-pull logic is exercised by deployment/docker-compose/tests/installer_test.sh.
     assert "should_pull_image" in (REPO_ROOT / "deployment/docker-compose/tests/installer_test.sh").read_text(encoding="utf-8")
 

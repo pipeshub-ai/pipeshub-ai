@@ -6,6 +6,7 @@ import { contract } from '../../agent-harness/contracts/zod-contract';
 import {
   appliedFiltersSchema as sharedAppliedFiltersSchema,
   MAX_FILTER_IDS,
+  selectedIds,
   NAMED_ENTITY_KINDS,
   REQUEST_FILTER_KEYS,
   requestFiltersSchema,
@@ -25,6 +26,12 @@ import {
   messageForUnknownOption,
   messageWhenMissing,
 } from '../../../libs/utils/validation.utils';
+import {
+  checkTurnDates,
+  searchDateSchema,
+  TURN_DATE_KEYS,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
 import {
   datetimeWithOffsetCheck,
   guidCheck,
@@ -284,18 +291,25 @@ const recordIdsSchema = z
   })
   .optional();
 
-/** `recordIds` joins `filters.records`, so the cap on ids in one request covers both. */
-const withinFilterIdLimit = (
-  body: { recordIds?: string[]; filters?: Record<string, unknown> },
+/**
+ * What a chat body is held to beyond its fields: its date bounds are real dates in order, and `recordIds` joins
+ * `filters.records`, so the cap on ids in one request covers both.
+ */
+const checkTurnBody = (
+  body: {
+    recordIds?: string[];
+    filters?: Record<string, unknown>;
+  } & Partial<Record<(typeof TURN_DATE_KEYS)[number], string>>,
   ctx: z.RefinementCtx,
 ): void => {
+  checkTurnDates(body, ctx);
   const filters = body.filters ?? {};
   const added = new Set(body.recordIds ?? []);
   if (Array.isArray(filters.records)) {
     (filters.records as string[]).forEach((id) => added.delete(id));
   }
-  const selected = Object.values(filters).reduce<number>(
-    (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
+  const selected = Object.entries(filters).reduce<number>(
+    (count, [key, ids]) => count + selectedIds(key, ids),
     added.size,
   );
   if (selected > MAX_FILTER_IDS) {
@@ -311,6 +325,7 @@ const enterpriseSearchCreateBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
@@ -318,6 +333,9 @@ const enterpriseSearchCreateBodyFields = z.object({
   // (enterprise_search/utils/project-context.ts). Ignored on follow-up turns.
   projectId: objectId('project ID').optional(),
   projectVisibility: z.enum(['private', 'project']).optional(),
+  // Inside a project: the caller turned every one of the project's sources off. Empty `filters` then search only
+  // the project's own files, not the whole project (applyProjectScope). Ignored outside a project.
+  noSources: z.boolean().optional(),
   ...modelFieldsSchema,
   ...contextFieldsSchema,
   ...retrievalContextFieldsSchema,
@@ -325,7 +343,7 @@ const enterpriseSearchCreateBodyFields = z.object({
 });
 
 const enterpriseSearchCreateBodySchema =
-  enterpriseSearchCreateBodyFields.superRefine(withinFilterIdLimit);
+  enterpriseSearchCreateBodyFields.superRefine(checkTurnBody);
 
 /** Opt-in: this turn is also being answered by a second model (Compare models); the stream announces the question's id early. */
 const compareTurnSchema = z.boolean().optional();
@@ -434,7 +452,7 @@ export const enterpriseSearchStreamCreateSchema = z.object({
       repository: newChatRepositorySchema,
       temporary: z.boolean().optional(),
     })
-    .superRefine(withinFilterIdLimit)
+    .superRefine(checkTurnBody)
     .refine((body) => !(body.temporary && body.projectId), {
       message: 'Temporary chats cannot be added to a project',
       path: ['temporary'],
@@ -696,18 +714,21 @@ const addMessageBodyFields = z.object({
   query: chatQuerySchema,
   recordIds: recordIdsSchema,
   filters: filtersSchema,
+  ...turnDateFieldsSchema,
   appliedFilters: appliedFiltersSchema,
   attachments: z.array(attachmentRefSchema).optional(),
   answers: cardAnswersSchema.optional(),
   chatMode: z.enum(PIPESHUB_CHAT_MODE).optional(),
+  // Inside a project: the caller turned every one of the project's sources off. Empty `filters` then search only
+  // the project's own files, not the whole project (applyProjectScope). Ignored outside a project.
+  noSources: z.boolean().optional(),
   ...modelFieldsSchema,
   ...contextFieldsSchema,
   ...retrievalContextFieldsSchema,
   ...keywordSearchFieldsSchema,
 });
 
-const addMessageBodySchema =
-  addMessageBodyFields.superRefine(withinFilterIdLimit);
+const addMessageBodySchema = addMessageBodyFields.superRefine(checkTurnBody);
 
 export const addMessageParamsSchema = z.object({
   params: z.object(conversationIdParam),
@@ -728,7 +749,7 @@ export const addMessageStreamParamsSchema = z.object({
       harness: assistantHarnessSchema,
       gates: turnGatesSchema,
     })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 /**
@@ -771,9 +792,9 @@ const agentStreamCreateBodyFields = enterpriseSearchCreateBodyFields.extend({
 });
 
 const agentAddMessageBodySchema =
-  agentAddMessageBodyFields.superRefine(withinFilterIdLimit);
+  agentAddMessageBodyFields.superRefine(checkTurnBody);
 const agentStreamCreateBodySchema =
-  agentStreamCreateBodyFields.superRefine(withinFilterIdLimit);
+  agentStreamCreateBodyFields.superRefine(checkTurnBody);
 
 // ---------------------------------------------------------------------------
 // Agent stream: create + add message
@@ -801,14 +822,14 @@ export const agentAddMessageParamsSchema = z.object({
 export const agentInternalStreamCreateSchema = agentStreamCreateSchema.extend({
   body: agentStreamCreateBodyFields
     .extend(slackTurnFieldsSchema)
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentInternalAddMessageParamsSchema =
   agentAddMessageParamsSchema.extend({
     body: agentAddMessageBodyFields
       .extend(slackTurnFieldsSchema)
-      .superRefine(withinFilterIdLimit),
+      .superRefine(checkTurnBody),
   });
 
 // ---------------------------------------------------------------------------
@@ -819,7 +840,7 @@ export const agentCreateConversationSchema = z.object({
   params: z.object(agentKeyParam),
   body: agentStreamCreateBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 export const agentAddMessageSchema = z.object({
@@ -829,7 +850,7 @@ export const agentAddMessageSchema = z.object({
   }),
   body: agentAddMessageBodyFields
     .extend({ chatMode: agentChatModeSchema.optional() })
-    .superRefine(withinFilterIdLimit),
+    .superRefine(checkTurnBody),
 });
 
 // ---------------------------------------------------------------------------
@@ -1349,6 +1370,9 @@ const regenerateBodySchema = z.object({
     })
     .optional(),
   filters: filtersSchema,
+  // The question was asked with every project source turned off: only the project's own files are searched again.
+  noSources: z.boolean().optional(),
+  ...turnDateFieldsSchema,
   // New answers to the question card this reply followed: regenerating then re-runs the turn with them.
   answers: z
     .string()
@@ -1368,7 +1392,7 @@ export const regenerateAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema,
+  body: regenerateBodySchema.superRefine(checkTurnDates),
 });
 
 /** Schema for POST /:conversationId/message/:messageId/fork */
@@ -1394,9 +1418,11 @@ export const regenerateAgentAnswersParamsSchema = z.object({
     ...conversationIdParam,
     ...messageIdParam,
   }),
-  body: regenerateBodySchema.extend({
-    chatMode: agentChatModeSchema,
-  }),
+  body: regenerateBodySchema
+    .extend({
+      chatMode: agentChatModeSchema,
+    })
+    .superRefine(checkTurnDates),
 });
 
 // ---------------------------------------------------------------------------
@@ -1473,14 +1499,6 @@ export const enterpriseSearchQuerySchema = z.object({
   }),
 });
 
-/** "YYYY-MM-DD" or an ISO 8601 datetime with an offset; checked in full by the AI service. */
-const searchDateSchema = z
-  .string()
-  .trim()
-  .min(1, { message: 'A date filter cannot be empty' })
-  .max(64, { message: 'A date filter must be at most 64 characters' })
-  .optional();
-
 export const enterpriseSearchSearchSchema = z.object({
   body: z.object({
     // Same ceiling as a chat question (chatQuerySchema). The XSS middleware
@@ -1516,6 +1534,13 @@ export const enterpriseSearchSearchSchema = z.object({
     // false runs the search without saving it to the caller's search history;
     // the response then has no `searchId`.
     saveHistory: z.boolean().optional(),
+    // Set, the search reaches only this project's sources, as a chat in it
+    // does; `filters` can then only narrow them (see projectSearchFilters in
+    // enterprise_search/utils/project-context.ts).
+    projectId: objectId('project ID').optional(),
+    // With projectId: the caller turned every one of the project's sources
+    // off, so empty `filters` search only the project's own files.
+    noSources: z.boolean().optional(),
   }),
 });
 

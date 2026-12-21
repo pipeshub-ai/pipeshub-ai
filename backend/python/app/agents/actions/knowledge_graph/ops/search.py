@@ -53,13 +53,16 @@ from app.agents.actions.knowledge_graph.ops.results import (
     dedupe_append_final_results,
     tool_output,
 )
-from app.agents.actions.knowledge_graph.ops.scope import KnowledgeScope, search_scope
+from app.agents.actions.knowledge_graph.ops.scope import (
+    KnowledgeScope,
+    ids_by_turn_filters,
+    search_scope,
+)
 from app.agents.actions.knowledge_graph.ops.search_budget import (
     response_format_error,
     run_response_format,
     search_budget,
 )
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
 from app.agents.agent_loop.answer_rules import READ_RECORDS_IN_FULL_STATE_KEY
 from app.agents.agent_loop.protocol.run_usage import grep_generation_usage_reporter
 from app.core.org_context import spawn_in_request
@@ -1423,7 +1426,7 @@ async def _execute_search(
             user_id=user_id,
             config_service=config_service,
             connection_sources=connection_sources_of(agent_filters),
-            admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
         ).build(
             search_results,
             virtual_to_record_map,
@@ -1471,7 +1474,7 @@ async def _execute_search(
                     await keep_record_text_inside_connection(
                         [r for r in grep_records if isinstance(r, dict) and "block_containers" in r],
                         graph_provider, user_id, org_id, limit_sources,
-                        admit_ids=lambda ids: ids_by_turn_people(state, graph_provider, org_id, ids),
+                        admit_ids=lambda ids: ids_by_turn_filters(state, graph_provider, org_id, ids),
                     )
                     graph_docs = [r for r in grep_records if isinstance(r, dict) and "block_containers" not in r]
                     await keep_graph_docs_inside_connection(graph_docs, graph_provider, user_id, org_id, limit_sources)

@@ -390,10 +390,11 @@ class TestFilteredOutContainers:
         async def forget(group_id: str) -> None:
             forgotten.append(group_id)
 
-        await connector._remove_filtered_out("k", {"site-a", "site-b"}, forget)
-        await connector._remove_filtered_out("k", {"site-a", "site-b"}, forget)
-        await connector._remove_filtered_out("k", {"site-b"}, forget)
-        await connector._remove_filtered_out("k", {"site-a", "site-b"}, forget)
+        tracker = ContainerTracker(connector.drive_delta_sync_point, "k")
+        await connector._remove_filtered_out(tracker, {"site-a", "site-b"}, forget)
+        await connector._remove_filtered_out(tracker, {"site-a", "site-b"}, forget)
+        await connector._remove_filtered_out(tracker, {"site-b"}, forget)
+        await connector._remove_filtered_out(tracker, {"site-a", "site-b"}, forget)
 
         deleted = [c.args[0] for c in connector.data_entities_processor.on_record_group_deleted.await_args_list]
         assert deleted == ["site-a", "site-b", "site-a"]

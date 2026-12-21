@@ -92,7 +92,7 @@ async def test_t1_backlog_is_never_trimmed_by_producer(redis) -> None:
     # No maxlen on write, and no group delivered anything: 600k never shrinks.
     config = RedisStreamsConfig()
     producer = RedisStreamsProducer(log, config)
-    assert producer._xadd_trim() == {}
+    assert producer._xadd_trim(S) == {}
     await fill(redis, 3000)
     await redis.xgroup_create(S, "g", id="0")
     retention = StreamRetention(redis, log, Lease())
@@ -227,7 +227,7 @@ async def test_t7_cluster_safe_single_key_commands(redis) -> None:
 async def test_t8_maxlen_mode_keeps_legacy_cap(caplog) -> None:
     config = RedisStreamsConfig(retention_mode="maxlen", max_len=7)
     producer = RedisStreamsProducer(log, config)
-    assert producer._xadd_trim() == {"maxlen": 7, "approximate": True}
+    assert producer._xadd_trim(S) == {"maxlen": 7, "approximate": True}
 
 
 async def test_every_produced_topic_is_in_the_trimmer_list(monkeypatch) -> None:

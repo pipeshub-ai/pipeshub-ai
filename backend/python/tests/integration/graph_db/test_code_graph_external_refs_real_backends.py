@@ -17,6 +17,9 @@ from app.modules.code_graph.block_projection import (
 )
 from app.modules.parsers.code_parser import CodeFileParser
 from tests.integration.graph_db import test_code_graph_real_backends as base
+from tests.integration.graph_db.external_refs_race_support import (
+    assert_a_lapsed_owners_external_refs_never_replace_a_newer_builds,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -62,6 +65,12 @@ async def test_the_query_is_scoped_to_the_org_connector_and_repo(repo: base._Rep
     assert await _find(repo, ["requests:"], connector_id="conn-other") == {}
     assert await _find(repo, ["requests:"], record_group_ids=["g-other"]) == {}
     assert await _find(repo, ["requests:"], record_group_ids=[repo.group_id]) == {"function:fetch": ["requests:get"]}
+
+
+async def test_a_lapsed_owners_external_refs_never_replace_a_newer_builds(repo: base._Repo) -> None:
+    """Two owners write the same blocks' lists, the older one late (its lease lapsed after its last check): the newer owner's stay."""
+    await base._build(repo)
+    await assert_a_lapsed_owners_external_refs_never_replace_a_newer_builds(repo.graph, list(repo.record_ids.values()))
 
 
 async def test_an_unchanged_rebuild_writes_nothing_and_a_removed_call_clears_its_ref(repo: base._Repo) -> None:

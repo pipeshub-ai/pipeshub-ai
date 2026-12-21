@@ -282,6 +282,9 @@ ATTACHMENT_TOO_LARGE: Final = "attachment_too_large"
 ATTACHMENT_COUNT: Final = "attachment_count"
 # followups items of kind answer_choices: a block of choices under the answer, ids only (the node keeps them with the run)
 FOLLOWUPS_ANSWER_CHOICES: Final = "followups_answer_choices"
+# context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
+# session never holds one that a worker in the fleet cannot read
+RESOLVED_NOTES: Final = "resolved_notes"
 
 
 @dataclass(frozen=True)
@@ -479,6 +482,7 @@ __all__ = [
     "COMMAND_ACTIVITY",
     "CONTEXT_COMPACTED",
     "CONTEXT_COMPACTED_AUTO",
+    "RESOLVED_NOTES",
     "FOLLOWUPS",
     "FOLLOWUPS_ANSWER_CHOICES",
     "CHILD_GRANTS",

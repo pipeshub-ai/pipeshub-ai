@@ -33,8 +33,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 import regex
 
-from app.agents.actions.knowledge_graph.ops.scope import ATTACHMENT_RECORD_IDS_KEY
-from app.agents.actions.knowledge_graph.ops.turn_people import ids_by_turn_people
+from app.agents.actions.knowledge_graph.ops.scope import (
+    ATTACHMENT_RECORD_IDS_KEY,
+    ids_by_turn_filters,
+)
 from app.agents.agent_loop.answer_rules import (
     READ_RECORDS_IN_FULL_STATE_KEY,
     answer_composition_rules_enabled,
@@ -355,7 +357,7 @@ async def refuse_unreadable_scope(
         log_failure(log, "turn_scope.check_failed", exc)
         return
     if unreadable is not None:
-        raise TurnScopeRefused(*unreadable)
+        raise TurnScopeRefused(*unreadable, error_class="bad_request")
 
 
 @dataclass
@@ -553,7 +555,7 @@ def start_prefetch(
             code_vector_scope=query_info.get("codeVectorScope"),
             review_context=context.tool_state,
             # The turn's people: the graph context added to the hits names only what they admit.
-            admit_ids=lambda ids: ids_by_turn_people(context.tool_state, graph_provider, context.org_id, ids),
+            admit_ids=lambda ids: ids_by_turn_filters(context.tool_state, graph_provider, context.org_id, ids),
         )
     )
 
@@ -957,6 +959,7 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
     from app.agents.actions.knowledge_graph.ops.fetch import (
         NO_ROOM_NOTE,
         execute_fetch_record,
+        is_unread_answer,
     )
     from app.agents.agent_loop.private_turn import (
         WHOLE_READ_FALLBACK_STATE_KEY,
@@ -982,7 +985,8 @@ async def read_whole_target(context: AgentContext, goal: Goal, *, log: logging.L
         if mapper is not None:
             state["citation_ref_mapper"] = mapper
         data, images = _read_parts(output.data) if output.success else (None, [])
-        if data and data != NO_ROOM_NOTE:
+        # A typed answer that read nothing (outside the filters, not ready yet) is no document text.
+        if data and data != NO_ROOM_NOTE and not is_unread_answer(data):
             read = data
             if images:
                 # A multimodal read's images go in the first call beside its text: the fetch already counted the

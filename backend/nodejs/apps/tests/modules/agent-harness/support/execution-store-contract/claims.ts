@@ -19,7 +19,7 @@ import { testCipher } from '../data-protection';
 import { currentWorker, newerWorker, v2OnlyWorker } from '../worker-capabilities';
 import { InMemoryWorkerFeatureSightings } from '../../../../../src/modules/agent-harness/adapters/in-memory-worker-feature-sightings';
 import { AVAILABILITY_CACHE_MS, WORKER_FEATURE_WINDOW_MS, WorkerFeatureAvailability } from '../../../../../src/modules/agent-harness/application/worker-feature-availability';
-import { ClaimingWorker, guardedWorkerFeatures, KNOWN_WORKER_FEATURES, RESOLVED_CONFIG_FEATURE, UNADVERTISED_WORKER } from '../../../../../src/modules/agent-harness/domain/worker-compat';
+import { ClaimingWorker, guardedWorkerFeatures, KNOWN_WORKER_FEATURES, RESOLVED_CONFIG_FEATURE, RESOLVED_NOTES_FEATURE, UNADVERTISED_WORKER } from '../../../../../src/modules/agent-harness/domain/worker-compat';
 import { RunSpec } from '../../../../../src/modules/agent-harness/contracts/generated/core/run-spec';
 import { PolicyPinning } from '../../../../../src/modules/agent-harness/application/admission/policy-pinning';
 import { silentHarnessLogger } from '../../../../../src/modules/agent-harness/application/harness-log';
@@ -765,7 +765,8 @@ export function describeClaimCases(
         workerId: 'worker-a',
         attemptId: 'attempt-worker-a',
         fence: run.fence,
-        reason: 'fold_incompatible',
+        // A release that counts as an attempt (a fold bounce by a worker without resolved_notes does not).
+        reason: 'journal_unavailable',
       });
       expect([released.status, released.attemptId, released.fence]).to.deep.equal(
         ['queued', null, run.fence],
@@ -1490,6 +1491,19 @@ export function describeClaimCases(
       });
     const stored = async (run: Pick<HarnessRun, 'orgId' | 'runId'>) =>
       (await h.backend.executionStore.get(run.orgId, run.runId)) as HarnessRun;
+    it('MEM-V2 V1.5: a worker without resolved_notes bouncing off a fold it cannot read did not attempt the run; an upgraded worker did', async () => {
+      const admitted = await h.admit(agentRun);
+      const old = currentWorker({ features: KNOWN_WORKER_FEATURES.filter((f) => f !== RESOLVED_NOTES_FEATURE) });
+      for (const reason of ['fold_incompatible', 'spec_fold_version', 'fold_incompatible', 'fold_incompatible']) {
+        const { run } = await claimAs(admitted.run, old, `w-old-${randomUUID()}`);
+        await release(run, reason);
+        expect((await stored(run)).attempts ?? 0).to.equal(0, reason);
+      }
+      const { run } = await claimAs(admitted.run, currentWorker(), 'w-new');
+      await release(run, 'fold_incompatible');
+      expect((await stored(run)).attempts).to.equal(1);
+    });
+
     /** Claimed by a worker of the next release, then handed back: it needs that release now. */
     const touchedByNewer = async (): Promise<HarnessRun> => {
       const admitted = await h.admit(agentRun);
@@ -1557,6 +1571,7 @@ export function describeClaimCases(
         'region_aware',
         'release_pin',
         'resolved_config',
+        'resolved_notes',
         'run_gates',
         'run_surface',
         'sandbox_command',
@@ -1566,6 +1581,7 @@ export function describeClaimCases(
         'steering_references',
         'trace_content',
         'trigger_context',
+        'turn_dates',
         'turn_filters',
         'turn_labels',
         'vendor_signin',

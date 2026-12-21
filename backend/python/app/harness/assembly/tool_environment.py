@@ -502,6 +502,7 @@ async def _turn_scope(
             project_sources=None,
             retrieval_user_id=reader,
             admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc

@@ -900,7 +900,10 @@ export class PgExecutionStore
         notBefore: now,
         revision: (doc['revision'] as number) + 1,
         updatedAt: now,
-        ...(unattemptedRelease(command.reason)
+        ...(unattemptedRelease(
+          command.reason,
+          (doc['attemptFeatures'] as string[] | undefined) ?? [],
+        )
           ? {
               attempts: Math.max(
                 0,

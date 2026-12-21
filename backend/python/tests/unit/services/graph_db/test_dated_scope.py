@@ -261,10 +261,13 @@ class TestTheWalkReturnsDates:
     @pytest.mark.parametrize("method", ["_get_virtual_ids_for_connector", "_get_kb_virtual_ids"])
     async def test_arango_walks_return_every_pair_with_its_dates(self, method: str) -> None:
         provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
-        provider.execute_query = AsyncMock(return_value=[  # type: ignore[method-assign]
+        pairs = [
             {"virtualRecordId": "v", "recordId": "a", "created": 1, "updated": 2, "origin": None},
             {"virtualRecordId": "v", "recordId": "b", "created": 3, "updated": 4, "origin": None},
-        ])
+        ]
+        # The connector read answers one row: whether the app-level arm ran, the user's key, and the pairs.
+        provider.execute_query = AsyncMock(  # type: ignore[method-assign]
+            return_value=[{"appWide": False, "rows": pairs}] if method == "_get_virtual_ids_for_connector" else pairs)
         args = ("u", "o", "c", None) if method == "_get_virtual_ids_for_connector" else ("u", "o", None, None)
         rows = await getattr(provider, method)(*args, time_range=SPAN, with_dates=True)
         assert rows == [DatedRow("v", "a", 1, 2, None), DatedRow("v", "b", 3, 4, None)]
@@ -275,13 +278,15 @@ class TestTheWalkReturnsDates:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["_get_virtual_ids_for_connector", "_get_kb_virtual_ids"])
-    async def test_arango_live_reads_still_dedupe_in_the_query(self, method: str) -> None:
+    async def test_arango_live_reads_still_return_each_distinct_pair_once_from_the_query(self, method: str) -> None:
         provider = ArangoHTTPProvider(logger=MagicMock(), config_service=MagicMock())
-        provider.execute_query = AsyncMock(return_value=[{"virtualRecordId": "v", "recordId": "a"}])  # type: ignore[method-assign]
+        pairs = [{"virtualRecordId": "v", "recordId": "a"}]
+        provider.execute_query = AsyncMock(  # type: ignore[method-assign]
+            return_value=[{"appWide": False, "rows": pairs}] if method == "_get_virtual_ids_for_connector" else pairs)
         args = ("u", "o", "c", None) if method == "_get_virtual_ids_for_connector" else ("u", "o", None, None)
         assert await getattr(provider, method)(*args, time_range=SPAN) == {"v": "a"}
         query = provider.execute_query.await_args.args[0]
-        assert "COLLECT virtualRecordId = pair.virtualRecordId INTO groups" in query
+        assert "RETURN DISTINCT {virtualRecordId: pair.virtualRecordId, recordId: pair.recordId}" in query  # the smallest id per virtual id is taken in Python
         assert "created: record" not in query
 
 

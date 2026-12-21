@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildMessagePairs, keepUnchangedPairs, retryTurnMessage } from '../message-pairs';
+import { allProjectSourcesOff, buildMessagePairs, keepUnchangedPairs, retryTurnMessage } from '../message-pairs';
 import type { CitationMaps } from '../response-tabs/citations';
 
 const EMPTY_CITATION_MAPS = {
@@ -253,5 +253,18 @@ describe('retryTurnMessage', () => {
       { id: 'app-1', name: 'Drive', kind: 'collectionRoot' },
       { id: 'kb-1', name: 'Policies', kind: 'recordGroup' },
     ]);
+  });
+});
+
+describe('allProjectSourcesOff', () => {
+  const project = { projectId: 'p-1', threadAgentId: null };
+  it('is a project question stored with no place, which only every source off leaves', () => {
+    expect(allProjectSourcesOff(project, { apps: [], kb: [] })).toBe(true);
+  });
+  it('is not a question with a place, one stored with no scope, one outside a project or one with an agent', () => {
+    expect(allProjectSourcesOff(project, { apps: [{ id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] })).toBe(false);
+    expect(allProjectSourcesOff(project, undefined)).toBe(false);
+    expect(allProjectSourcesOff({ projectId: null, threadAgentId: null }, { apps: [], kb: [] })).toBe(false);
+    expect(allProjectSourcesOff({ projectId: 'p-1', threadAgentId: 'ag' }, { apps: [], kb: [] })).toBe(false);
   });
 });

@@ -465,10 +465,11 @@ const LEGACY_TURN_LEAD = 20;
 /** Rows of one chat read for those answers' turns, at most; an answer whose turn is past it stays unchecked. */
 const LEGACY_ROWS_MAX = 400;
 /**
- * A read's access check gives up after this, unless the channel sets its own: inside a detail read's 3 s,
- * leaving the read the time to load and send.
+ * A read's access check gives up after this, unless the channel sets its own. The query service answers a check
+ * within its own budget (`RECORD_ACCESS_BUDGET_SECONDS`, 5 s) or says it cannot; a shorter wait here gives up on
+ * checks it would have answered, and every answer that cites a record is then hidden as unconfirmed.
  */
-export const DEFAULT_CHECK_TIMEOUT_MS = 2_500;
+export const DEFAULT_CHECK_TIMEOUT_MS = 5_500;
 
 let appConfigOf: (() => AppConfig | undefined) | undefined;
 

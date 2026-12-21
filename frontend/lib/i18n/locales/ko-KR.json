@@ -590,7 +590,11 @@
     "sortDescending": "내림차순",
     "otherMembers": "다른 멤버",
     "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
-    "authorsMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
+    "authorsMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요.",
+    "modifier": "마지막 수정자",
+    "modifiers": "수정자",
+    "modifiersNone": "마지막으로 수정한 사람 중 일치하는 사람이 없습니다. 이름을 더 입력하세요.",
+    "modifiersLimit": "최대 {{max}}명까지 필터링할 수 있습니다. 처음 {{max}}명만 사용됩니다."
   },
   "form": {
     "leaveBlankToKeep": "기존 값을 유지하려면 비워 두세요.",
@@ -778,7 +782,8 @@
     "redo": "다시 실행",
     "discard": "버리기",
     "showDetails": "세부 정보 보기",
-    "clearAll": "모두 지우기"
+    "clearAll": "모두 지우기",
+    "discardChanges": "변경 사항 버리기"
   },
   "units": {
     "bytes": "바이트",
@@ -875,6 +880,7 @@
     "emptyCollection": "이 컬렉션은 비어 있습니다",
     "addFirstItem": "첫 번째 항목을 추가하여 시작하세요",
     "folderEmpty": "이 폴더는 비어 있습니다",
+    "emptyPageMore": "이 페이지에는 항목이 없습니다. 다음 페이지에 더 있을 수 있습니다.",
     "itemStats": "이 컬렉션 폴더에는 컬렉션 {{collections}}개, 파일 {{files}}개가 있습니다",
     "searchPlaceholder": "예: 영업 문서",
     "searchMinChars": "검색하려면 최소 2자 이상 입력해야 합니다",
@@ -884,6 +890,7 @@
     "noRecords": "레코드를 찾을 수 없습니다",
     "collectionsLoadFailed": "컬렉션을 불러오지 못했습니다. 연결을 확인한 다음 \"{{action}}\"을(를) 선택하세요.",
     "searchEmptyHint": "찾으시는 항목이 없습니다. 다른 검색어로 시도해 보세요.",
+    "filtersUnread": "일부 필터를 아직 확인하지 못했습니다. 확인되는 즉시 이 목록이 로드되며, 필터를 지우면 모든 항목을 볼 수 있습니다.",
     "adjustFiltersHint": "다른 소스를 선택하거나 필터를 조정하세요",
     "addFromCollectionsHint": "컬렉션에서 회사 파일이나 폴더를 추가할 수 있습니다",
     "addFilesHint": "파일이나 폴더를 추가하세요",
@@ -962,7 +969,9 @@
     "uploadExtrasNotice": "이 파일을 먼저 인덱싱",
     "uploadExtrasNoticeEnterprise": "업로드 중 먼저 인덱싱할 항목을 고르는 기능은 Enterprise Edition에 포함됩니다.",
     "replaceFileWrongType": "이 파일을 교체하려면 .{{extension}} 파일을 선택하세요.",
-    "authorFilterEmptyHint": "선택한 작성자의 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 작성자를 선택하거나 필터를 지우세요."
+    "authorFilterEmptyHint": "선택한 작성자의 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 작성자를 선택하거나 필터를 지우세요.",
+    "modifierFilterEmptyHint": "선택한 사람이 마지막으로 수정한 항목 중 이 필터와 일치하는 항목이 없습니다. 다른 사람을 선택하거나 필터를 지우세요.",
+    "peopleFilterEmptyHint": "선택한 작성자와 마지막 수정자를 모두 만족하는 항목이 없습니다. 선택을 바꾸거나 필터를 지우세요."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2282,7 +2291,7 @@
     "composerFilters": {
       "button": "필터",
       "buttonWithCount_other": "필터, {{count}}개 설정됨",
-      "tooltip": "필터: 선택한 작성자에게서만 답변",
+      "tooltip": "필터: 선택한 사람과 날짜에서만 답변",
       "title": "다음에서만 답변",
       "helper": "다음 질문에 적용되며 제거할 때까지 유지됩니다.",
       "author": "작성자",
@@ -2293,20 +2302,43 @@
       "people_other": "{{count}}명",
       "setCount_other": "{{count}}개 설정됨",
       "peopleMinChars": "사람을 찾으려면 2글자 이상 입력하세요.",
-      "peopleNone": "일치하는 작성자가 없습니다",
-      "peopleError": "사람을 불러오지 못했습니다. 다시 시도하세요.",
+      "peopleNone": "일치하는 사람이 없습니다. 이름을 더 입력하세요.",
+      "peopleTypeMore": "일치하는 사람이 없습니다. 이름 일부를 검색하려면 3자 이상 입력하세요.",
+      "peopleError": "사람을 불러오지 못했습니다.",
       "unnamedPerson": "이름 없는 사용자",
       "otherPeople": "사용자",
-      "peopleLimit_other": "작성자는 최대 {{count}}명까지 선택할 수 있습니다.",
       "searchPeople": "사람 검색",
       "groupPeople": "사람",
       "cleared": "필터를 지웠습니다",
-      "clearedDescription": "다음 질문은 더 이상 작성자로 제한되지 않습니다.",
+      "clearedDescription": "다음 질문은 더 이상 사람이나 날짜로 제한되지 않습니다.",
       "removeChip": "{{name}} 제거",
       "selectedCount_other": "{{count}}개 선택됨",
       "groupOtherMembers": "다른 멤버",
       "otherMembersNote": "여기서 접근할 수 있는 최근 항목 중 이 사람의 항목이 없습니다.",
-      "peopleMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요."
+      "peopleMore": "처음 {{count}}명을 표시합니다. 다른 사람을 찾으려면 이름을 입력하세요.",
+      "dateCreated": "생성일",
+      "dateModified": "마지막 업데이트",
+      "dateRange": "{{from}}부터 {{to}}까지",
+      "noEditorNote": "마지막 수정자 필터가 설정된 동안에는 마지막 수정자를 기록하지 않는 소스가 제외됩니다.",
+      "peopleLimit_one": "최대 {{count}}명까지 선택할 수 있습니다.",
+      "peopleLimit_other": "최대 {{count}}명까지 선택할 수 있습니다.",
+      "anyone": "누구나",
+      "anyDate": "모든 시간",
+      "anyValue": "전체",
+      "valueAndMore_one": "{{first}} 외 {{count}}개",
+      "valueAndMore_other": "{{first}} 외 {{count}}개",
+      "backToFilters": "필터로 돌아가기",
+      "showAll": "{{kind}} 전체 보기",
+      "clearDate": "날짜 지우기",
+      "searchIn": "{{kind}}에서 검색",
+      "tryAgain": "다시 시도",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "날짜",
+      "dateOp_on": "일치",
+      "dateOp_before": "이전",
+      "dateOp_after": "이후",
+      "dateRefused": "이 날짜 필터는 사용할 수 없습니다. 변경하거나 지운 뒤 다시 보내세요.",
+      "dateRefusedFuture": "날짜는 미래에서 시작할 수 없습니다. 오늘 또는 이전 날짜를 선택한 뒤 다시 보내세요."
     },
     "quickFilters": {
       "tab": "빠른 필터",
@@ -2452,7 +2484,8 @@
         "pending": "대기 중",
         "expired": "만료됨",
         "deactivated": "비활성화됨",
-        "blocked": "차단됨"
+        "blocked": "차단됨",
+        "inactive": "비활성"
       },
       "invite": {
         "title": "사용자 초대",
@@ -4184,6 +4217,7 @@
         "saveSuccessDescription": "나중에 제한을 변경할 수 있습니다",
         "languageSaveSuccess": "응답 언어가 저장되었습니다",
         "languageSaveSuccessDescription": "다음 메시지부터 새 답변에 적용됩니다",
+        "saveWarning": "저장되었지만 경고가 있습니다",
         "saveError": "Labs 설정 업데이트에 실패했습니다",
         "discardSuccess": "편집 내용을 취소했습니다",
         "discardSuccessDescription": "변경 사항이 되돌려졌습니다"
@@ -4605,6 +4639,9 @@
             "retrying": "재시도 중",
             "failed": "실패",
             "too_large": "너무 큼",
+            "partial": "일부 생성됨",
+            "waiting_on_memory": "메모리 대기 중",
+            "deferred_disk": "디스크 공간 대기 중",
             "unknown": "알 수 없음"
           }
         },
@@ -5355,6 +5392,8 @@
         "apiToken": "API 토큰",
         "credentialsHeading": "자격 증명(선택 사항)",
         "credentialsHint": "지금 추가하거나, 나중에 서버 페이지에서 로그인하세요.",
+        "credentialsHeadingRequired": "자격 증명",
+        "credentialsHintRequired": "이 서버를 저장하려면 필요합니다.",
         "multiEnvIncomplete": "모든 필수 환경 변수를 입력하거나, 나중에 연결하려면 모두 비워 두세요.",
         "oauthPairRequired": "클라이언트 ID와 클라이언트 시크릿을 모두 입력하거나, 둘 다 비워 두세요.",
         "timeoutsHeading": "시간 제한",
@@ -5581,6 +5620,12 @@
         "addedSignIn": "{{name}}이(가) 추가되었습니다. 도구를 사용하려면 목록에서 로그인하세요.",
         "emptyBuilder": "아직 MCP 서버가 없습니다. Linear, Slack, GitHub 같은 앱의 도구를 이 에이전트에 주려면 하나를 추가하세요.",
         "noAddedMatch": "일치하는 서버가 없습니다."
+      },
+      "authModes": {
+        "none": "인증 없음",
+        "apiToken": "API 토큰",
+        "oauth": "OAuth 2.0",
+        "headers": "사용자 지정 헤더"
       }
     },
     "bots": {
@@ -6126,7 +6171,20 @@
         "title": "웹 검색이 아직 설정되지 않았습니다.",
         "description": "아래에서 제공업체를 선택해 켜세요. 그때까지는 조직의 누구도 채팅에서 웹을 검색할 수 없습니다."
       },
-      "loadError": "웹 검색 설정을 불러오지 못했습니다."
+      "loadError": "웹 검색 설정을 불러오지 못했습니다.",
+      "providersHeading": "웹 검색 제공업체",
+      "providersSubtitle": "원하는 제공업체를 구성한 다음 하나를 기본값으로 선택하세요",
+      "providerDescriptions": {
+        "duckduckgo": "무료, API 키 불필요",
+        "serper": "넉넉한 무료 등급을 제공하는 빠른 Google 검색 API",
+        "tavily": "AI에 최적화된 검색 API",
+        "exa": "신경망 기반 웹 검색 API",
+        "brave": "자체 API를 갖춘 독립 웹 인덱스",
+        "searxng": "자체 호스팅 메타검색, API 키 불필요",
+        "firecrawl": "JavaScript가 많은 사이트를 포함해 페이지를 검색하고 읽습니다",
+        "keenable": "웹 검색 API로, 키 없이도 작동하며 키를 쓰면 요청 한도가 늘어납니다",
+        "crawl4ai": "JavaScript가 많은 사이트를 위한 자체 호스팅 페이지 리더"
+      }
     },
     "profile": {
       "subtitle": "개인 프로필 정보를 여기에서 관리합니다",
@@ -8197,6 +8255,12 @@
       "mismatch": "비밀번호가 일치하지 않습니다."
     }
   },
+  "dateRangePicker": {
+    "on": "당일",
+    "before": "이전",
+    "after": "이후",
+    "between": "사이"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}}개 선택됨",
     "is": "다음과 같음",
@@ -8376,6 +8440,9 @@
       "building": "그래프를 생성하는 중이므로 표시되는 내용이 불완전할 수 있습니다.",
       "retrying": "그래프 생성 중 문제가 발생하여 다시 시도하는 중입니다.",
       "failed": "마지막 그래프 생성이 실패하여 이 보기가 최신이 아닐 수 있습니다.",
+      "partial": "그래프의 일부가 아직 생성 중이며 일부 링크가 누락될 수 있습니다.",
+      "waiting_on_memory": "그래프가 호스트의 메모리를 기다리고 있어 표시되는 내용이 불완전할 수 있습니다.",
+      "deferred_disk": "그래프가 호스트의 디스크 공간을 기다리고 있어 표시되는 내용이 불완전할 수 있습니다.",
       "unknown": "이 그래프의 상태를 읽을 수 없습니다."
     },
     "empty": {
@@ -11677,5 +11744,17 @@
       "hideDetails": "세부 정보 숨기기",
       "showDetails": "세부 정보 표시"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}}을(를) 사용할 수 있습니다. 현재 버전은 {{current}}입니다.",
+    "whatsNew": "새로운 기능",
+    "howToUpgrade": "업그레이드 방법",
+    "hideSteps": "단계 숨기기",
+    "comparePlans": "요금제 비교",
+    "composeSteps": "먼저 데이터를 백업하세요. 그런 다음 install.sh가 있는 폴더에서 다음을 실행하세요:",
+    "copy": "복사",
+    "copied": "복사됨",
+    "otherInstalls": "Helm 등 다른 방법으로 설치했나요? 릴리스 노트의 업그레이드 단계를 따르세요.",
+    "dismiss": "닫기"
   }
 }

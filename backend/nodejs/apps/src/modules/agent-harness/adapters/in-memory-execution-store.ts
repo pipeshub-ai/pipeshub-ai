@@ -1341,7 +1341,7 @@ export class InMemoryExecutionStore
     run.notBefore = now;
     run.revision += 1;
     run.updatedAt = now;
-    if (unattemptedRelease(command.reason)) {
+    if (unattemptedRelease(command.reason, run.attemptFeatures ?? [])) {
       run.attempts = Math.max(0, (run.attempts ?? 0) - 1);
     }
     this.insertOutbox(
