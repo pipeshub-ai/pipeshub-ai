@@ -148,11 +148,15 @@ async def read_platform_feature_flags(
         if raise_on_error and error_class.retry_later(e):
             raise
         fallback = {name: False if fail_closed or name in closed_on_failure else default for name, default in defaults.items()}
+        fields = {"flags": ",".join(defaults), "fallback": ",".join(f"{k}={v}" for k, v in fallback.items())}
+        if error_class.logged_level(e) is not None:
+            # The store read already logged it at its level, with the text: this line says what stood in, at WARNING
+            # (log_failure would drop it to DEBUG as already logged).
+            log_event(logger, "feature_flags.read_failed", level=logging.WARNING, outcome="failure",
+                      error_class=error_class.classify_error(e), error_type=type(e).__name__, **fields)
+            return fallback
         # The defaults stand in: a store outage is a WARNING, anything else (a bug) an ERROR with its stack.
-        error_class.log_failure(
-            logger, "feature_flags.read_failed", e,
-            flags=",".join(defaults), fallback=",".join(f"{k}={v}" for k, v in fallback.items()),
-        )
+        error_class.log_failure(logger, "feature_flags.read_failed", e, **fields)
         return fallback
 
 

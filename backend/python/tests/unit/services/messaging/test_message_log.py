@@ -16,6 +16,7 @@ from app.utils.logger import log_record_fields
 from app.utils.logging_fields import current_log_fields
 from app.utils.request_context import get_context
 from app.utils.structured_logging import DefaultLoggingProvider
+from tests.support.log_capture import failure_line
 
 LOGGER = "test.message_log"
 log = logging.getLogger(LOGGER)
@@ -324,7 +325,6 @@ class TestLoopFailures:
         failures.consecutive = failures.ERROR_EVERY - 1
         failures._last = time.monotonic()
         failures.failed(exc, retry_in_s=1)
+        failure_line(caplog.records, "consumer.loop_failed", error_class.classify_error(exc), logging.ERROR, SEEDED)
         (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
-        fields = log_record_fields(line)
-        assert line.levelno == logging.ERROR and line.exc_text  # the stack's frames stay
-        assert SEEDED not in " ".join([str(fields), line.exc_text])
+        assert "_validation_error" in line.exc_text  # the stack keeps its frames, without the quoted values
