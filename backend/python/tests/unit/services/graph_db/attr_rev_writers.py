@@ -51,6 +51,7 @@ NOT_A_NODE_PROPERTY_WRITE = frozenset("""
     delete_orphan_nodes delete_record_entity_relations ensure_app_membership ensure_taxonomy_hierarchy_edge
     migrate_legacy_relation_edge move_taxonomy_edges remove_nodes_by_field remove_sync_point replace_edges_to
     replace_record_entity_relations update_edge update_sync_point_if upsert_authenticated_as upsert_sync_point
+    create_sync_point_if_absent
 """.split())
 
 NO_RECORD_WRITE = frozenset("""
