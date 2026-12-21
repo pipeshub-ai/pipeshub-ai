@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4622,
- "claimedTests": 50718,
+ "claimedTests": 50731,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -10015,16 +10015,16 @@
    "name": "Governed memory",
    "status": "built, off by default (policy unset)",
    "files": 23,
-   "tests": 257,
+   "tests": 270,
    "filesByLevel": {
     "contract": 1,
     "integration": 2,
     "unit": 20
    },
    "testsByLevel": {
-    "contract": 23,
+    "contract": 28,
     "integration": 5,
-    "unit": 229
+    "unit": 237
    },
    "markers": {
     "memory_extraction": 1
@@ -10080,7 +10080,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-service.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 45
+     "tests": 52
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/memory-store.mongo.itest.ts",
@@ -10116,7 +10116,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/memory-store-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 23
+     "tests": 28
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/turn-memories-controller.test.ts",
@@ -10172,7 +10172,7 @@
      "path": "frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     }
    ]
   },
@@ -28898,14 +28898,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 403,
-   "tests": 3023,
+   "tests": 3024,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 387
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2967
+    "unit": 2968
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30688,7 +30688,7 @@
      "path": "frontend/app/(main)/workspace/memories/__tests__/memories.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 16
     },
     {
      "path": "frontend/app/(main)/workspace/profile/__tests__/profile-api.test.ts",

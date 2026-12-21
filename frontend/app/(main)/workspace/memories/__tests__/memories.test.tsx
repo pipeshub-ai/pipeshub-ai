@@ -10,6 +10,7 @@ import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { nodeRefusal } from '../../harness-ui/__tests__/fake-refusal';
+import { toast } from '@/lib/store/toast-store';
 import { MyMemories } from '../components/my-memories';
 import { useMemoriesStore } from '../store';
 
@@ -324,6 +325,22 @@ describe('MyMemories', () => {
     const item = await rowWith('Works on the billing team');
     fireEvent.click(within(item).getByRole('button', { name: 'Accept' }));
     expect((await within(item).findByRole('alert')).textContent).toMatch(shown);
+  });
+
+  it('a reject refused because it was accepted in another tab says so though its card left "Waiting for review"', async () => {
+    const said = vi.spyOn(toast, 'error');
+    own = [memory({ memoryId: 'm3', status: 'proposed', content: 'Lives in Lisbon' })];
+    renderMine();
+    await rowWith('Lives in Lisbon');
+    fireEvent.click(screen.getByRole('radio', { name: 'Waiting for review' }));
+    await waitFor(() => expect(get).toHaveBeenCalledWith('/api/v1/agent-harness/memories', expect.objectContaining({ params: { status: 'proposed' } })));
+    const item = await rowWith('Lives in Lisbon');
+    own = [memory({ memoryId: 'm3', status: 'accepted', content: 'Lives in Lisbon' })];
+    fail['POST /api/v1/agent-harness/memories/m3/review'] = nodeRefusal(409, 'MEMORY_NOT_REVIEWABLE');
+    fireEvent.click(within(item).getByRole('button', { name: 'Reject' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(said).toHaveBeenCalledWith('This memory was already reviewed.'));
+    expect(screen.queryByText('Lives in Lisbon')).toBeNull();
   });
 
   it('MEMSW: the person turns their own memory off and on at the top of the page; a failed save says so', async () => {

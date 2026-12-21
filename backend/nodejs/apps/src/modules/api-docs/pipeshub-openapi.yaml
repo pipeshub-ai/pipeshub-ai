@@ -2782,7 +2782,7 @@ components:
           required: [currentMemoryId]
           description: "Present on a correction that waits for review because the memory it corrects was replaced or deleted after it was proposed. Accepting it replaces the version named here. Absent from a server that predates it."
           properties:
-            currentMemoryId: { type: string, nullable: true, description: "The version current when it settled; null: the memory it corrected was deleted, so accepting it replaces nothing" }
+            currentMemoryId: { type: string, nullable: true, description: "The version accepting it replaces, as last checked: the current one, or one waiting for review itself when none is accepted; null: the memory it corrected was deleted, so accepting it replaces nothing" }
     MemoryList:
       type: object
       required: [memories]
@@ -97525,8 +97525,8 @@ paths:
       operationId: reviewOwnMemory
       description: |
         `accepted` keeps the memory and lets later runs recall it; accepting one of unknown
-        provenance declassifies it (the caller vouches for it). `rejected` deletes it.
-        Refused for OAuth-app tokens.
+        provenance declassifies it (the caller vouches for it). `rejected` deletes it, only while it
+        is not accepted yet. Refused for OAuth-app tokens.
       security:
         - bearerAuth: []
         - oauth2: [user:write]

@@ -9,6 +9,7 @@ import {
 } from '../../../../modules/agent-harness/domain/memory';
 import {
   MemoryChange,
+  MemoryDeletePrecondition,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
@@ -120,16 +121,25 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
     return inMongoTransaction(async (session) => {
       const _id = documentId(orgId, replaced.memoryId);
+      const correction = {
+        _id: documentId(orgId, memoryId),
+        status: expected,
+      };
       const old = await AgentMemoryModel.findOne(
         replaced.retire
-          ? { _id, status: 'accepted', supersededBy: null }
+          ? { _id, status: replaced.status ?? 'accepted', supersededBy: null }
           : { _id, supersededBy: memoryId },
         { _id: 1 },
         { session },
       ).lean();
-      if (replaced.retire && old === null) return 'replaced_changed';
+      if (replaced.retire && old === null) {
+        // Accepted already, this correction is itself what replaced it: that is the correction moving on.
+        const waiting =
+          await AgentMemoryModel.exists(correction).session(session);
+        return waiting === null ? null : 'replaced_changed';
+      }
       const updated = await AgentMemoryModel.findOneAndUpdate(
-        { _id: documentId(orgId, memoryId), status: expected },
+        correction,
         { $set: definedOf(change) },
         { returnDocument: 'after', session },
       ).lean();
@@ -154,11 +164,12 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   async delete(
     orgId: string,
     memoryId: string,
-    expected?: { content: string },
+    { content, statuses }: MemoryDeletePrecondition = {},
   ): Promise<boolean> {
     const result = await AgentMemoryModel.deleteOne({
       _id: documentId(orgId, memoryId),
-      ...(expected !== undefined ? { content: expected.content } : {}),
+      ...(content !== undefined ? { content } : {}),
+      ...(statuses !== undefined ? { status: { $in: [...statuses] } } : {}),
     });
     if (result.deletedCount !== 1) return false;
     await this.eraseSuperseded(orgId, [memoryId]);

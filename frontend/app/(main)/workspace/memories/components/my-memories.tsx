@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Flex, Heading, SegmentedControl, Text } from '@radix-ui/themes';
 import { BetaBadge } from '@/app/components/ui/beta-badge';
+import { toast } from '@/lib/store/toast-store';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import {
   selectAgentHarnessEnabled,
@@ -12,7 +13,8 @@ import {
 } from '@/lib/store/feature-flags-store';
 import { LoadState } from '../../ai-accounts/components/load-state';
 import { SettingsSection } from '../../components/settings-section';
-import type { MemoryFilter } from '../api';
+import { isHarnessError, refusalText, toHarnessError } from '../../harness-ui/refusal';
+import { MEMORY_REFUSALS, type MemoryFilter } from '../api';
 import { useMemoriesStore } from '../store';
 import { MemoryRow } from './memory-row';
 import { RememberSwitch } from './remember-switch';
@@ -39,6 +41,19 @@ export function MyMemories() {
   }, [ready, loadOwn, loadRemember]);
 
   if (!ready) return null;
+
+  /** A refused card shows why itself, unless the reload took it off the list (decided in another tab). */
+  const decide = async (memoryId: string, work: Promise<void>) => {
+    try {
+      await work;
+    } catch (failure) {
+      const { own: now } = useMemoriesStore.getState();
+      if (now.status === 'ready' && !now.data.some((m) => m.memoryId === memoryId)) {
+        toast.error(refusalText(t, MEMORY_REFUSALS, isHarnessError(failure) ? failure : toHarnessError(failure, true)));
+      }
+      throw failure;
+    }
+  };
 
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
@@ -97,8 +112,8 @@ export function MyMemories() {
                           head ? (memories.find((m) => m.memoryId === head)?.content ?? quotes[head] ?? null) : null
                         }
                         actions={{
-                          edit: (content) => editOwn(memory.memoryId, content, head),
-                          review: (decision) => reviewOwn(memory.memoryId, decision, head),
+                          edit: (content) => decide(memory.memoryId, editOwn(memory.memoryId, content, head)),
+                          review: (decision) => decide(memory.memoryId, reviewOwn(memory.memoryId, decision, head)),
                           remove: () => removeOwn(memory.memoryId),
                         }}
                       />

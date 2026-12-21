@@ -8,6 +8,7 @@ import {
 import type { MemoryTombstone } from '../../../../modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryChange,
+  MemoryDeletePrecondition,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
@@ -170,11 +171,21 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
         const { rowCount: moves } = await k.query(
           `/* pipeshub:harness.memories_lock_replaced */ SELECT 1 FROM harness.memories
             WHERE org_id = $1 AND memory_id = $2
-              AND CASE WHEN $4::boolean THEN status = 'accepted' AND superseded_by IS NULL ELSE superseded_by = $3 END
+              AND CASE WHEN $4::boolean THEN status = $5 AND superseded_by IS NULL ELSE superseded_by = $3 END
             FOR UPDATE`,
-          [orgId, replaced.memoryId, memoryId, replaced.retire],
+          [
+            orgId,
+            replaced.memoryId,
+            memoryId,
+            replaced.retire,
+            replaced.status ?? 'accepted',
+          ],
         );
-        if (replaced.retire && moves !== 1) return 'replaced_changed';
+        if (replaced.retire && moves !== 1) {
+          // Accepted already, this correction is itself what replaced it: that is the correction moving on.
+          const correction = await this.one(k, orgId, memoryId);
+          return correction?.status === expected ? 'replaced_changed' : null;
+        }
         const { rows } = await k.query<{ doc: unknown }>(
           `/* pipeshub:harness.memories_update_correction */ UPDATE harness.memories SET doc = doc || $3::jsonb
             WHERE org_id = $1 AND memory_id = $2 AND status = $4 RETURNING doc`,
@@ -203,7 +214,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
   delete(
     orgId: string,
     memoryId: string,
-    expected?: { content: string },
+    { content, statuses }: MemoryDeletePrecondition = {},
   ): Promise<boolean> {
     return orgOrJobsUnit(
       undefined,
@@ -211,16 +222,15 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
       REASON,
       { write: true },
       async (k) => {
-        const gone =
-          expected === undefined
-            ? await this.erase(k, orgId, 'memory_id = $2', memoryId)
-            : await this.erase(
-                k,
-                orgId,
-                "memory_id = $2 AND doc->>'content' = $3",
-                memoryId,
-                expected.content,
-              );
+        const gone = await this.erase(
+          k,
+          orgId,
+          `memory_id = $2 AND ($3::text IS NULL OR doc->>'content' = $3)
+            AND ($4::text[] IS NULL OR status = ANY ($4::text[]))`,
+          memoryId,
+          content ?? null,
+          statuses === undefined ? null : [...statuses],
+        );
         if (gone.length !== 1) return false;
         await this.eraseSuperseded(k, orgId, gone);
         return true;
@@ -391,7 +401,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     k: PgKernelTx,
     orgId: string,
     predicate: string,
-    ...values: string[]
+    ...values: Array<string | string[] | null>
   ): Promise<string[]> {
     const { rows } = await k.query<{ memory_id: string }>(
       `/* pipeshub:harness.memories_erase */ DELETE FROM harness.memories WHERE org_id = $1 AND ${predicate}

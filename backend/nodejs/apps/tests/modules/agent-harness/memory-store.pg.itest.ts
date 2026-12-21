@@ -8,6 +8,8 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { Client } from 'pg';
+import sinon from 'sinon';
 import { PgMemoryStore } from '../../../src/libs/repositories/agent-harness/memory/pg';
 import { inMemoryCollaborators } from './support/in-memory-collaborators';
 import { describeMemoryAdmissionContract } from './support/memory-admission-contract';
@@ -56,7 +58,22 @@ for (const bin of pgBins()) {
         return scopedStore(new PgMemoryStore(), ORG_ARGS);
       };
 
-      describeMemoryStoreContract('postgres', fresh);
+      describeMemoryStoreContract('postgres', fresh, () => {
+        const query = Client.prototype.query as (...args: unknown[]) => unknown;
+        const stub = sinon.stub(Client.prototype, 'query').callsFake(function (
+          this: Client,
+          ...args: unknown[]
+        ) {
+          const text =
+            typeof args[0] === 'string'
+              ? args[0]
+              : (args[0] as { text?: string }).text;
+          return text?.includes('memories_move_replaced') === true
+            ? Promise.reject(new Error('retiring failed'))
+            : query.apply(this, args);
+        } as never);
+        return () => stub.restore();
+      });
       describeMemoryAdmissionContract(
         'postgres memory, in-memory collaborators',
         inMemoryCollaborators,

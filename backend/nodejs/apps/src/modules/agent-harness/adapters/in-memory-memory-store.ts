@@ -11,6 +11,7 @@ import {
 import type { MemoryTombstone } from '../domain/memory-tombstones';
 import {
   MemoryChange,
+  MemoryDeletePrecondition,
   MemoryEraser,
   MemoryFilter,
   MemoryStore,
@@ -147,13 +148,13 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     expected: MemoryStatus,
     replaced: ReplacedMemory,
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
-    const old = this.entries.get(key(orgId, replaced.memoryId));
-    const moves = replaced.retire
-      ? old?.status === 'accepted' && isCurrent(old)
-      : old?.supersededBy === memoryId;
-    if (replaced.retire && !moves) return 'replaced_changed';
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored?.status !== expected) return null;
+    const old = this.entries.get(key(orgId, replaced.memoryId));
+    const moves = replaced.retire
+      ? old?.status === (replaced.status ?? 'accepted') && isCurrent(old)
+      : old?.supersededBy === memoryId;
+    if (replaced.retire && !moves) return 'replaced_changed';
     const updated = { ...stored, ...definedOf(change) };
     this.entries.set(key(orgId, memoryId), copy(updated));
     if (old !== undefined && moves) {
@@ -169,11 +170,12 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
   async delete(
     orgId: string,
     memoryId: string,
-    expected?: { content: string },
+    expected: MemoryDeletePrecondition = {},
   ): Promise<boolean> {
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored === undefined) return false;
-    if (expected !== undefined && stored.content !== expected.content) {
+    const { content = stored.content, statuses = [stored.status] } = expected;
+    if (stored.content !== content || !statuses.includes(stored.status)) {
       return false;
     }
     this.entries.delete(key(orgId, memoryId));

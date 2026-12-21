@@ -26,6 +26,11 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
  */
 export const MEMORY_STATUSES = ['pending', 'proposed', 'accepted'] as const;
 export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+/** What a review still decides. */
+export const UNACCEPTED_STATUSES = [
+  'pending',
+  'proposed',
+] as const satisfies readonly MemoryStatus[];
 
 export type MemoryOrigin = 'model' | 'user';
 

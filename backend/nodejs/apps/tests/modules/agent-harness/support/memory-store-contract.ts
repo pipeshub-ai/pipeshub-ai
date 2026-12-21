@@ -3,7 +3,7 @@
  * (`memory-store.test.ts`) and MongoDB (`memory-store.mongo.itest.ts`).
  */
 import { expect } from 'chai';
-import { MemoryEntry } from '../../../../src/modules/agent-harness/domain/memory';
+import { MemoryEntry, UNACCEPTED_STATUSES } from '../../../../src/modules/agent-harness/domain/memory';
 import { tombstoneFor } from '../../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEraser,
@@ -47,6 +47,8 @@ export const memoryFixture = (
 export function describeMemoryStoreContract(
   name: string,
   create: () => Promise<MemoryStore & MemoryEraser>,
+  /** Makes the write that retires a replaced memory, `updateCorrection`'s last, fail until the answer is called. */
+  failRetiring?: () => () => void,
 ): void {
   describe(`MemoryStore contract: ${name}`, () => {
     let store: MemoryStore & MemoryEraser;
@@ -157,24 +159,6 @@ export function describeMemoryStoreContract(
       expect(await store.update(proposed.orgId, proposed.memoryId, { updatedAt: 53 }, current)).to.equal(null);
     });
 
-    it('corrections racing to retire one memory: exactly one does', async () => {
-      const entry = memoryFixture();
-      await store.propose(entry);
-      const results = await Promise.all(
-        ['mem_a', 'mem_b', 'mem_c', 'mem_d'].map((by) =>
-          store.update(
-            entry.orgId,
-            entry.memoryId,
-            { supersededBy: by, updatedAt: 60 },
-            { status: 'accepted', current: true },
-          ),
-        ),
-      );
-      const winners = results.filter((r) => r !== null);
-      expect(winners).to.have.length(1);
-      expect((await store.get(entry.orgId, entry.memoryId))?.supersededBy).to.equal(winners[0]?.supersededBy);
-    });
-
     describe('updateCorrection: the correction and the memory it replaces move together, or neither does', () => {
       const pair = async () => {
         const old = memoryFixture();
@@ -218,6 +202,74 @@ export function describeMemoryStoreContract(
         await store.update(old.orgId, old.memoryId, { supersededBy: 'mem_other', updatedAt: 61 });
         await store.updateCorrection(fix.orgId, fix.memoryId, { updatedAt: 62 }, 'proposed', { memoryId: old.memoryId, retire: false });
         expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal('mem_other');
+      });
+
+      it('retires a memory still waiting for review only when told it is one, and only while it is', async () => {
+        const waiting = memoryFixture({ status: 'proposed' });
+        const fix = memoryFixture({ status: 'proposed', replaces: waiting.memoryId });
+        for (const entry of [waiting, fix]) await store.propose(entry);
+        const retire = (status?: MemoryEntry['status']) =>
+          store.updateCorrection(fix.orgId, fix.memoryId, { status: 'accepted', updatedAt: 80 }, 'proposed', {
+            memoryId: waiting.memoryId,
+            retire: true,
+            status,
+          });
+        expect(await retire()).to.equal('replaced_changed');
+        expect(await retire('pending')).to.equal('replaced_changed');
+        expect(await retire('proposed')).to.deep.include({ status: 'accepted' });
+        expect(await store.get(waiting.orgId, waiting.memoryId)).to.deep.include({ status: 'proposed', supersededBy: fix.memoryId });
+      });
+
+      it('accepted twice: the second answers that the correction moved on, not that its memory changed', async () => {
+        const { old, fix } = await pair();
+        const answers = await Promise.all([accept(fix, old.memoryId), accept(fix, old.memoryId)]);
+        expect(answers.filter((answer) => answer === null)).to.have.length(1);
+        expect(await accept(fix, old.memoryId)).to.equal(null);
+        expect((await store.get(old.orgId, old.memoryId))?.supersededBy).to.equal(fix.memoryId);
+      });
+
+      it("never retires another organisation's memory", async () => {
+        const theirs = memoryFixture({ orgId: MEMORY_OTHER_ORG });
+        const fix = memoryFixture({ status: 'pending', replaces: theirs.memoryId });
+        for (const entry of [theirs, fix]) await store.propose(entry);
+        expect(await accept(fix, theirs.memoryId)).to.equal('replaced_changed');
+        expect(await store.get(theirs.orgId, theirs.memoryId)).to.deep.equal(theirs);
+        expect((await store.get(fix.orgId, fix.memoryId))?.status).to.equal('pending');
+      });
+
+      if (failRetiring !== undefined) {
+        it('writes nothing when its last write fails', async () => {
+          const { old, fix } = await pair();
+          const restore = failRetiring();
+          try {
+            const failed = await accept(fix, old.memoryId).then(
+              () => null,
+              (error: Error) => error.message,
+            );
+            expect(failed).to.contain('retiring failed');
+          } finally {
+            restore();
+          }
+          expect(await store.get(fix.orgId, fix.memoryId)).to.deep.equal(fix);
+          expect(await store.get(old.orgId, old.memoryId)).to.deep.equal(old);
+        });
+      }
+
+      it('accepted while it is rejected: one of the two happens, and the memory it replaces is never lost', async () => {
+        const soon = async <T>(work: () => Promise<T>): Promise<T> => {
+          await new Promise((resolve) => setTimeout(resolve, Math.random() * 4));
+          return work();
+        };
+        for (let round = 0; round < 25; round += 1) {
+          const { old, fix } = await pair();
+          const [accepted, rejected] = await Promise.all([
+            soon(() => accept(fix, old.memoryId)),
+            soon(() => store.delete(fix.orgId, fix.memoryId, { content: fix.content, statuses: UNACCEPTED_STATUSES })),
+          ]);
+          expect(rejected, 'exactly one happens').to.equal(accepted === null);
+          expect((await store.get(fix.orgId, fix.memoryId))?.status).to.equal(rejected ? undefined : 'accepted');
+          expect((await store.get(old.orgId, old.memoryId))?.supersededBy ?? null).to.equal(rejected ? null : fix.memoryId);
+        }
       });
 
       it('corrections of one memory accepted at once: one is, and the others change nothing', async () => {
@@ -334,6 +386,15 @@ export function describeMemoryStoreContract(
       expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(true);
       expect(await store.get(entry.orgId, entry.memoryId)).to.equal(null);
       expect(await store.delete(entry.orgId, entry.memoryId, { content: 'Works at Acme.' })).to.equal(false);
+    });
+
+    it('a delete that names statuses removes a memory only while it has one of them', async () => {
+      const entry = memoryFixture({ status: 'proposed' });
+      await store.propose(entry);
+      expect(await store.delete(entry.orgId, entry.memoryId, { statuses: ['pending'] })).to.equal(false);
+      expect(await store.delete(entry.orgId, entry.memoryId, { content: 'other', statuses: ['proposed'] })).to.equal(false);
+      expect(await store.get(entry.orgId, entry.memoryId)).to.deep.equal(entry);
+      expect(await store.delete(entry.orgId, entry.memoryId, { statuses: UNACCEPTED_STATUSES })).to.equal(true);
     });
 
     it('MS-6: session, user and org erasure remove exactly theirs', async () => {

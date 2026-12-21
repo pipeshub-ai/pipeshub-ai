@@ -169,6 +169,15 @@ before that is not in the given notes.
   settlement turns an `accepted` into `proposed` for a buried match and logs `buried`. Erasure of the person, the
   conversation and the org takes the tombstones in the same unit.
 
+- **A correction that waits (the held state).** `replaces` retires a memory only while it is still current and
+  accepted, in the write that accepts the correction. When another correction replaced it first, or it was deleted or
+  sent back to review, the correction is held instead: `proposed`, `settleReason: target_changed`, naming in
+  `currentHead` the version it would replace now (null: none is left). Its card quotes that version, and an accept or
+  an edit must name it (`expectedCurrentMemoryId`) or answers `MEMORY_CHANGED`. A version sent back to review counts as
+  the memory it would itself replace; only when that is gone is it named, and accepting the correction then retires it
+  though it was never accepted. Counting it as none was rejected: the correction and that version could both be
+  accepted, two current versions of one fact. A reject deletes only what is still unaccepted, checked by the delete.
+
 ## Deviations
 
 - **D4's `forget` tool is not built here; ADR-MEM-04 builds it, asked on the approval card instead.** A forget must be the person's decision, and deciding it at the turn's

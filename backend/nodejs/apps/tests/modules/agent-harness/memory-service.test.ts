@@ -858,6 +858,124 @@ describe('P7.3 memory service (SV)', () => {
       expect(await current()).to.deep.equal([april.memoryId]);
     });
 
+    describe('a decision made on a status read earlier never undoes the accept that came between', () => {
+      /** The person accepts `memoryId` in another tab just before the next delete of it reaches the store. */
+      const acceptBeforeDelete = (memoryId: string) => {
+        const remove = store.delete.bind(store);
+        store.delete = async (orgId, id, expected) => {
+          store.delete = remove;
+          await service.reviewOwn(viewerOf('alice'), memoryId, 'accepted');
+          return remove(orgId, id, expected);
+        };
+      };
+      const waiting = (overrides: Partial<MemoryEntry> = {}) =>
+        seed({ ownerId: 'alice', status: 'proposed', replaces: april.memoryId, content: 'Starts in July.', ...overrides });
+
+      it('a reject answers MEMORY_NOT_REVIEWABLE, keeps both memories and leaves the fact unburied', async () => {
+        const july = await waiting();
+        acceptBeforeDelete(july.memoryId);
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'rejected'))).to.equal('MEMORY_NOT_REVIEWABLE');
+        expect(await current()).to.deep.equal([july.memoryId]);
+        expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+        const tombstoneId = tombstoneIdOf(july)!;
+        expect(await store.buried(ORG, [tombstoneId])).to.deep.equal(new Set());
+        expect(logged.some((l) => l.meta['decision'] === 'rejected')).to.equal(false);
+      });
+
+      it('a settlement that discards leaves it', async () => {
+        const july = await waiting({ status: 'pending', runId: RUN.runId });
+        service = new MemoryService({
+          store,
+          settings,
+          access: new SharedCitationService(records, logger),
+          runs: { readClaimSubject: async () => subject, readEnding: async () => null },
+          choices: { memoryOff: async () => true, writeMemoryOff: async () => undefined },
+          logger,
+          now: () => 5_000,
+        });
+        acceptBeforeDelete(july.memoryId);
+        await service.settleRun(RUN, cleanOf());
+        expect((await store.get(ORG, july.memoryId))?.status).to.equal('accepted');
+        expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+        expect(logged.find((l) => l.event === 'memory.settled')?.meta).to.include({ discarded: 0 });
+      });
+
+      it('a run correcting its own proposal does not withdraw it', async () => {
+        const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+        acceptBeforeDelete(july.memoryId);
+        expect(await refusal(correctAs(RUN, 'Our fiscal year starts in June.', july.memoryId))).to.equal('MEMORY_REPLACE_UNKNOWN');
+        expect(await current()).to.deep.equal([july.memoryId]);
+        expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+      });
+
+      it('a second accept answers MEMORY_NOT_REVIEWABLE and logs no supersession that did not happen', async () => {
+        const july = await waiting();
+        const updateCorrection = store.updateCorrection.bind(store);
+        store.updateCorrection = async (...args) => {
+          store.updateCorrection = updateCorrection;
+          await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted');
+          return updateCorrection(...args);
+        };
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted'))).to.equal('MEMORY_NOT_REVIEWABLE');
+        expect(logged.filter((l) => l.event === 'memory.superseded').map((l) => l.meta['found'])).to.deep.equal([true]);
+        expect(await current()).to.deep.equal([july.memoryId]);
+      });
+    });
+
+    describe('the version a correction would replace went back to waiting for review', () => {
+      const alice = viewerOf('alice');
+      const accept = (entry: MemoryEntry, shown?: string | null) =>
+        service.reviewOwn(alice, entry.memoryId, 'accepted', shown);
+      const headOf = async (entry: MemoryEntry) => (await store.get(ORG, entry.memoryId))?.currentHead;
+
+      beforeEach(() => store.delete(ORG, april.memoryId));
+
+      it('alone: the correction names it, replaces it once its person was shown it, and it is never current later', async () => {
+        const july = await seed({ ownerId: 'alice', status: 'proposed', content: 'Starts in July.' });
+        const june = await seed({ ownerId: 'alice', status: 'proposed', replaces: july.memoryId, content: 'Starts in June.' });
+        expect(await refusal(accept(june))).to.equal('MEMORY_CHANGED');
+        expect(await headOf(june)).to.equal(july.memoryId);
+        await accept(june, july.memoryId);
+        expect(await current()).to.deep.equal([june.memoryId]);
+        expect((await service.listOwn(alice)).map((m) => m.memoryId)).to.deep.equal([june.memoryId]);
+        // Another tab still shows the old one waiting.
+        expect(await refusal(accept(july))).to.equal('MEMORY_NOT_REVIEWABLE');
+        expect(await current()).to.deep.equal([june.memoryId]);
+      });
+
+      it('itself a correction: the correction replaces the memory it gave back, and accepting it later waits', async () => {
+        const may = await seed({ ownerId: 'alice', content: 'Starts in May.' });
+        const july = await seed({ ownerId: 'alice', status: 'proposed', replaces: may.memoryId, content: 'Starts in July.' });
+        const june = await seed({ ownerId: 'alice', status: 'proposed', replaces: july.memoryId, content: 'Starts in June.' });
+        expect(await refusal(accept(june))).to.equal('MEMORY_CHANGED');
+        expect(await headOf(june)).to.equal(may.memoryId);
+        await accept(june, may.memoryId);
+        expect(await current()).to.deep.equal([june.memoryId]);
+        expect(await refusal(accept(july))).to.equal('MEMORY_CHANGED');
+        expect(await headOf(july)).to.equal(june.memoryId);
+        await accept(july, june.memoryId);
+        expect(await current()).to.deep.equal([july.memoryId]);
+      });
+
+      it('and was then rejected: the correction waits naming the memory given back, never accepted beside it', async () => {
+        const may = await seed({ ownerId: 'alice', content: 'Starts in May.' });
+        const july = await seed({ ownerId: 'alice', status: 'proposed', replaces: may.memoryId, content: 'Starts in July.' });
+        const june = await seed({
+          ownerId: 'alice',
+          status: 'proposed',
+          replaces: may.memoryId,
+          settleReason: 'target_changed',
+          currentHead: july.memoryId,
+          content: 'Starts in June.',
+        });
+        await service.reviewOwn(alice, july.memoryId, 'rejected');
+        expect(await refusal(accept(june, july.memoryId))).to.equal('MEMORY_CHANGED');
+        expect(await headOf(june)).to.equal(may.memoryId);
+        await accept(june, may.memoryId);
+        expect(await current()).to.deep.equal([june.memoryId]);
+      });
+    });
+
     it('an edit that a correction overtook answers MEMORY_CHANGED and writes nothing', async () => {
       const update = store.update.bind(store);
       store.update = async (orgId, memoryId, change, expected) => {
