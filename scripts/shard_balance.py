@@ -36,7 +36,13 @@ MAX_OVER_MEAN = 1.35
 # does not hold, so both stay out of nightly shards and core. slack_sim takes about
 # two hours and runs on dispatch only; box_sim, jira_sim and
 # google_drive_workspace_sim fit no shard either and are dispatch-only too.
-HELD_OUT_CONNECTORS = frozenset({"cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim"})
+# The live servicenow, gitlab, zendesk and google_drive_individual suites need a vendor
+# account that is up and signed in; a lapsed one failed every test of the suite each night.
+# They run on dispatch, and the nightly runs servicenow_sim, gitlab_sim and zendesk_sim instead.
+HELD_OUT_CONNECTORS = frozenset({
+    "cifs", "snowflake", "slack_sim", "box_sim", "jira_sim", "google_drive_workspace_sim",
+    "servicenow", "gitlab", "zendesk", "google_drive_individual",
+})
 
 # Suites with a job of their own, named after their marker. "demo" must start on
 # a stack no other suite has touched; "ai_agents" costs model calls, so its job
@@ -335,7 +341,7 @@ def check(
     for name in sorted(held):
         if name in seen:
             problems.append(
-                f"'{name}' is held out of the nightly until its connector is registered, "
+                f"'{name}' is held out of the nightly (HELD_OUT_CONNECTORS), "
                 f"but {seen[name]} still selects it."
             )
         elif not core_expressions or any(

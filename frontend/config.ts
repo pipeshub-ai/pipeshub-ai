@@ -76,13 +76,23 @@ export { SelectedFiltersRow } from '@/app/(main)/chat/components/selected-filter
 export type { SelectedFiltersRowProps } from '@/app/(main)/chat/components/selected-filters-row';
 export { ConversationHeaderOverlay } from '@/app/(main)/chat/components/conversation-header-overlay';
 export { SearchResultsExtras } from '@/app/(main)/chat/components/search-results/search-results-extras';
+// Filters of the results page that search again with what they hold (OSS: none)
+export { useSearchFilterRowExtras } from '@/app/(main)/chat/components/search-results/search-filter-row-extras';
 // Extra actions in the knowledge-base selection bar, and extras for uploading into a collection (OSS: none)
 export { KbSelectionActions } from '@/app/(main)/knowledge-base/components/kb-selection-actions';
 export { useKbUploadExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-upload-extras';
 export { useKbListExtraColumns } from '@/app/(main)/knowledge-base/hooks/use-kb-list-extra-columns';
 export { useKbItemMenuExtras } from '@/app/(main)/knowledge-base/hooks/use-kb-item-menu-extras';
+// Extra parameters and filter chips of the knowledge-base listing (OSS: none)
+export { useListingExtraKeys, normalizeListingExtras, useExtraListingChips, interpretExtraListing } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
+export type { ExtraListingChipsArgs } from '@/app/(main)/knowledge-base/hooks/use-extra-listing-chips';
 export { useRecordDetailsExtras } from '@/app/(main)/record/hooks/use-record-details-extras';
 export { ConnectorOverviewExtras } from '@/app/(main)/workspace/connectors/components/instance-panel/connector-overview-extras';
+export { GeneralPageExtras } from '@/app/(main)/workspace/general/general-page-extras';
+// Settings an edition adds to the admin General page's form (OSS: Data Collection; none: useNoGeneralPageSettings)
+export { useGeneralDataCollection as useGeneralPageSettings } from '@/app/(main)/workspace/general/data-collection/use-general-data-collection';
+// What the sign-up form says about the data shared (OSS: the usage notice; none: useNoSignUpNotice)
+export { useUsageNotice as useSignUpNotice } from '@/app/(public)/sign-up/usage-notice/use-usage-notice';
 export { ConnectorConfigureExtras } from '@/app/(main)/workspace/connectors/components/configure-tab/connector-configure-extras';
 // How the access check words a connector's results (OSS: the dialog's own wording for every connector)
 export { useAccessCheckKeys } from '@/app/(main)/workspace/connectors/components/instance-panel/access-check-keys';
@@ -140,6 +150,8 @@ export type { ModelUnavailableReasons } from '@/app/(main)/chat/utils/model-unav
 export { ModelSelectorExtraOptions } from '@/app/(main)/chat/components/chat-panel/expansion-panels/model-selector/model-selector-extra-options';
 export { aiModelFormOptions } from '@/app/(main)/workspace/ai-models/ai-model-form-options';
 export { PickedModelExtraFields } from '@/app/(main)/workspace/ai-models/components/picked-model-extra-fields';
+// Fields an edition adds to the add-model form and its requests (OSS: none)
+export { AddModelFormExtras } from '@/app/(main)/workspace/ai-models/components/add-model-form-extras';
 // What the chat's "Clone not available" card offers an org admin (OSS: the card's own line)
 export { CloneUnavailableAdminAction } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';
 export type { CloneUnavailableAdminActionProps } from '@/app/(main)/chat/components/message-area/clone-unavailable-admin-action';

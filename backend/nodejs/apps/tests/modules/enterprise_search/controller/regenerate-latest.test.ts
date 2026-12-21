@@ -23,13 +23,13 @@ function world(agent: boolean) {
   return { store, ai, session, botId }
 }
 
-function regenerate(w: ReturnType<typeof world>, agent: boolean, messageId: string) {
+function regenerate(w: ReturnType<typeof world>, agent: boolean, messageId: string, body: Record<string, unknown> = {}) {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
   const req = withOwnerGrant({
     headers: { authorization: 'Bearer token' },
     params: { conversationId: String(w.session._id), messageId, ...(agent && { agentKey: AGENT_KEY }) },
-    body: {},
+    body,
     query: {},
     user: { userId: OWNER, orgId: ORG },
     context: { requestId: 'req-regenerate' },
@@ -91,6 +91,30 @@ describe('regenerate the latest answer', () => {
         expect(answer?.seq).to.equal(failed.seq)
         expect(rows.filter((m) => m.messageType === 'user_query' && m.content === 'And now?')).to.have.length(1)
         expect(answer?.labelHistory ?? []).to.deep.equal([])
+      })
+
+      it("a regenerate's date bounds reach the AI service, and none are sent without them", async () => {
+        const dates = { createdAfter: '2025-01-01', createdBefore: '2025-03-31', modifiedAfter: '2025-02-01T00:00:00Z' }
+        const w = world(agent)
+        const run = regenerate(w, agent, w.botId, dates)
+        await settle()
+        expect(w.ai.streamCalls).to.have.length(1)
+        expect(w.ai.streamCalls[0]?.body as Record<string, unknown>).to.include(dates)
+        w.ai.send('RUN_FINISHED', finalAnswer('A fresh answer.'))
+        w.ai.finish()
+        await run.done
+        await settle()
+      })
+
+      it('a regenerate without date bounds sends none', async () => {
+        const plain = world(agent)
+        const again = regenerate(plain, agent, plain.botId)
+        await settle()
+        const sent = plain.ai.streamCalls[0]?.body as Record<string, unknown>
+        for (const key of ['createdAfter', 'createdBefore', 'modifiedAfter', 'modifiedBefore']) expect(sent).to.not.have.property(key)
+        plain.ai.send('RUN_FINISHED', finalAnswer('A fresh answer.'))
+        plain.ai.finish()
+        await again.done
       })
 
       it('the latest answer named in upper case is still the latest', async () => {

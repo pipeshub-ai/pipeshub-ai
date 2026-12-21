@@ -584,7 +584,11 @@
     "sortDescending": "Absteigend",
     "otherMembers": "Weitere Mitglieder",
     "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
-    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
+    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden.",
+    "modifier": "Zuletzt geändert von",
+    "modifiers": "Bearbeiter",
+    "modifiersNone": "Keine Personen passen, die zuletzt etwas geändert haben. Geben Sie mehr vom Namen ein.",
+    "modifiersLimit": "Sie können nach bis zu {{max}} Personen filtern. Nur die ersten {{max}} werden verwendet."
   },
   "form": {
     "leaveBlankToKeep": "Leer lassen, um den vorhandenen Wert zu behalten.",
@@ -774,7 +778,8 @@
     "redo": "Wiederholen",
     "discard": "Verwerfen",
     "showDetails": "Details anzeigen",
-    "clearAll": "Alle entfernen"
+    "clearAll": "Alle entfernen",
+    "discardChanges": "Änderungen verwerfen"
   },
   "units": {
     "bytes": "Bytes",
@@ -866,6 +871,7 @@
     "emptyCollection": "Diese Sammlung ist leer",
     "addFirstItem": "Fügen Sie Ihr erstes Element hinzu, um loszulegen",
     "folderEmpty": "Dieser Ordner ist leer",
+    "emptyPageMore": "Keine Elemente auf dieser Seite. Es können weitere folgen.",
     "itemStats": "Sie haben {{collections}} Sammlungen, {{files}} Dateien in diesem Sammlungsordner",
     "searchPlaceholder": "z.B.: Vertriebsdokumente",
     "searchMinChars": "Für die Suche sind mindestens 2 Zeichen erforderlich",
@@ -875,6 +881,7 @@
     "noRecords": "Keine Datensätze gefunden",
     "collectionsLoadFailed": "Ihre Sammlungen konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und wählen Sie dann „{{action}}“.",
     "searchEmptyHint": "Keine passenden Ergebnisse gefunden. Versuchen Sie einen anderen Suchbegriff.",
+    "filtersUnread": "Einige Filter konnten noch nicht geprüft werden. Die Liste lädt, sobald sie geprüft werden können. Oder setzen Sie die Filter zurück, um alles zu sehen.",
     "adjustFiltersHint": "Wählen Sie eine andere Quelle oder passen Sie Ihre Filter an",
     "addFromCollectionsHint": "Sie können Unternehmensdateien oder -ordner über die Sammlungen hinzufügen",
     "addFilesHint": "Fügen Sie Ihre Dateien oder Ordner hinzu",
@@ -954,7 +961,9 @@
     "uploadExtrasNotice": "Diese Dateien zuerst indexieren",
     "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition.",
     "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen.",
-    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück."
+    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück.",
+    "modifierFilterEmptyHint": "Nichts, was zuletzt von den gewählten Personen geändert wurde, passt zu diesen Filtern. Wählen Sie andere Personen oder setzen Sie die Filter zurück.",
+    "peopleFilterEmptyHint": "Nichts passt zu diesen Autoren und Bearbeitern zusammen. Ändern Sie die Auswahl oder setzen Sie die Filter zurück."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -2287,7 +2296,7 @@
       "button": "Filter",
       "buttonWithCount_one": "Filter, {{count}} gesetzt",
       "buttonWithCount_other": "Filter, {{count}} gesetzt",
-      "tooltip": "Filter: nur aus den Autoren antworten, die du wählst",
+      "tooltip": "Filter: nur aus den Personen und Datumsangaben antworten, die du wählst",
       "title": "Nur antworten aus",
       "helper": "Gilt für deine nächste Frage und bleibt, bis du ihn entfernst.",
       "author": "Autor",
@@ -2300,22 +2309,44 @@
       "setCount_one": "{{count}} gesetzt",
       "setCount_other": "{{count}} gesetzt",
       "peopleMinChars": "Gib mindestens 2 Buchstaben ein, um Personen zu finden.",
-      "peopleNone": "Keine passenden Autoren",
-      "peopleError": "Personen konnten nicht geladen werden. Versuch es noch einmal.",
+      "peopleNone": "Keine Person passt. Gib mehr vom Namen ein.",
+      "peopleTypeMore": "Keine Person passt. Gib mindestens 3 Buchstaben ein, um einen Teil des Namens zu suchen.",
+      "peopleError": "Personen konnten nicht geladen werden.",
       "unnamedPerson": "Person ohne Namen",
       "otherPeople": "Personen",
-      "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
-      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
       "searchPeople": "Personen suchen",
       "groupPeople": "Personen",
       "cleared": "Filter gelöscht",
-      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Personen oder Datum beschränkt.",
       "removeChip": "{{name}} entfernen",
       "selectedCount_one": "{{count}} ausgewählt",
       "selectedCount_other": "{{count}} ausgewählt",
       "groupOtherMembers": "Weitere Mitglieder",
       "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
-      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
+      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden.",
+      "dateCreated": "Erstellungsdatum",
+      "dateModified": "Zuletzt aktualisiert",
+      "dateRange": "{{from}} bis {{to}}",
+      "noEditorNote": "Quellen ohne erfassten letzten Bearbeiter werden ausgelassen, solange Zuletzt geändert von gesetzt ist.",
+      "peopleLimit_one": "Du kannst bis zu {{count}} Personen wählen.",
+      "peopleLimit_other": "Du kannst bis zu {{count}} Personen wählen.",
+      "anyone": "Beliebige Person",
+      "anyDate": "Jederzeit",
+      "anyValue": "Beliebig",
+      "valueAndMore_one": "{{first}} und {{count}} weitere",
+      "valueAndMore_other": "{{first}} und {{count}} weitere",
+      "backToFilters": "Zurück zu den Filtern",
+      "showAll": "Alle in {{kind}} anzeigen",
+      "clearDate": "Datum entfernen",
+      "searchIn": "In {{kind}} suchen",
+      "tryAgain": "Erneut versuchen",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Datum",
+      "dateOp_on": "am",
+      "dateOp_before": "vor",
+      "dateOp_after": "nach",
+      "dateRefused": "Dieser Datumsfilter kann nicht verwendet werden. Ändere oder entferne ihn und sende erneut.",
+      "dateRefusedFuture": "Ein Datum darf nicht in der Zukunft beginnen. Wähle heute oder einen früheren Tag und sende erneut."
     },
     "quickFilters": {
       "tab": "Schnellfilter",
@@ -2461,7 +2492,8 @@
         "pending": "Ausstehend",
         "expired": "Abgelaufen",
         "deactivated": "Deaktiviert",
-        "blocked": "Gesperrt"
+        "blocked": "Gesperrt",
+        "inactive": "Inaktiv"
       },
       "invite": {
         "title": "Benutzer einladen",
@@ -4118,6 +4150,7 @@
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "languageSaveSuccess": "Antwortsprache gespeichert",
         "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
@@ -4540,6 +4573,9 @@
             "retrying": "Neuer Versuch",
             "failed": "Fehlgeschlagen",
             "too_large": "Zu groß",
+            "partial": "Teilweise erstellt",
+            "waiting_on_memory": "Wartet auf Arbeitsspeicher",
+            "deferred_disk": "Wartet auf Speicherplatz",
             "unknown": "Unbekannt"
           }
         },
@@ -5295,6 +5331,8 @@
         "apiToken": "API-Token",
         "credentialsHeading": "Anmeldedaten (optional)",
         "credentialsHint": "Fügen Sie sie jetzt hinzu oder melden Sie sich später auf der Seite des Servers an.",
+        "credentialsHeadingRequired": "Anmeldedaten",
+        "credentialsHintRequired": "Ohne sie lässt sich der Server nicht speichern.",
         "multiEnvIncomplete": "Füllen Sie jede erforderliche Umgebungsvariable aus, oder lassen Sie alle leer, um später zu verbinden.",
         "oauthPairRequired": "Geben Sie sowohl die Client-ID als auch das Client-Secret ein, oder lassen Sie beide leer.",
         "timeoutsHeading": "Zeitlimits",
@@ -5521,6 +5559,12 @@
         "addedSignIn": "{{name}} wurde hinzugefügt. Melden Sie sich in der Liste an, um seine Tools zu nutzen.",
         "emptyBuilder": "Noch keine MCP-Server. Fügen Sie einen hinzu, um diesem Agenten Tools aus Apps wie Linear, Slack oder GitHub zu geben.",
         "noAddedMatch": "Keiner Ihrer Server passt."
+      },
+      "authModes": {
+        "none": "Keine Authentifizierung",
+        "apiToken": "API-Token",
+        "oauth": "OAuth 2.0",
+        "headers": "Benutzerdefinierter Header"
       }
     },
     "bots": {
@@ -5814,7 +5858,20 @@
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
       },
-      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden."
+      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden.",
+      "providersHeading": "Websuche-Anbieter",
+      "providersSubtitle": "Richten Sie beliebige Anbieter ein und wählen Sie dann einen als Standard aus",
+      "providerDescriptions": {
+        "duckduckgo": "Kostenlos, kein API-Schlüssel",
+        "serper": "Schnelle Google-Such-API mit großzügigem kostenlosem Kontingent",
+        "tavily": "Für KI optimierte Such-API",
+        "exa": "Neuronale Websuche-API",
+        "brave": "Unabhängiger Webindex mit eigener API",
+        "searxng": "Selbst gehostete Metasuche, kein API-Schlüssel nötig",
+        "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",
+        "keenable": "Websuche-API; funktioniert ohne Schlüssel, ein Schlüssel hebt die Ratenlimits an",
+        "crawl4ai": "Selbst gehosteter Seitenleser für JavaScript-lastige Websites"
+      }
     },
     "profile": {
       "subtitle": "Verwalten Sie hier alle Ihre persönlichen Profildaten",
@@ -8299,6 +8356,12 @@
       "mismatch": "Die Passwörter stimmen nicht überein."
     }
   },
+  "dateRangePicker": {
+    "on": "Am",
+    "before": "Vor",
+    "after": "Nach",
+    "between": "Zwischen"
+  },
   "filterDropdown": {
     "selectedCount": "{{count}} ausgewählt",
     "is": "ist",
@@ -8480,6 +8543,9 @@
       "building": "Der Graph wird erstellt, daher ist die Ansicht möglicherweise unvollständig.",
       "retrying": "Beim Erstellen des Graphen ist ein Problem aufgetreten; es wird erneut versucht.",
       "failed": "Der letzte Graph-Aufbau ist fehlgeschlagen, daher ist diese Ansicht möglicherweise veraltet.",
+      "partial": "Ein Teil des Graphen wird noch erstellt; einige Verknüpfungen können fehlen.",
+      "waiting_on_memory": "Der Graph wartet auf Arbeitsspeicher auf dem Host, daher kann die Ansicht unvollständig sein.",
+      "deferred_disk": "Der Graph wartet auf Speicherplatz auf dem Host, daher kann die Ansicht unvollständig sein.",
       "unknown": "Der Zustand dieses Graphen konnte nicht gelesen werden."
     },
     "empty": {
@@ -11833,5 +11899,17 @@
       "hideDetails": "Details ausblenden",
       "showDetails": "Details einblenden"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} ist verfügbar. Sie verwenden {{current}}.",
+    "whatsNew": "Neuerungen",
+    "howToUpgrade": "So aktualisieren Sie",
+    "hideSteps": "Schritte ausblenden",
+    "comparePlans": "Pläne vergleichen",
+    "composeSteps": "Sichern Sie zuerst Ihre Daten. Führen Sie dann im Ordner mit install.sh aus:",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
+    "dismiss": "Schließen"
   }
 }

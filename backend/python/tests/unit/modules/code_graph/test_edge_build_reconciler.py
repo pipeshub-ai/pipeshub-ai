@@ -59,13 +59,13 @@ async def test_stale_pending_repo_is_handed_to_the_event_service() -> None:
 
     assert started == 1
     service.start_build.assert_awaited_once_with("org-1", "connector-1", "repo-1")
-    query = provider.get_nodes_by_filters.await_args.kwargs
-    assert query["collection"] == CollectionNames.SYNC_POINTS.value
-    assert query["filters"] == {
-        "syncDataPointType": "codeEdgeBuild",
-        "orgId": "org-1",
-        "edgeBuildPending": True,
-    }
+    queries = [c.kwargs for c in provider.get_nodes_by_filters.await_args_list]
+    assert {q["collection"] for q in queries} == {CollectionNames.SYNC_POINTS.value}
+    base = {"syncDataPointType": "codeEdgeBuild", "orgId": "org-1"}
+    assert [q["filters"] for q in queries] == [
+        {**base, "edgeBuildPending": True},
+        {**base, "edgeBuildStatus": "too_large"},      # a repository an older release refused for its size is owed too
+    ]
 
 
 @pytest.mark.asyncio

@@ -178,12 +178,16 @@ class CitationRewrite:
     kept: int = 0
     mapped: int = 0
     dropped: int = 0
+    # Of ``dropped``, the citation ids (``[label](refN)`` of a record the run did not read): footnotes, URLs and
+    # mentions that match no record are not ids.
+    dropped_refs: int = 0
 
 
 @dataclass
 class _Counts:
     mapped: int = 0
     dropped: int = 0
+    dropped_refs: int = 0
 
 
 def _link(ref: str) -> str:
@@ -196,6 +200,7 @@ def _links(fragments: Iterable[str], read: ReadRecords, counts: _Counts) -> str:
         ref = read.ref_for(fragment)
         if ref is None:
             counts.dropped += 1
+            counts.dropped_refs += len(_REF_LINK.findall(fragment))  # an explicit [label](refN) it could not map
         elif ref not in refs:
             refs.append(ref)
             counts.mapped += 1
@@ -330,10 +335,11 @@ def rewrite_engine_citations(text: str, read: ReadRecords, *, known: frozenset[s
             # The old https://refN.xyz alias as its ref: the one form a parent renumbering this run's refs reads.
             return f"{match.group('space')}[{match.group('label')}]({ref})"
         counts.dropped += 1
+        counts.dropped_refs += 1
         return ""
 
     out = _REF_LINK.sub(keep, out)
-    return CitationRewrite(out, _ref_links(out), counts.mapped, counts.dropped)
+    return CitationRewrite(out, _ref_links(out), counts.mapped, counts.dropped, counts.dropped_refs)
 
 
 __all__ = ["CitationRewrite", "ReadRecord", "ReadRecords", "records_read", "rewrite_engine_citations"]

@@ -1157,13 +1157,13 @@ class TestDispatchBudget:
             host.gate_waiters.add(ParseTier.LIGHT)
         return host
 
-    def test_heavy_is_held_to_its_own_gate_depth_light_to_the_total(self) -> None:
+    def test_heavy_is_held_to_its_own_gate_depth_light_to_the_rest(self) -> None:
         host = self._host(heavy_limit=4, light_limit=8)
         with patch.dict("os.environ", {}, clear=True):
             budget = dispatch_budget(host)
         assert budget.total_ceiling == pending_task_ceiling(host) == 64
         assert budget.tiers[ParseTier.HEAVY].ceiling == 4   # one queued task per permit
-        assert budget.tiers[ParseTier.LIGHT].ceiling == 64  # the total
+        assert budget.tiers[ParseTier.LIGHT].ceiling == 60  # the total less heavy's
 
     def test_heavy_ceiling_has_a_floor_when_the_pool_is_braked(self) -> None:
         host = self._host(heavy_limit=1, light_limit=8)
@@ -1185,6 +1185,17 @@ class TestDispatchBudget:
         assert budget.allows(ParseTier.LIGHT)
         assert not budget.blocked
         assert budget.remaining == 60
+
+    def test_light_at_ceiling_still_allows_heavy(self) -> None:
+        """The bug: light waiters parked behind slow source downloads used to
+        fill the whole total and stop heavy dispatch with the heavy pool idle."""
+        host = self._host(heavy_limit=4, light_limit=8, light_waiters=60)
+        with patch.dict("os.environ", {}, clear=True):
+            budget = dispatch_budget(host)
+        assert not budget.allows(ParseTier.LIGHT)
+        assert budget.allows(ParseTier.HEAVY)
+        assert not budget.blocked
+        assert budget.remaining == 4
 
     def test_total_bounds_every_tier(self) -> None:
         host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=4, light_waiters=60)
@@ -1234,7 +1245,7 @@ class TestDispatchBudget:
         host = self._host(heavy_limit=4, light_limit=8, heavy_waiters=3, light_waiters=2)
         with patch.dict("os.environ", {}, clear=True):
             budget = dispatch_budget(host)
-        assert budget.describe() == "heavy 3/4, light 2/64, total 5/64"
+        assert budget.describe() == "heavy 3/4, light 2/60, total 5/64"
         payload = budget.as_dict()
         assert payload["total"] == {"waiters": 5, "ceiling": 64}
         assert payload["tiers"]["heavy"] == {"waiters": 3, "ceiling": 4, "allows": True}

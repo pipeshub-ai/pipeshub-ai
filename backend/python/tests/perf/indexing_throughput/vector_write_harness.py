@@ -28,7 +28,7 @@ from app.services.vector_db.qdrant.config import QdrantConfig
 from app.services.vector_db.qdrant.qdrant import QdrantService
 from app.services.vector_db.storage_layout import new_collection_config
 from app.services.vector_db.traffic import VectorLane, govern_vector_traffic
-from app.telemetry.modules.db_metrics import instrument_store
+from app.utils.store_timing import announce_store_calls
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -204,7 +204,7 @@ class QdrantBench:
         )
         await svc.connect()
         return govern_vector_traffic(
-            instrument_store(svc, "vector"), VectorLane.INDEXING
+            announce_store_calls(svc, "vector"), VectorLane.INDEXING
         )
 
     async def create(self, svc: IVectorDBService, name: str) -> None:
