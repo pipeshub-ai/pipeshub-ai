@@ -1210,6 +1210,30 @@ class TestBuildTaskRecord:
         record = connector._build_task_record(task)
         assert record.external_record_group_id == "UNASSIGNED-TASK"
 
+    def test_a_task_due_date_is_stored_where_the_due_filter_reads_it(self) -> None:
+        connector = _make_connector()
+        task = SalesforceTask.model_validate({
+            "Id": "task-5",
+            "Subject": "Send the quote",
+            "Status": "Open",
+            "WhatId": None,
+            "What": None,
+            "Owner": {},
+            "CreatedBy": {},
+            "ActivityDate": "2025-03-31",
+        })
+        record = connector._build_task_record(task)
+        assert record.due_date == 1743379200000  # 2025-03-31T00:00Z
+        assert record.to_arango_record()["dueDateTimestamp"] == 1743379200000
+
+    def test_a_task_without_an_activity_date_has_no_due_date(self) -> None:
+        connector = _make_connector()
+        task = SalesforceTask.model_validate({
+            "Id": "task-6", "Subject": "Call", "Status": "Open", "WhatId": None, "What": None,
+            "Owner": {}, "CreatedBy": {}, "ActivityDate": None,
+        })
+        assert connector._build_task_record(task).due_date is None
+
 
 # ===========================================================================
 # SalesforceConnector._build_file_record

@@ -926,7 +926,7 @@ class TestThePeopleScopeReachesTheContext:
         state = _state(_Corpus(_THREE_MONTHS))
         with patch("app.modules.retrieval.context.builder.KnowledgeContextBuilder.__init__", return_value=None) as init, \
                 patch("app.modules.transformers.blob_storage.BlobStorage"), \
-                patch.object(timeline, "ids_by_turn_people", new_callable=AsyncMock, return_value={"r1"}) as gate:
+                patch.object(timeline, "ids_by_turn_filters", new_callable=AsyncMock, return_value={"r1"}) as gate:
             await timeline._build_contexts(state, [])
             admit = init.call_args.kwargs["admit_ids"]
             assert await admit({"r1", "r2"}) == {"r1"}

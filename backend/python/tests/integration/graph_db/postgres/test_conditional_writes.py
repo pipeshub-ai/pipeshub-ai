@@ -20,6 +20,7 @@ import pytest
 from tests.integration.graph_db.test_conditional_writes_real_backends import (
     SEED,
     delete_in_a_rolled_back_transaction,
+    expect_a_nested_value_as_read,
     race_deleters_updaters_and_a_re_creator,
 )
 
@@ -221,6 +222,11 @@ async def test_deleters_updaters_and_a_re_creator_leave_one_winner(pg_provider, 
     with org_ctx(org):
         for trial in range(TRIALS):
             await race_deleters_updaters_and_a_re_creator(pg_provider, org, f"cw-mixed-{trial}", rnd)
+
+
+async def test_update_node_fields_if_match_can_expect_a_nested_value(pg_provider, org, org_ctx) -> None:
+    with org_ctx(org):
+        await expect_a_nested_value_as_read(pg_provider, "cw-nested")
 
 
 async def test_a_delete_in_the_callers_transaction_is_undone_by_its_rollback(pg_provider, org, org_ctx) -> None:

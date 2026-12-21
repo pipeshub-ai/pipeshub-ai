@@ -42,6 +42,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 from uuid import uuid4
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import current_org_id, for_org, spawn_detached, system
 from app.events.processor import convert_record_dict_to_record
@@ -60,10 +61,6 @@ from app.modules.record_metadata.projection import (
 )
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
-from app.telemetry.modules.record_storage_metrics import (
-    record_property_sweep_lap,
-    record_property_sweep_row,
-)
 from app.utils.env_config import env_int, env_seconds
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -470,7 +467,7 @@ class PropertyProjectionSweep:
                         outcome = await asyncio.wait_for(self.sweep_scope(scope, index_online=index_online), self._scope_budget_s)
                     except asyncio.TimeoutError:
                         # The lease is released and the cursor is where the last page left it: the scope resumes next pass.
-                        record_property_sweep_lap("any", "budget")
+                        platform_events.emit("record.property_sweep.lap_finished", kind="any", outcome="budget")
                         outcome = "budget"
             results[outcome] = results.get(outcome, 0) + 1
 
@@ -503,14 +500,14 @@ class PropertyProjectionSweep:
             return "no_union"
         lease = await self._leases.acquire(f"property-projection-sweep:{scope.org_id}:{scope.key}")
         if lease is None:
-            record_property_sweep_lap("any", "not_leader")
+            platform_events.emit("record.property_sweep.lap_finished", kind="any", outcome="not_leader")
             return "not_leader"
         kind = SEEK
         try:
             state, stored_epoch = await self._state.load(scope)
             epoch = await self._state.claim(scope, stored_epoch)
             if epoch is None:
-                record_property_sweep_lap("any", "stopped")
+                platform_events.emit("record.property_sweep.lap_finished", kind="any", outcome="stopped")
                 return "epoch_lost"
             if state.lap is not None and not self._resumable(state, union, index_online=index_online):
                 # Its cursor says what was checked against another union, or it is a seek the index cannot serve: start over.
@@ -518,27 +515,27 @@ class PropertyProjectionSweep:
                 state.failures = 0
             kind = self._lap_kind(state, union, now, index_online=index_online)
             if kind is None:
-                record_property_sweep_lap("any", "not_due")
+                platform_events.emit("record.property_sweep.lap_finished", kind="any", outcome="not_due")
                 return "not_due"
             if not await self._lap(scope, union, state, epoch, kind, lease, now):
-                record_property_sweep_lap(kind, "paused")
+                platform_events.emit("record.property_sweep.lap_finished", kind=kind, outcome="paused")
                 return "paused"
         except Stalled:
             self._backoff_until[scope.key] = self._clock() + self._lease_backoff_ms
             self._log.warning("Property sweep of scope %s stalled: a page moved its cursor nowhere", scope.key)
-            record_property_sweep_lap(kind, "stalled")
+            platform_events.emit("record.property_sweep.lap_finished", kind=kind, outcome="stalled")
             return "stalled"
         except Stop:
             self._backoff_until[scope.key] = self._clock() + self._lease_backoff_ms
-            record_property_sweep_lap(kind, "stopped")
+            platform_events.emit("record.property_sweep.lap_finished", kind=kind, outcome="stopped")
             return "stopped"
         except Exception as exc:
             self._log.warning("Property sweep of scope %s failed: %s", scope.key, type(exc).__name__)
-            record_property_sweep_lap(kind, "failed")
+            platform_events.emit("record.property_sweep.lap_finished", kind=kind, outcome="failed")
             return "failed"
         finally:
             await lease.release()
-        record_property_sweep_lap(kind, "done")
+        platform_events.emit("record.property_sweep.lap_finished", kind=kind, outcome="done")
         return "done"
 
     @staticmethod
@@ -642,7 +639,7 @@ class PropertyProjectionSweep:
         results = await asyncio.gather(*(self._project_row(scope, row) for row in rows))
         for outcome, failed in results:
             counts.add(outcome, failed=failed)
-            record_property_sweep_row(outcome)
+            platform_events.emit("record.property_sweep.row_processed", outcome=outcome)
 
     async def _project_row(self, scope: Scope, doc: dict[str, Any]) -> tuple[str, bool]:
         """(outcome, failed). Never raises for one record: the pass goes on."""
