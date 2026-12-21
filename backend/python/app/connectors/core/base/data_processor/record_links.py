@@ -389,6 +389,9 @@ def markdown_prose(text: str) -> str:
     HTML comments are left out; links stay in their Markdown form, which ``mentions_in`` reads. Issue templates ship
     example links in comments, and pasted logs carry addresses and key-shaped words ("UTF-8"); neither is something
     the author meant to point at."""
+    # Accepted gap: GFM's extended autolink takes a bare URL that ends in a backtick ("https://x.example/a`") whole, so
+    # no code span opens there; this parser has no bare-URL autolink and opens one, so prose up to the next backtick
+    # is dropped. Such URLs are rare, and the cost is a missed mention, never a wrong one.
     parts: list[str] = []
     # Line endings as the parser reads them before the cut, so a "\r\n" body keeps as much text as a "\n" one.
     text = text.replace("\r\n", "\n").replace("\r", "\n")
