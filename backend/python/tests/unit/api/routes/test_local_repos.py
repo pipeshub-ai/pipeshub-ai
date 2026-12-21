@@ -1371,6 +1371,80 @@ def test_a_commit_whose_repository_goes_while_its_metadata_is_read_answers_404(w
     assert world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={}).status_code == 404
 
 
+@pytest.mark.parametrize("call", ["update_meta", "commit_status_of", "is_incarnation"])
+def test_every_store_call_of_a_commit_answers_a_busy_repository_with_a_retryable_503(world, monkeypatch, call):
+    """Each store call the commit route makes after queueing its build: lock contention there is the 503 the client retries, never a 500."""
+    _pushed(world, KEY)
+    armed = {"on": False}
+    # Armed just before the route's own call, so the commit's earlier steps (and the store's internal uses) run as usual.
+    arm_after = {"update_meta": "wait_commit", "commit_status_of": "meta_of", "is_incarnation": "_status"}[call]
+    if arm_after == "_status":
+        real_status = local_repos._status
+
+        async def status_then_arm(request, repo, **kw):
+            reply = await real_status(request, repo, **kw)
+            armed["on"] = True
+            return reply
+
+        monkeypatch.setattr(local_repos, "_status", status_then_arm)
+    else:
+        real_step = getattr(store.Repo, arm_after)
+
+        def step_then_arm(self, *a, **kw):
+            result = real_step(self, *a, **kw)
+            armed["on"] = True
+            return result
+
+        monkeypatch.setattr(store.Repo, arm_after, step_then_arm)
+    real_call = getattr(store.Repo, call)
+
+    def busy(self, *a, **kw):
+        if armed["on"] and (call != "update_meta" or "clientExcluded" in kw):  # not the build thread's own kick stamp
+            armed["on"] = False
+            raise store.StoreError("repository_busy")
+        return real_call(self, *a, **kw)
+
+    monkeypatch.setattr(store.Repo, call, busy)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["reasonCode"] == "repository_busy"
+
+
+@pytest.mark.parametrize("failure", [OSError(5, "I/O error"), store.StoreError("repository_busy"), sqlite3.OperationalError("disk I/O error")])
+def test_a_sync_that_was_started_is_reported_accepted_when_its_kick_cannot_be_stamped(world, monkeypatch, failure):
+    """The stamp only spaces out the status poll's restarts: once the dispatcher took the sync, a failed stamp does not turn the commit into an error."""
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    put_files(world, **{"a.py": "a = 1\n"})
+    real = store.Repo.update_meta
+
+    def unstampable(self, **updates):
+        if "kickedAt" in updates:
+            raise failure
+        return real(self, **updates)
+
+    monkeypatch.setattr(store.Repo, "update_meta", unstampable)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 202, r.text
+    # Unstamped, the reply's status may start it once more: the early restart the stamp would have spaced out.
+    assert world.submitted and {s.connector_id for s in world.submitted} == {"c1"}
+
+
+def test_a_kick_whose_stamp_fails_logs_it_once_without_raising(world, monkeypatch, caplog):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    before = len(world.submitted)
+
+    def unstampable(self, **updates):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(store.Repo, "update_meta", unstampable)
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+    assert [s.connector_id for s in world.submitted[before:]] == ["c1"]
+    lines = [r for r in caplog.records if r.getMessage() == "local_repo.kick_stamp_failed"]
+    assert len(lines) == 1 and lines[0].connector_id == "c1"
+
+
 def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
     _pushed(world, KEY)
     repo = store.Repo("org1", "u1", KEY)

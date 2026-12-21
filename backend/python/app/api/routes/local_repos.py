@@ -328,8 +328,13 @@ async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnatio
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
     await dispatcher.submit(SyncSpec(connector_id=connector_id, connector_name=LOCAL_REPO_CONNECTOR_NAME, org_id=org_id))
-    # not save_meta: a repository deleted meanwhile stays deleted
-    await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
+    # The sync is started whatever happens to the stamp, which only spaces out the status poll's restarts: a stamp that fails costs at most an
+    # early restart, and must not report the started sync as refused.
+    try:
+        # not save_meta: a repository deleted meanwhile stays deleted
+        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
+    except Exception as exc:
+        log_failure(logger, "local_repo.kick_stamp_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
 class _Kick:
@@ -612,19 +617,18 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
         logger.info("local repo: the commit of %s did not finish while this call waited; the status says why", repo.key)
     reasons = {k[:40]: min(v, 10_000_000) for k, v in (body.excluded if body else {}).items() if v > 0}
     # not save_meta: a repository deleted while the commit waited stays deleted
-    if not await asyncio.to_thread(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
+    # Every store call from here goes through _guarded: a repository another process holds is the retryable 503 and one removed meanwhile the 404,
+    # never a 500 for a commit whose build was already queued.
+    if not await _guarded(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
     meta = await _guarded(repo.meta_of, incarnation)
     if meta is None:
         raise HTTPException(status_code=404, detail="Repository not found")
-    try:
-        published = (await asyncio.to_thread(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
-    except FileNotFoundError:
-        raise HTTPException(status_code=404, detail="Repository not found") from None
+    published = (await _guarded(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
     if meta.get("connectorId") and published and once.claim():
         await _kick(request, repo, meta["connectorId"], incarnation)  # a build still running is picked up by the status poll once it has published
     reply = await _status(request, repo, incarnation=incarnation)
-    if not await asyncio.to_thread(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
+    if not await _guarded(repo.is_incarnation, incarnation):  # read after the status: a status read before a replacement is this repository's
         raise HTTPException(status_code=404, detail="Repository not found")
     return JSONResponse(status_code=202, content=reply)
 
