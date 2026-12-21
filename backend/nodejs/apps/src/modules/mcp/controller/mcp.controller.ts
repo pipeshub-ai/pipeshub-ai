@@ -268,6 +268,9 @@ function auditToolCall(
 
 /** The client's session id and the JSON-RPC id, on every later line of this /mcp request. */
 function bindMcpLogFields(req: AuthenticatedUserRequest): void {
+  // Every /mcp caller is an MCP client, whatever its User-Agent: its lines and its tools' calls say mcp (logs only).
+  const ctx = getRequestContext();
+  if (ctx) ctx.originChannel = 'mcp';
   const session = req.headers['mcp-session-id'];
   const body = req.body as { id?: unknown } | undefined;
   bindLogContext({

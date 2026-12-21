@@ -556,7 +556,7 @@ export class NotificationService {
         }
       },
       this.QUEUE_PROCESSING_INTERVAL_MS,
-      { keepAlive: true },
+      { keepAlive: true, name: 'notification-queue' },
     );
 
     this.logger.info('Notification queue processing started', {

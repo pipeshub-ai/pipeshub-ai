@@ -768,7 +768,10 @@ export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
 ): void {
   if (timer) return;
-  const run = systemTick((): void => void checkLicense(licenseStore));
+  const run = systemTick(
+    (): void => void checkLicense(licenseStore),
+    'license-check',
+  );
   timer = spawnDetached(() => {
     run();
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);

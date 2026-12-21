@@ -171,7 +171,7 @@ export class JanitorRunner {
                 : (this.opts.tickMs ?? DEFAULT_TICK_MS),
             );
           });
-        }),
+        }, 'janitor'),
         ms,
       ),
     );

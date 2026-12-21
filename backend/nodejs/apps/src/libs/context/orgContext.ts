@@ -205,12 +205,13 @@ export function spawnDetached<T>(fn: () => T): T {
   return orgContextStorage.exit(fn);
 }
 
-/** `tick`, run each time under a fresh `sys-` root: one id per tick of a timer, never the starter's. */
+/** `tick`, run each time under a fresh `sys-<name>-` root: one id per tick of a timer, never the starter's. */
 export function systemTick<A extends unknown[], R>(
   tick: (...args: A) => R,
+  name?: string,
 ): (...args: A) => R {
   return (...args) =>
-    runWithRequestContext({ rootId: newSystemRoot() }, () => tick(...args));
+    runWithRequestContext({ rootId: newSystemRoot(name) }, () => tick(...args));
 }
 
 /**
@@ -221,9 +222,11 @@ export function systemTick<A extends unknown[], R>(
 export function detachedInterval(
   tick: () => void,
   ms: number,
-  opts: { keepAlive?: boolean } = {},
+  opts: { keepAlive?: boolean; name?: string } = {},
 ): NodeJS.Timeout {
-  const timer = spawnDetached(() => setInterval(systemTick(tick), ms));
+  const timer = spawnDetached(() =>
+    setInterval(systemTick(tick, opts.name), ms),
+  );
   if (!opts.keepAlive) timer.unref();
   return timer;
 }

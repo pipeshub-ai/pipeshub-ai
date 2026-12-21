@@ -237,8 +237,8 @@ export function getOrgId(): string | undefined {
 /**
  * The `sys-` prefix marks it as machine-originated work.
  */
-export function newSystemRoot(): string {
-  return `sys-${randomUUID().replace(/-/g, '')}`;
+export function newSystemRoot(name?: string): string {
+  return `sys-${name ? `${name}-` : ''}${randomUUID().replace(/-/g, '')}`;
 }
 
 /**

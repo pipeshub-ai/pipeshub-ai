@@ -8,7 +8,11 @@ import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin'
 import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer'
 import { requestContextMiddleware } from '../../../../src/libs/middlewares/request.context'
 import { isMcpRelay, MCP_RELAY_HEADER, relayKey } from '../../../../src/libs/middlewares/mcp-relay'
-import { runWithRequestContext } from '../../../../src/libs/context/request-context'
+import {
+  HEADER_CHANNEL,
+  currentChannel,
+  runWithRequestContext,
+} from '../../../../src/libs/context/request-context'
 import { classifyCaller } from '../../../../src/libs/utils/request-client.utils'
 import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 
@@ -761,6 +765,26 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(outgoing.headers.get('x-request-id')).to.equal('web-outer')
       const headers = Object.fromEntries(outgoing.headers.entries())
       expect(classifyCaller(headers).channel).to.equal('mcp')
+    })
+
+    it('logs a browser-sent /mcp request, and its tool calls, as channel mcp', async () => {
+      let capturedOpts: any
+      mcpCoreExports.PipeshubCore = function (opts: any) { capturedOpts = opts }
+      mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
+        opts.getSDK()
+        return { server: { registerTool: () => undefined, connect: sinon.stub().resolves() } }
+      })
+      const req = createMockRequest({ headers: { authorization: 'Bearer tok-1' }, body: {} })
+      const outgoing = new Request('http://localhost:3000/api/v1/search', {
+        headers: { authorization: 'Bearer tok-1' },
+      })
+
+      await runWithRequestContext({ rootId: 'web-outer', client: { channel: 'web' } }, async () => {
+        await handleMCPRequest(appConfig)(req, createMockResponse() as any, createMockNext())
+        expect(currentChannel()).to.equal('mcp')
+        for (const hook of capturedOpts.httpClient.hooks) hook(outgoing)
+      })
+      expect(outgoing.headers.get(HEADER_CHANNEL)).to.equal('mcp')
     })
 
     it('closes the server when the client hangs up, which aborts the running tool call', async () => {

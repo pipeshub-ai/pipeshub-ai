@@ -46,6 +46,16 @@ describe('orgContext', () => {
     expect(new Set(seen).size).to.equal(seen.length)
   })
 
+  it('a named timer says its name in each tick\'s id', async () => {
+    const seen: (string | undefined)[] = []
+    systemTick(() => seen.push(getRootId()), 'janitor')()
+    const timer = detachedInterval(() => seen.push(getRootId()), 5, { name: 'ttl-sweeper' })
+    await sleep(20)
+    clearInterval(timer)
+    expect(seen[0]).to.match(/^sys-janitor-[0-9a-f]{32}$/)
+    expect(seen[1]).to.match(/^sys-ttl-sweeper-[0-9a-f]{32}$/)
+  })
+
   it('fails closed when nothing is bound', () => {
     expect(() => currentOrgContext()).to.throw(MissingOrgContext)
     expect(() => currentOrgContextOrSystem()).to.throw(MissingOrgContext)

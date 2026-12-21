@@ -96,7 +96,10 @@ export function startOrgMetricsRefresh(
 
   // Kick off immediately, then on an interval. unref so it never blocks exit.
   // Cross-org aggregation: explicit system scope, and a timer that keeps no caller context.
-  const run = systemTick((): void => void system('metrics_refresh', refresh));
+  const run = systemTick(
+    (): void => void system('metrics_refresh', refresh),
+    'metrics-refresh',
+  );
   const timer = spawnDetached(() => {
     run();
     return setInterval(run, intervalMs);
@@ -163,5 +166,5 @@ export function startInstallMetricsRefresh(
     void refreshInstallInfo(kvStore, logger);
   };
   refresh();
-  return detachedInterval(refresh, intervalMs);
+  return detachedInterval(refresh, intervalMs, { name: 'install-info' });
 }

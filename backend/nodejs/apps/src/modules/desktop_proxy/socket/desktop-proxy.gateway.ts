@@ -153,9 +153,13 @@ export class DesktopProxySocketGateway {
       });
     });
 
-    this.sessionRecheckTimer = detachedInterval(() => {
-      void this.disconnectRevokedSessions();
-    }, SESSION_RECHECK_INTERVAL_MS);
+    this.sessionRecheckTimer = detachedInterval(
+      () => {
+        void this.disconnectRevokedSessions();
+      },
+      SESSION_RECHECK_INTERVAL_MS,
+      { name: 'desktop-relay-recheck' },
+    );
 
     this.logger.info('Desktop relay Socket.IO namespace initialized');
   }

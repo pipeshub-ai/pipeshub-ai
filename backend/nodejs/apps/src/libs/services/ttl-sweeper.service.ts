@@ -170,7 +170,7 @@ export class TtlSweeper {
     // the timer outlives the caller's context: a tick must not carry whichever org was bound when it was created
     this.timer = spawnDetached(() =>
       setInterval(
-        systemTick(() => void this.sweepOnce()),
+        systemTick(() => void this.sweepOnce(), 'ttl-sweeper'),
         this.intervalMs,
       ),
     );
