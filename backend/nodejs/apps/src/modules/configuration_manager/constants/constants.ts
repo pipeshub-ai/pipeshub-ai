@@ -214,7 +214,6 @@ export const PLATFORM_FEATURE_FLAGS: PlatformFeatureFlagDef[] = [
     description:
       'Allow users to create, import and manage Skills (SKILL.md packages) and let agents load them. Disable to hide Skills everywhere and stop agents from loading skill tools.',
     defaultEnabled: true,
-    beta: true,
   },
   {
     key: 'ENABLE_SOFT_DELETE',
