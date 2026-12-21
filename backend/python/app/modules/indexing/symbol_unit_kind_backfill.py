@@ -26,12 +26,17 @@ has finished returns and does not start another pass by itself. Readers notice t
 A point is marked only if it has no ``blockType``, as the writer writes symbol points: the text, table, JSON, YAML and CSV points of a
 file the indexer read as source but did not split into symbols carry one and stay unmarked. A text point of such a file written before
 block types were recorded has none and is marked; it is left out of a ``summary`` search, and indexing the record again does not change that for a block whose content is unchanged (delete the record's points first).
+
+The job can wait and the store's other callers cannot, so it stands aside for them: a page is small, the job rests after each page for
+a multiple of the time the page's store calls took (a slow store is given more room, a fast one almost none), and it waits, up to a
+limit, while indexing's own vector calls are queued for a permit in this process (``vector_db.traffic``).
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -57,6 +62,7 @@ from app.services.vector_db.symbol_unit_kind import (
     is_backfilled,
     mark_backfilled,
 )
+from app.services.vector_db.traffic import VectorLane, lane_waiting
 from app.utils import error_class
 
 if TYPE_CHECKING:
@@ -68,7 +74,18 @@ LEADER_KEY = "symbol_unit_kind_backfill:leader"
 # The record types a file can have (an attachment is a FILE): whether one is read as source is decided by its extension and mime, not by its
 # type (a ``.py`` from a drive, a folder or a knowledge base upload is a FILE and gets symbol points as a CODE_FILE does).
 CANDIDATE_RECORD_TYPES = ["CODE_FILE", "FILE"]
-_PAGE = 200
+# Records per page. Each page is one filter-selected payload update per collection, which the store applies as a whole: a small page
+# keeps each update short, so the writes and searches of other callers are not queued behind a long one.
+_PAGE = 50
+# After a page the job rests for this many times the seconds the page's store calls took, so it takes at most one part in
+# (1 + _REST_FACTOR) of the store's time; never longer than _MAX_REST_SECONDS, so the lease (ten minutes) is kept.
+_REST_FACTOR = 2.0
+_MAX_REST_SECONDS = 30.0
+# While indexing's own vector calls wait for a permit in this process the job waits too, asking again every _YIELD_STEP_SECONDS, for at
+# most _MAX_YIELD_SECONDS after a page: it must still finish, since no ``summary`` search is answered until it has.
+_YIELD_STEP_SECONDS = 1.0
+_MAX_YIELD_SECONDS = 20.0
+_clock = time.monotonic      # what the store calls of a page are timed by
 # The records kept apart as unreadable are saved with the position, up to this many; past it the walk stops advancing instead.
 _MAX_HELD = 1000
 _MAX_RETRY_WAIT_SECONDS = 3600.0
@@ -207,6 +224,18 @@ async def _verify_marked(vector_db: Any, collection: str, flt: FilterExpression,
         )
 
 
+async def _stand_aside(store_seconds: float) -> None:
+    """Rest after a page: in proportion to the time its store calls took, then for as long as indexing's vector calls are queued for a
+    permit in this process, both bounded. A page that made no store call (no code record in it) and an idle lane cost no wait."""
+    rest = min(max(0.0, store_seconds) * _REST_FACTOR, _MAX_REST_SECONDS)
+    if rest > 0:
+        await asyncio.sleep(rest)
+    waited = 0.0
+    while waited < _MAX_YIELD_SECONDS and lane_waiting(VectorLane.INDEXING) > 0:
+        await asyncio.sleep(_YIELD_STEP_SECONDS)
+        waited += _YIELD_STEP_SECONDS
+
+
 async def backfill_symbol_unit_kind(
     *, vector_db: Any, collections: list[str], graph_provider: IGraphDBProvider, config_service: Any, logger: Logger,  # noqa: ANN401
     lease: Any = None,  # noqa: ANN401
@@ -214,7 +243,8 @@ async def backfill_symbol_unit_kind(
     """Mark the symbol points of every record the indexer reads as source, in every collection. Returns the number of records done.
 
     One payload update per collection per page of records (the page's virtual record ids in one filter), not per record, and one refresh
-    per collection at the end. The place reached (the org and the last record key) is kept in the configuration service after each page, so
+    per collection at the end. After each page of the walk the job stands aside for the store's other callers (``_stand_aside``).
+    The place reached (the org and the last record key) is kept in the configuration service after each page, so
     a restart, a lost lease or a failed update goes on from there (the update is idempotent, so the page in flight is simply done again).
     """
     with system("symbol_unit_kind_backfill"):
@@ -223,12 +253,13 @@ async def backfill_symbol_unit_kind(
         orgs = sorted({str(o.get("_key") or o.get("id") or "") for o in listed} - {""})      # a stable order: the position is an org key
     saved = await _position(config_service, collections, logger)
     done = 0
+    store_seconds = 0.0      # the time the store calls of the page in hand took: what the rest after it is measured from
     extensions: dict[str, str | None] = {}
     held: list[tuple[str, str]] = list(saved.get("held", []))      # records the graph could not read, kept apart so the walk goes on past them
 
     async def mark_page(org_id: str, ids: list[str]) -> list[str]:
         """Mark the symbol points of the code records among ``ids``; returns the ids that could not be decided."""
-        nonlocal done
+        nonlocal done, store_seconds
         records = await graph_provider.get_typed_records_batch(ids, raise_on_error=True)
         page_skipped: list[str] = []
         for record_id in ids:
@@ -250,9 +281,13 @@ async def backfill_symbol_unit_kind(
         vrids = sorted({r.virtual_record_id for r in records.values() if getattr(r, "virtual_record_id", None) and reads_as_code(r, extensions.get(r.id))})
         if vrids:
             flt = symbol_points_of(org_id, vrids)
-            for collection in collections:
-                await vector_db.set_payload(collection, {UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}, flt, refresh=True)
-                await _verify_marked(vector_db, collection, flt, logger)
+            started = _clock()
+            try:
+                for collection in collections:
+                    await vector_db.set_payload(collection, {UNIT_KIND_FIELD: SYMBOL_UNIT_KIND}, flt, refresh=True)
+                    await _verify_marked(vector_db, collection, flt, logger)
+            finally:
+                store_seconds += _clock() - started
             done += len(vrids)
         return page_skipped
 
@@ -278,6 +313,7 @@ async def backfill_symbol_unit_kind(
                 ids = await graph_provider.page_record_ids_by_type(org_id, CANDIDATE_RECORD_TYPES, after_key=after, limit=_PAGE)
                 if not ids:
                     break
+                store_seconds = 0.0
                 fresh = [r for r in await mark_page(org_id, ids) if (org_id, r) not in held]
                 if len(held) + len(fresh) > _MAX_HELD:
                     # No room to keep these apart: the position stays before this page (it is not passed), so none of them is dropped.
@@ -289,6 +325,7 @@ async def backfill_symbol_unit_kind(
                 await save_position(*reached)
                 if lease is not None and not await lease.refresh():
                     raise LeaseLostError("the leader lease of the symbol unit kind back-fill was lost")
+                await _stand_aside(store_seconds)
     skipped = [record_id for _, record_id in held]
     if held or saved.get("held"):
         await save_position(*reached)      # the held records outlive this pass (or were just cleared); the walk itself is done
