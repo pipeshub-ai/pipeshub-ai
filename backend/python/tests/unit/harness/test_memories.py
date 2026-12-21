@@ -117,6 +117,14 @@ class TestNodeMemorySource(MemorySourceContract):
         return _NodeWorld(node_server)
 
 
+async def test_a_pinned_memory_whose_record_the_person_cannot_read_is_withheld(node_server: _NodeServer) -> None:
+    unreadable = RecalledMemory(
+        "mem_other", "user", "fact", "The Q4 plan names Lee.", {"complete": True, "sources": [{"kind": "indexed", "recordId": "r2"}]}
+    )
+    source = await _NodeWorld(node_server).source([PREF, unreadable, FROM_RECORD], ["user"])
+    assert [m.memory_id for m in await source.recall()] == ["mem_pref", "mem_rec"]
+
+
 async def test_py3_a_proposal_reaches_node_pending_with_the_run_s_actor_and_session(node_server: _NodeServer) -> None:
     from harness_core.memories import MemoryProposal
 

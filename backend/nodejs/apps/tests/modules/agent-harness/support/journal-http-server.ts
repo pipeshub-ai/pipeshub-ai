@@ -74,6 +74,7 @@ import { HarnessRun } from '../../../../src/modules/agent-harness/domain/executi
 import { BudgetAmount, BudgetCap, BudgetUsage } from '../../../../src/modules/agent-harness/domain/budget-ledger';
 import { createAgentHarnessInternalRouter } from '../../../../src/modules/agent-harness/transport/internal-routes';
 import { InMemoryMemoryStore } from '../../../../src/modules/agent-harness/adapters/in-memory-memory-store';
+import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { MemoryService } from '../../../../src/modules/agent-harness/application/memory-service';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
 import { MEMORY_OFF, type MemoryEntry, type MemoryPolicy } from '../../../../src/modules/agent-harness/domain/memory';
@@ -280,13 +281,16 @@ const newWorld = (): World => {
     },
     clock: { now: () => world.now },
   });
-  // P7.3: governed memory as Node serves it to workers (no record authority: recall is pinned).
+  // P7.3: governed memory as Node serves it to workers. The run's person may read record `r1` (the memory contract's
+  // FACT) and no other, so a memory drawn from another record is withheld.
   world.memoryStore = new InMemoryMemoryStore();
   world.memoryPolicy = MEMORY_OFF;
   world.memories = new MemoryService({
     store: world.memoryStore,
     settings: { read: async () => world.memoryPolicy },
-    access: new SharedCitationService(null),
+    access: new SharedCitationService(
+      new InMemoryRecordReadAccess().grant(bearerOf(ACTOR), 'r1'),
+    ),
     runs: world.store,
     actors: scheduleActors,
     // ADR-MEM-04: a run's forget is made only from its person's approval journaled in the run.
@@ -296,10 +300,12 @@ const newWorld = (): World => {
   return world;
 };
 
+const bearerOf = (actorId: string): string => `Bearer token-of-${actorId}`;
+
 /** The actor as the schedule's authority reads them: always active, never an admin. */
 const scheduleActors = {
   authorize: async (_orgId: string, actorId: string) => ({
-    authorization: `Bearer token-of-${actorId}`,
+    authorization: bearerOf(actorId),
   }),
   isOrgAdmin: async () => false,
 };
