@@ -41,6 +41,11 @@ from app.connectors.core.base.data_store.graph_data_store import (
     is_timeout,
 )
 from app.connectors.core.constants import ConnectorStateKeys, SyncRunOutcome
+from app.connectors.core.sync.failing_streak import (
+    MAIL_AFTER_FAILED_SYNCS,
+    mail_failing_streak,
+    next_streak,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
@@ -405,6 +410,8 @@ def resumes_interrupted_full_sync(app: dict | None) -> bool:
 # tens of seconds; a run that gives up leaves the connector showing a sync that
 # no longer runs, and the next one refused, until the service restarts.
 _IDLE_WRITE_RETRY_DELAYS_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0)
+# The lease is released after the failing-sync count and notice, so a slow graph or broker must not hold it.
+_NOTICE_TIMEOUT_S = 10.0
 
 
 async def _deleting_or_gone(graph_provider: IGraphDBProvider, connector_id: str) -> bool:
@@ -422,8 +429,8 @@ async def _write_idle(
     lease: SyncLease | None,
     org_id: str | None,
     fields: dict[str, Any],
-) -> None:
-    """The run's IDLE write, retried while the graph cannot be reached."""
+) -> bool:
+    """The run's IDLE write, retried while the graph cannot be reached; True once it is stored."""
     from app.services.cache.invalidation_hooks import notify_principals_changed
 
     delays = iter(_IDLE_WRITE_RETRY_DELAYS_S)
@@ -434,14 +441,14 @@ async def _write_idle(
             # during one let a second DELETE through the "already deleting" guard.
             if await _deleting_or_gone(graph_provider, connector_id):
                 logger.info("Not writing IDLE: the connector is being deleted")
-                return
+                return False
             # A served search reads this connector with the stamps once it is IDLE, so what the sync wrote is in the cached viewer scopes first:
             # the version moves before the status does (the call after dispose stays, for the record caches).
             await notify_principals_changed(org_id)
             # An update, not the upsert write_app_status does: it cannot create
             # the node if a delete landed since the read.
-            await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields)
-            return
+            # False when no node matched (the App went since the read): nothing was stored.
+            return await graph_provider.update_node(connector_id, CollectionNames.APPS.value, fields) is not False
         except Exception as e:
             delay = next(delays, None)
             error_class.log_failure(
@@ -449,11 +456,11 @@ async def _write_idle(
                 retry_in_s=delay,
             )
             if delay is None:
-                return
+                return False
         await asyncio.sleep(delay)
         # Someone else owns the connector now; its status is not ours to write.
         if lease is not None and lease.lost.is_set():
-            return
+            return False
 
 
 async def _finalize(
@@ -474,6 +481,7 @@ async def _finalize(
     summary: dict[str, object] | None = None,
     action_items: "list[ActionItem] | None" = None,
     access_gate: DataSourceEntitiesProcessor | None = None,
+    notice_connector: "BaseConnector | None" = None,
     superseded: bool = False,
 ) -> None:
     """Write IDLE, then release — in that order, in one detached task.
@@ -535,13 +543,27 @@ async def _finalize(
     )
     if isinstance(action_items, list):
         ended[ConnectorStateKeys.ACTION_ITEMS] = action_items_json(action_items)
-    if not superseded and (lease is None or not lease.lost.is_set()):
-        await _write_idle(
+    # Read first: ownership is judged after this await, right before the write.
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, outcome)
+    owns_status = not superseded and (lease is None or not lease.lost.is_set())
+    if streak is not None:
+        ended[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] = streak
+    if owns_status:
+        written = await _write_idle(
             graph_provider, logger, connector_id, lease, org_id,
             {"status": AppStatus.IDLE.value,
              "updatedAtTimestamp": finished_at,
              **owed, **still_requested, **ended},
         )
+        # The run's connector even when another owns its disposal; `connector` is only for that.
+        sender = notice_connector or connector
+        if written and streak and streak >= MAIL_AFTER_FAILED_SYNCS and sender is not None:
+            async def notice() -> None:
+                if not await _deleting_or_gone(graph_provider, connector_id):
+                    await mail_failing_streak(sender, streak, logger)
+
+            with contextlib.suppress(Exception):  # an app that cannot be read gets no mail; the run has ended
+                await asyncio.wait_for(notice(), _NOTICE_TIMEOUT_S)
     elif owed:
         # The new owner's status is not ours to write, but the debt is: whatever
         # it runs next must be a full sync. Only ever set, so it cannot undo
@@ -1070,6 +1092,23 @@ async def _lift_access_limit(
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="lift_access_limit")
 
 
+async def _failed_syncs_in_a_row(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, outcome: SyncRunOutcome | None,
+) -> int | None:
+    """The count to store with this run's outcome, or None to leave the stored one (also when it cannot be read)."""
+    if outcome is None:
+        return None
+    if outcome is not SyncRunOutcome.FAILED:
+        return next_streak(None, outcome)
+    try:
+        read = graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+        app = await asyncio.wait_for(read, _NOTICE_TIMEOUT_S) or {}
+    except Exception as e:
+        error_class.log_failure(logger, "sync_step.failed", e, level=logging.WARNING, step="failed_syncs_read")
+        return None
+    return next_streak(app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW), outcome)
+
+
 async def _finish_then_finalize(
     on_finished: Callable[[str | None], Awaitable[None]] | None,
     failure_reason: str | None,
@@ -1423,6 +1462,7 @@ async def run_sync_task(
                 ),
                 outcome=outcome,
                 access_gate=_access_gate(connector),
+                notice_connector=connector,
                 summary=(
                     _failed_run_summary(connector, error) if error is not None
                     else getattr(connector, "last_sync_summary", None)
