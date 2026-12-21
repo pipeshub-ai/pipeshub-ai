@@ -7,7 +7,7 @@ so a pool never grows blind.
 ``DeclaredMemoryReader`` is the default. It uses only what the governor already has: the cgroup's working set at the policy sample, the
 memory the process uses when nothing is admitted (its idle reading), and how many records each index gate holds, charged at the
 pool's declared size per record. The ratio of used to declared memory comes from ``memory_ratio.observed_ratio`` and the memory the
-records admitted since the last sample may still allocate from ``memory_ratio.unlanded_reserve``. A different ledger (one that
+records admitted since the last sample may still allocate from the committed-memory ledger. A different ledger (one that
 reserves memory per admitted record) can replace it by implementing the same two methods.
 """
 from __future__ import annotations
@@ -16,10 +16,14 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
+from app.services.resource_governor.committed_memory import (
+    CommittedMemory,
+    NoCommittedMemory,
+)
 from app.services.resource_governor.memory_ratio import (
     PRIOR_RATIO,
+    RatioTracker,
     observed_ratio,
-    unlanded_reserve,
 )
 from app.services.resource_governor.models import Pool
 from app.services.resource_governor.policy import (
@@ -82,10 +86,12 @@ def declared_gb(pool: Pool) -> float:
 class DeclaredMemoryReader:
     """The default ``MemoryReader`` (see the module docstring). Not thread-safe: the governor calls it under its state lock."""
 
-    def __init__(self) -> None:
+    def __init__(self, committed: CommittedMemory | None = None) -> None:
+        # What admitted records have yet to add comes from the ledger, so the memory is counted once (see ``committed_memory``).
+        self._committed: CommittedMemory = committed if committed is not None else NoCommittedMemory()
         self._sample: MemorySample | None = None
         self._idle_gb: float | None = None
-        self._k_hat = PRIOR_RATIO
+        self._ratio_tracker = RatioTracker(PRIOR_RATIO)  # the same class the ledger learns its ratio with, with its own history
 
     def observe(self, sample: MemorySample) -> None:
         self._sample = sample
@@ -101,10 +107,7 @@ class DeclaredMemoryReader:
         if self._idle_gb is not None and snap.mem_baseline_bytes is not None:
             self._idle_gb = max(self._idle_gb, snap.mem_baseline_bytes / _GIB)
         k = self._ratio(0.0)
-        if k is not None:
-            self._k_hat = max(k, PRIOR_RATIO + (self._k_hat - PRIOR_RATIO) * RATIO_DECAY)
-        else:
-            self._k_hat = max(PRIOR_RATIO, PRIOR_RATIO + (self._k_hat - PRIOR_RATIO) * RATIO_DECAY)
+        self._ratio_tracker.update_decaying(PRIOR_RATIO if k is None else k, RATIO_DECAY)
 
     def read(self, pool: Pool, unlanded: Mapping[Pool, int]) -> MemoryFigures | None:
         sample = self._sample
@@ -120,19 +123,19 @@ class DeclaredMemoryReader:
         k_obs = self._ratio(owed_gb)
         if k_obs is None:
             return None
-        k = max(self._k_hat, k_obs)
+        k = max(self._ratio_tracker.value, k_obs)
         reserved = workers * sum(sample.in_use.get(p, 0) * declared_gb(p) for p in INDEX_POOLS)
         static = soft - self._idle_gb - k * reserved  # every admitted record charged at its declared size, scaled by the ratio
         # What is left of the soft limit now, less what the records still landing will allocate (memory-based, so no ledger holds their
         # declared part).
         dynamic = soft - resident
-        headroom = min(static, dynamic - unlanded_reserve(owed_gb, k, declared_held=False))
+        headroom = min(static, dynamic - workers * self._committed.outstanding_bytes(ratio=k) / _GIB)
         size = declared_gb(pool)
         return MemoryFigures(
             room=math.floor(headroom / workers / (k * size)),
             dynamic_headroom_gb=dynamic / workers,
             declared_gb=size,
-            k_hat=self._k_hat,
+            k_hat=self._ratio_tracker.value,
             k_obs=k_obs,
         )
 

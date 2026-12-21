@@ -73,6 +73,7 @@ services:
         max-file: "${LOG_MAX_FILE:-15}"
         compress: "true"
     environment:
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       # Core environment settings
       - NODE_ENV=${NODE_ENV:-production}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -80,6 +81,7 @@ services:
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-http://localhost:3001}
       - SKIP_DOMAIN_CHECK=${SKIP_DOMAIN_CHECK:-false}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - UPDATE_CHECK=${UPDATE_CHECK:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       - SUPPORT_EMAIL=${SUPPORT_EMAIL:-}
       # Security settings - allow override with custom secret

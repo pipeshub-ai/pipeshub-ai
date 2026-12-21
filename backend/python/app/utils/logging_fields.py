@@ -18,7 +18,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import MappingProxyType
 
-CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source")
+CONTEXT_FIELDS: tuple[str, ...] = ("org_id", "user_id", "ctx_kind", "ctx_source", "channel")
 """Set by the record factory from the bound contexts; never bound here, and dropped from ``extra=``."""
 
 LOG_FIELD_NAMES: frozenset[str] = frozenset({

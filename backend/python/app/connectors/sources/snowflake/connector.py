@@ -1558,7 +1558,13 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             raise not_found_at_source(self.display_name)
 
         return create_stream_record_response(
-            stream_content(signed_url, record.id, record.record_name, connector=self.display_name),
+            stream_content(
+                signed_url,
+                record.id,
+                record.record_name,
+                connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
+            ),
             filename=record.record_name,
             mime_type=record.mime_type,
         )

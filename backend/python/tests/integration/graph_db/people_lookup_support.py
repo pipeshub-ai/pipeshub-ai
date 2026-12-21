@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import logging
 import os
 import statistics
 import time
@@ -95,14 +96,19 @@ class Store(Protocol):
     async def load_more(self, world: World) -> None: ...
 
 
+_LOG = logging.getLogger("people-lookup-it")
+
+
 async def lookup(
     store: Store, world: World, org: str, user: str, q: str, roles: tuple[str, ...], *,
     agent_knowledge: list[dict] | None = None, filters: dict | None = None, connector_ids: list[str] | None = None,
+    members: bool = False,
 ) -> list[dict] | int:
     """The body ``GET /search/people`` answers ``user`` of ``org``, or the status of its refusal. ``agent_knowledge``:
     the same call with ``agentKey`` for an agent the caller may use, whose knowledge is that. ``filters``: the turn's
     filters (for example ``apps``, in that order). ``connector_ids``: the ``connectorIds`` the Knowledge listing's
-    Author filter sends."""
+    Author filter sends. ``members``: the route's flag, passed explicitly because a direct call would otherwise get the
+    ``Query`` default object (truthy) and list the org's members."""
     from app.api.routes import agent as agent_routes
     from app.api.routes import entity_tools as et
     from app.core.org_context import OrgContext, bind
@@ -110,7 +116,7 @@ async def lookup(
     org_id, user_id = store.org(org), token(user)
     request = MagicMock()
     request.state.user = {"orgId": org_id, "userId": user_id}
-    request.app.container.logger.return_value = MagicMock()
+    request.app.container.logger.return_value = _LOG
     request.app.container.config_service.return_value = MagicMock()
     role = "editor" if roles == EDITOR else "author"
     with contextlib.ExitStack() as stack:
@@ -125,9 +131,12 @@ async def lookup(
         try:
             got = await et.search_people(
                 request, q=q, agentKey="ag-it" if agent_knowledge is not None else None, role=role, limit=20,
-                connectorIds=None if connector_ids is None else ",".join(connector_ids), graph_provider=store.provider,
+                connectorIds=None if connector_ids is None else ",".join(connector_ids), members=members,
+                graph_provider=store.provider,
             )
         except HTTPException as exc:
+            # The route logs the error class only; log the cause too, so a 503 in CI says why.
+            _LOG.warning("people lookup refused: status=%s q=%r", exc.status_code, q, exc_info=exc.__cause__)
             return exc.status_code
     return [p.model_dump() for p in got]
 
@@ -215,7 +224,7 @@ async def check_prefix_returns_only_readable_people(store: Store) -> None:
     world = lookup_world()
     await _load(store, world)
     got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR)
-    assert got == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False}], got
+    assert got == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, ARJUN, "pritam", AUTHOR)
@@ -224,7 +233,20 @@ async def check_prefix_returns_only_readable_people(store: Store) -> None:
     got = await lookup(store, world, ORG_A, ARJUN, "arjun", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, ARJUN, "arjun", EDITOR)
-    assert got == [{"id": ARJUN, "name": "Arjun Mehta", "isCurrentUser": True}], got
+    assert got == [{"id": ARJUN, "name": "Arjun Mehta", "isCurrentUser": True, "linked": True}], got
+
+
+async def check_members_listed_after_linked_people(store: Store) -> None:
+    """``members=true`` (the people picker): the org's other members are listed after the people linked to a readable
+    record, marked ``linked`` false; the same call without it lists none. Priyanka is a member with no linked record."""
+    world = lookup_world()
+    await _load(store, world)
+    got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR)
+    assert got == [], got
+    got = await lookup(store, world, ORG_A, ARJUN, "priyanka", AUTHOR, members=True)
+    assert got == [{"id": PRIYANKA, "name": "Priyanka Das", "isCurrentUser": False, "linked": False}], got
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
 
 
 async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
@@ -232,7 +254,7 @@ async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
     world = lookup_world()
     await _load(store, world)
     got = await lookup(store, world, ORG_A, ARJUN, "lena", AUTHOR)
-    assert got == [{"id": LENA, "name": "Lena Berg", "isCurrentUser": False}], got
+    assert got == [{"id": LENA, "name": "Lena Berg", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, MEI, "lena", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, PRIYA, "lena berg", AUTHOR)
@@ -262,7 +284,7 @@ async def check_unreadable_only_person_listed_nowhere(store: Store) -> None:
     got = await lookup(store, world, ORG_A, ARJUN, "hidra", AUTHOR)
     assert got == [], got
     got = await lookup(store, world, ORG_A, MEI, "hid", AUTHOR)
-    assert got == [{"id": HIDRA, "name": "Hidra Unseen", "isCurrentUser": False}], got
+    assert got == [{"id": HIDRA, "name": "Hidra Unseen", "isCurrentUser": False, "linked": True}], got
 
 
 async def check_removed_member(store: Store) -> None:
@@ -272,16 +294,16 @@ async def check_removed_member(store: Store) -> None:
     await _load(store, world)
     await store.deactivate(world, LEFT)
     got = await lookup(store, world, ORG_A, ARJUN, "leif", AUTHOR)
-    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False}], got
+    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False, "linked": True}], got
     got = await lookup(store, world, ORG_A, MEI, "leif", AUTHOR)
-    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False}], got
+    assert got == [{"id": LEFT, "name": "Leif Former", "isCurrentUser": False, "linked": True}], got
 
 
 async def check_injection_chars_in_q_are_literal(store: Store) -> None:
     """Quote, percent, underscore, backslash and query syntax in ``q`` match only themselves, and never fail."""
     world = lookup_world()
     await _load(store, world)
-    ada = [{"id": ADA, "name": "Ada O'Brien-%_\\", "isCurrentUser": False}]
+    ada = [{"id": ADA, "name": "Ada O'Brien-%_\\", "isCurrentUser": False, "linked": True}]
     got = await lookup(store, world, ORG_A, ARJUN, "o'brien-%_\\", AUTHOR)
     assert got == ada, got
     got = await lookup(store, world, ORG_A, ARJUN, "o'br", AUTHOR)
@@ -359,7 +381,7 @@ async def check_unindexed_record_author_offered(store: Store) -> None:
     placeholder) and Ivo (an internal record) are offered to no one, though everyone reads their record."""
     world = unindexed_world()
     await _load(store, world)
-    una = [{"id": UNA, "name": "Una Indexless", "isCurrentUser": False}]
+    una = [{"id": UNA, "name": "Una Indexless", "isCurrentUser": False, "linked": True}]
     assert await lookup(store, world, ORG_A, ARJUN, "una", AUTHOR) == una
     assert await lookup(store, world, ORG_A, ARJUN, "una@outside.test", AUTHOR) == una
     assert await lookup(store, world, ORG_A, MEI, "una", AUTHOR) == []
@@ -409,7 +431,8 @@ async def check_matching_parity(store: Store) -> None:
         mine = {("users", user)}
         before = [e for g in people_lookup._people(nodes) if (e := people_lookup._entry(g, mine)) is not None]
         before.sort(key=lambda p: (not p["isCurrentUser"], p["name"].casefold(), p["id"]))
-        assert got == before[:20], (user, q, got, before)
+        # The route marks each listed person ``linked`` (true: members are not added here); the old lookup had no such mark.
+        assert got == [{**p, "linked": True} for p in before[:20]], (user, q, got, before)
 
 
 SENDERS, EXACT, CODENAME = 220, "p-priya-exact", "p-priya-codename"
@@ -447,7 +470,7 @@ async def check_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
         await store.clear(w)
     assert answers[0] == answers[1], list(zip(queries, *answers, strict=True))
     shown = dict(zip(queries, answers[0], strict=True))
-    assert shown["priya"] == shown["pri"] == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False}], shown
+    assert shown["priya"] == shown["pri"] == [{"id": PRIYA, "name": "Priya Shah", "isCurrentUser": False, "linked": True}], shown
     assert all(CODENAME not in repr(a) and "Codename" not in repr(a) and EXACT not in repr(a) for a in answers[0])
 
 
@@ -612,7 +635,7 @@ __all__ = [
     "ARJUN", "G1", "LEFT", "MEI", "ORG_A", "ORG_B", "Store", "check_agent_scope", "check_generated_worlds",
     "check_injection_chars_in_q_are_literal", "check_no_cap_exact_hit_or_namesake_decides", "check_three_copies_order",
     "lookup",
-    "check_connector_ids_narrow", "check_matching_parity",
+    "check_connector_ids_narrow", "check_matching_parity", "check_time_range_holds_every_window",
     "check_no_match_unreadable_and_other_org_alike", "check_other_org_and_same_email_never_listed",
     "check_outsider_only_for_readers_of_p2", "check_prefix_returns_only_readable_people", "check_removed_member",
     "check_unreadable_only_person_listed_nowhere", "deactivate", "lookup_world", "write_names",
@@ -746,6 +769,73 @@ async def check_by_key_walk_and_email_pages(store: Store) -> None:
             paged.append((page[0]["collection"], page[0]["id"]))
             cursor = paged[-1]
         assert paged == order, (paged, order)
+
+
+
+async def check_time_range_holds_every_window(store: Store) -> None:
+    """On a real store. ``get_permitted_entity_records`` with a ``time_range`` keeps only the candidates inside it,
+    before the scan cap, the window and the offset, in every window mode (newest first, any order, by key, listed)
+    and for record refs: ``window_size`` counts the dated candidates, so offsets page through the dated set alone and
+    its windows together are exactly that set. Without a time range the answer is unchanged. Another org's record inside the dates, linked to the same person, never comes back,
+    and a ref of another org's person reads nothing."""
+    from app.agents.actions.knowledge_graph.ops.entity_filters import (
+        load_entity_access_context,
+    )
+    from app.core.org_context import OrgContext, bind
+    from app.modules.retrieval import entity_permissions as ep
+    from app.modules.retrieval.person_roles import edge_types_for
+
+    world = _with_many_unreadable(lookup_world(), 60)      # MM0000..MM0059, created 9000..9059, nobody reads them
+    for rid, ts in (("MMa-in", 5000), ("MMb-old", 100), ("MMc-new", 20_000)):
+        world.records[rid] = _rec(rid, ORG_A, "FILE", ts, ts)
+        world.edges.append(Edge("records", rid, "person", MANY, "AUTHORED_BY"))
+        world.grants.append({"kind": "org", "org": ORG_A, "record": rid})
+    world.records["MMd-theirs"] = _rec("MMd-theirs", ORG_B, "FILE", 5000, 5000)
+    world.edges.append(Edge("records", "MMd-theirs", "person", MANY, "AUTHORED_BY"))
+    world.grants.append({"kind": "org", "org": ORG_B, "record": "MMd-theirs"})
+    await _load(store, world)
+    org_id = store.org(ORG_A)
+    edges = edge_types_for(AUTHOR)
+    only_in = {"source_created_after_ms": 4000, "source_created_before_ms": 6000}
+    with_noise = {"source_created_after_ms": 4000, "source_created_before_ms": 9100}
+    with bind(OrgContext(org_id, token(ARJUN), "user", "jwt", "req-it")):
+        state = {"org_id": org_id, "user_id": token(ARJUN), "graph_provider": store.provider, "filters": {}}
+        context = await load_entity_access_context(state)
+        many = {**ep._person_ref([("person", MANY)], edges)}
+        many["connectorIds"] = context.connector_scope(many["type"], many["id"])
+        common = {"app_level_connector_ids": many["connectorIds"], "limit_per_entity": 500}
+        provider = store.provider
+
+        async def read(ref: dict = many, **options: object):  # noqa: ANN202
+            return (await provider.get_permitted_entity_records([ref], org_id, context.user_key, **common, **options))[ref["type"], ref["id"]]
+
+        undated = await read(window=500)
+        # The person's app is read at app level here, so a window's rows are its candidates.
+        assert len(undated) == undated.window_size == 63 and "MMd-theirs" not in {r["_key"] for r in undated}
+        for mode in ({}, {"any_order": True}, {"by_key": True, "listed": True}):
+            dated = await read(window=500, time_range=only_in, **mode)
+            assert [r["_key"] for r in dated] == ["MMa-in"], (mode, dated)
+            assert dated.window_size == 1 and not dated.capped, (mode, dated.window_size)
+            assert await read(window=500, time_range={"source_created_after_ms": 30_000}, **mode) == [], mode
+        # Newest first, 20 at a time: the windows are the dated candidates only, the last one short.
+        pages, offset = [], 0
+        for _ in range(10):
+            page = await read(window=20, offset=offset, time_range=with_noise)
+            pages.append(page)
+            offset += page.window_size
+            if page.window_size < 20:
+                break
+        assert [p.window_size for p in pages] == [20, 20, 20, 1], [p.window_size for p in pages]
+        assert [r["_key"] for p in pages for r in p] == [f"MM{n:04d}" for n in range(59, -1, -1)] + ["MMa-in"]
+        # Record refs: the record itself, inside the dates or not.
+        record = {"id": "MMa-in", "type": "record", "connectorIds": many["connectorIds"]}
+        assert [r["_key"] for r in await read(record, time_range=only_in)] == ["MMa-in"]
+        assert await read(record, time_range={"source_created_after_ms": 6000}) == []
+        theirs = {"id": "MMd-theirs", "type": "record", "connectorIds": many["connectorIds"]}
+        assert await read(theirs, time_range=only_in) == []
+        # Another org's person: nothing, dated or not.
+        foreign = {**ep._person_ref([("person", SAM_B_PERSON)], edges), "connectorIds": many["connectorIds"]}
+        assert await read(foreign, window=500, time_range=with_noise) == []
 
 
 SCALE_PEOPLE = 200

@@ -280,6 +280,9 @@ SKIPPED_INPUTS: Final = "skipped_inputs"
 ATTACHMENT_TOO_LARGE: Final = "attachment_too_large"
 # could-not-do limits counting the files handed to a job it may not name, one item with count (R46FIX-FU-2)
 ATTACHMENT_COUNT: Final = "attachment_count"
+# context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
+# session never holds one that a worker in the fleet cannot read
+RESOLVED_NOTES: Final = "resolved_notes"
 
 
 @dataclass(frozen=True)
@@ -477,6 +480,7 @@ __all__ = [
     "COMMAND_ACTIVITY",
     "CONTEXT_COMPACTED",
     "CONTEXT_COMPACTED_AUTO",
+    "RESOLVED_NOTES",
     "FOLLOWUPS",
     "CHILD_GRANTS",
     "CHILD_MCP_PINS",
