@@ -58,20 +58,33 @@ DB_SYSTEMS = {"arango": "arangodb", "postgres": "postgresql"}
 
 STATEMENT_CHARS = 2000
 PARAMETER_CHARS = 200
-# A backtick-quoted name is kept (group 1); a quoted string becomes "?"; a comment is dropped, so an apostrophe in one is not a quote.
-_LITERAL = re.compile(r"""(`(?:[^`]|``)*`)|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*["]|(//[^\n]*|/\*.*?\*/)""", re.DOTALL)
-_NUMBER = re.compile(r"(?<![\w$`])-?(?:0[xX][0-9a-fA-F]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![\w`])")
+SCAN_CHARS = 20_000
+# One pass from the left, each alternative read whole: a backtick-quoted name (kept as written, numbers and quotes in it
+# included), a quoted string and a number (each "?"), a comment (dropped, so an apostrophe in one is not a quote). A
+# comment that never closes runs to the end in one match: nothing is scanned twice.
+_TOKEN = re.compile(
+    r"""(?P<name>`(?:[^`]|``)*`)"""
+    r"""|(?P<text>'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*["])"""
+    r"""|(?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))"""
+    r"""|(?P<number>(?<![\w$])-?(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)(?!\w))""",
+    re.DOTALL,
+)
 _LIST = re.compile(r"\[\s*\?(?:\s*,\s*\?)*\s*\]")
 
 
-def statement_template(text: str) -> str:
-    """A statement without its literals: every quoted string and number is ``?`` (a list of them ``[?..]``, whatever its length) and white space is
-    single, so one statement built with different values has one template. ``$name`` parameters stay as written.
+def _without_value(token: re.Match[str]) -> str:
+    kind = token.lastgroup
+    return token.group() if kind == "name" else " " if kind == "comment" else "?"
 
-    Comments are left out. It is a text rule, not a parser: a value written into a name (a label or property built from
-    data) or after an unterminated quote is not recognised as a literal and stays."""
-    text = _LITERAL.sub(lambda m: m.group(1) or (" " if m.group(2) else "?"), text)
-    return _LIST.sub("[?..]", " ".join(_NUMBER.sub("?", text).split()))
+
+def statement_template(text: str) -> str:
+    """A statement without its literals: every quoted string and number is ``?`` (a list of them ``[?..]``, whatever its
+    length) and white space is single, so one statement built with different values has one template. ``$name`` parameters
+    and backtick-quoted names stay as written. Comments are left out. Only the first :data:`SCAN_CHARS` characters are read.
+
+    It is a text rule, not a parser: a value written into a name (a label or property built from data) or after an
+    unterminated quote is not recognised as a literal and stays."""
+    return _LIST.sub("[?..]", " ".join(_TOKEN.sub(_without_value, text[:SCAN_CHARS]).split()))
 
 
 def statement_fingerprint(template: str) -> str:

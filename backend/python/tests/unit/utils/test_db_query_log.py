@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import types
 from typing import TYPE_CHECKING
 
@@ -280,7 +281,17 @@ class TestSlow:
         """An apostrophe in a comment is not a quote: the literal after it must not survive, nor change the fingerprint."""
         commented = dql.statement_template(f"// the user's query\nMATCH (n) /* it's here */ WHERE n.url = 'http://x//y' RETURN '{SECRET}'")
         assert commented == "MATCH (n) WHERE n.url = ? RETURN ?"
-        assert dql.statement_template("RETURN 0x1F + 0o17 + 1e3 + n.p1") == "RETURN ? + ? + ? + n.p1"
+        assert dql.statement_template("RETURN 0x1F + 0o17 + 1e3 + 1_000_000 + 0xFF_FF + 1_0.5 + n.p1, $p2") == "RETURN ? + ? + ? + ? + ? + ? + n.p1, $p2"
+        # A name in backticks is the code's: a number or a quote in it is not a literal.
+        assert dql.statement_template("MATCH (n:`batch 0x1F 'x' 7`) RETURN 7") == "MATCH (n:`batch 0x1F 'x' 7`) RETURN ?"
+
+    def test_a_malformed_statement_is_read_once(self) -> None:
+        """A comment that never closes runs to the end in one match, and no more than SCAN_CHARS are read: a rejected statement
+        must not hold the event loop while its failure is logged."""
+        started = time.perf_counter()
+        assert dql.statement_template("RETURN 1 " + "/*x " * 200_000) == "RETURN ?"
+        assert dql.statement_template("RETURN 'a' " + "'x " * 200_000).startswith("RETURN ? ")
+        assert time.perf_counter() - started < 1.0
 
     def test_a_record_its_level_suppresses_reads_no_statement(self, capture, monkeypatch: pytest.MonkeyPatch) -> None:
         logger, records = capture
