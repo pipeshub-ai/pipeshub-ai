@@ -520,6 +520,7 @@ def test_two_titles_a_quarter_makes_alike_asked_for_as_two_get_no_read(request_t
 
 @pytest.mark.parametrize("request_text", [
     "Summarize the Q3 results", "Summarize the Q3 results, especially the results.",
+    "Summarize the Q3 results, especially the third quarter.",
     "Summarize the Q3 results and note the results.",  # a word repeated after the joiner is not a second title
 ])
 @pytest.mark.parametrize("order", ["9A1B", "9B1A"])
@@ -544,6 +545,7 @@ _ALIKE_AND_PACK = {"a": "Third Quarter Results", "b": "Q3 Results", "c": "Q3 Res
 
 
 @pytest.mark.parametrize("request_text", [
+    "Summarize the Q3 Results Board Pack, especially the third quarter.",  # the far side restates the quarter
     "Summarize the Q3 Results Board Pack, especially the results.", "Summarize the Q3 Results Board Pack and note the results.",
     "Summarize the Q3 Results Board Pack and the board decisions.", "Summarize the Q3 Results Board Pack and the Q3 outlook.",
 ])
