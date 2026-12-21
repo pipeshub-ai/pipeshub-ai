@@ -46,14 +46,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.utils.request_deadline import seconds_left
 
 if TYPE_CHECKING:
-    from collections.abc import (
-        AsyncIterator,
-        Awaitable,
-        Callable,
-        Collection,
-        Mapping,
-        Sequence,
-    )
+    from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 
     from app.modules.retrieval.record_filter.kinds import RecordFilterKind
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -359,9 +352,13 @@ class Engine:
                 # A copy above the vrid's best so far cannot decide it.
                 and (out[v] is None or rid < out[v])  # type: ignore[operator]
             ]
-            keep = await admitted_by_kinds(
-                self.graph, self.inp.org_id, self.inp.kinds, [rid for _, rid, _ in page], within=self._timed,
-            )
+            ids = [rid for _, rid, _ in page]
+            for kind in self.inp.kinds:
+                if not ids:
+                    break
+                admitted = await self._timed(kind.matching(self.graph, self.inp.org_id, ids))
+                ids = [i for i in ids if i in admitted]
+            keep = set(ids)
             passing = [row for row in page if row[1] in keep]
             self.stats["copies"] += len(passing)
             readable = await self._readable(passing)
@@ -434,24 +431,6 @@ class Engine:
         return await self.clock.within(aw)
 
 
-async def admitted_by_kinds(
-    graph: IGraphDBProvider, org_id: str, kinds: Sequence[RecordFilterKind], record_ids: Sequence[str],
-    *, within: Callable[[Awaitable[set[str]]], Awaitable[set[str]]] | None = None,
-) -> set[str]:
-    """The ids of ``record_ids`` (records of ``org_id``) that every kind admits: AND across kinds, a kind ORs its own
-    values, each record read alone (``RecordFilterKind.matching``). No access check. The engine decides its copies with
-    it, and the knowledge tools a record the engine never lists (one not indexed yet), so the two cannot drift.
-    ``within`` wraps each read (the engine's deadline). Raises the store's error when a read fails."""
-    ids = list(dict.fromkeys(i for i in record_ids if i))
-    for kind in kinds:
-        if not ids:
-            break
-        read = kind.matching(graph, org_id, ids)
-        admitted = await (within(read) if within is not None else read)
-        ids = [i for i in ids if i in admitted]
-    return set(ids)
-
-
 def eligible_connectors(
     *, gated_apps: Sequence[Mapping[str, Any]], org_apps: Sequence[Mapping[str, Any]], scope: Collection[str] | None,
     strict: bool, excluded: Collection[str],
@@ -504,6 +483,6 @@ async def engine_input(
 
 
 __all__ = [
-    "Deadline", "Engine", "EngineInput", "RecordFilterTimedOut", "RecordFilterTooBroad", "admitted_by_kinds", "choose_driver",
-    "eligible_connectors", "engine_input",
+    "Deadline", "Engine", "EngineInput", "RecordFilterTimedOut", "RecordFilterTooBroad", "choose_driver", "eligible_connectors",
+    "engine_input",
 ]

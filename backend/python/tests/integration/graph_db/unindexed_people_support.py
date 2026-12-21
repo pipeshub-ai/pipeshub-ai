@@ -1,10 +1,11 @@
 """The turn's people gate (``turn_people.ids_by_turn_people``) on a real store, for records not indexed yet.
 
 The record-filter engine lists only indexed records, so a record a read would parse on demand (QUEUED, AUTO_INDEX_OFF,
-NOT_STARTED, FAILED) was never in a turn's people scope, and ``fetch_record`` refused it before parse-now could run. The
-gate now admits such a record when its own person edges match the turn's clauses, read by the store's per-record
-predicate (``record_filter_matching``) for the turn's org only; the reader's access check (``RecordReadGate``) still
-decides whether it may be opened. A record indexed after the turn's scope was read is admitted on the next call.
+NOT_STARTED, FAILED) was never in a turn's people scope, and ``fetch_record`` refused it before parse-now could run. A
+record the scope misses is asked about directly (``get_record_ids_matching``), for the turn's org only, and only when
+the store names it as one of that org's live records (``org_node_kinds``); the reader's access check
+(``RecordReadGate``) still decides whether it may be opened. A record indexed after the turn's scope was read is
+admitted on the next call.
 
 Real: the store, ``RetrievalService.allowed_scope`` (the engine), the people resolver and the read gate. ``Store`` is the
 protocol of ``title_store_support`` (``load``, ``clear``, ``org``, ``scope``).
@@ -112,10 +113,12 @@ async def check_a_record_indexed_mid_turn_is_admitted(store: Store) -> None:
     org = store.org(ORG_A)
     state = _state(store, world, ["author"])
     with store.scope(ORG_A):
-        assert await ids_by_turn_people(state, store.provider, org, [P1, QLATE]) == {P1}
+        # The scope (read once, at the first call) misses QLATE; it is asked about directly whatever its status.
+        assert await ids_by_turn_people(state, store.provider, org, [P1, QLATE]) == {P1, QLATE}
         await store.provider.update_node(
             QLATE, "records", {"indexingStatus": "COMPLETED", "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1},
         )
+        # Indexed after the scope was read: still admitted on the next call, by the same direct lookup.
         assert await ids_by_turn_people(state, store.provider, org, [QLATE]) == {QLATE}
     await store.clear(world)
 

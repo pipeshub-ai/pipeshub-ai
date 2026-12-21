@@ -3,7 +3,6 @@
 Covers the behaviour the rest of the tracing layer relies on:
   - sanitize_root_id() defends logs against client-controlled ids
   - the ContextVar set/get/reset lifecycle, including the cross-context reset
-  - the process-global service suffix
   - header / envelope injection contracts (copy, never mutate, never clobber)
   - context_from_envelope() fallback to a fresh system root
 """
@@ -17,17 +16,12 @@ from app.utils import request_context as rc
 
 @pytest.fixture(autouse=True)
 def _isolate_context():
-    """Each test starts with no context and an empty service suffix, and the
-    process-global suffix is restored afterwards so tests can't leak into
-    each other (it is a module-level global, not a ContextVar)."""
+    """Each test starts with no context."""
     token = rc._ctx.set(None)
-    saved_suffix = rc.get_service_suffix()
-    rc.set_service_suffix("")
     try:
         yield
     finally:
         rc._ctx.reset(token)
-        rc.set_service_suffix(saved_suffix)
 
 
 class TestSanitizeRootId:
@@ -58,16 +52,6 @@ class TestSanitizeRootId:
         frontend_id = "6a3992e0a771842adbf1039f-ZgUvzvsipDj0C_kjKwhMj"
         assert len(frontend_id) == 46
         assert rc.sanitize_root_id(frontend_id) == frontend_id
-
-
-class TestServiceSuffix:
-    def test_set_and_get(self):
-        rc.set_service_suffix("-idx")
-        assert rc.get_service_suffix() == "-idx"
-
-    def test_none_normalises_to_empty_string(self):
-        rc.set_service_suffix(None)  # type: ignore[arg-type]
-        assert rc.get_service_suffix() == ""
 
 
 class TestContextLifecycle:
@@ -128,14 +112,10 @@ class TestCurrentDisplayId:
     def test_no_context_returns_placeholder(self):
         assert rc.current_display_id() == rc.NO_CONTEXT
 
-    def test_context_without_suffix(self):
+    def test_context_shows_the_root_unchanged(self) -> None:
+        # One id in every service: no per-service suffix.
         rc.set_context("root-1")
         assert rc.current_display_id() == "root-1"
-
-    def test_context_with_suffix(self):
-        rc.set_service_suffix("-query")
-        rc.set_context("root-1")
-        assert rc.current_display_id() == "root-1-query"
 
 
 class TestInjectRequestHeaders:

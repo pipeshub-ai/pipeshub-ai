@@ -11,17 +11,9 @@ own ``people`` argument narrows inside it and never widens past it.
 ``scope.ids_within_scope``, ``ids_outside_scope`` and ``navigation_nameable_ids``, or directly in a listing), so a new
 tool that uses the scope checks inherits it. The entity tools take the scope as a row scope instead.
 
-The engine lists only indexed records, so a record not indexed yet (one a read parses on demand, ``parse_now``) is
-never in the scope. The gate admits such a record when its own person edges match the turn's people, read by the
-engine's own per-record predicate (``record_filter.engine.admitted_by_kinds``) in the graph store, org-scoped and
-bounded by the ids asked about; the caller's access check still decides whether the reader may open it.
-
-The scope is kept for the turn. A content record it misses that was indexed after the scope was read makes the gate
-read the scope again (once per record and index time), so a record indexed mid-turn is not refused for the rest of it.
-
 An id the gate is asked about counts only when it names a live record, record group or app of the turn's org (read
 in the graph store, org-scoped): another org's id, a trashed one or a guessed one is refused, as the tools' own checks
-refuse it.
+refuse it. An id with a NUL byte names nothing and is refused unread.
 
 A turn without people asks nothing here. A filter that names no readable record is a scope that admits nothing. Any
 other early answer (too broad, timed out, the access check unavailable) fails closed: the tool reports that it could
@@ -29,7 +21,6 @@ not check, never an unfiltered answer.
 """
 from __future__ import annotations
 
-import itertools
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -40,17 +31,11 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.harness.knowledge.caller import caller_user_id_of
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.modules.retrieval.turn_filters import token_user_id_of
-from app.services.graph_db.common.record_visibility import (
-    HAS_INDEXED_COPY,
-    is_live_record,
-    is_searchable_record,
-)
 from app.services.graph_db.interface.graph_db_provider import (
     PEOPLE_FILTER_KEY,
     STRICT_SCOPE_FILTER_KEY,
 )
 from app.utils.record_access import knowledge_user_id_of
-from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -58,19 +43,8 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 TURN_PEOPLE_SCOPE_KEY = "_kg_turn_people_scope"
-
-# What the gate reads of each record it is asked about: its kind (folder, chat content), whether it is live and not a
-# placeholder, how far its indexing stands, and when it was last indexed. Its org is checked by the store's predicate.
-_RECORD_FIELDS = [
-    "id", "isFile", "mimeType", "isDeleted", "isPlaceholder", "isInternal", "connectorName", "recordType",
-    "indexingStatus", HAS_INDEXED_COPY, "lastIndexTimestamp",
-]
-
-# How far before the scope was read a miss's index time still makes the gate read it again: the indexing service
-# stamps the time on its own clock.
-_INDEXED_AFTER_SLACK_MS = 30_000
-# Orders the scope reads of a process as they begin; the millisecond clock cannot tell apart two begun in one millisecond.
-_READ_ORDER = itertools.count()
+# The turn's people as the stores' person refs, read once per turn for the records the scope misses.
+TURN_PEOPLE_REFS_KEY = "_kg_turn_people_refs"
 
 _NOTHING_MATCHED = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
@@ -81,9 +55,8 @@ def turn_people_clauses(state: Mapping[str, Any] | None) -> list[dict] | None:
     return list(clauses) if clauses else None
 
 
-async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False) -> SelectionScope | None:
-    """The records the turn's people admit, as a scope of record ids; None for a turn without people. Read once per
-    turn and kept; ``fresh`` reads it again and keeps the new one.
+async def turn_people_scope(state: dict[str, Any] | None) -> SelectionScope | None:
+    """The records the turn's people admit, as a scope of record ids; None for a turn without people.
 
     Raises:
         PermissionVerificationUnavailableError: the scope could not be read (no retrieval service, an outage, a
@@ -106,13 +79,10 @@ async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False
     self_user = token_user_id_of(state)
     key = json.dumps([org_id, groups, reader, caller, self_user], sort_keys=True, default=str)
     cached = state.get(TURN_PEOPLE_SCOPE_KEY)
-    if not fresh and isinstance(cached, _KeptScope) and cached.key == key:
-        return cached.people
+    if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
+        return cached[1]
 
     retrieval = state.get("retrieval_service")
-    # Taken before the read: a record indexed while it runs counts as indexed after it.
-    read_at = get_epoch_timestamp_in_ms()
-    order = next(_READ_ORDER)
     if retrieval is None:
         raise PermissionVerificationUnavailableError()
     # The tool may run with no org bound; on PostgreSQL every read the scope makes is scoped to the bound org.
@@ -128,27 +98,8 @@ async def turn_people_scope(state: dict[str, Any] | None, *, fresh: bool = False
         raise PermissionVerificationUnavailableError()
     else:
         people = people_scope_of_checked(scope.checked)
-    # Another call of the turn may have stored a scope read after this one began: that newer scope stays, with the
-    # index times it marked re-checked.
-    stored = state.get(TURN_PEOPLE_SCOPE_KEY)
-    if isinstance(stored, _KeptScope) and stored.key == key and stored.order > order:
-        return stored.people
-    rechecked = stored.rechecked if isinstance(stored, _KeptScope) and stored.key == key else {}
-    state[TURN_PEOPLE_SCOPE_KEY] = _KeptScope(key, people, read_at, rechecked, order)
+    state[TURN_PEOPLE_SCOPE_KEY] = (key, people)
     return people
-
-
-class _KeptScope:
-    """The turn's people scope as kept in its state: the inputs it was read for, when it was read, the misses
-    already read again (record id -> the index time that made the gate read it), and where its read began in
-    ``_READ_ORDER``."""
-
-    __slots__ = ("key", "order", "people", "read_at", "rechecked")
-
-    def __init__(
-        self, key: str, people: SelectionScope, read_at: int, rechecked: dict[str, int], order: int,
-    ) -> None:
-        self.key, self.people, self.read_at, self.rechecked, self.order = key, people, read_at, rechecked, order
 
 
 def people_scope_of_checked(checked: Mapping[str, str]) -> SelectionScope:
@@ -170,36 +121,87 @@ async def ids_by_turn_people(
     app always, since none of them has an author and they lead to the records that do. It only narrows: the
     caller still applies its own access check.
 
-    A content record the kept scope misses that was indexed after the scope was read makes it read the scope again
-    (once per record and index time); the scope is kept for every other id.
+    The scope is read once per turn and holds only records indexed by then (it is keyed by virtual record id). A
+    record it misses is asked about directly (``get_record_ids_matching``), so a record by the turn's people that
+    was indexed later, or is not indexed yet, is still admitted.
 
     Raises:
         PermissionVerificationUnavailableError: the scope or the node kinds could not be read.
     """
+    # No stored id holds a NUL byte (PostgreSQL text refuses one), so such an id names nothing: refused unread.
+    ids = [i for i in dict.fromkeys(node_ids) if i and "\x00" not in i]
     people = await turn_people_scope(state)
     if people is None:
         return None
-    kept, misses = await _held(people, state, graph_provider, org_id, node_ids)
-    stored = (state or {}).get(TURN_PEOPLE_SCOPE_KEY)
-    if isinstance(stored, _KeptScope) and stored.people is not people:
-        # Another call of the turn read the scope again meanwhile: the newer scope answers for the misses, and a miss
-        # indexed after that read is read again below as for any kept scope.
-        current = await turn_people_scope(state)
-        stored = (state or {}).get(TURN_PEOPLE_SCOPE_KEY)
-        if current is None or not isinstance(stored, _KeptScope) or stored.people is not current:
-            return kept
-        kept |= {i for i in misses if i in current.records}
-        misses = {i: at for i, at in misses.items() if i not in kept}
-    if not isinstance(stored, _KeptScope):
-        return kept
-    since = stored.read_at - _INDEXED_AFTER_SLACK_MS
-    late = {i: at for i, at in misses.items() if at > since and stored.rechecked.get(i) != at}
-    if not late:
-        return kept
-    renewed = await turn_people_scope(state, fresh=True)
-    # Marked only once the read succeeded: after a failed one the next call tries again.
-    stored.rechecked.update(late)
-    return kept | {i for i in late if renewed is not None and i in renewed.records}
+    held, missed = await _held_by_scope(people, state, graph_provider, org_id, ids)
+    if missed:
+        held |= await _matching_turn_people(state, graph_provider, org_id, missed)
+    return held
+
+
+async def _matching_turn_people(
+    state: dict[str, Any] | None, graph_provider: IGraphDBProvider, org_id: str, record_ids: list[str],
+) -> set[str]:
+    """Of ``record_ids``, the records that pass the turn's people, read from each record's own edges, and that the
+    person a run acts for can open (the scope's records are checked for them too). No other access check and no
+    indexing gate: the caller applies its own reader check, as for the scope's records.
+
+    Raises:
+        PermissionVerificationUnavailableError: the people or the records could not be read.
+    """
+    from app.agents.actions.knowledge_graph.ops.people_args import (
+        _org_bound,
+        _self_user_id,
+    )
+    from app.modules.retrieval.people_filter import resolve_people_refs
+    from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
+
+    clauses = turn_people_clauses(state)
+    if clauses is None or state is None:
+        return set()
+    user_id = _self_user_id(state)
+    key = json.dumps([org_id, clauses, user_id], sort_keys=True, default=str)
+    cached = state.get(TURN_PEOPLE_REFS_KEY)
+    found: set[str] = set()
+    try:
+        with _org_bound(org_id):
+            if isinstance(cached, tuple) and len(cached) == 2 and cached[0] == key:
+                refs = cached[1]
+            else:
+                refs = await resolve_people_refs(graph_provider, org_id=org_id, user_id=user_id, clauses=clauses)
+                state[TURN_PEOPLE_REFS_KEY] = (key, refs)
+            if refs is None:
+                return set()
+            for start in range(0, len(record_ids), RECORDS_MATCHING_MAX_IDS):
+                found |= await graph_provider.get_record_ids_matching(
+                    record_ids[start:start + RECORDS_MATCHING_MAX_IDS], org_id, people=refs,
+                )
+            found = await _caller_can_open(state, graph_provider, org_id, found)
+    except PermissionVerificationUnavailableError:
+        raise
+    except Exception as exc:
+        raise PermissionVerificationUnavailableError() from exc
+    return found
+
+
+async def _caller_can_open(
+    state: dict[str, Any], graph_provider: IGraphDBProvider, org_id: str, record_ids: set[str],
+) -> set[str]:
+    """``record_ids`` less those the person a service-account run acts for cannot open; all of them without one."""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_the_user_can_read,
+        turn_caller_key,
+    )
+    from app.harness.knowledge.caller import UNRESOLVED_CALLER
+
+    if not record_ids:
+        return record_ids
+    caller_key = await turn_caller_key(state, graph_provider, org_id)
+    if caller_key is None:
+        return record_ids
+    if caller_key == UNRESOLVED_CALLER:
+        return set()
+    return record_ids & await ids_the_user_can_read(graph_provider, caller_key, org_id, sorted(record_ids))
 
 
 async def ids_by_people_scope(
@@ -212,33 +214,29 @@ async def ids_by_people_scope(
     """``ids_by_turn_people`` for a people scope already in hand (a search's own). ``state`` only names the
     conversation's attachments and may be None. None for no scope (all of ``node_ids``).
 
-    A content record the scope does not name is kept when it is not indexed yet (a read parses it on demand) and its
-    own person edges match the turn's people (``_unindexed_by_people``); that needs the turn's clauses, so a scope in
-    hand without ``state`` keeps only what it names.
-
     Raises:
-        PermissionVerificationUnavailableError: the node kinds or the person edges could not be read.
+        PermissionVerificationUnavailableError: the node kinds could not be read.
     """
     if people is None:
         return None
-    return (await _held(people, state, graph_provider, org_id, node_ids))[0]
+    return (await _held_by_scope(people, state, graph_provider, org_id, node_ids))[0]
 
 
-async def _held(
+async def _held_by_scope(
     people: SelectionScope,
     state: dict[str, Any] | None,
     graph_provider: IGraphDBProvider,
     org_id: str,
     node_ids: Iterable[str],
-) -> tuple[set[str], dict[str, int]]:
-    """``ids_by_people_scope``'s answer, and the content records it refused that are indexed now, with the time each
-    was last indexed (``ids_by_turn_people`` reads the scope again for one indexed after it was read)."""
+) -> tuple[set[str], list[str]]:
+    """``ids_by_people_scope``'s answer, and the content records of the turn's org it refused: the only ids the people
+    lookup is asked about (an id the org has no live node for is never sent to it)."""
     # No stored id holds a NUL byte (PostgreSQL text refuses one), so such an id names nothing: refused unread.
     ids = [i for i in dict.fromkeys(node_ids) if i and "\x00" not in i]
     kept = {i for i in ids if i in people.records}
     rest = [i for i in ids if i not in kept]
     if not rest:
-        return kept, {}
+        return kept, []
     from app.agents.actions.knowledge_graph.ops.people_args import _org_bound
     from app.agents.actions.knowledge_graph.ops.scope import chat_attachment_ids
     from app.config.constants.arangodb import CollectionNames
@@ -253,7 +251,7 @@ async def _held(
             asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
             rows = await graph_provider.get_nodes_by_field_in(
                 CollectionNames.RECORDS.value, "id", asked,
-                return_fields=list(_RECORD_FIELDS), raise_on_error=True,
+                return_fields=["id", "isFile", "mimeType"], raise_on_error=True,
             ) if asked else []
     except PermissionVerificationUnavailableError:
         raise
@@ -266,43 +264,10 @@ async def _held(
     }
     # This org's record groups and apps, and its folders: kept. An id this org has no live node for (another org's, a
     # trashed or a guessed one) names nothing the turn may show: refused, as the tools' own checks would refuse it.
-    # Any other record is outside the people, unless it is not indexed yet and its own edges match them.
+    # Any other record is outside the people.
     containers = (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
     kept |= {i for i in rest if kinds.get(i) in containers or (i in records and is_folder_record(records[i]))}
-    content = [i for i in rest if i not in kept and i in records]
-    unindexed = [i for i in content if _awaits_parse(records[i])]
-    if unindexed and state is not None:
-        kept |= await _unindexed_by_people(state, graph_provider, org_id, unindexed)
-    misses = {
-        i: at for i in content
-        if i not in kept and (at := _indexed_at(records[i])) is not None
-    }
-    return kept, misses
-
-
-def _awaits_parse(row: Mapping[str, Any]) -> bool:
-    """A live content record, neither a placeholder, internal nor chat content, that no index holds yet and that a
-    read may parse on demand (``parse_now.ELIGIBLE_STATUSES``). Anything unknown is not. Whose org it is, the store's
-    predicate decides (``_unindexed_by_people``)."""
-    from app.modules.authz.chat_content_access import is_chat_content
-    from app.modules.pipeline.parse_now import ELIGIBLE_STATUSES
-
-    return (
-        is_live_record(row)
-        and row.get("isPlaceholder") is not True and row.get("isInternal") is not True and not is_chat_content(row)
-        and not is_searchable_record(row) and row.get("indexingStatus") in ELIGIBLE_STATUSES
-    )
-
-
-def _indexed_at(row: Mapping[str, Any]) -> int | None:
-    """When a live, indexed record was last indexed; None for any other record or an unreadable time. It only makes
-    the gate read the turn's scope again, which reads the turn's org alone."""
-    at = row.get("lastIndexTimestamp")
-    if not is_live_record(row) or not is_searchable_record(row):
-        return None
-    if isinstance(at, bool) or not isinstance(at, (int, float)):
-        return None
-    return int(at)
+    return kept, [i for i in rest if i not in kept and i in records]
 
 
 async def _org_node_kinds(graph_provider: IGraphDBProvider, org_id: str, node_ids: list[str]) -> dict[str, str]:
@@ -326,55 +291,6 @@ async def _org_node_kinds(graph_provider: IGraphDBProvider, org_id: str, node_id
                 raise PermissionVerificationUnavailableError()
             found.update(page)
     return found
-
-
-async def _unindexed_by_people(
-    state: dict[str, Any],
-    graph_provider: IGraphDBProvider,
-    org_id: str,
-    record_ids: list[str],
-) -> set[str]:
-    """Of ``record_ids`` (records not indexed yet), those whose own person edges match every one of the turn's people
-    clauses: the clauses resolved as the search resolves them (``resolve_people_refs``: the org's people, the roles'
-    edge types, ``self`` as the token's user) and the engine's per-record predicate (``admitted_by_kinds``), read in
-    the graph store for this org only. No access check: the caller's decides.
-
-    Raises:
-        PermissionVerificationUnavailableError: the clauses or the edges could not be read, or another org is bound.
-    """
-    clauses = turn_people_clauses(state)
-    if not clauses:
-        return set()
-    from app.agents.actions.knowledge_graph.ops.people_args import (
-        _org_bound,
-        _self_user_id,
-    )
-    from app.modules.retrieval.people_filter import resolve_people_refs
-    from app.modules.retrieval.record_filter import budget
-    from app.modules.retrieval.record_filter.engine import admitted_by_kinds
-    from app.modules.retrieval.record_filter.kinds import PeopleKind
-    from app.services.graph_db.common.record_filter_spec import PeopleSpec
-
-    bound = org_context.bound_org_id()
-    if not org_id or (bound is not None and bound != org_id):
-        raise PermissionVerificationUnavailableError()
-    size = budget.page_size()
-    admitted: set[str] = set()
-    try:
-        with _org_bound(org_id):
-            refs = await resolve_people_refs(
-                graph_provider, org_id=org_id, user_id=_self_user_id(state), clauses=clauses,
-            )
-            if refs is None:
-                return set()
-            kinds = [PeopleKind(PeopleSpec.from_ref(ref)) for ref in refs]
-            for start in range(0, len(record_ids), size):
-                admitted |= await admitted_by_kinds(graph_provider, org_id, kinds, record_ids[start:start + size])
-    except PermissionVerificationUnavailableError:
-        raise
-    except Exception as exc:  # a malformed clause or a failed read: never answered as "no match" or "all"
-        raise PermissionVerificationUnavailableError() from exc
-    return admitted
 
 
 def admits_record(people: SelectionScope | None, record_id: str | None) -> bool:

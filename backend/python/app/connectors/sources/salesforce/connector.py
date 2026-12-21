@@ -3709,7 +3709,7 @@ class SalesforceConnector(SalesforcePermissionsMixin, BaseConnector):
             assignee_email=owner.get("Email"),
             creator_name=created_by.get("Name"),
             creator_email=created_by.get("Email"),
-            due_date_timestamp=_parse_salesforce_timestamp(task_row.ActivityDate),
+            due_date=_parse_salesforce_timestamp(task_row.ActivityDate),
             source_created_at=_parse_salesforce_timestamp(task_row.CreatedDate),
             source_updated_at=_parse_salesforce_timestamp(task_row.LastModifiedDate),
             preview_renderable=False,

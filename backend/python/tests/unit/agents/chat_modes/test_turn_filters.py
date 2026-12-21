@@ -186,7 +186,7 @@ async def test_the_prefetch_is_given_a_check_over_the_turns_state() -> None:
     with patch("app.agents.chat_modes.setup.prefetch_retrieval", started), \
             patch("app.agents.chat_modes.setup.spawn_in_request", side_effect=lambda coro: coro), \
             patch("app.agents.chat_modes.setup.admission_from_state", return_value=None), \
-            patch("app.agents.chat_modes.setup.ids_by_turn_people", gate):
+            patch("app.agents.chat_modes.setup.ids_by_turn_filters", gate):
         await start_prefetch(  # type: ignore[misc]
             setup, context, SimpleNamespace(prefetch_retrieval=True), retrieval_service=object(),  # type: ignore[arg-type]
             graph_provider=graph, is_multimodal_llm=False, log=logging.getLogger("test"),

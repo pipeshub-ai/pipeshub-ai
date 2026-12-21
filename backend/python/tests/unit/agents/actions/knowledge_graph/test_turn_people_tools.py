@@ -43,6 +43,7 @@ from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
 from app.agents.actions.knowledge_graph.ops.people_args import PeopleArgs
 from app.agents.actions.knowledge_graph.ops.scope import (
     NODE_NOT_FOUND_MESSAGE,
+    OUTSIDE_FILTERS_MESSAGE,
     ids_outside_scope,
     ids_within_scope,
     list_selected_nodes,
@@ -118,9 +119,15 @@ def _entity_state(person: str | None, candidates: dict[str, list[str]], **extra:
     }
 
 
+# The direct people lookup for a record the scope misses, kept before ``_wiring`` stands it in for every test here.
+_MATCHING_TURN_PEOPLE = turn_people._matching_turn_people
+
+
 @pytest.fixture(autouse=True)
 def _wiring(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(entity_filters, "get_entity_access_context", AsyncMock(return_value=CONTEXT))
+    # Every record here was indexed when the turn began, so the scope misses none (test_turn_filters_by_id covers one it misses).
+    monkeypatch.setattr(turn_people, "_matching_turn_people", AsyncMock(return_value=set()))
     monkeypatch.setattr(entity_records, "resolve_frontend_url", AsyncMock(return_value=None))
     monkeypatch.setattr(entity_records, "cite_listed_records", AsyncMock(return_value={}))
 
@@ -227,6 +234,8 @@ class TestFetchRecord:
             "retrieval_service": FakeRecordFilter(), "attachments": [{"recordId": r} for r in attached],
         }
         graph = AsyncMock()
+        graph.check_access = AsyncMock(side_effect=_grant_asked)
+        graph.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
         # ``uploads`` are the ids the graph holds as this org's chat uploads.
         graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda _coll, _field, ids, **_: [
             {"id": r, "orgId": "org-1", "origin": "UPLOAD", "connectorId": "attachments_org-1"}
@@ -256,9 +265,9 @@ class TestFetchRecord:
         assert read.await_args.kwargs["record_ids"] == [DOM_REC]
         assert f"content of {DOM_REC}" in str(output.data)
         assert f"content of {ROB_REC}" not in str(output.data)
-        # Answered as an id that does not exist, without saying why.
-        assert "not available" in str(output.data) and ROB_REC in str(output.data)
-        assert "people" not in str(output.data).lower() and "author" not in str(output.data).lower()
+        # A record the user can read that the turn's people leave out is said to be outside the filters.
+        assert "outside the filters" in str(output.data) and ROB_REC in str(output.data)
+        assert "author" not in str(output.data).lower()
 
     async def test_a_filter_naming_nobody_reads_nothing(self) -> None:
         output, read, _ = await self._run(NOBODY)
@@ -408,7 +417,7 @@ class TestNavigate:
         assert ok, text
         assert ROB_REC not in text
 
-    async def test_opening_a_record_outside_the_turns_people_reads_as_not_found(self) -> None:
+    async def test_opening_a_record_outside_the_turns_people_says_it_is_outside_the_filters(self) -> None:
         state = _kg_state(DOMINIC)
         view = NavigationView(
             current=NodeRef(id=ROB_REC, name="Runbook", node_type="record", sub_type="TICKET", is_record=True),
@@ -418,7 +427,7 @@ class TestNavigate:
             "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate", new=AsyncMock(return_value=view),
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id=ROB_REC)
-        assert (ok, text) == (False, NODE_NOT_FOUND_MESSAGE)
+        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
 
 
 class TestNavigateAndLookupTextKeepToThePeople:
@@ -497,10 +506,19 @@ class TestNavigateById:
         ):
             return await KnowledgeGraph(state=state).navigate(node_id=node_id)
 
-    async def test_a_record_outside_the_people_is_refused_as_not_found_before_listing(self) -> None:
-        assert await self._open(DOMINIC, ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
+    async def test_a_record_outside_the_people_is_refused_before_listing(self) -> None:
+        assert await self._open(DOMINIC, ROB_REC) == (True, OUTSIDE_FILTERS_MESSAGE)
 
-    async def test_a_copy_found_by_key_outside_the_people_is_not_named(self) -> None:
+    async def test_a_record_the_user_cannot_open_reads_as_not_found(self) -> None:
+        state = _kg_state(DOMINIC)
+        state["graph_provider"].check_access = AsyncMock(return_value=AccessCheck(node_ids=frozenset()))
+        with patch(
+            "app.agents.actions.knowledge_graph.navigator.GraphNavigator.navigate",
+            new=AsyncMock(side_effect=AssertionError("must be refused before the listing")),
+        ):
+            assert await KnowledgeGraph(state=state).navigate(node_id=ROB_REC) == (False, NODE_NOT_FOUND_MESSAGE)
+
+    async def test_a_copy_found_by_key_outside_the_people_is_said_to_be_outside_and_not_named(self) -> None:
         state = _kg_state(DOMINIC)
         match = SimpleNamespace(id=ROB_REC, name="Robert's runbook", connector_name="Jira")
         with patch(
@@ -508,8 +526,9 @@ class TestNavigateById:
             new=AsyncMock(return_value=SimpleNamespace(matches=[match])),
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id="OPS-12")
-        assert not ok
-        assert ROB_REC not in text and "runbook" not in text and "outside" not in text
+        # The person can open it, so the answer is the one a read by id gets; it still names nothing.
+        assert (ok, text) == (True, OUTSIDE_FILTERS_MESSAGE)
+        assert ROB_REC not in text and "runbook" not in text
 
 
 class TestListFiles:
@@ -936,20 +955,24 @@ RECORD_NODES.update({
 
 
 class FakePeoplePredicate:
-    """``record_filter_matching`` as every store answers it: a record of ``org_id`` holding one of the spec's edge
-    types to one of its users. Records the orgs it was read for and the org bound at the time."""
+    """``get_record_ids_matching`` as every store answers it: a live record of ``org_id`` (not a placeholder or
+    internal) on which every person ref holds, through an edge of the ref's types to one of its users. Records the
+    orgs it was read for and the org bound at the time."""
 
     def __init__(self, edges: dict[str, list[tuple[str, str]]] | None = None) -> None:
         self.edges = _UNINDEXED_EDGES if edges is None else edges
         self.calls: list[tuple[str, str | None, list[str]]] = []
 
-    async def __call__(self, org_id: str, spec: Any, record_ids: list[str]) -> set[str]:  # noqa: ANN401
+    async def __call__(self, record_ids: list[str], org_id: str, *, people: list[dict]) -> frozenset[str]:
         self.calls.append((org_id, org_context.bound_org_id(), list(record_ids)))
-        return {
+        def plain(r: str) -> bool:
+            row = RECORD_NODES.get(r, {})
+            return not any(row.get(f) is True for f in ("isDeleted", "isPlaceholder", "isInternal"))
+        return frozenset(
             r for r in record_ids
-            if _ORG_OF.get(r, "org-1") == org_id
-            and any(t in spec.out_types and u in spec.user_ids for t, u in self.edges.get(r, []))
-        }
+            if _ORG_OF.get(r, "org-1") == org_id and plain(r)
+            and all(any(t in ref["outTypes"] and u in ref["userIds"] for t, u in self.edges.get(r, [])) for ref in people)
+        )
 
 
 async def _refs(_graph: Any, *, org_id: str, user_id: str, clauses: list[dict]) -> list[dict] | None:  # noqa: ANN401
@@ -967,6 +990,7 @@ async def _refs(_graph: Any, *, org_id: str, user_id: str, clauses: list[dict]) 
 @pytest.fixture
 def predicate(monkeypatch: pytest.MonkeyPatch) -> FakePeoplePredicate:
     monkeypatch.setattr("app.modules.retrieval.people_filter.resolve_people_refs", _refs)
+    monkeypatch.setattr(turn_people, "_matching_turn_people", _MATCHING_TURN_PEOPLE)
     return FakePeoplePredicate()
 
 
@@ -974,13 +998,14 @@ def _unindexed_state(person: str | None, predicate: FakePeoplePredicate, *, role
     state = _kg_state(person)
     if person:
         state["filters"]["people"] = [{"roles": list(roles), "ids": [person]}]
-    state["graph_provider"].record_filter_matching = predicate
+    state["graph_provider"].get_record_ids_matching = predicate
     return state
 
 
-class TestUnindexedRecordsUnderPeople:
+class TestRecordsTheScopeMissesUnderPeople:
     """The production case: a Confluence page still QUEUED, linked AUTHORED_BY to the filtered person, was refused by
-    every tool that reaches records by id, so ``fetch_record`` never reached parse-now."""
+    every tool that reaches records by id, so ``fetch_record`` never reached parse-now. A record the scope misses is
+    asked about directly (``get_record_ids_matching``), for the turn's org only."""
 
     @pytest.mark.parametrize("status", ["QUEUED", "AUTO_INDEX_OFF", "NOT_STARTED", "FAILED", "IN_PROGRESS"])
     async def test_an_unindexed_record_by_the_person_is_admitted(self, predicate: FakePeoplePredicate, status: str) -> None:
@@ -1008,23 +1033,20 @@ class TestUnindexedRecordsUnderPeople:
         state["filters"]["people"] = [{"roles": ["author"], "ids": [ROBERT]}, {"roles": ["editor"], "ids": [DOMINIC]}]
         assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) == {Q_ROB}
 
-    async def test_another_orgs_record_is_refused_before_its_edges_are_read(self, predicate: FakePeoplePredicate) -> None:
+    async def test_another_orgs_record_is_refused(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(DOMINIC, predicate)
         assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_OTHER_ORG]) == set()
-        assert predicate.calls == []
+        assert all(org == "org-1" for org, _, _ in predicate.calls)
 
     async def test_the_edges_are_read_for_the_turns_org_inside_it(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(DOMINIC, predicate)
         await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
         assert [(org, bound) for org, bound, _ in predicate.calls] == [("org-1", "org-1")]
 
-    @pytest.mark.parametrize("record_id", [Q_GONE, Q_STUB, Q_EMPTY, Q_NO_STATUS])
-    async def test_a_record_no_read_could_parse_is_refused_and_not_asked(
-        self, predicate: FakePeoplePredicate, record_id: str,
-    ) -> None:
+    @pytest.mark.parametrize("record_id", [Q_GONE, Q_STUB])
+    async def test_a_trashed_or_placeholder_record_is_refused(self, predicate: FakePeoplePredicate, record_id: str) -> None:
         state = _unindexed_state(DOMINIC, predicate)
         assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [record_id]) == set()
-        assert predicate.calls == []
 
     async def test_a_filter_naming_nobody_admits_no_unindexed_record(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(NOBODY, predicate)
@@ -1032,7 +1054,7 @@ class TestUnindexedRecordsUnderPeople:
 
     async def test_an_edge_read_that_fails_fails_closed(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(DOMINIC, predicate)
-        state["graph_provider"].record_filter_matching = AsyncMock(side_effect=RuntimeError("graph down"))
+        state["graph_provider"].get_record_ids_matching = AsyncMock(side_effect=RuntimeError("graph down"))
         with pytest.raises(PermissionVerificationUnavailableError):
             await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM])
 
@@ -1050,12 +1072,10 @@ class TestUnindexedRecordsUnderPeople:
         assert held == {DOM_REC}
         assert predicate.calls == []
 
-    async def test_indexed_records_are_decided_by_the_scope_alone(self, predicate: FakePeoplePredicate) -> None:
-        # Regression: an indexed record keeps the engine's answer; the predicate is never asked about it.
+    async def test_an_indexed_record_outside_the_people_stays_refused(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(DOMINIC, predicate)
         held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [DOM_REC, ROB_REC, "folder-1"])
         assert held == {DOM_REC, "folder-1"}
-        assert predicate.calls == []
 
     async def test_a_turn_without_people_reads_nothing(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(None, predicate)
@@ -1071,7 +1091,7 @@ class TestUnindexedRecordsReachTheTools:
         graph = AsyncMock()
         graph.get_nodes_by_field_in = AsyncMock(side_effect=_record_rows)
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "ukey"})
-        graph.record_filter_matching = predicate
+        graph.get_record_ids_matching = predicate
         graph.org_node_kinds = AsyncMock(side_effect=_org_node_kinds)
         tool_state = {
             "org_id": "org-1", "user_id": "user-1", "filters": {"kb": [], "people": _people(DOMINIC)},
@@ -1104,7 +1124,7 @@ class TestUnindexedRecordsReachTheTools:
         graph.config_service = None
         access.serve(graph)
         graph.get_document = AsyncMock(return_value={"id": Q_DOM, "orgId": "org-1", **doc})
-        graph.record_filter_matching = predicate
+        graph.get_record_ids_matching = predicate
         graph.org_node_kinds = AsyncMock(side_effect=_org_node_kinds)
         config = MagicMock()
         config.get_config = AsyncMock(return_value={})
@@ -1222,7 +1242,8 @@ class TestIdsTheOrgHasNoNodeFor:
         state = _unindexed_state(DOMINIC, predicate)
         held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [node_id, DOM_REC])
         assert held == {DOM_REC}
-        assert predicate.calls == []
+        # The people lookup for what the scope misses reads the turn's org alone, so it finds nothing here either.
+        assert {(org, bound) for org, bound, _ in predicate.calls} <= {("org-1", "org-1")}
         asked_rows = [i for call in state["graph_provider"].get_nodes_by_field_in.await_args_list for i in call.args[2]]
         assert node_id not in asked_rows
 
@@ -1266,6 +1287,12 @@ class TestIdsTheOrgHasNoNodeFor:
         )
         with pytest.raises(PermissionVerificationUnavailableError):
             await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [JIRA])
+
+
+def _grant_existing(_user_key: str, org_id: str, node_ids: Any = (), **_: object) -> AccessCheck:  # noqa: ANN401
+    """The access check as the stores answer it: only nodes of ``org_id`` that exist are ever readable."""
+    ids = frozenset(i for i in (node_ids or ()) if i in _org_node_kinds(org_id, [i]))
+    return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
 
 
 class TestUnknownIdsReadTheSameInEveryTool:
@@ -1314,6 +1341,7 @@ class TestUnknownIdsReadTheSameInEveryTool:
         texts = []
         for person in (DOMINIC, None):
             state = _kg_state(person)
+            state["graph_provider"].check_access = AsyncMock(side_effect=_grant_existing)
             view = NavigationView(
                 current=None, breadcrumbs=[], rows=[], related=[], pagination=None, web_url=None,
                 indexing_status=None, connector=None,
@@ -1327,6 +1355,7 @@ class TestUnknownIdsReadTheSameInEveryTool:
     async def test_navigate_opening_another_orgs_id_reads_as_not_found(self) -> None:
         # Were a listing ever to hand back another org's node, the gate answers what an unknown id gets.
         state = _kg_state(DOMINIC)
+        state["graph_provider"].check_access = AsyncMock(side_effect=_grant_existing)
         view = NavigationView(
             current=NodeRef(id=F_ORG2, name="Payroll", node_type="folder", sub_type=None, is_record=True),
             breadcrumbs=[], rows=[], related=[], pagination=None, web_url=None, indexing_status=None, connector=None,
@@ -1363,198 +1392,6 @@ class TestUnknownIdsReadTheSameInEveryTool:
             state, state["graph_provider"], "ukey", "org-1", [DOM_REC, R_ORG2, F_ORG2, "guessed-id"],
         )
         assert inside == {DOM_REC}
-
-
-# ---------------------------------------------------------------------------
-# The kept scope and a record indexed mid-turn
-# ---------------------------------------------------------------------------
-
-
-class LateRecordFilter(FakeRecordFilter):
-    """The engine over a world where ``late`` records join Dominic's once they are indexed."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.late: set[str] = set()
-
-    async def allowed_scope(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        scope = await super().allowed_scope(*args, **kwargs)
-        if not self.late or scope.checked is None:
-            return scope
-        checked = {**scope.checked, **{f"v-{r}": r for r in sorted(self.late)}}
-        return frozen_scope(checked=checked, accessible=checked, record_level=True, people_filtered=True)
-
-
-class TestKeptScopeAndRecordsIndexedMidTurn:
-    def _state(self, predicate: FakePeoplePredicate) -> dict:
-        state = _unindexed_state(DOMINIC, predicate)
-        state["retrieval_service"] = LateRecordFilter()
-        return state
-
-    async def test_a_record_indexed_after_the_scope_was_read_is_admitted(self, predicate: FakePeoplePredicate) -> None:
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-        state = self._state(predicate)
-        assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [DOM_REC]) == {DOM_REC}
-        # The page is indexed mid-turn: the engine now lists it, and the kept scope does not.
-        RECORD_NODES["r-late"] = {"id": "r-late", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
-                                  "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1}
-        state["retrieval_service"].late.add("r-late")
-        try:
-            held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late", DOM_REC])
-            assert held == {"r-late", DOM_REC}
-            assert len(state["retrieval_service"].calls) == 2
-            # Kept again: the next call reads nothing more.
-            assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late"]) == {"r-late"}
-            assert len(state["retrieval_service"].calls) == 2
-        finally:
-            del RECORD_NODES["r-late"]
-
-    async def test_a_miss_indexed_before_the_scope_is_refused_without_reading_it_again(
-        self, predicate: FakePeoplePredicate,
-    ) -> None:
-        state = self._state(predicate)
-        RECORD_NODES["r-old"] = {"id": "r-old", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
-                                 "lastIndexTimestamp": 1_000}
-        try:
-            assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-old"]) == set()
-            assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-old"]) == set()
-        finally:
-            del RECORD_NODES["r-old"]
-        assert len(state["retrieval_service"].calls) == 1
-
-    async def test_a_late_miss_outside_the_people_is_read_again_once(self, predicate: FakePeoplePredicate) -> None:
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-        state = self._state(predicate)
-        await turn_people_scope(state)
-        RECORD_NODES["r-new-rob"] = {"id": "r-new-rob", "isFile": True, "mimeType": "text/html",
-                                     "indexingStatus": "COMPLETED", "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1}
-        try:
-            for _ in range(3):
-                held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-new-rob"])
-                assert held == set()
-        finally:
-            del RECORD_NODES["r-new-rob"]
-        assert len(state["retrieval_service"].calls) == 2
-
-    async def test_a_late_miss_with_no_index_time_is_refused_without_reading_it_again(
-        self, predicate: FakePeoplePredicate,
-    ) -> None:
-        state = self._state(predicate)
-        RECORD_NODES["r-no-time"] = {"id": "r-no-time", "isFile": True, "indexingStatus": "COMPLETED"}
-        try:
-            assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-no-time"]) == set()
-        finally:
-            del RECORD_NODES["r-no-time"]
-        assert len(state["retrieval_service"].calls) == 1
-
-    async def test_a_reread_that_fails_raises_and_the_next_call_reads_again(self, predicate: FakePeoplePredicate) -> None:
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-        state = self._state(predicate)
-        await turn_people_scope(state)
-        RECORD_NODES["r-late"] = {"id": "r-late", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
-                                  "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1}
-        engine = state["retrieval_service"]
-        engine.late.add("r-late")
-        working = engine.allowed_scope
-        engine.allowed_scope = AsyncMock(side_effect=RuntimeError("engine down"))
-        try:
-            with pytest.raises(RuntimeError):
-                await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late"])
-            # The outage is over: the record is read again, not left refused for the rest of the turn.
-            engine.allowed_scope = working
-            assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late"]) == {"r-late"}
-        finally:
-            del RECORD_NODES["r-late"]
-
-
-    async def test_a_scope_another_call_refreshed_meanwhile_is_used(self, predicate: FakePeoplePredicate) -> None:
-        """Calls of one turn share the kept scope. If another call reads it again while this one classifies its ids,
-        this call answers by the newer scope, not by the one it started with."""
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-        state = self._state(predicate)
-        await turn_people_scope(state)
-        RECORD_NODES["r-late"] = {"id": "r-late", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
-                                  "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 1}
-        state["retrieval_service"].late.add("r-late")
-
-        async def rows_while_another_call_refreshes(*args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
-            await turn_people_scope(state, fresh=True)
-            return _record_rows(*args, **kwargs)
-
-        state["graph_provider"].get_nodes_by_field_in = AsyncMock(side_effect=rows_while_another_call_refreshes)
-        try:
-            held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-late"])
-        finally:
-            del RECORD_NODES["r-late"]
-        assert held == {"r-late"}
-
-
-    async def test_a_record_indexed_after_the_refreshed_scope_is_read_again(self, predicate: FakePeoplePredicate) -> None:
-        """Another call refreshes the kept scope meanwhile, and a record is indexed after that refresh: this call reads
-        the scope again for it, as it would against its own scope."""
-        from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-        state = self._state(predicate)
-        await turn_people_scope(state)
-        RECORD_NODES["r-later"] = {"id": "r-later", "isFile": True, "mimeType": "text/html", "indexingStatus": "COMPLETED",
-                                   "lastIndexTimestamp": get_epoch_timestamp_in_ms() + 60_000}
-        engine = state["retrieval_service"]
-
-        async def rows_while_another_call_refreshes(*args: Any, **kwargs: Any) -> list[dict]:  # noqa: ANN401
-            await turn_people_scope(state, fresh=True)
-            engine.late.add("r-later")
-            return _record_rows(*args, **kwargs)
-
-        state["graph_provider"].get_nodes_by_field_in = AsyncMock(side_effect=rows_while_another_call_refreshes)
-        try:
-            held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ["r-later"])
-        finally:
-            del RECORD_NODES["r-later"]
-        assert held == {"r-later"}
-        assert len(engine.calls) == 3
-
-
-    @pytest.mark.parametrize("same_ms", [False, True], ids=["apart", "same-millisecond"])
-    async def test_an_older_read_finishing_last_keeps_the_newer_scope(
-        self, predicate: FakePeoplePredicate, monkeypatch: pytest.MonkeyPatch, same_ms: bool,
-    ) -> None:
-        """Two calls read the scope again at once; the one that started first finishes last. The newer scope stays
-        kept, so a record only it holds is not lost while its index time stays marked as re-checked. The order is
-        the order the reads began, even within one millisecond."""
-        import asyncio
-        import itertools
-
-        clock = itertools.count(1_000_000)
-        monkeypatch.setattr(
-            turn_people, "get_epoch_timestamp_in_ms", (lambda: 1_000_000) if same_ms else (lambda: next(clock)),
-        )
-        state = self._state(predicate)
-        await turn_people_scope(state)
-        engine = state["retrieval_service"]
-        working = engine.allowed_scope
-        release = asyncio.Event()
-        started = asyncio.Event()
-
-        async def older_waits(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-            scope = await working(*args, **kwargs)
-            started.set()
-            await release.wait()
-            return scope
-
-        engine.allowed_scope = older_waits
-        older = asyncio.create_task(turn_people_scope(state, fresh=True))
-        await started.wait()
-        engine.allowed_scope = working
-        engine.late.add("r-late")
-        newer = await turn_people_scope(state, fresh=True)
-        release.set()
-        await older
-        assert "r-late" in newer.records
-        assert "r-late" in state[turn_people.TURN_PEOPLE_SCOPE_KEY].people.records
 
 
 class TestIdsWithANulByte:

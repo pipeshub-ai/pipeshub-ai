@@ -1,11 +1,11 @@
 """Adversarial and differential cases for the turn's people gate (``turn_people.ids_by_turn_people``).
 
-The gate keeps a content record only when the turn's people admit it, or when it is a live record of the turn's org, not
-indexed yet, whose own person edges match the clauses; it keeps the org's folders, record groups and apps; it refuses
-every other id. These cases feed it large and hostile batches, odd records and odd store answers, and compare it with a
+The gate keeps a content record only when the turn's people scope names it, or when it is a live record of the turn's org
+(not a placeholder or internal) whose own person edges match the clauses, asked about directly
+(``get_record_ids_matching``); it keeps the org's folders, record groups and apps; it refuses every other id. These cases feed it large and hostile batches, odd records and odd store answers, and compare it with a
 plain reference model of that rule over generated worlds (fixed seeds, so a failure replays).
 
-The fixtures (records, edges, orgs, the engine and the store's predicate) are ``test_turn_people_tools``'s.
+The fixtures (records, edges, orgs, the engine and the store's people lookup) are ``test_turn_people_tools``'s.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import pytest
 from app.agents.actions.knowledge_graph.ops import turn_people
 from app.core import org_context
 from app.modules.retrieval.record_filter import budget
+from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
 from tests.unit.agents.actions.knowledge_graph import test_turn_people_tools as kg
 
 SEED = 20261219
@@ -98,7 +99,7 @@ class TestLargeAndHostileBatches:
         assert set(kinds.bound) == {"org-1"}
         assert {org for org, _, _ in predicate.calls} == {"org-1"}
         assert {bound for _, bound, _ in predicate.calls} == {"org-1"}
-        assert max(len(asked) for _, _, asked in predicate.calls) <= size
+        assert max(len(asked) for _, _, asked in predicate.calls) <= RECORDS_MATCHING_MAX_IDS
         # Rows are read only for the ids the store named as this org's records.
         read = {i for call in state["graph_provider"].get_nodes_by_field_in.await_args_list for i in call.args[2]}
         assert not any(i.startswith(("bulk-o-", "bulk-g-")) for i in read)
@@ -110,7 +111,9 @@ class TestLargeAndHostileBatches:
         graph = state["graph_provider"]
         assert graph.org_node_kinds.await_count == 1
         assert graph.get_nodes_by_field_in.await_count == 1
-        assert len(predicate.calls) == 1
+        # Only this org's records the scope misses are asked about (300 here), never another org's or a guessed id.
+        assert len(predicate.calls) == math.ceil(300 / RECORDS_MATCHING_MAX_IDS)
+        assert not any(i.startswith(("bulk-o-", "bulk-g-")) for _, _, asked in predicate.calls for i in asked)
 
     async def test_an_unbound_call_binds_the_turns_org_for_every_read(self, predicate: kg.FakePeoplePredicate) -> None:
         assert org_context.bound_org_id() is None
@@ -123,11 +126,7 @@ class TestLargeAndHostileBatches:
 
 
 class TestOddRecordsAndOddAnswers:
-    @pytest.mark.parametrize("extra", [
-        {"isInternal": True}, {"connectorName": "ATTACHMENTS"}, {"recordType": "ARTIFACT"}, {"isPlaceholder": True},
-        {"isDeleted": True}, {"indexingStatus": "COMPLETED"}, {"indexingStatus": "PASSWORD_PROTECTED"},
-        {"indexingStatus": "queued"},
-    ])
+    @pytest.mark.parametrize("extra", [{"isInternal": True}, {"isPlaceholder": True}, {"isDeleted": True}])
     async def test_an_odd_unindexed_record_is_not_admitted(self, predicate: kg.FakePeoplePredicate, extra: dict) -> None:
         kg.RECORD_NODES["odd"] = {**kg._pending("odd"), **extra}
         kg._UNINDEXED_EDGES["odd"] = [("AUTHORED_BY", kg.DOMINIC)]
@@ -174,9 +173,8 @@ class TestOddRecordsAndOddAnswers:
 # Differential: the gate against a reference model of its rule, over generated worlds
 # ---------------------------------------------------------------------------
 
-# Written out here, not imported, so the model does not share the code it checks.
-_PARSE_ON_REQUEST = {"NOT_STARTED", "QUEUED", "IN_PROGRESS", "AUTO_INDEX_OFF", "FAILED"}
-_STATUSES = [*_PARSE_ON_REQUEST, "COMPLETED", "EMPTY", "PASSWORD_PROTECTED", "queued", None]
+_STATUSES = ["NOT_STARTED", "QUEUED", "IN_PROGRESS", "AUTO_INDEX_OFF", "FAILED", "COMPLETED", "EMPTY",
+             "PASSWORD_PROTECTED", "queued", None]
 _ENGINE = {kg.DOMINIC: {kg.DOM_REC}, kg.ROBERT: {kg.ROB_REC}}  # the indexed records each wrote (``FakeRecordFilter``)
 _FIXED = [kg.DOM_REC, kg.ROB_REC, "r-rob2", "folder-1", kg.JIRA, "rg-1", "kb-1", kg.Q_DOM, kg.Q_ROB, kg.Q_OTHER_ORG,
           kg.Q_GONE, kg.Q_STUB, kg.Q_EMPTY, kg.Q_NO_STATUS, kg.R_ORG2, kg.F_ORG2, "app-of-org-2", "guessed-1", "guessed-2",
@@ -204,7 +202,8 @@ def _generate(rnd: random.Random, world: int) -> list[str]:
 
 def _expected(person: str | None, ids: list[str]) -> set[str] | None:
     """The rule, plainly: None without people; else the org-1 ids that are the engine's records for the person, an
-    org-1 app or record group, a live org-1 folder, or a live org-1 record waiting to be parsed that the person wrote."""
+    org-1 app or record group, a live org-1 folder, or a live org-1 record (not a placeholder or internal, whatever its
+    indexing status) that the person wrote."""
     if person is None:
         return None
     kept = set()
@@ -217,7 +216,7 @@ def _expected(person: str | None, ids: list[str]) -> set[str] | None:
             continue
         if row.get("isFile") is False:
             kept.add(i)
-        elif (row.get("indexingStatus") in _PARSE_ON_REQUEST and not row.get("isPlaceholder") and not row.get("isInternal")
+        elif (not row.get("isPlaceholder") and not row.get("isInternal")
               and ("AUTHORED_BY", person) in kg._UNINDEXED_EDGES.get(i, [])):
             kept.add(i)
     return kept

@@ -127,6 +127,18 @@ describe('Request Context Middleware', () => {
       expect(req.context.requestId).to.equal('custom-request-id')
     })
 
+    it('drops the user id from a hashed legacy id whole, before the length cap', () => {
+      const nano = 'V1StGXR8_Z5jdHi6B-myT'
+      const hashed = `sha256:${'a'.repeat(64)}-${nano}`
+      const getStub = createMockRequest().get
+      getStub.withArgs('X-Request-ID').returns(hashed)
+      const req = createMockRequest({ get: getStub })
+
+      requestContextMiddleware(req, createMockResponse(), createMockNext())
+
+      expect(req.context.requestId).to.equal(`web-${nano}`)
+    })
+
     it('should sanitize a forged X-Request-ID before it reaches the context', () => {
       // CR/LF + a fake log line: the wiring must strip it, not store it verbatim.
       const getStub = sinon.stub()
