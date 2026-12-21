@@ -398,7 +398,7 @@ check "a path unit starts the helper when a request appears" "$units" "PathExist
 check "the service runs this helper once per request" "$units" "Type=oneshot"
 check "as root, with HOME set (systemd sets it only for a named user; install.sh needs it)" "$units" "User=root"
 check "with this helper" "$units" "ExecStart=/bin/bash $WORK/scripts/pipeshub-updater.sh"
-check "and room for a slow image pull" "$units" "TimeoutStartSec=3h"
+check "and no time limit that could stop a long Qdrant storage walk partway" "$units" "TimeoutStartSec=infinity"
 
 echo
 echo "updater_test: $PASS passed, $FAIL failed"

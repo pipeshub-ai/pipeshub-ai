@@ -290,8 +290,10 @@ systemd_units() { # args: path|service -> the unit file
     printf '%s\n' "[Unit]" "Description=Watch for a PipesHub one-click upgrade request in ${INBOX}" "" \
       "[Path]" "PathExists=${INBOX}/request" "Unit=${UNIT}.service" "" "[Install]" "WantedBy=multi-user.target"
   else
+    # No time limit, as under launchd: install.sh gives each slow step its own deadline (a Qdrant storage step waits
+    # up to QDRANT_STEP_READY_SECS, and a walk can take several), and stopping it partway is worse than waiting.
     printf '%s\n' "[Unit]" "Description=PipesHub one-click upgrade for ${COMPOSE_DIR}" "" \
-      "[Service]" "Type=oneshot" "User=root" "ExecStart=/bin/bash ${SCRIPT_PATH}" "TimeoutStartSec=3h"
+      "[Service]" "Type=oneshot" "User=root" "ExecStart=/bin/bash ${SCRIPT_PATH}" "TimeoutStartSec=infinity"
   fi
 }
 
