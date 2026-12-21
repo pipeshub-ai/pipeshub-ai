@@ -10821,6 +10821,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 async def ask(*, final: bool = False) -> None:
                     nonlocal reach
+                    full = len(pending) >= _APP_CHECK_CHUNK
                     if by_reach and pending:
                         if user_key and any(only_by_grant(r) for r in pending) and (held_ids := await grants()) is not None:
                             pending[:] = [r for r in pending if not only_by_grant(r) or str(r[3]) in held_ids]
@@ -10830,7 +10831,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                             sure = await confirmed(candidates)
                             found.extend(r[2:] for r in candidates if str(r[1][0]) in sure)
                             pending[:] = [r for r in pending if not (bool(r[1]) and str(r[1][0]) in sure)]
-                    if pending and (final or len(pending) >= _APP_CHECK_CHUNK):
+                    # A chunk full on entry goes now even if the set shrank it, or each new reached record would refill it and be
+                    # confirmed alone.
+                    if pending and (final or full):
                         found.extend(await decide([r[2:] for r in pending]))
                         pending.clear()
 

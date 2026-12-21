@@ -616,3 +616,22 @@ async def test_a_record_moved_after_the_set_was_read_is_asked_not_admitted(monke
     assert await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True) == {"v1": "r1"}
     assert sorted(provider.confirmed) == ["e-r1", "e-r2"]      # each confirmed once
     assert provider.check_access.await_args.kwargs["node_ids"] == ["r2"]
+
+
+@pytest.mark.asyncio
+async def test_records_the_set_cannot_admit_never_make_each_reached_record_its_own_confirmation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full chunk that the set only partly admits hands its rest to check_access at once, so later reached records batch again: a chunk
+    left one short after confirmation would otherwise confirm each new reached record alone."""
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 3)
+    monkeypatch.setattr(neo4j_provider, "_APP_CHECK_CHUNK", 3)
+    rows = [[False, ["eX"], False, "vx1", "x1"], [False, ["eX"], False, "vx2", "x2"],
+            *([False, ["eA"], False, f"v{i}", f"r{i}"] for i in range(1, 5))]
+    provider, sent = _neo4j_reach(rows, {})
+    _deciding(provider, denied=frozenset({"x2"}))
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+
+    assert found == {"vx1": "x1", "v1": "r1", "v2": "r2", "v3": "r3", "v4": "r4"}
+    assert sum(q.startswith("UNWIND $ids AS kh_id") for q in sent) == 2      # one per chunk of three read, not one per reached record
+    assert sorted(provider.confirmed) == ["e-r1", "e-r2", "e-r3", "e-r4"]
+    assert [c.kwargs["node_ids"] for c in provider.check_access.await_args_list] == [["x1", "x2"]]
