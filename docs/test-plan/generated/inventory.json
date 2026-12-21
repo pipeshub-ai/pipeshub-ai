@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4640,
- "claimedTests": 51045,
+ "claimedTests": 51047,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -24708,14 +24708,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 713,
-   "tests": 7133,
+   "tests": 7135,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 632
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6778
+    "unit": 6780
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -27257,7 +27257,7 @@
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-project-scope-names.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 9
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/chat/hooks/__tests__/use-rotating-hint.test.ts",
