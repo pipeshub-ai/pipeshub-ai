@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
-import type { CallerClient } from '../platform-events/events';
+import type { CallerClient, ClientChannel } from '../platform-events/events';
 import {
   applyOutboundContextCarriers,
   hasOutboundContextCarriers,
@@ -24,6 +24,8 @@ export interface RequestContextStore {
    * services, so the role lookup they make with the same bearer can show it came from /mcp.
    */
   mcpRelay?: string;
+  /** The channel of the edge request that started the chain, passed on by another service; for logs only. */
+  originChannel?: ClientChannel;
   /** Set with `orgId`, from the same verified token, and shown the same way. */
   userId?: string;
   /**
@@ -79,6 +81,26 @@ const LOG_CONTEXT_KEY_SET: ReadonlySet<string> = new Set(LOG_CONTEXT_KEYS);
 export const HEADER_REQUEST_ID = 'x-request-id';
 export const ENVELOPE_REQUEST_ID = 'requestId';
 export const ENVELOPE_ORG_ID = 'orgId';
+/** The kind of client that started the chain, passed on to every service (see `currentChannel`). */
+// Not `x-pipeshub-channel`, which usage classification reads: a passed-on channel is for logs only.
+export const HEADER_CHANNEL = 'x-pipeshub-origin-channel';
+export const ENVELOPE_CHANNEL = 'channel';
+/** The channels a service may pass on (the client channels). */
+const CHANNELS: ReadonlySet<string> = new Set<ClientChannel>([
+  'web',
+  'sdk',
+  'mcp',
+  'api',
+  'slack',
+  'cli',
+]);
+
+/** A passed-on channel, or undefined for anything else (`system` included). */
+export function knownChannel(value: unknown): ClientChannel | undefined {
+  return typeof value === 'string' && CHANNELS.has(value)
+    ? (value as ClientChannel)
+    : undefined;
+}
 export const NO_CONTEXT = '-';
 
 // `web-<nanoid:21>`; a legacy `<objectId:24>-<nanoid:21>` fits too
@@ -221,6 +243,13 @@ export function newAnonRoot(): string {
   return `anon-${randomUUID().replace(/-/g, '')}`;
 }
 
+/** The client channel that started the work in flight, for logs: passed on, else this request's own. Machine work has
+ * none: its `sys-` id says so. */
+export function currentChannel(): ClientChannel | undefined {
+  const ctx = storage.getStore();
+  return ctx?.originChannel ?? ctx?.client?.channel;
+}
+
 /** The id stamped into log lines: the root id, the same in every service. */
 export function currentDisplayId(): string {
   return storage.getStore()?.rootId ?? NO_CONTEXT;
@@ -236,15 +265,22 @@ export function injectRequestHeaders(
   headers: Record<string, string> = {},
 ): Record<string, string> {
   const ctx = storage.getStore();
+  // With a context, its id and channel replace whatever the caller sent (a proxied request carries the caller's own).
   const out = ctx
     ? Object.fromEntries(
         Object.entries(headers).filter(
-          ([name]) => name.toLowerCase() !== HEADER_REQUEST_ID,
+          ([name]) =>
+            name.toLowerCase() !== HEADER_REQUEST_ID &&
+            name.toLowerCase() !== HEADER_CHANNEL,
         ),
       )
     : { ...headers };
   if (ctx) {
     out[HEADER_REQUEST_ID] = ctx.rootId;
+  }
+  const channel = currentChannel();
+  if (channel) {
+    out[HEADER_CHANNEL] = channel;
   }
   if (ctx?.mcpRelay && !hasHeader(out, HEADER_MCP_RELAY)) {
     out[HEADER_MCP_RELAY] = ctx.mcpRelay;
@@ -269,6 +305,10 @@ export function injectEnvelope<T extends Record<string, unknown>>(
   if (ctx?.orgId && out[ENVELOPE_ORG_ID] === undefined) {
     out[ENVELOPE_ORG_ID] = ctx.orgId;
   }
+  const channel = currentChannel();
+  if (channel && out[ENVELOPE_CHANNEL] === undefined) {
+    out[ENVELOPE_CHANNEL] = channel;
+  }
   applyOutboundContextCarriers(out, 'message');
   return out as T;
 }
@@ -284,10 +324,12 @@ export function contextFromEnvelope(
 ): RequestContextStore {
   const env = (value ?? {}) as Record<string, unknown>;
   const orgId = sanitizeRootId(envelopeString(env, ENVELOPE_ORG_ID));
+  const channel = knownChannel(envelopeString(env, ENVELOPE_CHANNEL));
   return {
     rootId:
       sanitizeRootId(envelopeString(env, ENVELOPE_REQUEST_ID)) ?? newRoot(),
     ...(orgId ? { orgId } : {}),
+    ...(channel ? { originChannel: channel } : {}),
   };
 }
 

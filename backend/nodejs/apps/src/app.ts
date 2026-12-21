@@ -5,7 +5,7 @@ import {
   personTextJsonBody,
 } from './libs/middlewares/person-text-body.middleware';
 import './config';
-import express, { Express, Request, Response } from 'express';
+import express, { Express, NextFunction, Request, Response } from 'express';
 import { dependencyHealth } from './modules/agent-harness/ops/dependency-health';
 import path from 'path';
 import cors from 'cors';
@@ -51,6 +51,7 @@ import { registerOAuthTokenService } from './libs/services/oauth-token-service.p
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
 import {
+  HEADER_CHANNEL,
   injectRequestHeaders,
   runWithRequestContext,
   newSystemRoot,
@@ -1696,6 +1697,11 @@ export class Application {
 
     this.app.use(
       '/slack/events',
+      // Logs name this route's caller slack; usage classification still reads only the client headers.
+      (req: Request, _res: Response, next: NextFunction) => {
+        req.headers[HEADER_CHANNEL] = 'slack';
+        next();
+      },
       // Mounted before the global middleware: binds the request's id here (it reads headers only, not the raw body).
       requestContextMiddleware,
       createSlackEventsRateLimiter(
