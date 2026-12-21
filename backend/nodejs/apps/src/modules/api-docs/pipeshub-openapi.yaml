@@ -7591,9 +7591,12 @@ components:
         OpenID Connect UserInfo Response.
         Contains claims about the authenticated user.
       properties:
+        sub:
+          type: string
+          description: Subject identifier (OpenID Connect Core 5.3.2), the user's ID
         user_id:
           type: string
-          description: User ID
+          description: User ID, the same value as `sub`
         name:
           type: string
           description: Full name
@@ -7618,6 +7621,7 @@ components:
           type: integer
           description: Last profile update timestamp (Unix epoch)
       required:
+        - sub
         - user_id
     OpenIDConfiguration:
       type: object
@@ -7774,7 +7778,7 @@ components:
           items:
             type: string
           description: Supported claims in ID tokens/UserInfo
-          example: ["user_id", "iss", "aud", "exp", "iat", "email", "name"]
+          example: ["sub", "user_id", "iss", "aud", "exp", "iat", "email", "name"]
         code_challenge_methods_supported:
           type: array
           items:
@@ -33156,7 +33160,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, current, latest, updateAvailable, checkedAt]
+                required: [enabled, current, latest, updateAvailable, checkedAt, upgradeTag]
                 properties:
                   enabled:
                     type: boolean
@@ -33187,6 +33191,11 @@ paths:
                     type: string
                     format: date-time
                     nullable: true
+                  upgradeTag:
+                    type: string
+                    nullable: true
+                    description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on the slim image)
+                    example: 1.4.0-slim
         '401':
           description: Unauthorized
           content:
@@ -36559,10 +36568,12 @@ paths:
         OpenID Connect UserInfo Endpoint.
 
         Returns claims about the authenticated user. Requires a valid access token
-        with the `openid` scope.
+        with the `openid` scope. A token issued for the MCP endpoint (`resource` =
+        `{issuer}/mcp`, RFC 8707) is accepted here when it carries `openid`, so an MCP client
+        such as ChatGPT can read who signed in; a token for any other audience is refused.
 
         **Available Claims:**
-        - `user_id` - User identifier
+        - `sub`, `user_id` - User identifier (the same value)
         - `name`, `given_name`, `family_name` - Name claims (with `profile` scope)
         - `email`, `email_verified` - Email claims (with `email` scope)
 
@@ -36582,6 +36593,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OAuthUserInfoResponse'
               example:
+                sub: "user-id-123"
                 user_id: "user-id-123"
                 name: "John Doe"
                 given_name: "John"
@@ -36593,8 +36605,10 @@ paths:
         '401':
           description: |
             Missing, malformed, expired or revoked access token, or the token's user no longer
-            exists. `error` is `invalid_request` when no bearer token was sent and `invalid_token`
-            otherwise.
+            exists ("User not found", also for a removed account) or is disabled ("This account is
+            disabled"). `error` is `invalid_request` when no bearer token was sent and `invalid_token`
+            otherwise. A token issued for the MCP endpoint without the `openid` scope is refused
+            with `invalid_token` and "This token is only valid at /mcp".
 
             A delegated token (Enterprise: a service account acting as a person) is also refused
             with `invalid_token` once the delegation no longer holds, and `error_description` says
@@ -36633,7 +36647,7 @@ paths:
                 scope: openid
         '503':
           description: |
-            PipesHub could not check the token now (its store did not answer): the token may be fine, so
+            PipesHub could not check the token or read its account now (its store did not answer): the token may be fine, so
             keep it and retry. Flat OAuth body, `error` is `temporarily_unavailable`.
           content:
             application/json:

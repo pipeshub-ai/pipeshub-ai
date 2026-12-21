@@ -290,6 +290,8 @@ on:
       - 'backend/python/tests/permissions/pinned_scope.py'
       - 'backend/python/tests/permissions/test_access_limit_flip.py'
       - 'backend/python/tests/permissions/test_access_limit_reach.py'
+      - 'backend/python/tests/permissions/test_app_level_search_every_path.py'
+      - 'backend/python/tests/permissions/test_app_level_read_scale.py'
       - 'backend/python/tests/permissions/conftest.py'
       - 'backend/python/tests/permissions/layers.py'
       - 'backend/python/tests/permissions/test_connector_gate_by_org.py'
