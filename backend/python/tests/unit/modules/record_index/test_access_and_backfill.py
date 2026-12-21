@@ -11,8 +11,14 @@ from app.modules.record_index.access import resolve_access
 from app.modules.record_index.backfill import RecordIndexBackfill, RunStatus
 from app.modules.record_index.stores import InMemoryCheckpointStore
 from app.services.permissions.projector import Projection
-from app.services.permissions.scope_fields import ScopeFields, Stamp
+from app.services.permissions.scope_fields import (
+    SCOPE_FIELDS_VERSION,
+    ScopeFields,
+    Stamp,
+    current_scope_generation,
+)
 from app.services.vector_db.record_index import WriteOutcome
+from tests.support.in_memory_record_index import InMemoryRecordIndex
 
 ORG = "org"
 
@@ -109,9 +115,10 @@ class _Index:
             self.on_upsert()
         if self.calls in self.pending_calls:
             return WriteOutcome(completed=False, status="wait_timeout")
+        inserted = frozenset(d.record_id for d in documents if d.record_id not in self.docs)
         for d in documents:
             self.docs[d.record_id] = d
-        return WriteOutcome(completed=True, written=len(documents), status="completed")
+        return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=inserted)
 
     async def write_scope(self, org_id: str, payloads: dict[str, dict[str, Any]], *, fence: int | None) -> WriteOutcome:
         self.scope_writes.append((dict(payloads), fence))
@@ -376,21 +383,136 @@ def test_a_change_that_commits_after_the_second_structure_read_and_before_the_in
     report = _run(RecordIndexBackfill(graph, index, checkpoints, projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
     assert report.status is RunStatus.DONE and _stamps(index) == {"r0": "stale", "r1": "stale"}
     assert report.unsettled == 2
-    assert [fence for _, fence in index.scope_writes] == [None]      # the marker lands over whatever fence is stored
+    assert index.scope_writes == []      # the stamps are never settled
 
 
-def test_a_page_whose_stale_marker_is_still_applying_is_written_again_and_the_checkpoint_stays() -> None:
+def test_a_settle_still_applying_leaves_the_documents_on_the_marker_and_the_page_moves_on() -> None:
     graph = _Graph([_doc("r0")])
     index, checkpoints = _Index(), InMemoryCheckpointStore()
-    index.on_upsert = lambda: graph.apps["jira-1"].update({"scopeProjectionGeneration": 4})
     index.scope_write_pending = True
     report = _run(RecordIndexBackfill(graph, index, checkpoints, projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
-    assert report.status is RunStatus.WRITE_PENDING
-    assert _run(checkpoints.load(ORG, "jira-1")) == {}
+    assert report.status is RunStatus.DONE and report.unsettled == 1 and _stamps(index) == {"r0": "stale"}
+    assert _run(checkpoints.load(ORG, "jira-1"))["done"] is True      # a retry would leave the scope part of a document already there alone
 
 
-def test_a_page_the_structure_held_still_through_the_insert_keeps_its_trusted_stamps_and_writes_no_marker() -> None:
+def test_a_page_the_structure_held_still_through_the_insert_settles_its_stamps_just_above_the_inserts_fence() -> None:
     graph = _Graph([_doc("r0")])
     index = _Index()
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector(), now=lambda: 1234)  # type: ignore[arg-type]
+                  .run_connector(ORG, "jira-1"))
+    assert _stamps(index) == {"r0": "container"} and report.unsettled == 0
+    assert index.fences == [1234] and [(sorted(p), fence) for p, fence in index.scope_writes] == [(["r0"], 1235)]
+
+
+class _MovingProjector(_Projector):
+    """Stamps from the structure generation the graph is at: `container` at 3, an override from 4 on (the change moved the records)."""
+
+    def __init__(self, graph: _Graph) -> None:
+        super().__init__()
+        self.graph = graph
+
+    async def project(self, org_id: str, app_id: str, record_ids: list[str]) -> dict[str, Projection]:
+        self.fields = {r: ScopeFields(Stamp.OVERRIDE, acl_scope=(r, "moved")) for r in record_ids} \
+            if self.graph.apps["jira-1"]["scopeProjectionGeneration"] > 3 else {}
+        return await super().project(org_id, app_id, record_ids)
+
+
+class _FlakyIndex(InMemoryRecordIndex):
+    """`write_scope` accepts and does not finish while ``stuck`` (a wait timeout); ``after_upsert`` runs once the insert has landed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stuck = False
+        self.after_upsert: Any = None
+
+    async def upsert(self, documents: Any, *, fence: int) -> WriteOutcome:  # noqa: ANN401
+        outcome = await super().upsert(documents, fence=fence)
+        if self.after_upsert is not None:
+            hook, self.after_upsert = self.after_upsert, None
+            await hook(fence)
+        return outcome
+
+    async def write_scope(self, org_id: str, payloads: Any, *, fence: int | None) -> WriteOutcome:  # noqa: ANN401
+        if self.stuck:
+            return WriteOutcome(completed=False, status="wait_timeout")
+        return await super().write_scope(org_id, payloads, fence=fence)
+
+
+def _stored(index: InMemoryRecordIndex, record_id: str) -> str:
+    held = index.docs[(ORG, record_id)]
+    return "stale" if held["scopeFieldsVersion"] == 0 else f"{held['scopeStamp']}:{','.join(sorted(held['aclScope']))}"
+
+
+def test_a_page_interrupted_after_a_change_landed_under_its_insert_is_never_retried_into_the_old_stamp() -> None:
+    """A change commits after the second structure read and its rewrite finishes before the insert, so the insert holds a stamp from before
+    it; the run stops before that is undone. The retry finds the document there (its scope part is left alone) and every structure read
+    agrees: the document must still be on the marker, for the sweep to redo, and not on the stamp from before the change."""
+    graph = _Graph([_doc("r0")])
+    index, checkpoints = _FlakyIndex(), InMemoryCheckpointStore()
+
+    async def change(_fence: int) -> None:
+        graph.apps["jira-1"]["scopeProjectionGeneration"] = 4
+        index.stuck = True
+
+    index.after_upsert = change
+    job = RecordIndexBackfill(graph, index, checkpoints, projector=_MovingProjector(graph))  # type: ignore[arg-type]
+    _run(job.run_connector(ORG, "jira-1"))
+    index.stuck = False
+    retry = _run(job.run_connector(ORG, "jira-1"))
+    assert retry.status is RunStatus.DONE
+    assert _stored(index, "r0") == "stale"
+    assert _run(index.unstamped_ids(ORG, "jira-1", version=SCOPE_FIELDS_VERSION, generation=current_scope_generation(), limit=10)) == ["r0"]
+
+
+def test_a_stamp_a_scope_job_wrote_after_the_insert_is_kept_by_the_backfill() -> None:
+    """A change commits once the insert has landed and its rewrite finds the document and stamps it exactly, from a later read: the
+    backfill's third structure read sees the change, and must leave that stamp as the rewrite wrote it."""
+    graph = _Graph([_doc("r0")])
+    index = _FlakyIndex()
+
+    async def change_and_rewrite(fence: int) -> None:
+        graph.apps["jira-1"]["scopeProjectionGeneration"] = 4
+        exact = ScopeFields(Stamp.OVERRIDE, acl_scope=("r0", "moved")).to_payload()
+        assert (await index.write_scope(ORG, {"r0": exact}, fence=fence + 1_000)).completed
+
+    index.after_upsert = change_and_rewrite
+    report = _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_MovingProjector(graph))  # type: ignore[arg-type]
+                  .run_connector(ORG, "jira-1"))
+    assert report.status is RunStatus.DONE
+    assert _stored(index, "r0") == "override:moved,r0"
+
+
+def test_a_settle_never_lands_on_a_document_a_scope_job_stamped_between_the_third_read_and_it() -> None:
+    graph = _Graph([_doc("r0")])
+    index = _FlakyIndex()
+    exact = ScopeFields(Stamp.OVERRIDE, acl_scope=("r0", "later")).to_payload()
+    real_write = index.write_scope
+
+    async def rewrite_first(org_id: str, payloads: Any, *, fence: int | None) -> WriteOutcome:  # noqa: ANN401
+        index.write_scope = real_write
+        assert (await real_write(ORG, {"r0": exact}, fence=fence)).completed      # a read after the insert's fence: the same or later
+        return await real_write(org_id, payloads, fence=fence)
+
+    index.write_scope = rewrite_first
     _run(RecordIndexBackfill(graph, index, InMemoryCheckpointStore(), projector=_Projector()).run_connector(ORG, "jira-1"))  # type: ignore[arg-type]
-    assert _stamps(index) == {"r0": "container"} and index.scope_writes == []
+    assert _stored(index, "r0") == "override:later,r0"
+
+
+def test_a_third_structure_read_that_fails_after_the_insert_leaves_the_documents_on_the_marker_through_the_retry() -> None:
+    graph = _Graph([_doc("r0")])
+    index, checkpoints = _FlakyIndex(), InMemoryCheckpointStore()
+    reads, real = [], graph.get_document
+
+    async def third_fails(key: str, collection: str, **kw: Any) -> dict[str, Any] | None:  # noqa: ANN401
+        reads.append(key)
+        if len(reads) == 3:
+            raise ConnectionError("lost")
+        return await real(key, collection, **kw)
+
+    graph.get_document = third_fails  # type: ignore[method-assign]
+    job = RecordIndexBackfill(graph, index, checkpoints, projector=_Projector())  # type: ignore[arg-type]
+    with pytest.raises(ConnectionError):
+        _run(job.run_connector(ORG, "jira-1"))
+    assert _stored(index, "r0") == "stale" and _run(checkpoints.load(ORG, "jira-1")) == {}
+    assert _run(job.run_connector(ORG, "jira-1")).status is RunStatus.DONE
+    assert _stored(index, "r0") == "stale"      # the retry finds the document there and leaves its scope part to the sweep

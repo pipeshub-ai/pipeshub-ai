@@ -176,6 +176,8 @@ class WriteOutcome:
     completed: bool
     written: int = 0
     status: str = ""
+    #: The record ids an `upsert` inserted (absent before it, and not inserted first by another writer).
+    inserted: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -229,7 +231,8 @@ class RecordIndex(ABC):
     async def upsert(self, documents: Sequence[RecordIndexDocument], *, fence: int) -> WriteOutcome:
         """A document that is absent is inserted whole, with ``scopeFence`` = ``fence`` (a time in microseconds taken before the graph read its
         scope part was computed from). One that is present takes the attribute part only: its scope part belongs to the scope rewrite,
-        back-fill and sweep."""
+        back-fill and sweep. The outcome's ``inserted`` names the documents this call inserted: one another writer inserted first is not
+        among them."""
         raise NotImplementedError
 
     @abstractmethod

@@ -55,15 +55,17 @@ class InMemoryRecordIndex(RecordIndex):
 
     async def upsert(self, documents: Sequence[RecordIndexDocument], *, fence: int) -> WriteOutcome:
         await self._hook()
+        inserted = set()
         for d in documents:
             payload = d.to_payload()
             key = (d.org_id, d.record_id)
             held = self.docs.get(key)
             if held is None:
                 self.docs[key] = {**payload, SCOPE_FENCE_FIELD: fence}
+                inserted.add(d.record_id)
                 continue
             held.update({k: v for k, v in payload.items() if k not in SCOPE_PART_KEYS})
-        return WriteOutcome(completed=True, written=len(documents), status="completed")
+        return WriteOutcome(completed=True, written=len(documents), status="completed", inserted=frozenset(inserted))
 
     async def write_scope(self, org_id: str, payloads: Mapping[str, Mapping[str, Any]], *, fence: int | None) -> WriteOutcome:
         await self._hook()

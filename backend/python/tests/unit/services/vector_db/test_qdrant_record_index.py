@@ -159,8 +159,9 @@ class _Client:
         self.created: list[dict] = []
         self.version = version
         self.held: set[str] = set()
-        #: the stored ``scopeFence`` of each point that is there once the write has run (a concurrent insert that won is another writer's fence)
-        self.stored: dict[str, int] = {}
+        #: the stored ``insertId`` of each point that is there once the write has run: None for this write's own insert, another value for
+        #: a concurrent insert that won
+        self.stored: dict[str, str | None] = {}
         self.retrieves: list[dict[str, Any]] = []
 
     async def info(self) -> Any:  # noqa: ANN401
@@ -174,7 +175,10 @@ class _Client:
     async def retrieve(self, *, ids: list[str], **kw: Any) -> list[Any]:  # noqa: ANN401
         self.retrieves.append({"ids": ids, **kw})
         if kw.get("with_payload"):
-            return [type("P", (), {"id": i, "payload": {"scopeFence": self.stored[i]}})() for i in ids if i in self.stored]
+            mine = {p["id"]: p["payload"].get("insertId") for _, _, body in self.http.client.requests
+                    for op in (body or {}).get("operations", []) if "upsert" in op for p in op["upsert"]["points"]}
+            return [type("P", (), {"id": i, "payload": {"insertId": mine.get(i) if self.stored[i] is None else self.stored[i]}})()
+                    for i in ids if i in self.stored]
         return [type("P", (), {"id": i})() for i in ids if i in self.held]
 
 
@@ -311,11 +315,11 @@ def test_a_document_another_writer_inserted_first_still_takes_this_writers_attri
     attributes still land (its scope part does not: it belongs to the writer that inserted), and only then is the write completed."""
     service = _Service("completed")
     pid = qri.point_id("org", "r1")
-    service.client.stored[pid] = 7      # the other writer's fence
+    service.client.stored[pid] = "theirs"      # the other writer's insert
     doc = _doc()
     doc.access = {"scopeStamp": "container", "connectorIds": ["jira-1"]}
     outcome = asyncio.run(qri.QdrantRecordIndex(service).upsert([doc], fence=9))  # type: ignore[arg-type]
-    assert outcome.completed and outcome.written == 1
+    assert outcome.completed and outcome.written == 1 and outcome.inserted == frozenset()      # not this write's to settle
     first, second = (r[2]["operations"] for r in service.client.http.client.requests)
     assert first[0]["upsert"]["update_mode"] == "insert_only"
     (attributes,) = second
@@ -326,14 +330,27 @@ def test_a_document_another_writer_inserted_first_still_takes_this_writers_attri
 def test_a_document_this_write_inserted_is_read_back_once_and_written_once() -> None:
     service = _Service("completed")
     pid = qri.point_id("org", "r1")
-    service.client.stored[pid] = 9      # this write's own insert landed
-    assert asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()], fence=9)).completed  # type: ignore[arg-type]
+    service.client.stored[pid] = None      # this write's own insert landed
+    outcome = asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()], fence=9))  # type: ignore[arg-type]
+    assert outcome.completed and outcome.inserted == {"r1"}
     assert len(service.client.http.client.requests) == 1 and len(service.client.retrieves) == 2
+
+
+def test_an_insert_another_writer_won_with_the_same_fence_is_still_told_from_this_writes_own() -> None:
+    """Two writers can take the same microsecond as their fence: the token each insert carries, not the fence, says whose insert landed."""
+    service = _Service("completed")
+    pid = qri.point_id("org", "r1")
+    service.client.stored[pid] = "theirs"      # inserted first, by a writer whose fence is this one's too
+    outcome = asyncio.run(qri.QdrantRecordIndex(service).upsert([_doc()], fence=9))  # type: ignore[arg-type]
+    assert outcome.completed and outcome.inserted == frozenset()
+    first, second = (r[2]["operations"] for r in service.client.http.client.requests)
+    assert first[0]["upsert"]["points"][0]["payload"]["scopeFence"] == 9 and first[0]["upsert"]["points"][0]["payload"]["insertId"]
+    assert second[0]["set_payload"]["points"] == [pid]      # its attributes still land
 
 
 def test_the_attributes_of_a_lost_insert_still_applying_leave_the_write_not_completed() -> None:
     service = _Service("completed")
-    service.client.stored[qri.point_id("org", "r1")] = 7
+    service.client.stored[qri.point_id("org", "r1")] = "theirs"
     index = qri.QdrantRecordIndex(service)  # type: ignore[arg-type]
     http = service.client.http.client
     real = http.request

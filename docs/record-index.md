@@ -32,16 +32,18 @@ admitted count plus the graph's answer on the undecided ids.
 ### Who writes the scope part
 
 Writes are split. A document's attributes are written by the record index backfill; its scope part
-(`SCOPE_PART_KEYS`: the stamp, path, scopes, version, generation and membership) is written only when the document is
-inserted, and after that only by the scope jobs, under `scopeFence` (a write carries its start time in microseconds and is
-refused where the stored fence is as new or newer):
+(`SCOPE_PART_KEYS`: the stamp, path, scopes, version, generation and membership) is written by the backfill only for the
+documents it inserts, and after that only by the scope jobs, under `scopeFence` (a write carries its start time in microseconds
+and is refused where the stored fence is as new or newer):
 
-- **Insert (the seqlock).** The backfill reads the connector's structure generation, unsafe mark and pending roots before it
-  reads a page from the graph and again after; if they moved, cannot be read, or a root is pending, the page's new documents
-  get the stale marker (`legacy`, version 0) instead of the stamp it read. A document already there keeps its scope part.
-  It reads them a third time once the insert has landed: a change that committed in between, whose rewrite found no
-  document yet, puts the page's documents on the stale marker before the checkpoint moves. A document another writer
-  inserted first keeps that writer's scope part and takes this write's attributes.
+- **Insert, then settle (the seqlock).** The backfill inserts every new document on the stale marker (`legacy`, version 0),
+  so a run that stops after the insert leaves work the sweep finds, never a stamp nobody checked. A document already there keeps
+  its scope part, and a retry of the page leaves it alone. The backfill reads the connector's structure generation, unsafe mark
+  and pending roots before it reads a page from the graph, again after, and a third time once the insert has landed. If all
+  three agree and no root is pending, the documents this page inserted take the stamps it read, in one write fenced just above
+  the insert's fence: it lands on the marker the page inserted and never on a stamp a scope job wrote since. Otherwise, or if
+  that write does not finish, they stay on the marker until the sweep stamps them. A document another writer inserted first
+  keeps that writer's scope part and takes this write's attributes.
 - **Rewrite.** `ScopeRewriteJob` stamps the documents of a rewritten subtree after its vector points, under the same epoch
   checks, reads them back, and leaves the root pending if any did not end exact. A change that names no structure but
   changes a named stamp keeps the root too.
@@ -59,16 +61,18 @@ marker, and a marker that does not land raises. The writers are on by default (`
 
 The release that turns the writers on runs, during a rolling upgrade, beside processes of the previous release. Those processes
 track no structural change, and nothing tells the new ones when the last of them has stopped. So the sweep's first pass can
-finish while an old process still moves records without marking the connector stale. While the filter mode is `legacy` (the
-default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads:
+finish while an old process still moves records without marking the connector stale, and those stamps stay stale after the
+rollout ends: switching a connector to `scopes` does not by itself start a new pass. While the filter mode is `legacy` (the
+default), nothing reads the stamps and this costs nothing. Before you turn on scoped reads, for a connector or the deployment:
 
-- Switch a connector, or the deployment, to `scopes` only after the rollout has finished and no pod of the previous release is
-  running.
-- Do not set `ACL_FILTER_MODE=scopes` in the same upgrade that brings this release.
-- If you did either, wait for the rollout to finish. Then set `ACL_SCOPE_GENERATION` above the current generation and restart
-  the services. Every stamp of an older generation is stale, so each connector waits for a new pass before its stamps are read.
+1. Wait until the rollout has finished and no pod of the previous release is running. Do not set `ACL_FILTER_MODE=scopes` in
+   the same upgrade that brings this release.
+2. Set `ACL_SCOPE_GENERATION` above the current generation and restart the services. Every stamp of an older generation is
+   stale, so each connector is served legacy until the sweep has finished a new pass for it.
+3. Then switch to `scopes`.
 
-Scoped search still checks every hit against the graph, so until you recover, a stale stamp costs recall, never access.
+If you switched before doing step 2, do it now: until then a stamp left stale by the rollout can leave a readable record out of
+scoped results. Scoped search still checks every hit against the graph, so a stale stamp costs recall, never access.
 
 ## Backends
 

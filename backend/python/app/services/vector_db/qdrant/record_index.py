@@ -177,6 +177,11 @@ def query_filter(query: RecordIndexQuery) -> Filter:
     return Filter(must=must)
 
 
+#: A token each `upsert` call stores with the documents it inserts, to tell its own inserts from another writer's on the read back. The
+#: fence cannot: two writers can take the same microsecond.
+INSERT_ID_FIELD = "insertId"
+
+
 def _attributes(document: RecordIndexDocument) -> dict[str, Any]:
     """The operation that writes a document's attribute part and leaves its scope part (the scope jobs') as it is."""
     attributes = {k: v for k, v in document.to_payload().items() if k not in SCOPE_PART_KEYS}
@@ -264,18 +269,22 @@ class QdrantRecordIndex(RecordIndex):
         held = {str(p.id) for p in await self._client.retrieve(
             collection_name=self._collection, ids=[point_id(d.org_id, d.record_id) for d in documents], with_payload=False, with_vectors=False)}
         fresh = [d for d in documents if point_id(d.org_id, d.record_id) not in held]
+        token = uuid.uuid4().hex
         operations: list[dict[str, Any]] = [{"upsert": {"update_mode": "insert_only", "points": [
-            {"id": point_id(d.org_id, d.record_id), "vector": {}, "payload": {**d.to_payload(), SCOPE_FENCE_FIELD: fence}} for d in fresh]}}] if fresh else []
+            {"id": point_id(d.org_id, d.record_id), "vector": {}, "payload": {**d.to_payload(), SCOPE_FENCE_FIELD: fence, INSERT_ID_FIELD: token}}
+            for d in fresh]}}] if fresh else []
         operations += [_attributes(d) for d in documents if point_id(d.org_id, d.record_id) in held]
         outcome = await self._batch(operations, len(documents), "upsert")
         if not outcome.completed or not fresh:
             return outcome
         # A writer that also found a document absent may have inserted it first, and insert_only then kept that one whole: one read
-        # finds those (another fence stored), and they take this write's attributes. A document deleted since is left deleted.
-        stored = {str(p.id): (p.payload or {}).get(SCOPE_FENCE_FIELD) for p in await self._client.retrieve(
-            collection_name=self._collection, ids=[point_id(d.org_id, d.record_id) for d in fresh], with_payload=[SCOPE_FENCE_FIELD],
+        # finds those (another token stored), and they take this write's attributes. A document deleted since is left deleted.
+        stored = {str(p.id): (p.payload or {}).get(INSERT_ID_FIELD) for p in await self._client.retrieve(
+            collection_name=self._collection, ids=[point_id(d.org_id, d.record_id) for d in fresh], with_payload=[INSERT_ID_FIELD],
             with_vectors=False)}
-        lost = [d for d in fresh if (pid := point_id(d.org_id, d.record_id)) in stored and stored[pid] != fence]
+        lost = [d for d in fresh if (pid := point_id(d.org_id, d.record_id)) in stored and stored[pid] != token]
+        inserted = frozenset(d.record_id for d in fresh if stored.get(point_id(d.org_id, d.record_id)) == token)
+        outcome = WriteOutcome(completed=True, written=outcome.written, status=outcome.status, inserted=inserted)
         if not lost:
             return outcome
         logger.debug("record_index.insert_lost", extra={"count": len(lost)})

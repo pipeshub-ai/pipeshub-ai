@@ -11,16 +11,20 @@ skipping one is not.
 A run stops after ``MAX_PAGES_PER_RUN`` pages and says it is unfinished, so one
 large connector never holds a worker; the next run continues from the checkpoint.
 
-**Insert seqlock.** A page's scope parts are computed between two reads of the
-connector's app document (structure generation, unsafe mark, pending roots). Equal, and
-no root pending: the stamps are trusted. Otherwise a structural change committed while
-they were computed, or a subtree is being rewritten, and every document of the page is
-inserted on the stale marker (undecided: the graph admits it) until the sweep stamps
-it. The scope part is written only when a document is inserted: a document that is
-already there takes its attributes, and keeps the scope part the scope jobs own
-(`RecordIndex.upsert`). The structure is read a third time once the insert has landed:
-a change that committed before it, and whose rewrite found no document yet to restamp,
-puts the page's documents on the stale marker before the checkpoint moves.
+**Insert, then settle.** Every document is inserted on the stale marker (undecided:
+the graph admits it), so whatever stops the page after the insert leaves an obligation
+the sweep finds (`RecordIndex.unstamped_ids`), never a stamp nobody vouched for. A
+document that is already there takes its attributes and keeps the scope part the scope
+jobs own (`RecordIndex.upsert`).
+
+The page's scope parts are computed between two reads of the connector's app document
+(structure generation, unsafe mark, pending roots), and the structure is read a third
+time once the insert has landed. All three equal and no root pending: no structural
+change committed from before the stamps were computed until the documents existed for a
+rewrite to find, and the documents this page inserted take their stamps in one fenced
+write (`settle`). Otherwise they stay on the marker until the sweep stamps them. The
+settle is fenced just above the insert's own fence, so it lands on the marker this page
+inserted and on nothing a scope job wrote since.
 """
 
 from __future__ import annotations
@@ -184,11 +188,27 @@ class RecordIndexBackfill:
         generation = structure_generation_of(app)
         return None if generation is None else (generation, mark, pending)
 
+    async def _settle(self, org_id: str, connector_id: str, before: tuple[int | None, object, bool] | None,
+                      stamps: dict[str, dict[str, Any]], fence: int, cid: str) -> bool:
+        """The stamps of the documents this page inserted on the marker, when the structure has not moved since ``before``. A change that
+        committed after the second read, and whose rewrite finished before these documents existed, found nothing to restamp: they stay on
+        the marker. The write is fenced at ``fence + 1``: it lands on the insert (stored ``fence``) and is refused wherever a scope job stamped
+        since, from a later read. One that does not finish leaves the marker, which the sweep redoes; the page is not written again for it,
+        as a retry would find the documents there and leave their scope part alone."""
+        if not _settled(before, await self._structure(connector_id)):
+            return False
+        outcome = await self._index.write_scope(org_id, stamps, fence=fence + 1)
+        if not outcome.completed:
+            logger.warning("record_index.settle_incomplete",
+                           extra={"run_id": cid, "connector_id": connector_id, "count": len(stamps), "status": outcome.status})
+        return outcome.completed
+
     async def _write_page(self, org_id: str, connector_id: str, page: list[dict[str, Any]], report: BackfillReport, cid: str) -> bool:
         own = [r for r in page if not of_other_org(r, org_id)]
         live = [str(r["_key"]) for r in own if not r.get("isDeleted")]
         gone = [str(r["_key"]) for r in own if r.get("isDeleted")]
         documents: list[RecordIndexDocument] = []
+        exact: dict[str, dict[str, Any]] = {}
         trusted = False
         before, fence = await self._structure(connector_id), self._now()
         if live:
@@ -199,11 +219,11 @@ class RecordIndexBackfill:
             access = await resolve_access(self._graph, org_id, list(docs.values()), projector=self._projector,
                                           correlation_id=cid)
             trusted = _settled(before, await self._structure(connector_id))
-            if not trusted:
-                marker = ScopeFields.stale().to_payload()
-                for key in access.payloads:
-                    access.payloads[key] = {**access.payloads[key], **marker}
-                report.unsettled += len(access.payloads)
+            marker = ScopeFields.stale().to_payload()
+            for key in access.payloads:
+                if trusted:
+                    exact[key] = {k: v for k, v in access.payloads[key].items() if k in marker}
+                access.payloads[key] = {**access.payloads[key], **marker}
             report.legacy += len(access.legacy)
             gone.extend(access.skipped)
             for row in rows:
@@ -219,13 +239,10 @@ class RecordIndexBackfill:
         written = await self._index.upsert(documents, fence=fence)
         if not written.completed:
             return False
-        if documents and trusted and not _settled(before, await self._structure(connector_id)):
-            # A change that committed after the second read, with a rewrite that finished before these documents existed, found nothing to
-            # restamp: they hold stamps computed before it, and nothing else will redo them. The marker lands over any fence.
-            marked = await self._index.write_scope(org_id, {d.record_id: ScopeFields.stale().to_payload() for d in documents}, fence=None)
-            if not marked.completed:
-                return False
-            report.unsettled += len(documents)
+        inserted = sorted(written.inserted & exact.keys())
+        report.unsettled += len(written.inserted) - len(inserted)
+        if inserted and not await self._settle(org_id, connector_id, before, {r: exact[r] for r in inserted}, fence, cid):
+            report.unsettled += len(inserted)
         removed = await self._index.delete(org_id, sorted(set(gone)))
         if not removed.completed:
             return False

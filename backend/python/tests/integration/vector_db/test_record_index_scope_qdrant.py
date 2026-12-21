@@ -81,9 +81,11 @@ async def test_an_insert_carries_its_scope_and_a_rewrite_of_an_existing_document
     assert points[0].payload["attr_kw"] == ["status=new"]
 
 
-async def test_a_document_another_writer_inserted_after_this_writers_probe_takes_this_writers_attributes(index, monkeypatch) -> None:
-    """Both writers found the document absent; the other one's insert lands first. `insert_only` keeps its scope part and fence, and this
-    write's attributes still land before the write says completed."""
+@pytest.mark.parametrize("their_fence", [100, 200], ids=["older_fence", "same_fence"])
+async def test_a_document_another_writer_inserted_after_this_writers_probe_takes_this_writers_attributes(index, monkeypatch,
+                                                                                                         their_fence) -> None:
+    """Both writers found the document absent; the other one's insert lands first, under an older fence or the very same one. `insert_only`
+    keeps its scope part and fence, and this write's attributes still land before the write says completed."""
     await index.ensure_collection()
     other = _doc("r1", scopeStamp="container", scopeFieldsVersion=6, scopeGeneration=1, recordGroupIds=["g1"])
     client, real = index._client, index._client.retrieve
@@ -93,17 +95,20 @@ async def test_a_document_another_writer_inserted_after_this_writers_probe_takes
         if not probes:
             probes.append(kw)
             found = await real(**kw)
-            assert (await QdrantRecordIndex.upsert(index, [other], fence=100)).completed      # the other writer, after this one's probe
+            assert (await QdrantRecordIndex.upsert(index, [other], fence=their_fence)).completed      # the other writer, after this one's probe
             return found
         return await real(**kw)
 
     monkeypatch.setattr(client, "retrieve", probe_then_race)
     mine = _doc("r1", scopeStamp="legacy", scopeFieldsVersion=0, scopeGeneration=0, recordGroupIds=["g9"])
     mine.attr_kw, mine.record_version = ["status=mine"], 2
-    assert (await index.upsert([mine], fence=200)).completed
+    outcome = await index.upsert([mine], fence=200)
+    assert outcome.completed and outcome.inserted == frozenset()
     monkeypatch.setattr(client, "retrieve", real)
+    alone = _doc("r2", scopeStamp="legacy", scopeFieldsVersion=0, scopeGeneration=0, recordGroupIds=["g9"])
+    assert (await index.upsert([alone], fence=300)).inserted == {"r2"}
     held = (await index.read_scope(ORG, ["r1"]))["r1"]
-    assert held["scopeStamp"] == "container" and held["recordGroupIds"] == ["g1"] and held["scopeFence"] == 100
+    assert held["scopeStamp"] == "container" and held["recordGroupIds"] == ["g1"] and held["scopeFence"] == their_fence
     point = (await real(collection_name=index._collection, ids=[_point("r1")], with_payload=True))[0]
     assert point.payload["attr_kw"] == ["status=mine"] and point.payload["recordVersion"] == 2
 
