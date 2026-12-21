@@ -165,18 +165,47 @@ describe('JanitorRunner', () => {
   });
 
   it('tells a batch it gave up on, before it releases the lease, so the batch writes nothing more', async () => {
-    let signal: AbortSignal | undefined;
-    const l = leaseStub();
+    const events: string[] = [];
+    const l = leaseStub({ release: async () => { events.push('release'); } });
     const { task } = fakeTask([], {
       runBatch: (ctx) => {
-        signal = ctx.signal;
+        ctx.signal?.addEventListener('abort', () => events.push('abort'));
         return new Promise<JanitorBatchResult>(() => undefined);
       },
     });
-    expect(signal).to.equal(undefined);
     expect(await runner(task, { maxTickMs: 20, lease: l.factory }).tick(task)).to.equal(Outcome.FAILED);
-    expect(signal?.aborted).to.equal(true);
-    expect(l.calls.release).to.equal(1);
+    expect(events).to.deep.equal(['abort', 'release']);
+  });
+
+  it('fails a batch that answers from its abort listener at the deadline; its partial result is not saved', async () => {
+    const { task } = fakeTask([], {
+      runBatch: (ctx) =>
+        new Promise<JanitorBatchResult>((resolve) => {
+          ctx.signal?.addEventListener('abort', () => resolve(batch({ cursor: { after: 'partial' } })));
+        }),
+    });
+    expect(await runner(task, { maxTickMs: 20 }).tick(task)).to.equal(Outcome.FAILED);
+    expect(state()).to.include({ lastOutcome: 'failed' });
+    expect(state().cursor).to.not.deep.equal({ after: 'partial' });
+  });
+
+  it('a batch that throws before it returns leaves no timer to reject later', async () => {
+    const unhandled: unknown[] = [];
+    const listeners = process.listeners('unhandledRejection');
+    process.removeAllListeners('unhandledRejection');
+    const record = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      const { task } = fakeTask([], {
+        runBatch: () => { throw new Error('boom'); },
+      });
+      expect(await runner(task, { maxTickMs: 20 }).tick(task)).to.equal(Outcome.FAILED);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    } finally {
+      process.removeListener('unhandledRejection', record);
+      for (const listener of listeners) process.on('unhandledRejection', listener);
+    }
+    expect(unhandled).to.deep.equal([]);
   });
 
   it('a batch that ends in time is not told to stop', async () => {

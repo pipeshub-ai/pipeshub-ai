@@ -366,6 +366,7 @@ export interface UserRepository {
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<boolean>;
   /** Hard delete while the account is still removed at `deletedAt` (not restored, not removed again); false otherwise. */
   hardDeleteIfStillDeleted(

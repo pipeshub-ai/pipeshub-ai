@@ -96,12 +96,17 @@ function withinMs<T>(
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       const error = new Error(`batch took longer than ${String(ms)} ms`);
-      controller.abort(error);
+      // Settled first: work that an abort listener resolves would otherwise win the race and count as finished.
       reject(error);
+      controller.abort(error);
     }, ms);
     timer.unref();
   });
-  return Promise.race([work(controller.signal), timeout]).finally(() => {
+  // A synchronous throw from `work` becomes a rejection here, so the timer below is still cleared.
+  const running = new Promise<T>((resolve) => {
+    resolve(work(controller.signal));
+  });
+  return Promise.race([running, timeout]).finally(() => {
     clearTimeout(timer);
   });
 }

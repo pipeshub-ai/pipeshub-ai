@@ -1058,10 +1058,13 @@ export class MongoUserRepository implements UserRepository {
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<boolean> {
+    const session = sessionOf(tx);
     const res = await Users.updateOne(
       { _id: id, orgId, isDeleted: true, deletedAt },
       purge ? { $set: { purge } } : { $unset: { purge: '' } },
+      session ? { session } : {},
     );
     return res.matchedCount > 0;
   }

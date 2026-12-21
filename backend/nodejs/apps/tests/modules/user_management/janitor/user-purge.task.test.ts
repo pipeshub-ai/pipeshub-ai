@@ -11,6 +11,7 @@ import {
   userPurgeGraceMs,
 } from '../../../../src/modules/user_management/janitor/user-purge.task';
 import type { Event } from '../../../../src/modules/user_management/services/entity_events.service';
+import type { Tx } from '../../../../src/libs/repositories/uow';
 import { createGroupPurgeTask } from '../../../../src/modules/user_management/janitor/group-purge.task';
 import type { GroupDto } from '../../../../src/libs/repositories/group';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
@@ -41,10 +42,15 @@ const ctx = (dryRun = false, over: Partial<JanitorContext> = {}): JanitorContext
   ...over,
 });
 
+const TX: Tx = { store: 'mongo' };
+
 function world(user: Partial<UserDto> = {}) {
   const kv = new Map<string, string>();
   const calls: string[] = [];
   const published: Event[] = [];
+  /** Steps a test hooks into, run as the step starts; the transaction each write was given. */
+  const on: Partial<Record<'heirOf' | 'request' | 'publish' | 'hardDelete', () => void>> = {};
+  const txOf: Record<string, Tx | undefined> = {};
   let row: UserDto | null = {
     _id: U1,
     orgId: ORG,
@@ -62,13 +68,16 @@ function world(user: Partial<UserDto> = {}) {
     async listPurgeDue(_org: string, cutoff: Date) {
       return row && row.deletedAt && row.deletedAt <= cutoff ? [row] : [];
     },
-    async setPurgeState(_o: string, _id: string, at: Date, purge: UserPurgeState | null) {
+    async setPurgeState(_o: string, _id: string, at: Date, purge: UserPurgeState | null, tx?: Tx) {
       if (!row || row.deletedAt?.getTime() !== at.getTime()) return false;
       row = { ...row, purge: purge ?? undefined };
       calls.push(purge ? 'request' : 'clear');
+      txOf[purge ? 'request' : 'clear'] = tx;
+      on.request?.();
       return true;
     },
     async hardDeleteIfStillDeleted() {
+      on.hardDelete?.();
       calls.push('hardDelete');
       row = null;
       return true;
@@ -84,10 +93,26 @@ function world(user: Partial<UserDto> = {}) {
     },
     {
       orgs: async () => [ORG],
-      publish: async (e) => {
+      publish: async (e, tx) => {
+        on.publish?.();
         published.push(e);
+        txOf.publish = tx;
       },
+      // A unit of work that undoes the row and the events stored in it when it throws, as a transaction does.
+      unitOfWork: () => ({
+        run: async <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => {
+          const before = { row, events: published.length };
+          try {
+            return await fn(TX);
+          } catch (error) {
+            row = before.row;
+            published.length = before.events;
+            throw error;
+          }
+        },
+      }),
       heirOf: async (_o, _u, stored) => {
+        on.heirOf?.();
         heirs.stored = stored;
         return heirs.heir;
       },
@@ -112,6 +137,8 @@ function world(user: Partial<UserDto> = {}) {
     calls,
     published,
     heirs,
+    on,
+    txOf,
     get row() {
       return row;
     },
@@ -546,6 +573,222 @@ describe('userPurge: an eligibility hook that fails', () => {
     const r = await task.runBatch(ctx(false, { signal: controller.signal }));
     expect(steps).to.deep.equal(['docs']);
     expect(r.failed).to.equal(0);
+  });
+});
+
+describe('userPurge: a batch the runner gives up on', () => {
+  const stopped = () => new Error('batch took too long');
+  const retrying = { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 };
+
+  it('stores a request and its event in one unit of work', async () => {
+    const w = world({ purge: undefined });
+    await w.task.runBatch(ctx());
+    expect(w.txOf.request).to.equal(TX);
+    expect(w.txOf.publish).to.equal(TX);
+    const retry = world({ purge: retrying });
+    await retry.task.runBatch(ctx());
+    expect(retry.txOf.request).to.equal(TX);
+    expect(retry.txOf.publish).to.equal(TX);
+  });
+
+  for (const [name, purge] of [['a first request', undefined], ['a retry', retrying]] as const) {
+    it(`${name} stored while the runner gives up is sent with its event, never left waiting for an answer`, async () => {
+      const controller = new AbortController();
+      const w = world({ purge });
+      w.on.request = () => controller.abort(stopped());
+      await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
+      expect(w.row?.purge?.requestedAt).to.equal(NOW.getTime());
+      expect(w.published).to.have.length(1);
+    });
+
+    it(`${name} whose event is not stored leaves no request behind`, async () => {
+      const w = world({ purge });
+      w.on.publish = () => {
+        throw new Error('outbox down');
+      };
+      const r = await w.task.runBatch(ctx());
+      expect(r.failed).to.equal(1);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.attempts).to.equal(purge?.attempts);
+    });
+  }
+
+  it("a retry keeps the last answer, with its connectors, until the request that carries them commits", async () => {
+    const controller = new AbortController();
+    const w = world({ purge: retrying });
+    w.kv.set(key, JSON.stringify({ state: 'failed', error: 'personalConnectors', deleting: ['c-1'] }));
+    w.on.heirOf = () => controller.abort(stopped());
+    await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
+    expect(w.kv.has(key)).to.equal(true);
+    expect(w.published).to.have.length(0);
+
+    w.on.heirOf = undefined;
+    await w.task.runBatch(ctx());
+    expect(w.published[0]!.payload).to.deep.include({ connectorDeletes: ['c-1'] });
+    expect(w.kv.has(key)).to.equal(false);
+  });
+
+  it('a done purge that the runner gave up on keeps its answer for the next owner', async () => {
+    const controller = new AbortController();
+    const w = world({ purge: { ...retrying, requestedAt: NOW.getTime() - 60_000 } });
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    w.on.hardDelete = () => controller.abort(stopped());
+    await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
+    expect(w.kv.has(key)).to.equal(true);
+  });
+
+  it('a refused purge that the runner gave up on while it cleared the request keeps its answer for the next owner', async () => {
+    const controller = new AbortController();
+    const w = world({ purge: { ...retrying, requestedAt: NOW.getTime() - 60_000 } });
+    w.kv.set(key, JSON.stringify({ state: 'refused' }));
+    w.on.request = () => controller.abort(stopped());
+    await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
+    expect(w.calls).to.include('clear');
+    expect(w.kv.has(key)).to.equal(true);
+  });
+
+  it('stamps no removal time once the runner gave up', async () => {
+    const controller = new AbortController();
+    const w = world({ deletedAt: NOW, purge: undefined });
+    const task = createUserPurgeTask(
+      { get: async () => null, delete: async () => undefined },
+      {
+        orgs: async () => {
+          controller.abort(stopped());
+          return [ORG];
+        },
+        users: () => ({
+          stampDeletedAt: async () => {
+            w.calls.push('stamp');
+            return 0;
+          },
+          listPurgeDue: async () => [],
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+      },
+    );
+    await task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
+    expect(w.calls).to.deep.equal([]);
+  });
+});
+
+describe('userPurge: an eligibility check that outruns the batch', () => {
+  function hanging() {
+    const asked: Array<AbortSignal | undefined> = [];
+    const task = createUserPurgeTask(
+      { get: async () => null, delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        publish: async () => undefined,
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          listPurgeDue: async () => [
+            { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
+          ],
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+        eraseDocs: async () => undefined,
+        hooks: {
+          eligible: (_user, signal) => {
+            asked.push(signal);
+            return new Promise<boolean>(() => undefined);
+          },
+          deleteCredential: async () => undefined,
+          afterPurge: async () => undefined,
+        },
+      },
+    );
+    return { task, asked };
+  }
+
+  it("is told when the runner gives up, and is charged to the person before the runner saves the batch's attempts", async () => {
+    const controller = new AbortController();
+    const attempts = new AttemptLedger({}, NOW.getTime());
+    const w = hanging();
+    const batch = w.task.runBatch(ctx(false, { signal: controller.signal, attempts }));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(w.asked).to.deep.equal([controller.signal]);
+    controller.abort(new Error('batch took too long'));
+    // Charged inside the abort itself: the runner saves its state only after its own wait settles.
+    expect(attempts.attempts(`user:${U1}`)).to.equal(1);
+    await batch.catch(() => undefined);
+    expect(attempts.attempts(`user:${U1}`)).to.equal(1);
+  });
+
+  it('a person whose check keeps outrunning the batch is passed over once their attempts are spent', async () => {
+    const attempts = new AttemptLedger({}, NOW.getTime(), { maxAttempts: 2 });
+    const w = hanging();
+    for (let tick = 0; tick < 2; tick += 1) {
+      const controller = new AbortController();
+      const batch = w.task.runBatch(ctx(false, { signal: controller.signal, attempts }));
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort(new Error('batch took too long'));
+      await batch.catch(() => undefined);
+    }
+    const r = await w.task.runBatch(ctx(false, { attempts }));
+    expect(w.asked).to.have.length(2);
+    expect(r).to.deep.include({ processed: 1, skipped: 1 });
+  });
+});
+
+describe('userPurge: erasing the documents of a batch the runner gave up on', () => {
+  afterEach(() => {
+    setConversationRepository();
+    setSemanticSearchRepository();
+    setActivityRepository();
+  });
+
+  it('starts no further delete once the signal aborts', async () => {
+    const controller = new AbortController();
+    const calls: string[] = [];
+    setConversationRepository({
+      softDeleteByOwner: async () => {
+        calls.push('chats');
+        controller.abort(new Error('batch took too long'));
+        return 0;
+      },
+    } as never);
+    setSemanticSearchRepository({ deleteVisible: async () => void calls.push('searches') } as never);
+    setActivityRepository({ deleteForUser: async () => void calls.push('activities') } as never);
+    let failed = false;
+    await eraseUserDocs(
+      { _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto,
+      DELETED,
+      controller.signal,
+    ).catch(() => {
+      failed = true;
+    });
+    expect(failed).to.equal(true);
+    expect(calls).to.deep.equal(['chats']);
+  });
+
+  it('the task hands its signal to the erase', async () => {
+    const controller = new AbortController();
+    let seen: AbortSignal | undefined;
+    const w = world({ purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000, attempts: 1 } });
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    const task = createUserPurgeTask(
+      { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
+      {
+        orgs: async () => [ORG],
+        heirOf: async () => HEIR,
+        users: () => ({
+          stampDeletedAt: async () => 0,
+          listPurgeDue: async () => [w.row!],
+          setPurgeState: async () => true,
+          hardDeleteIfStillDeleted: async () => true,
+        }),
+        eraseDocs: async (_u, _d, signal) => {
+          seen = signal;
+        },
+        hooks: { eligible: () => true, deleteCredential: async () => undefined, afterPurge: async () => undefined },
+      },
+    );
+    await task.runBatch(ctx(false, { signal: controller.signal }));
+    expect(seen).to.equal(controller.signal);
   });
 });
 

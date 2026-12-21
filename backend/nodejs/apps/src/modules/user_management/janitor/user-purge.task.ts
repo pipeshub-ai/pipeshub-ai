@@ -10,7 +10,9 @@ import { getResetLinkRepository } from '../../../libs/repositories/reset-link';
 import { getSemanticSearchRepository } from '../../../libs/repositories/semantic-search';
 import { getSessionFamilyRepository } from '../../../libs/repositories/session-family';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import { docStore } from '../../../libs/repositories/store-select';
+import type { Tx, UnitOfWork } from '../../../libs/repositories/uow';
 import {
   getUserRepository,
   type UserDto,
@@ -23,6 +25,7 @@ import type {
   JanitorTask,
 } from '../../../libs/services/janitor/types';
 import type { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
 import {
   appendEntityEvent,
   EventType,
@@ -55,8 +58,11 @@ export interface PurgeResult {
 
 /** What an edition changes about erasing a person; the default is the shared behaviour. */
 export interface UserPurgeHooks {
-  /** False keeps the account (it is not erased this run); a hook that reads a store answers with a promise. */
-  eligible(user: UserDto): boolean | Promise<boolean>;
+  /**
+   * False keeps the account (it is not erased this run); a hook that reads a store answers with a promise. `signal`
+   * aborts once the runner gives up on the batch; a check still running then counts as a failed attempt for the person.
+   */
+  eligible(user: UserDto, signal?: AbortSignal): boolean | Promise<boolean>;
   deleteCredential(user: UserDto): Promise<void>;
   afterPurge(user: UserDto): Promise<void>;
 }
@@ -76,7 +82,7 @@ export const installUserPurgeHooks = (hooks: UserPurgeHooks | null): void => {
 };
 
 const installed: UserPurgeHooks = {
-  eligible: (user) => installedHooks.eligible(user),
+  eligible: (user, signal) => installedHooks.eligible(user, signal),
   deleteCredential: (user) => installedHooks.deleteCredential(user),
   afterPurge: (user) => installedHooks.afterPurge(user),
 };
@@ -84,7 +90,9 @@ const installed: UserPurgeHooks = {
 export interface UserPurgeDeps {
   kv: Pick<KeyValueStoreService, 'get' | 'delete'>;
   orgs: () => Promise<string[]>;
-  publish: (event: Event) => Promise<void>;
+  /** Stores the event for delivery, in `tx` when given. */
+  publish: (event: Event, tx?: Tx) => Promise<void>;
+  unitOfWork: () => UnitOfWork;
   /** The stored heir while it is still a live, enabled admin of the org, else another one (`pickHeir`). */
   heirOf: (
     orgId: string,
@@ -98,8 +106,12 @@ export interface UserPurgeDeps {
     | 'setPurgeState'
     | 'hardDeleteIfStillDeleted'
   >;
-  /** The person's own documents, in order; each can run again. */
-  eraseDocs: (user: UserDto, deletedAt: Date) => Promise<void>;
+  /** The person's own documents, in order; each can run again. None starts once `signal` has aborted. */
+  eraseDocs: (
+    user: UserDto,
+    deletedAt: Date,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   hooks: UserPurgeHooks;
 }
 
@@ -108,26 +120,39 @@ export interface UserPurgeDeps {
 export async function eraseUserDocs(
   user: UserDto,
   deletedAt: Date,
+  signal?: AbortSignal,
 ): Promise<void> {
   const orgId = user.orgId;
   const userId = user._id;
+  // Once the runner gave up on the batch another replica may own the task: no further delete starts.
+  const stillOurs = (): void => signal?.throwIfAborted();
   // The admin chose to delete their data: shared projects go to the heir, private ones are deleted.
-  if (user.purge?.deleteData && user.purge.heirUserId)
+  if (user.purge?.deleteData && user.purge.heirUserId) {
+    stillOurs();
     await settleProjectsForDataDelete(orgId, userId, user.purge.heirUserId);
+  }
+  stillOurs();
   await getConversationRepository().softDeleteByOwner(
     orgId,
     userId,
     deletedAt.getTime(),
   );
+  stillOurs();
   await getSemanticSearchRepository().deleteVisible(orgId, userId, {
     owned: true,
     shared: false,
   });
+  stillOurs();
   await getActivityRepository().deleteForUser(orgId, userId);
+  stillOurs();
   await eraseAgentCallsForUser(orgId, userId);
+  stillOurs();
   await getResetLinkRepository().deleteForUser(orgId, userId);
+  stillOurs();
   await getSessionFamilyRepository().deleteForUser(orgId, userId);
+  stillOurs();
   await getPictureRepository().remove(orgId, userId);
+  stillOurs();
   await getSlackUserLinkRepository().removeForUser(orgId, userId);
 }
 
@@ -136,7 +161,8 @@ const defaultDeps = (
 ): UserPurgeDeps => ({
   kv,
   orgs: activeOrgIds,
-  publish: (event) => appendEntityEvent(event),
+  publish: (event, tx) => appendEntityEvent(event, tx),
+  unitOfWork: () => createUnitOfWork(isReplicaSet()),
   heirOf: (orgId, userId, stored) => pickHeir(orgId, userId, stored),
   users: getUserRepository,
   eraseDocs: eraseUserDocs,
@@ -192,27 +218,79 @@ export function createUserPurgeTask(
 ): JanitorTask {
   const deps = { ...defaultDeps(kv), ...overrides };
 
-  const publish = (
+  const purgeEvent = (
     user: UserDto,
     deletedAt: Date,
     heirUserId: string,
     dryRun: boolean,
     connectorDeletes?: string[],
-  ): Promise<void> =>
-    deps.publish({
-      eventType: EventType.PurgeUserEvent,
-      timestamp: Date.now(),
-      payload: {
-        orgId: user.orgId,
-        userId: user._id,
-        email: user.email,
-        heirUserId,
-        deletedAt: deletedAt.getTime(),
-        dryRun,
-        ...(connectorDeletes?.length ? { connectorDeletes } : {}),
-        ...(user.purge?.deleteData ? { deleteData: true } : {}),
-      },
+  ): Event => ({
+    eventType: EventType.PurgeUserEvent,
+    timestamp: Date.now(),
+    payload: {
+      orgId: user.orgId,
+      userId: user._id,
+      email: user.email,
+      heirUserId,
+      deletedAt: deletedAt.getTime(),
+      dryRun,
+      ...(connectorDeletes?.length ? { connectorDeletes } : {}),
+      ...(user.purge?.deleteData ? { deleteData: true } : {}),
+    },
+  });
+
+  /**
+   * Stores the request and its event in one commit: a successor reads a request as sent only when its event was
+   * stored with it. False when the account is no longer removed at `deletedAt` (nothing is stored then).
+   */
+  const request = (
+    user: UserDto,
+    deletedAt: Date,
+    state: UserPurgeState,
+    event: Event,
+  ): Promise<boolean> =>
+    deps.unitOfWork().run(async (tx) => {
+      if (
+        !(await deps
+          .users()
+          .setPurgeState(user.orgId, user._id, deletedAt, state, tx))
+      )
+        return false;
+      await deps.publish(event, tx);
+      return true;
     });
+
+  /**
+   * The eligibility hook, asked with the batch's signal. A check still running when the runner gives up is charged to
+   * the person at once, before the runner saves the batch's attempts: a hook that keeps outrunning the deadline runs
+   * out of attempts for that person instead of holding back the rest of the organisation.
+   */
+  const eligible = (
+    ctx: JanitorContext,
+    user: UserDto,
+    item: string,
+  ): Promise<boolean> => {
+    const signal = ctx.signal;
+    if (signal === undefined) return Promise.resolve(deps.hooks.eligible(user));
+    signal.throwIfAborted();
+    return new Promise<boolean>((resolve, reject) => {
+      const onAbort = (): void => {
+        ctx.attempts.fail(item);
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new Error('the batch was stopped'),
+        );
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve()
+        .then(() => deps.hooks.eligible(user, signal))
+        .then(resolve, reject)
+        .finally(() => {
+          signal.removeEventListener('abort', onAbort);
+        });
+    });
+  };
 
   /** One person's next step; returns what it counts as. */
   const advance = async (
@@ -247,25 +325,28 @@ export function createUserPurgeTask(
         return 'skipped';
       }
       stillOurs();
-      if (!ctx.task.dryRun) {
-        const requested = await deps
-          .users()
-          .setPurgeState(orgId, userId, deletedAt, {
-            ...purge,
-            heirUserId: heir,
-            requestedAt: now,
-            attempts: (purge.attempts ?? 0) + 1,
-          });
-        if (!requested) return 'skipped';
-        stillOurs();
+      const event = purgeEvent(user, deletedAt, heir, ctx.task.dryRun);
+      if (ctx.task.dryRun) {
+        await deps.publish(event);
+        return 'waiting';
       }
-      await publish(user, deletedAt, heir, ctx.task.dryRun);
-      return 'waiting';
+      const requested = await request(
+        user,
+        deletedAt,
+        {
+          ...purge,
+          heirUserId: heir,
+          requestedAt: now,
+          attempts: (purge.attempts ?? 0) + 1,
+        },
+        event,
+      );
+      return requested ? 'waiting' : 'skipped';
     }
 
     if (result?.state === 'done') {
       if (ctx.task.dryRun) return 'waiting';
-      await deps.eraseDocs(user, deletedAt);
+      await deps.eraseDocs(user, deletedAt, ctx.signal);
       stillOurs();
       await deps.hooks.deleteCredential(user);
       stillOurs();
@@ -279,6 +360,7 @@ export function createUserPurgeTask(
           counts: result.counts ?? {},
         });
       }
+      stillOurs();
       await deps.kv.delete(key);
       return 'deleted';
     }
@@ -290,6 +372,7 @@ export function createUserPurgeTask(
       });
       if (!ctx.task.dryRun)
         await deps.users().setPurgeState(orgId, userId, deletedAt, null);
+      stillOurs();
       await deps.kv.delete(key);
       return 'skipped';
     }
@@ -311,22 +394,20 @@ export function createUserPurgeTask(
         attempts,
         lastError: result?.error ?? purge.lastError,
       });
-    if (result) await deps.kv.delete(key);
     const heir = await deps.heirOf(orgId, userId, purge.heirUserId ?? null);
     if (!heir) return 'skipped';
     stillOurs();
-    const requested = await deps
-      .users()
-      .setPurgeState(orgId, userId, deletedAt, {
+    const requested = await request(
+      user,
+      deletedAt,
+      {
         ...purge,
         heirUserId: heir,
         requestedAt: now,
         attempts: attempts + 1,
         ...(result?.error ? { lastError: result.error } : {}),
-      });
-    if (requested) {
-      stillOurs();
-      await publish(
+      },
+      purgeEvent(
         user,
         deletedAt,
         heir,
@@ -334,7 +415,13 @@ export function createUserPurgeTask(
         Array.isArray(result?.deleting)
           ? result.deleting.map(String)
           : undefined,
-      );
+      ),
+    );
+    // The answer goes only once the request that carries its connectors has committed: a batch stopped before that
+    // leaves it for the next one to send again.
+    if (requested && result) {
+      stillOurs();
+      await deps.kv.delete(key);
     }
     return 'waiting';
   };
@@ -375,8 +462,10 @@ export function createUserPurgeTask(
       const cutoff = new Date(ctx.now.getTime() - userPurgeGraceMs(ctx));
       const page: { full: boolean; last?: UserDto } = { full: false };
       await forEnumeratedOrg(orgId, `janitor.${NAME}`, async () => {
-        if (!ctx.task.dryRun && !resume)
+        if (!ctx.task.dryRun && !resume) {
+          ctx.signal?.throwIfAborted();
           await deps.users().stampDeletedAt(orgId, ctx.now, STAMP_BATCH);
+        }
         const due = await deps
           .users()
           .listPurgeDue(orgId, cutoff, BATCH, resume ?? undefined);
@@ -392,7 +481,7 @@ export function createUserPurgeTask(
           }
           try {
             // A hook that failed to answer is a failure of this person's step, not a "no": counted, and the page goes on.
-            if (!(await deps.hooks.eligible(user))) {
+            if (!(await eligible(ctx, user, item))) {
               result.skipped += 1;
               continue;
             }

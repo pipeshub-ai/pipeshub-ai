@@ -1345,6 +1345,31 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(d).to.equal(fx.transactional ? undefined : 'tx');
     });
 
+    it('setPurgeState inside a failing unit of work rolls back only when transactional', async () => {
+      const org = await fx.newOrg();
+      const u = await person(org);
+      const removed = await users.markDeleted(org, u._id);
+      let err: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          expect(
+            await users.setPurgeState(org, u._id, removed!.deletedAt!, { requestedAt: 7, attempts: 1 }, tx),
+          ).to.equal(true);
+          throw new Error('abort');
+        }, { org });
+      } catch (e) {
+        err = e;
+      }
+      expect((err as Error).message).to.equal('abort');
+      const purge = (await users.getAny(org, u._id))!.purge;
+      if (fx.transactional) expect(purge?.requestedAt).to.equal(undefined);
+      else expect(purge).to.deep.include({ requestedAt: 7, attempts: 1 });
+      expect(
+        await fx.uow.run((tx) => users.setPurgeState(org, u._id, removed!.deletedAt!, { requestedAt: 8 }, tx), { org }),
+      ).to.equal(true);
+      expect((await users.getAny(org, u._id))!.purge).to.deep.include({ requestedAt: 8 });
+    });
+
     it('create inside a failing unit of work rolls back only when transactional', async () => {
       const org = await fx.newOrg();
       const address = email();
