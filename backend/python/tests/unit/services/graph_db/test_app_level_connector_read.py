@@ -87,7 +87,8 @@ async def test_an_app_level_app_is_read_whole_with_the_walks_filters_and_dates(m
     assert walked == []
     (seed, _), (query, parameters) = seen
     assert "$appLevel" in seed
-    assert query.startswith("MATCH (r:Record {connectorId: $connectorId}) WHERE elementId(r) > $after AND r.orgId = $orgId AND")
+    assert query.startswith("OPTIONAL MATCH (kh_app:App {id: $connectorId}) WITH kh_app LIMIT 1 MATCH (r:Record {connectorId: $connectorId}) "
+                            "WHERE elementId(r) > $after AND r.orgId = $orgId AND")
     assert "BELONGS_TO_CATEGORY" in query and "sourceCreatedAtTimestamp >= $sourceCreatedAfterMs" in query
     assert parameters["categoryNames"] == ["Legal"] and parameters["sourceCreatedAfterMs"] == 5
     assert (parameters["after"], parameters["page"]) == ("", 4)      # a page of the walk's size, from the start
@@ -411,7 +412,7 @@ def _neo4j_reach(rows: list[list], reach: dict[tuple[str, ...], list[str]], *, f
         sent.append(query)
         if "$appLevel" in query:
             return WIDE_SEED
-        if query.startswith("MATCH (r:Record {connectorId"):
+        if query.startswith("OPTIONAL MATCH (kh_app"):
             return [{"leaves": [[r[0], non_member(r), *r[3:5]] for r in rows], "count": len(rows), "last": "e"}]
         if fail_reach:
             raise ConnectionError("the store went away")

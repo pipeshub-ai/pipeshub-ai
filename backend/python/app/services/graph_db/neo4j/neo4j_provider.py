@@ -630,6 +630,9 @@ _CYPHER_APP_PLAIN = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDel
 # check_access's open-app-member arm for such a record of the app ``$connectorId``, which the user passes the gate of: filed under the app.
 # Such a record needs no check.
 _CYPHER_APP_MEMBER = f"({_CYPHER_APP_PLAIN} AND EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }})"
+# The same with the App read once for a whole page (``kh_app``, null when it is gone: then no record is a member): looked up for each record,
+# the App took about a sixth of the page.
+_CYPHER_APP_MEMBER_OF_KH_APP = f"({_CYPHER_APP_PLAIN} AND kh_app IS NOT NULL AND EXISTS {{ (r)-[:BELONGS_TO]->(kh_app) }})"
 # Of a non-member (``kh_member`` in scope; null for a member, computed for non-members alone): its element id, its hierarchy parents (the
 # walk from the App reaches the record when one of them is in ``app_reach``), whether check_access may admit it at all (``_CYPHER_APP_PLAIN``)
 # and whether it belongs to a record group. No arm of check_access but the seed starts from a record with no hierarchy parent that belongs to no
@@ -10736,8 +10739,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
                 async def read_app_page(after: str, page: int) -> Read:
                     return await read(
+                        "OPTIONAL MATCH (kh_app:App {id: $connectorId}) WITH kh_app LIMIT 1 "
                         f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND r.orgId = $orgId AND {matches} "
-                        f"WITH r ORDER BY elementId(r) LIMIT $page WITH r, {_CYPHER_APP_MEMBER} AS kh_member "
+                        f"WITH r, kh_app ORDER BY elementId(r) LIMIT $page WITH r, {_CYPHER_APP_MEMBER_OF_KH_APP} AS kh_member "
                         f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([kh_member, {non_member}, {carried}]) AS leaves",
                         {"after": after, "page": page},
                     )
