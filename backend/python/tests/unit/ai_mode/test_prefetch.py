@@ -806,6 +806,17 @@ def test_an_operators_artifacts_path_that_holds_the_models_is_not_missing(hub, b
     assert not [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS]  # the cache is empty: only the path counts
 
 
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads a file whatever its mode")
+def test_a_models_directory_whose_weights_cannot_be_read_does_not_count(hub, baked, monkeypatch) -> None:
+    """Its files can be listed and have their pinned sizes, but the loader could not open them."""
+    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")
+    _bake_docling(baked)
+    (baked / "docling-project--docling-layout-heron" / "model.safetensors").chmod(0)
+    assert [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS] == list(prefetch.DOCLING_REPOS)  # the cache is empty too
+    monkeypatch.setenv("DOCLING_ARTIFACTS_PATH", str(baked))
+    assert [r for r in prefetch.missing() if r in prefetch.DOCLING_REPOS] == list(prefetch.DOCLING_REPOS)
+
+
 def test_the_check_names_the_operators_directory_and_its_remedy_when_that_directory_lacks_the_models(
     hub, baked, monkeypatch, capsys
 ) -> None:
@@ -874,4 +885,5 @@ def test_the_check_of_a_named_models_directory_leaves_the_converter_to_hash_it_a
     assert docling_processor._baked_verified == {}
     verify.return_value = []
     assert docling_processor._baked_choice(docling_processor._table_mode_name())[1] == "image"
+    assert verify.call_count == 2  # the converter hashed it itself
     assert docling_processor._baked_verified == {str(named): True}

@@ -144,18 +144,21 @@ def _sha256(path: Path) -> str:
 
 
 def complete(directory: str | os.PathLike[str], mode: str) -> bool:
-    """Whether every file the PDF pipeline needs for table mode *mode* is in *directory* at its pinned size."""
+    """Whether every file the PDF pipeline needs for table mode *mode* is in *directory*, at its pinned size and readable by this
+    process (a mount can let it list and stat the files but not open them)."""
     root = Path(directory)
     for model in DOCLING_PDF_MODELS:
         for name in model.required(mode):
+            path = root / model.folder / name
             try:
-                info = (root / model.folder / name).stat()
+                info = path.stat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size != model.files[name].size:
+                    return False
+                path.open("rb").close()
             except OSError as error:
                 # A lack of memory says nothing about the directory; read as missing, the process would keep the Hub.
                 if error.errno == errno.ENOMEM:
                     raise
-                return False
-            if not stat.S_ISREG(info.st_mode) or info.st_size != model.files[name].size:
                 return False
     return True
 
