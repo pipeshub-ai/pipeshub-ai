@@ -606,11 +606,15 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           values: unknown[];
         };
         const count = countStatement(own);
+        // Any index led by (org_id, user_id, project_id) bounds the read to the caller's chats in this project; the planner
+        // may pick another index with the same leading keys where the schema has one, so the keys are checked, not the name.
+        const ownerProjectKeyed =
+          /Index (Only )?Scan using \w+ on chat_sessions s[^\n]*\n\s+Index Cond: \(\(org_id = [^\n]*user_id[^\n]*project_id/;
         for (const [what, text] of [
           ['page', await explain(page.text, page.values)],
           ['count', await explain(count.text, count.values)],
         ]) {
-          expect(text, what).to.match(/chat_sessions_owner_project/);
+          expect(text, what).to.match(ownerProjectKeyed);
           expect(text, what).to.not.match(
             /chat_sessions_owner_list|chat_sessions_project_list|Seq Scan/,
           );
