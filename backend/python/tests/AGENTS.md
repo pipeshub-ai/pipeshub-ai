@@ -76,6 +76,7 @@ flowchart LR
 | `live_smoke` | Deselected in `python-spend-redis`; runs in `spend-nightly.yml` |
 | `latency` | An absolute wall-clock budget of a real model: the advisory `latency` job of `local-cpu-models.yml` reports it and never fails; the blocking job runs `-m "not latency"`. Check behaviour under a time budget on a fake clock in a unit test instead |
 | `arango_only`, `neo4j_only` | Collected for one graph backend only |
+| `graph_free` | A GitLab simulator test with no `world` (set by `integration/gitlab_simulated/conftest.py`); the Neo4j `gitlab` job of `backend-matrix.yml` selects it, the ArangoDB job does not |
 | `redis_restart` | By hand; deselected in CI |
 
 A test that needs longer than the shard's 60 s carries `@pytest.mark.timeout(N)`.
