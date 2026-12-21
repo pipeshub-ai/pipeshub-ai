@@ -37,6 +37,7 @@ from app.utils.logging_fields import (
 from app.utils.request_context import (
     NO_CONTEXT,
     RequestContext,
+    current_channel,
     current_display_id,
     get_context,
     sanitize_root_id,
@@ -89,7 +90,8 @@ def _stamp_context(record: logging.LogRecord, rc: RequestContext | None) -> None
         _note_context_failure(exc)
         oc, call, org, user = None, None, None, None
     bound = current_log_fields()
-    if oc is None and call is None and not org and not bound:
+    channel = current_channel()
+    if oc is None and call is None and not org and not bound and channel is None:
         return
     try:
         provider = get_provider()
@@ -119,6 +121,8 @@ def _stamp_context(record: logging.LogRecord, rc: RequestContext | None) -> None
     except Exception as exc:
         _note_context_failure(exc)
         fields = {}
+    if channel is not None:
+        fields["channel"] = channel
     fields.update(bound)
     if fields:
         record._log_ctx = fields  # underscored: an extra= key of the same name must not collide

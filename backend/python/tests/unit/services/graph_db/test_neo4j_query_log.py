@@ -87,6 +87,10 @@ class TestExecuteQuery:
         (_neo4j("Neo.ClientError.Statement.SyntaxError", "Invalid input 'RETRN'"), "internal", logging.ERROR),
         (ClientError._hydrate_neo4j(code="Neo.ClientError.Statement.EntityNotFound", message="Unable to load NODE 4:1"),
          "conflict", logging.WARNING),
+        # A leader election is an outage, not our bug (main: internal, ERROR).
+        (_neo4j("Neo.ClientError.Cluster.NotALeader", "No write operations are allowed on this database"),
+         "unavailable", logging.WARNING),
+        (_neo4j("Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "read-only"), "unavailable", logging.WARNING),
     ])
     async def test_classes(self, capture, error: Exception, cls: str, level: int) -> None:
         logger, records = capture
@@ -143,3 +147,7 @@ def test_describe_data_exception_by_gql_status() -> None:
                                     diagnostic_record={"_classification": "CLIENT_ERROR"})
     code, cls, extra, hide = nc.describe_neo4j_error(error)
     assert cls == "bad_request" and hide is True and extra == {}
+
+
+def test_an_unstamped_leader_switch_is_unavailable() -> None:
+    assert EC.classify_error(_neo4j("Neo.ClientError.Cluster.NotALeader", "not a leader")) == "unavailable"

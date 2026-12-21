@@ -782,7 +782,8 @@
     "redo": "重做",
     "discard": "捨棄",
     "showDetails": "查看詳細資料",
-    "clearAll": "全部清除"
+    "clearAll": "全部清除",
+    "discardChanges": "捨棄變更"
   },
   "units": {
     "bytes": "位元組",
@@ -2483,7 +2484,8 @@
         "pending": "待處理",
         "expired": "已過期",
         "deactivated": "已停用",
-        "blocked": "已封鎖"
+        "blocked": "已封鎖",
+        "inactive": "非使用中"
       },
       "invite": {
         "title": "邀請使用者",
@@ -5390,6 +5392,8 @@
         "apiToken": "API 權杖",
         "credentialsHeading": "憑證（選填）",
         "credentialsHint": "現在新增，或稍後在伺服器頁面登入。",
+        "credentialsHeadingRequired": "憑證",
+        "credentialsHintRequired": "儲存此伺服器前必須填寫。",
         "multiEnvIncomplete": "請填寫所有必要的環境變數，或全部留白以便稍後連線。",
         "oauthPairRequired": "請同時輸入用戶端 ID 和用戶端密鑰，或兩者皆留白。",
         "timeoutsHeading": "逾時",
@@ -5616,6 +5620,12 @@
         "addedSignIn": "已新增 {{name}}。在清單中登入後即可使用它的工具。",
         "emptyBuilder": "還沒有 MCP 伺服器。新增一個，讓這個代理使用 Linear、Slack 或 GitHub 等應用程式的工具。",
         "noAddedMatch": "你的伺服器中沒有符合項目。"
+      },
+      "authModes": {
+        "none": "不需驗證",
+        "apiToken": "API 權杖",
+        "oauth": "OAuth 2.0",
+        "headers": "自訂標頭"
       }
     },
     "bots": {
@@ -6161,7 +6171,20 @@
         "title": "網路搜尋尚未設定。",
         "description": "請在下方選擇一個供應商來開啟。在此之前，組織中的任何人都無法在聊天中搜尋網路。"
       },
-      "loadError": "無法載入網頁搜尋設定。"
+      "loadError": "無法載入網頁搜尋設定。",
+      "providersHeading": "網頁搜尋提供者",
+      "providersSubtitle": "設定您需要的提供者，然後選擇一個作為預設",
+      "providerDescriptions": {
+        "duckduckgo": "免費，不需 API 金鑰",
+        "serper": "快速的 Google 搜尋 API，免費額度充裕",
+        "tavily": "為 AI 最佳化的搜尋 API",
+        "exa": "基於神經網路的網頁搜尋 API",
+        "brave": "擁有自有 API 的獨立網頁索引",
+        "searxng": "自行託管的元搜尋，不需 API 金鑰",
+        "firecrawl": "搜尋並讀取網頁，包括大量使用 JavaScript 的網站",
+        "keenable": "網頁搜尋 API；不需金鑰即可使用，提供金鑰可提高速率限制",
+        "crawl4ai": "適用於大量使用 JavaScript 網站的自行託管網頁閱讀器"
+      }
     },
     "profile": {
       "subtitle": "在此管理您所有的個人資料詳細內容",
@@ -11717,5 +11740,17 @@
       "hideDetails": "隱藏詳細資料",
       "showDetails": "顯示詳細資料"
     }
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} 已推出。您目前使用的是 {{current}}。",
+    "whatsNew": "新功能",
+    "howToUpgrade": "如何升級",
+    "hideSteps": "隱藏步驟",
+    "comparePlans": "比較方案",
+    "composeSteps": "請先備份資料。然後在 install.sh 所在的資料夾中執行：",
+    "copy": "複製",
+    "copied": "已複製",
+    "otherInstalls": "以其他方式安裝（例如 Helm）？請依照版本說明中的升級步驟操作。",
+    "dismiss": "關閉"
   }
 }
