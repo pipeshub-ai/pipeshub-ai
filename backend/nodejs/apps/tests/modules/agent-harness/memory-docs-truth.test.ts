@@ -1,6 +1,6 @@
 /**
- * The harness flag guide says what this code does. Every agent-harness route it names exists in
- * the published spec, and the governed-memory default it states is the policy an unbound deployment runs under.
+ * The harness flag guide says what this code does. Every agent-harness route it or the test plan's component map names
+ * exists in the published spec, and the governed-memory default it states is the policy an unbound deployment runs under.
  */
 import { expect } from 'chai';
 import { readFileSync } from 'fs';
@@ -17,6 +17,7 @@ import { PERSONAL_MEMORY } from '../../../src/modules/agent-harness/domain/memor
 
 const ROOT = path.join(__dirname, '../../../../../..');
 const FLAGS_MD = readFileSync(path.join(ROOT, 'docs/agent-harness-v2/FLAGS.md'), 'utf8');
+const COMPONENTS = readFileSync(path.join(ROOT, 'docs/test-plan/data/components.json'), 'utf8');
 const MATRIX = JSON.parse(readFileSync(path.join(ROOT, 'contracts/harness/flags.json'), 'utf8')) as {
   flags: Array<{ name: string; changedBy: string }>;
   features: Array<{ name: string; requires: Array<{ flag?: string; reason: string }> }>;
@@ -26,19 +27,21 @@ const MATRIX = JSON.parse(readFileSync(path.join(ROOT, 'contracts/harness/flags.
 const shape = (route: string): string => route.replace(/\{[^}]+\}/g, '{}');
 
 describe('the harness flag guide names only real agent-harness routes and the real memory default', () => {
-  it('every /api/v1/agent-harness route FLAGS.md names is in pipeshub-openapi.yaml', () => {
-    const spec = yaml.load(
-      readFileSync(path.join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
-    ) as { paths: Record<string, unknown> };
-    const published = new Set(Object.keys(spec.paths).map(shape));
-    const named = [...FLAGS_MD.matchAll(/\/api\/v1(\/agent-harness\/[A-Za-z0-9_{}\-/]*[A-Za-z0-9_}])(\/\*)?/g)];
-    expect(named).to.not.be.empty;
-    // `…/internal/*` names a family of routes: some published path must start with it.
-    const missing = named.filter(([, route, family]) =>
-      family !== undefined ? ![...published].some((p) => p.startsWith(`${route!}/`)) : !published.has(shape(route!)),
-    );
-    expect(missing.map(([, route]) => route)).to.deep.equal([]);
-  });
+  for (const [doc, text] of [['FLAGS.md', FLAGS_MD], ['components.json', COMPONENTS]] as const) {
+    it(`every /api/v1/agent-harness route ${doc} names is in pipeshub-openapi.yaml`, () => {
+      const spec = yaml.load(
+        readFileSync(path.join(__dirname, '../../../src/modules/api-docs/pipeshub-openapi.yaml'), 'utf8'),
+      ) as { paths: Record<string, unknown> };
+      const published = new Set(Object.keys(spec.paths).map(shape));
+      const named = [...text.matchAll(/\/api\/v1(\/agent-harness\/[A-Za-z0-9_{}\-/]*[A-Za-z0-9_}])(\/\*)?/g)];
+      expect(named).to.not.be.empty;
+      // `…/internal/*` names a family of routes: some published path must start with it.
+      const missing = named.filter(([, route, family]) =>
+        family !== undefined ? ![...published].some((p) => p.startsWith(`${route!}/`)) : !published.has(shape(route!)),
+      );
+      expect(missing.map(([, route]) => route)).to.deep.equal([]);
+    });
+  }
 
   it('an unbound deployment runs every org under PERSONAL_MEMORY, as the guide and the matrix say', () => {
     const stated = `PERSONAL_MEMORY (${PERSONAL_MEMORY.mode}, ${PERSONAL_MEMORY.review})`;

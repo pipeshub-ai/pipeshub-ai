@@ -1966,7 +1966,6 @@
       "interfaces": [
         "MemoryService",
         "MemoryStore",
-        "/api/v1/agent-harness/admin/memory-policy",
         "memory routes"
       ],
       "depends": [
@@ -2661,7 +2660,7 @@
         "vendor_rules.json + .sig",
         "model-account routes",
         "AGENT_HARNESS_OFFERING",
-        "/api/v1/agent-harness/engine-accounts",
+        "/api/v1/agent-harness/engine-accounts/*",
         "vendor_hosts.json + .sig",
         "Redis harness:signin:* (sign-in relay)",
         "ModelPlacementSource (AGENT_HARNESS_MODEL_PLACEMENT)",

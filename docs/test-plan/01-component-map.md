@@ -364,7 +364,7 @@ sequenceDiagram
 
 - **Status:** built; with no policy bound every org runs personal memory (user, auto) wherever the harness is on. **Owner:** HL.
 - **Responsibilities:** Memories per actor (and agent), labelled and access-checked; proposals and review; settlement after commit (durable via sweeper); rendering band.
-- **Interfaces and ports:** `MemoryService`; `MemoryStore`; `/api/v1/agent-harness/admin/memory-policy`; memory routes.
+- **Interfaces and ports:** `MemoryService`; `MemoryStore`; memory routes.
 - **Depends on:** JRN, ADM, CST. **Used by:** FEA, WRK.
 - **Files:** `backend/nodejs/apps/src/modules/agent-harness/application/memory-*.ts`, `backend/nodejs/apps/src/modules/agent-harness/domain/memory.ts`, `backend/nodejs/apps/src/libs/repositories/agent-harness/memory/mongo.ts`, `backend/nodejs/apps/src/modules/agent-harness/transport/memory-*.ts`, `backend/python/harness_core/memories/**`, `backend/python/app/harness/memories.py`.
 
