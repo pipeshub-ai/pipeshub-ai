@@ -1,6 +1,8 @@
 """Tests for scripts/harness_test_inventory.py (run: python3 -m unittest discover -s scripts -p 'test_*.py')."""
 
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -131,6 +133,83 @@ class ExtraComponentsTest(unittest.TestCase):
 
         with self.assertRaisesRegex(SystemExit, "fields other than source and tests"):
             inv.load_components(self.root)
+
+
+class CheckTest(unittest.TestCase):
+    """``--check`` run as CI runs it, in a small repository of its own."""
+
+    CLAIMED = "backend/python/tests/unit/harness/test_claimed.py"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for rel in ("scripts/harness_test_inventory.py", "scripts/affected_tests.py", "scripts/gap_totals.py",
+                    "docs/test-plan/05-traceability-and-gaps.md", "docs/test-plan/data/gaps.tsv", ".gitignore"):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(inv.ROOT / rel, self.root / rel)
+        self.write("docs/test-plan/data/components.json", json.dumps({"owners": {}, "components": [
+            {"id": "RTE", "name": "Routes", "status": "built", "source": [], "tests": [self.CLAIMED]}]}))
+        self.write(self.CLAIMED, "def test_a():\n    pass\n")
+        self.git("init", "-q")
+        self.git("add", ".")
+
+    def write(self, rel: str, text: str) -> None:
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_text(text)
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+
+    def inventory(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "scripts/harness_test_inventory.py", *args], cwd=self.root,
+                              capture_output=True, text=True)
+
+    def test_passes_with_no_inventory_in_the_repository(self) -> None:
+        done = self.inventory("--check")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse((self.root / "docs/test-plan/generated").exists())
+
+    def test_an_old_local_inventory_changes_nothing(self) -> None:
+        self.write("docs/test-plan/generated/inventory.md", "from another branch\n")
+
+        done = self.inventory("--check")
+
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_new_test_file_with_no_component_fails(self) -> None:
+        new = "backend/python/tests/unit/harness/test_new.py"
+        self.write(new, "def test_b():\n    pass\n")
+
+        for state in ("not staged", "staged"):
+            with self.subTest(state):
+                done = self.inventory("--check")
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(f"unclaimed harness file: {new}", done.stderr)
+            self.git("add", ".")
+
+    def test_stale_gap_totals_fail(self) -> None:
+        doc = self.root / "docs/test-plan/05-traceability-and-gaps.md"
+        doc.write_text(doc.read_text().replace(" found; ", " found, ", 1))
+
+        done = self.inventory("--check")
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("stale gap totals", done.stderr)
+
+    def test_the_written_inventory_is_ignored_and_a_committed_one_fails(self) -> None:
+        self.assertEqual(self.inventory().returncode, 0)
+        self.git("add", ".")
+        self.assertEqual(self.git("ls-files", "docs/test-plan/generated"), "")
+
+        # What a branch from before this rule keeps when it resolves the deleted file as "keep mine".
+        self.git("add", "-f", "docs/test-plan/generated")
+        done = self.inventory("--check")
+
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("git rm --cached docs/test-plan/generated/inventory.json", done.stderr)
+        self.assertIn("git rm --cached docs/test-plan/generated/inventory.md", done.stderr)
 
 
 if __name__ == "__main__":

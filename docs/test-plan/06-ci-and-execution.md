@@ -100,7 +100,7 @@ frontend vitest and Node mocha; `scripts/verify.sh --list` shows what would run.
    rows; the upgrade suite with runs in flight; isolation lane once QA-25's runner exists (until then the release
    notes say runc only was verified).
 5. **Counts only grow** (the execution plan §5 regression rule): a test removed must be named in the PR with the test
-   that replaces it; `scripts/harness_test_inventory.py --check` makes a removal visible in review.
+   that replaces it; the PR's diff shows the removal.
 6. **Skips:** a real-service lane fails on any skip (backend matrix rule; `PXH_REQUIRE_DOCKER=1` for Docker). A
    platform skip (no `runsc`, no KVM) is allowed only with a reason string naming the
    lane that runs the case.
@@ -152,6 +152,11 @@ Lanes that call a real model run only where an operator supplies a key and opts 
 
 - Every lane uploads junit XML; the nightly summary lists failures by component (path → component via
   `data/components.json`).
-- `generated/inventory.md` is regenerated in the PR that adds or moves tests; `--check` fails a stale one (QA-35).
+- `generated/inventory.{md,json}` is written on demand by `scripts/harness_test_inventory.py` and is not committed: every
+  PR that adds a test would rewrite it and conflict with the others. `--check` (QA-35) fails a harness file no component
+  claims, stale gap totals, and a committed inventory. A new file under `tests/cohesion/` or `tests/contracts/` needs no
+  component, because a change there runs the whole suite; the inventory lists such files as unmapped.
+- **A branch from before the inventory was removed** may conflict on it once (deleted on main, modified on the branch).
+  Merge main, then `git rm docs/test-plan/generated/inventory.json docs/test-plan/generated/inventory.md` and commit.
 - The e2e lanes write one line per row: row id, stack, oracle expectation, observed route, card, outcome, effects,
   pass or fail, so a red row shows which factor combination broke.

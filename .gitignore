@@ -250,3 +250,7 @@ node_modules
 
 # ADR-SEC-01 D7: a release build signs the ACP profiles; the tree never holds the signature.
 backend/python/harness_engines/acp_agents.json.sig
+
+# Written by scripts/harness_test_inventory.py; its --check fails if they are committed
+/docs/test-plan/generated/inventory.json
+/docs/test-plan/generated/inventory.md

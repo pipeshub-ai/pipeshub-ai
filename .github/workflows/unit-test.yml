@@ -110,8 +110,8 @@ jobs:
       - id: changes
         uses: ./.github/actions/pr-changes
 
-  # main.yml checks the inventory on each pull request, but two that each regenerate it can merge into a stale main;
-  # the nightly canary catches that on main itself.
+  # main.yml checks the component map on each pull request, but one that adds a harness file and one that changes the
+  # map can each pass and still leave the file with no component on main; the nightly canary catches that.
   harness-test-inventory:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Check the harness test inventory is current
+      - name: Check the harness component map
         run: python3 scripts/harness_test_inventory.py --check
 
   nodejs-unit-tests:
