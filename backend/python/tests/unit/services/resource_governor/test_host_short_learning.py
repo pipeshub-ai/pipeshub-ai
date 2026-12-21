@@ -13,9 +13,17 @@ import pytest
 from app.services.resource_governor.committed_memory import ReservationLedger
 from app.services.resource_governor.controller import ResourceGovernor
 from app.services.resource_governor.models import Pool, ResourceSnapshot
+from app.services.resource_governor.pod_memory import Mode, PodMemoryGuard
 from app.services.resource_governor.record_memory import (
     DeclaredMemoryReader,
     MemorySample,
+)
+from tests.unit.services.resource_governor.pod_memory_fakes import (
+    Clock,
+    FakeDocling,
+    FakeReclaimer,
+    FakeView,
+    FixedFootprint,
 )
 
 GIB = 1024 ** 3
@@ -116,16 +124,7 @@ def test_the_guards_view_hands_over_the_pods_own_usage_beside_the_full_reading()
     assert (reading.used_bytes, reading.own) == (7 * GIB, 2 * GIB)
 
 
-def _pod_guard(limit: int, used: int, own: int, price: int):
-    from app.services.resource_governor.pod_memory import Mode, PodMemoryGuard
-    from tests.unit.services.resource_governor.pod_memory_fakes import (
-        Clock,
-        FakeDocling,
-        FakeReclaimer,
-        FakeView,
-        FixedFootprint,
-    )
-
+def _pod_guard(limit: int, used: int, own: int, price: int) -> tuple[PodMemoryGuard, FakeView]:
     view = FakeView(limit, used)
     view.own = own
     guard = PodMemoryGuard(view, FixedFootprint({"pdf": price}), FakeReclaimer(), FakeDocling(), mode=Mode.ENFORCE, clock=Clock())
