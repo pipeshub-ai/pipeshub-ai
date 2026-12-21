@@ -350,9 +350,10 @@ export class ConversationSharing implements IConversationSharing {
     );
     // Again after the commit: a view that read the old list may have granted in between.
     await conversationExtensions().content.unshared(change);
-    // Only the owner: the people taken out can no longer read the chat.
+    // The owner, and those taken out who still read the chat through its project: it is a project chat to them now.
     await announceToReaders(storedRefOf(grant, identity), projectId, [
       grant.session.userId,
+      ...userIds,
     ]);
     return result;
   }

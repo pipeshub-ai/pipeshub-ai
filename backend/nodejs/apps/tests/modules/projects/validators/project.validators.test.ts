@@ -396,8 +396,8 @@ describe('projects/validators/project.validators', () => {
       })
       expect(result.success).to.equal(false)
     })
-    it('accepts one section of the sidebar, shared or own, and nothing else', () => {
-      for (const section of ['shared', 'own']) {
+    it('accepts one section of the sidebar (shared, project or own) and nothing else', () => {
+      for (const section of ['shared', 'project', 'own']) {
         const result = listProjectConversationsQuerySchema.safeParse({
           params: { projectId: VALID_OID },
           query: { section },

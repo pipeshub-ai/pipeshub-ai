@@ -8,8 +8,8 @@ const logger = Logger.getInstance({ service: 'Chat Section Change' });
 
 /**
  * The socket event that tells a person's open tabs that one of a project's chats may have changed section in their
- * project sidebar ("Shared chats" / "Your chats"), or come into it: people were added to it or taken out, or it was
- * made readable by the project or private again. It names the chat and its project only, never a title or a message:
+ * project sidebar (their own, shared with them, or the project's), or come into it: people were added to it or taken
+ * out, or it was made readable by the project or private again. It names the chat and its project only, never a title or a message:
  * the sidebar reads its rows again through the project's list route, which checks access.
  */
 export const CHAT_SECTION_CHANGED_EVENT = 'chatSectionChanged';

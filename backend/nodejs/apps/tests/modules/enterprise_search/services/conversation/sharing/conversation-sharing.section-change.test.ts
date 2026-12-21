@@ -160,7 +160,7 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     }
   })
 
-  it('an unshare tells the owner alone, never the people taken out', async () => {
+  it('an unshare tells the owner alone, never the people taken out who can no longer read it', async () => {
     const chat = new Chat(PROJECT)
     chat.sharedWith = [{ userId: ANN, accessLevel: 'read' }, { userId: BOB, accessLevel: 'read' }]
     chat.isShared = true
@@ -175,6 +175,18 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     ])
     expect(emitted.map((e) => e.room)).to.not.include.members([ANN, BOB])
     expect(pushedTo).to.not.include.members([ANN, BOB])
+  })
+
+  it('an unshare tells someone taken out who still reads the chat through its project: it changes section for them too', async () => {
+    const chat = new Chat(PROJECT)
+    chat.sharedWith = [{ userId: ANN, accessLevel: 'read' }, { userId: BOB, accessLevel: 'read' }]
+    chat.isShared = true
+    setConversationRepository(chat.repo())
+    useChatReaders(async (_chat, ids) => ids.filter((id) => id !== ANN))
+
+    await sharing().unshare(grant(PROJECT), identity, [ANN, BOB])
+
+    expect(announced().map((e) => e.room).sort()).to.deep.equal([OWNER, BOB].sort())
   })
 
   it('a chat in no project tells nobody of a section change', async () => {
@@ -263,8 +275,8 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     emitted = []
     await sharing().unshare(grant(PROJECT), identity, [ANN])
     expect(chat.sharedWith, 'the unshare was saved').to.deep.equal([])
-    expect(announced()).to.deep.equal([])
-    expect(asked).to.deep.equal([[OWNER, ANN], [OWNER]])
+    expect(announced().map((e) => e.room), 'this check admits Ann still').to.deep.equal([ANN])
+    expect(asked).to.deep.equal([[OWNER, ANN], [OWNER, ANN]])
   })
 
   it('the default rule reads the chat once for all the people a share reached', async () => {

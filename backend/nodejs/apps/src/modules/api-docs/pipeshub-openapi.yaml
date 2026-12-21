@@ -62451,13 +62451,15 @@ paths:
           description: |
             One section of the project's sidebar, each paged on its own. `own`:
             the caller's own conversations with nobody else in them and not
-            readable by the project. `shared`: every other conversation this
-            endpoint returns to the caller (someone else's, shared with people,
-            or readable by the project). Left out, both are listed together.
+            readable by the project. `shared`: conversations with people that
+            the caller is in (their own shared ones, and someone else's shared
+            with them). `project`: every other conversation this endpoint
+            returns to the caller, readable through the project only. Left out,
+            all are listed together.
             Any other value answers `400 VALIDATION_ERROR`.
           schema:
             type: string
-            enum: [shared, own]
+            enum: [shared, project, own]
       responses:
         '200':
           description: Paginated conversations linked to the project
@@ -62705,7 +62707,8 @@ paths:
         `400`. Users are read from PipesHub's own store; teams are read with
         the caller's own token. Upserts by
         `principalType` and `principalId`; the owner is silently skipped if
-        included.
+        included. Each user newly added gets one in-app notification that
+        opens the project; a new role, or a team, tells nobody.
 
         The principals are looked up before the project is: a request naming an
         unknown principal answers `400` even when the project does not exist

@@ -1,8 +1,8 @@
 /**
  * A project for the section plan tests on a real MongoDB: one large project, the caller's chats in it and elsewhere,
  * and another org of the same size. Four callers: `light` owns 10 of the project's chats, `dense` an eighth of them,
- * `heavy` 10 of them and 4,000 newer chats elsewhere in the org, `recent` half of them, the project's newest, all
- * private. Also what a list sent to MongoDB, and how many index keys each read examines.
+ * `heavy` 10 of them and 4,000 newer chats elsewhere in the org, `recent` half of them, the project's newest. All but
+ * two of the caller's are private. Also what a list sent to MongoDB, and how many index keys each read examines.
  */
 import { expect } from 'chai';
 import mongoose from 'mongoose';
@@ -18,16 +18,15 @@ export interface ProjectWorld {
   elsewhere: string;
   /** The caller's own section, newest first: their chats in the project with nobody else in them, private. */
   own: string[];
-  /** The shared section, newest first: every other chat of the project the caller can read. */
+  /** The shared section, newest first: the caller's own shared chats and those of others that name them. */
   shared: string[];
-  /** How many keys a page of 10 of the shared section reads at most: the project's chats down to its tenth row. */
-  sharedPageKeys: number;
-  /**
-   * The same through the shared section's index: the project's chats in it (shared, readable by the project or with
-   * share rows), down to the section's tenth row. Never the caller's private chats.
-   */
-  sharedIndexKeys: number;
-  /** The project's chats in the shared section's index. */
+  /** The project section, newest first: every other chat of the project the caller can read. */
+  open: string[];
+  /** Every chat of the caller's in the project. */
+  mine: number;
+  /** How many keys a page of 10 of the project section reads at most: its index down to the section's tenth row. */
+  openPageKeys: number;
+  /** The project's chats in the project section's index (shared, readable by the project or with share rows). */
   sharedIndexSize: number;
   /** How many keys a page of 10 of the whole list reads at most: the project's chats down to its tenth row. */
   wholePageKeys: number;
@@ -41,8 +40,9 @@ const id = (): mongoose.Types.ObjectId => new mongoose.Types.ObjectId();
  * Seeds one caller's world in an org of its own. Readable by the caller: their own chats and, of the others', every
  * third one (open to the project). Every seventh of the others' is shared with people, the caller among them for half:
  * readable too when the list reads share rows (`shareRows`). Every fiftieth from the second has a share row naming the
- * caller but no `isShared` (written before the flag was kept with the rows): readable when the list reads share rows.
- * So has the fifth of the caller's own chats in the project, which stays in their own section.
+ * caller but no `isShared` (written before the flag was kept with the rows): it names them only when the list reads
+ * share rows. Of the caller's own in the project, the second is shared, the third is open to the project, and the fifth
+ * has a share row but no `isShared`, which stays in their own section.
  */
 export async function seedProjectWorld(
   caller: Caller,
@@ -66,46 +66,36 @@ export async function seedProjectWorld(
   const docs: Array<Record<string, unknown>> = [];
   const own: string[] = [];
   const shared: string[] = [];
-  let sharedPageKeys = 0;
-  let sharedIndexKeys = 0;
+  const open: string[] = [];
+  let openPageKeys = 0;
   let sharedIndexSize = 0;
   let wholePageKeys = 0;
+  let mineSeen = 0;
   for (let i = 0; i < size; i++) {
-    if (mine.has(i)) {
-      // The fifth of the caller's own has a share row but no `isShared`: still their own section, though it is in
-      // the shared section's index.
-      const rowWithoutFlag = own.length === 4;
-      const doc = chat(i, {
-        projectId: project, projectVisibility: 'private',
-        ...(rowWithoutFlag && { sharedWith: [{ userId: others[0], accessLevel: 'read' }] }),
-      });
-      if (rowWithoutFlag) sharedIndexSize++;
-      if (rowWithoutFlag && shared.length < 10) sharedIndexKeys++;
-      own.push(String(doc._id));
-      docs.push(doc);
-      if (own.length + shared.length === 10) wholePageKeys = i + 1;
-      continue;
-    }
-    const owner = others[i % others.length]!;
-    const sharedWithPeople = i % 7 === 0;
-    const sharedWithMe = i % 14 === 0;
-    const rowWithoutFlag = i % 50 === 1;
+    const isMine = mine.has(i);
+    const nth = isMine ? ++mineSeen : 0;
+    const owner = isMine ? me : others[i % others.length]!;
+    const isShared = isMine ? nth === 2 : i % 7 === 0;
+    const rowWithoutFlag = isMine ? nth === 5 : i % 50 === 1;
+    const openToProject = isMine ? nth === 3 : i % 3 === 0;
+    const hasRow = isShared || rowWithoutFlag;
+    const person = !isMine && (i % 14 === 0 || rowWithoutFlag) ? me : others[(i + 1) % others.length];
     const doc = chat(i, {
-      userId: owner, initiator: owner, projectId: project, isShared: sharedWithPeople,
-      sharedWith: sharedWithPeople || rowWithoutFlag
-        ? [{ userId: sharedWithMe || rowWithoutFlag ? me : others[(i + 1) % others.length], accessLevel: 'read' }]
-        : [],
-      projectVisibility: i % 3 === 0 ? 'project' : 'private',
+      userId: owner, initiator: owner, projectId: project, isShared,
+      sharedWith: hasRow ? [{ userId: person, accessLevel: 'read' }] : [],
+      projectVisibility: openToProject ? 'project' : 'private',
     });
-    const inSharedIndex = sharedWithPeople || rowWithoutFlag || i % 3 === 0;
-    if (inSharedIndex) sharedIndexSize++;
-    if (inSharedIndex && shared.length < 10) sharedIndexKeys++;
-    if (i % 3 === 0 || (shareRows && (sharedWithMe || rowWithoutFlag))) {
-      shared.push(String(doc._id));
-      if (shared.length === 10) sharedPageKeys = i + 1;
-      if (own.length + shared.length === 10) wholePageKeys = i + 1;
-    }
     docs.push(doc);
+    const namesMe = hasRow && person === me && (isShared || shareRows);
+    if (hasRow || openToProject) {
+      sharedIndexSize++;
+      if (open.length < 10) openPageKeys++;
+    }
+    if (!isMine && !openToProject && !(shareRows && namesMe)) continue;
+    if (isMine && !isShared && !openToProject) own.push(String(doc._id));
+    else if (isMine ? isShared : namesMe) shared.push(String(doc._id));
+    else open.push(String(doc._id));
+    if (own.length + shared.length + open.length === 10) wholePageKeys = i + 1;
   }
   const mineElsewhere = caller === 'heavy' ? 4000 : 200;
   for (let i = 0; i < mineElsewhere; i++) {
@@ -118,7 +108,7 @@ export async function seedProjectWorld(
   for (let i = 0; i < docs.length; i += 5000) await ChatSession.collection.insertMany(docs.slice(i, i + 5000));
   return {
     org: org.toHexString(), me: me.toHexString(), project: project.toHexString(), elsewhere: elsewhere.toHexString(),
-    own, shared, sharedPageKeys, sharedIndexKeys, sharedIndexSize, wholePageKeys, projectSize: size,
+    own, shared, open, mine: mine.size, openPageKeys, sharedIndexSize, wholePageKeys, projectSize: size,
   };
 }
 
@@ -155,14 +145,14 @@ export interface ReadPlan {
   keys: number;
 }
 
-/** How MongoDB runs a read the list sent: a find as a page of 10 newest first, a count as the count it is. */
-export async function planOf(sent: SentRead[], method: SentRead['method']): Promise<ReadPlan> {
+/** How MongoDB runs a read the list sent: a find as a page of 10 newest first (or `whole`, as it is), a count as the count it is. */
+export async function planOf(sent: SentRead[], method: SentRead['method'], whole = false): Promise<ReadPlan> {
   const read = sent.find((s) => s.method === method);
   expect(read, `the list sent a ${method}`).to.not.equal(undefined);
   const options = read!.options.hint ? { hint: read!.options.hint } : {};
   const coll = ChatSession.collection;
   const explained = (method === 'find'
-    ? await coll.find(read!.filter, options).sort({ lastActivityAt: -1, _id: -1 }).limit(10).explain('executionStats')
+    ? await (whole ? coll.find(read!.filter, options) : coll.find(read!.filter, options).sort({ lastActivityAt: -1, _id: -1 }).limit(10)).explain('executionStats')
     : await coll.aggregate([{ $match: read!.filter }, { $group: { _id: 1, n: { $sum: 1 } } }], options).explain('executionStats')) as unknown;
   const text = JSON.stringify(explained);
   const plan = JSON.stringify((explained as { queryPlanner?: { winningPlan?: unknown } }).queryPlanner?.winningPlan ?? explained);

@@ -1861,6 +1861,10 @@ export function describeConversationContract(fx: ConversationFixture): void {
       await open(org, other, { ...inProject, title: 'theirs open to project', projectVisibility: 'project', lastActivityAt: t - 5 });
       const sharedWithMe = await open(org, other, { ...inProject, title: 'theirs shared with me', projectVisibility: 'private', lastActivityAt: t - 6 });
       await repo.setSharing(CHAT, sharedWithMe._id, { isShared: true, sharedWith: [{ userId: me, accessLevel: 'read' }] });
+      const sharedAndOpen = await open(org, other, { ...inProject, title: 'theirs shared and open', projectVisibility: 'project', lastActivityAt: t - 7 });
+      await repo.setSharing(CHAT, sharedAndOpen._id, { isShared: true, sharedWith: [{ userId: me, accessLevel: 'read' }] });
+      const openToAnother = await open(org, other, { ...inProject, title: 'theirs open, shared with another', projectVisibility: 'project', lastActivityAt: t - 8 });
+      await repo.setSharing(CHAT, openToAnother._id, { isShared: true, sharedWith: [{ userId: fx.newId(), accessLevel: 'read' }] });
       await open(org, other, { ...inProject, title: 'theirs private', projectVisibility: 'private' });
       await open(org, me, { title: 'mine elsewhere' });
       const part: ConversationListPart = {
@@ -1870,20 +1874,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
       };
       // The whole list first, so each section is a part of what the caller sees there.
       const all = await list(org, me, part, { countCap: 10 });
-      expect(titles(all.rows)).to.deep.equal(['mine no visibility', 'mine open to project', 'mine private', 'mine shared', 'theirs open to project', 'theirs shared with me']);
+      expect(titles(all.rows)).to.deep.equal(['mine no visibility', 'mine open to project', 'mine private', 'mine shared', 'theirs open to project', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me']);
       const own = await list(org, me, { ...part, section: 'own' }, { countCap: 10 });
       expect(titles(own.rows)).to.deep.equal(['mine no visibility', 'mine private']);
       expect(own.total).to.equal(2);
+      // Chats with people I am in; a chat of theirs that is both shared with me and open to the project among them, whether
+      // or not the list reads share rows.
       const shared = await list(org, me, { ...part, section: 'shared' }, { countCap: 10 });
-      expect(titles(shared.rows)).to.deep.equal(['mine open to project', 'mine shared', 'theirs open to project', 'theirs shared with me']);
-      expect(shared.total).to.equal(4);
-      // Each section pages on its own, newest first.
-      const second = await list(org, me, { ...part, section: 'shared' }, { skip: 1, limit: 2, countCap: 10 });
-      expect(second.rows.map((r) => r.title)).to.deep.equal(['mine shared', 'theirs open to project']);
-      expect(second.total).to.equal(4);
+      expect(titles(shared.rows)).to.deep.equal(['mine shared', 'theirs shared and open', 'theirs shared with me']);
+      expect(shared.total).to.equal(3);
+      const byProject = { ...part, scope: { access: access({ kind: 'any', shareRows: false, projectIds: [project] }) } };
+      expect(titles((await list(org, me, { ...byProject, section: 'shared' })).rows)).to.deep.equal(['mine shared', 'theirs shared and open']);
+      // What only the project opens to me: theirs, one of them shared with someone else, and mine with nobody added.
+      const open_ = await list(org, me, { ...part, section: 'project' }, { countCap: 10 });
+      expect(titles(open_.rows)).to.deep.equal(['mine open to project', 'theirs open to project', 'theirs open, shared with another']);
+      expect(open_.total).to.equal(3);
+      // Each section pages on its own, newest first, with the route's exact count (`countCap: 0`).
+      for (const [section, titled] of [['shared', ['theirs shared with me', 'theirs shared and open']], ['project', ['theirs open to project', 'theirs open, shared with another']]] as const) {
+        const second = await list(org, me, { ...part, section }, { skip: 1, limit: 2, countCap: 0 });
+        expect(second.rows.map((r) => r.title), section).to.deep.equal(titled);
+        expect(second.total, section).to.equal(3);
+      }
       // The other member's sections are theirs: my private chats are in neither.
       expect(titles((await list(org, other, { ...part, section: 'own' })).rows)).to.deep.equal(['theirs private']);
-      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(['mine open to project', 'mine shared', 'theirs open to project', 'theirs shared with me']);
+      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(['mine shared', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me']);
+      expect(titles((await list(org, other, { ...part, section: 'project' })).rows)).to.deep.equal(['mine open to project', 'theirs open to project']);
     });
 
     it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {
