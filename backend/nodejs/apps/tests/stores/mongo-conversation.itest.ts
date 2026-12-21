@@ -228,6 +228,24 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     expect((await ChatSession.findById(goes).lean())!.isDeleted).to.equal(true);
   });
 
+  it('a second project delete by the same user in the same millisecond returns none of the chats the first took', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId();
+    const user = new mongoose.Types.ObjectId();
+    const project = new mongoose.Types.ObjectId();
+    const doc = { orgId: org, userId: user, initiator: user, projectId: project, sessionType: 'chat', status: 'Complete', lastActivityAt: 1 };
+    const ids = (await ChatSession.insertMany([doc, doc])).map((d) => String(d._id));
+    const clock = sinon.stub(Date, 'now').returns(1_700_000_000_000);
+    try {
+      const first = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      const second = await inOrg(String(org), () => repo.softDeleteProjectSessions(String(org), String(project), String(user)));
+      expect(first).to.have.members(ids);
+      expect(second).to.deep.equal([]);
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('reads a page of sessions\' messages with one query', async () => {
     const repo = new MongoConversationRepository();
     const org = new mongoose.Types.ObjectId().toHexString();

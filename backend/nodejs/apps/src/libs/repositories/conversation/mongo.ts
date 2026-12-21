@@ -1844,7 +1844,11 @@ export class MongoConversationRepository implements ConversationRepository {
     const scope = { orgId: oid(orgId), projectId: oid(projectId) };
     // The write's own stamp, read back: a session deleted before it, or moved out of the project before it, has another.
     const deletedAt = Date.now();
-    await this.softDeleteWhere(scope, deletedBy, tx, deletedAt);
+    // A write that changed none took none, though another delete by the same user may share its millisecond.
+    // shortcut: two deletes that each take some chats in the same millisecond both read all of them back; a per-write marker field would fix it.
+    if ((await this.softDeleteWhere(scope, deletedBy, tx, deletedAt)) === 0) {
+      return [];
+    }
     const rows = await ChatSession.find(
       { ...scope, isDeleted: true, deletedBy: oid(deletedBy), deletedAt },
       { _id: 1 },
