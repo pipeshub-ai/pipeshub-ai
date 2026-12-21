@@ -2856,7 +2856,7 @@ class TestRecordSummaryMembershipFallback:
     """The summary point is bound with the record in hand, as the chunk points are in ``apply``."""
 
     @pytest.mark.asyncio
-    async def test_the_summary_point_carries_the_records_connector_when_the_graph_finds_no_record(self):
+    async def test_the_summary_point_carries_the_records_connector_when_the_graph_finds_no_record(self) -> None:
         from types import SimpleNamespace
 
         from app.models.blocks import SemanticMetadata
@@ -2877,7 +2877,7 @@ class TestRecordSummaryMembershipFallback:
         )
         written: list[dict] = []
 
-        async def _write(_documents, _record_id, _collection):
+        async def _write(_documents, _record_id, _collection) -> set:
             written.append(vector_point_payload({"orgId": "org-1"}, "summary"))
             return set()
 
