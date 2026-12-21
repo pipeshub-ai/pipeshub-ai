@@ -125,6 +125,20 @@ class TestCitationsInAnAnswer:
         assert (kept, removed) == (0, 2)
         assert target not in text
 
+    @pytest.mark.parametrize("loose", [
+        str.upper, lambda ref: ref.replace("ref", "ref "), lambda ref: ref.replace("ref", "ref_"), lambda ref: f"#{ref}",
+    ])
+    def test_a_link_to_a_loosely_written_id_of_this_turn_is_kept(self, loose) -> None:
+        mapper, ref = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [fonte]({loose(ref)}).", mapper)
+        assert (text, kept, removed) == (f"Every 14 days [fonte]({ref}).", 1, 0)
+
+    @pytest.mark.parametrize("label", ["fonte", "Fonti", "fuente", "Quelle", "zdroj", "출처", "来源", "reference 2"])
+    def test_a_removed_link_whose_words_are_only_a_citation_label_leaves_nothing(self, label: str) -> None:
+        mapper, _ = self._mapper()
+        text, kept, removed = accept_turn_citations(f"Every 14 days [{label}](ref9).", mapper)
+        assert (text, kept, removed) == ("Every 14 days.", 0, 1)
+
     def test_bare_ids_and_urls_outside_the_set_are_removed(self) -> None:
         mapper, ref = self._mapper()
         text, _, _ = accept_turn_citations(

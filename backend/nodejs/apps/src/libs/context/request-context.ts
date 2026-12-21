@@ -1,5 +1,10 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { randomUUID } from 'crypto';
+import type { CallerClient } from '../platform-events/events';
+import {
+  applyOutboundContextCarriers,
+  hasOutboundContextCarriers,
+} from './outbound-carriers';
 
 /**
  * Ambient request-id context (AsyncLocalStorage). Mirrors the Python side
@@ -28,6 +33,13 @@ export interface RequestContextStore {
   knowledgeLimit?: KnowledgeLimitClaim;
   /** Ids bound with `bindLogContext`, added to every later line of this context. */
   logFields?: LogContextFields;
+  /** What kind of client sent the request, from its headers (see `classifyCaller`). */
+  client?: CallerClient;
+  /**
+   * Set by `markRequestFailed`: the error class of a failure the response does not show in its status (a chat
+   * stream that answered 200, then failed). A tracing plug-in ends the request's span in error with it.
+   */
+  failure?: string;
 }
 
 export const HEADER_MCP_RELAY = 'x-pipeshub-mcp-relay';
@@ -69,12 +81,26 @@ export const ENVELOPE_REQUEST_ID = 'requestId';
 export const ENVELOPE_ORG_ID = 'orgId';
 export const NO_CONTEXT = '-';
 
-// `<objectId:24>-<nanoid:21>`
+// `web-<nanoid:21>`; a legacy `<objectId:24>-<nanoid:21>` fits too
 const MAX_ROOT_ID_LEN = 64;
 const UNSAFE_ID_CHARS = /[^A-Za-z0-9._:-]/g;
 
+// An older client's id put the user id in it: `<userId>-<nanoid>`, `prelogin-<nanoid>`, and
+// `<sdk-py|sdk-ts|sdk-go|mcp>-<userId>-<random>`. The edge collector applies the same two rules.
+const LEGACY_WEB_ID =
+  /^(?:[0-9a-f]{24}|sha256:[0-9a-f]{64}|prelogin)-([A-Za-z0-9_-]{21})$/;
+const LEGACY_CLIENT_ID =
+  /^(mcp|sdk-(?:py|ts|go))-(?:[0-9a-f]{24}|sha256:[0-9a-f]{64})-(.+)$/;
+
+/** A legacy id without the user id in it (`web-<nanoid>`, `<prefix>-<random>`); any other id unchanged. */
+export function withoutUserId(id: string): string {
+  return id.replace(LEGACY_WEB_ID, 'web-$1').replace(LEGACY_CLIENT_ID, '$1-$2');
+}
+
 /** Strip a client-supplied id to a safe charset + length. `undefined` if empty. */
-export function sanitizeRootId(raw: string | undefined | null): string | undefined {
+export function sanitizeRootId(
+  raw: string | undefined | null,
+): string | undefined {
   if (!raw) return undefined;
   const cleaned = raw.replace(UNSAFE_ID_CHARS, '').slice(0, MAX_ROOT_ID_LEN);
   return cleaned || undefined;
@@ -173,6 +199,12 @@ export function bindLogContext(fields: LogContextFields): void {
   }
 }
 
+/** Records that the in-flight request failed although its status may say otherwise (no-op without a context). */
+export function markRequestFailed(errorClass: string): void {
+  const ctx = storage.getStore();
+  if (ctx) ctx.failure = errorClass;
+}
+
 export function getOrgId(): string | undefined {
   return storage.getStore()?.orgId;
 }
@@ -189,15 +221,14 @@ export function newAnonRoot(): string {
   return `anon-${randomUUID().replace(/-/g, '')}`;
 }
 
-/** The id stamped into log lines: `<root><service-suffix>` (node suffix is empty). */
-export function currentDisplayId(suffix = ''): string {
-  const ctx = storage.getStore();
-  if (!ctx) return NO_CONTEXT;
-  return `${ctx.rootId}${suffix}`;
+/** The id stamped into log lines: the root id, the same in every service. */
+export function currentDisplayId(): string {
+  return storage.getStore()?.rootId ?? NO_CONTEXT;
 }
 
 /**
  * Add the root id and any /mcp relay header to outbound HTTP headers (returns a copy, never mutates).
+ * Registered outbound context carriers (`./outbound-carriers`) then add their headers to the copy.
  * With a context the root id replaces any request id already there (in any case): callers pass the
  * inbound headers on, and the service must get the sanitised root, not the client's raw id.
  */
@@ -218,20 +249,27 @@ export function injectRequestHeaders(
   if (ctx?.mcpRelay && !hasHeader(out, HEADER_MCP_RELAY)) {
     out[HEADER_MCP_RELAY] = ctx.mcpRelay;
   }
+  applyOutboundContextCarriers(out, 'http');
   return out;
 }
 
-/** Stamp root id and org onto an outbound broker envelope (returns a copy). */
-export function injectEnvelope<T extends Record<string, unknown>>(message: T): T {
+/**
+ * Stamp root id and org onto an outbound broker envelope (returns a copy).
+ * Registered outbound context carriers add their fields to the same copy.
+ */
+export function injectEnvelope<T extends Record<string, unknown>>(
+  message: T,
+): T {
   const ctx = storage.getStore();
-  if (!ctx) return message;
+  if (!ctx && !hasOutboundContextCarriers()) return message;
   const out: Record<string, unknown> = { ...message };
-  if (out[ENVELOPE_REQUEST_ID] === undefined) {
+  if (ctx && out[ENVELOPE_REQUEST_ID] === undefined) {
     out[ENVELOPE_REQUEST_ID] = ctx.rootId;
   }
-  if (ctx.orgId && out[ENVELOPE_ORG_ID] === undefined) {
+  if (ctx?.orgId && out[ENVELOPE_ORG_ID] === undefined) {
     out[ENVELOPE_ORG_ID] = ctx.orgId;
   }
+  applyOutboundContextCarriers(out, 'message');
   return out as T;
 }
 
