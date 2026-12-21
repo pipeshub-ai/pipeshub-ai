@@ -14,9 +14,11 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.interfaces.connector.declaration import (
     ConnectorDeclaration,
+    FieldDeclaration,
     Membership,
     RecordTypeDeclaration,
     RoleDeclaration,
+    SourceField,
 )
 from app.connectors.core.sync.sync_runner import run_sync_task
 
@@ -116,6 +118,31 @@ class TestPublish:
         assert await connector.publish_declaration() is False
         graph.set_connector_declaration.assert_not_awaited()
         assert "connector_declaration.refused" in caplog.messages
+
+    async def test_a_declaration_that_fails_to_build_is_logged_without_its_text_and_not_stored(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        graph = _graph()
+        connector = _Declaring(graph)
+        site_field_name = "Customer Escalation Points"
+
+        def broken() -> ConnectorDeclaration:
+            raise KeyError(site_field_name)
+
+        connector.connector_declaration = broken  # type: ignore[method-assign]
+        assert await connector.publish_declaration() is False
+        graph.set_connector_declaration.assert_not_awaited()
+        assert "connector_declaration.refused" in caplog.messages
+        assert site_field_name not in caplog.text
+
+    async def test_a_source_field_name_that_is_not_valid_unicode_is_refused_not_raised(self) -> None:
+        graph = _graph()
+        connector = _Declaring(graph)
+        connector.declaration = ConnectorDeclaration(version=1, record_types=(
+            RecordTypeDeclaration("TICKET", fields=(FieldDeclaration("points", (SourceField("cf_1", "Points \ud800"),)),)),
+        ))
+        assert await connector.publish_declaration() is False
+        graph.set_connector_declaration.assert_not_awaited()
 
     async def test_a_failed_write_never_raises(self, caplog: pytest.LogCaptureFixture) -> None:
         graph = _graph()

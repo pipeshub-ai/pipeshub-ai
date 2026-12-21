@@ -129,6 +129,10 @@ class TestValidation:
         with pytest.raises(DeclarationError, match="schema"):
             dataclasses.replace(FULL, schema=DECLARATION_SCHEMA + 1).validate()
 
+    def test_text_that_is_not_valid_unicode_is_refused(self) -> None:
+        with pytest.raises(DeclarationError, match="Unicode"):
+            _declaration(_ticket(fields=(FieldDeclaration("points", (SourceField("cf_1", "Points \ud800"),)),))).validate()
+
     def test_a_declaration_past_the_size_bound_is_refused(self) -> None:
         many = tuple(SourceField(f"customfield_{i:06d}", "x" * 40) for i in range(MAX_DECLARATION_BYTES // 40))
         with pytest.raises(DeclarationError, match="larger"):
@@ -163,6 +167,17 @@ class TestStoredForm:
         json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
                     "membership": {"kind": "teleport"}}]}),
         json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"roles": []}]}),
+        # A value of the wrong JSON type is malformed, even where Python would accept it.
+        json.dumps({"schema": True, "version": 1, "recordTypes": []}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": {}}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "roles": {"role": "ASSIGNED_TO"}}]}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "roles": [{"role": "ASSIGNED_TO", "applicable": "false"}]}]}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "fields": [{"field": "priority", "noValue": "None"}]}]}),
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "fields": [{"field": "points", "derivedFrom": {"id": "cf_1"}}]}]}),
     ])
     def test_what_this_build_cannot_read_is_undeclared(self, text: str | None) -> None:
         assert parse_declaration(text) is None

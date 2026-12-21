@@ -157,7 +157,11 @@ class ConnectorDeclaration:
         """The stored form, once every part is known to the registries; raises :class:`DeclarationError` otherwise."""
         _validate(self, vocabulary or default_vocabulary())
         text = self.to_json()
-        if len(text.encode("utf-8")) > MAX_DECLARATION_BYTES:
+        try:
+            size = len(text.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise DeclarationError("the declaration holds text that is not valid Unicode") from None
+        if size > MAX_DECLARATION_BYTES:
             raise DeclarationError(f"the declaration is larger than {MAX_DECLARATION_BYTES} bytes")
         return text
 
@@ -194,7 +198,8 @@ def default_vocabulary() -> Vocabulary:
 
 
 def _validate(declaration: ConnectorDeclaration, vocab: Vocabulary) -> None:
-    if declaration.schema != DECLARATION_SCHEMA:
+    # bool is an int, and True == 1: a stored ``"schema": true`` must not pass as schema 1.
+    if not isinstance(declaration.schema, int) or isinstance(declaration.schema, bool) or declaration.schema != DECLARATION_SCHEMA:
         raise DeclarationError(f"schema {declaration.schema!r} is not {DECLARATION_SCHEMA}")
     version = declaration.version
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
@@ -230,6 +235,8 @@ def _validate_roles(t: RecordTypeDeclaration, vocab: Vocabulary, version: int, w
         if r.role in seen:
             raise DeclarationError(f"{where}: role {r.role!r} is declared twice")
         seen.add(r.role)
+        if not isinstance(r.applicable, bool):
+            raise DeclarationError(f"{where}: role {r.role!r} has an applicable that is not true or false")
         if r.closest is not None:
             if r.applicable:
                 raise DeclarationError(f"{where}: role {r.role!r} is applicable and names a closest role")
@@ -326,15 +333,24 @@ def _only(raw: object, level: str) -> Mapping[str, Any]:
     return raw
 
 
+def _array(raw: Mapping[str, Any], key: str) -> list[Any]:
+    # A string or an object iterates too: "none" would read as the tokens n, o, n, e, and {} as no record types.
+    value = raw.get(key, [])
+    if not isinstance(value, list):
+        raise DeclarationError(f"the stored declaration has a {key} that is not an array")
+    return value
+
+
 def _decode(raw: Mapping[str, Any]) -> ConnectorDeclaration:
     _only(raw, "declaration")
-    for t in raw.get("recordTypes", ()):
+    for t in _array(raw, "recordTypes"):
         _only(t, "recordType")
-        for r in t.get("roles", ()):
+        for r in _array(t, "roles"):
             _only(r, "role")
-        for f in t.get("fields", ()):
+        for f in _array(t, "fields"):
             _only(f, "field")
-            for src in f.get("derivedFrom", ()):
+            _array(f, "noValue")
+            for src in _array(f, "derivedFrom"):
                 _only(src, "sourceField")
         if t.get("membership") is not None:
             _only(t["membership"], "membership")

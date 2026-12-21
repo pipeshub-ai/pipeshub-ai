@@ -661,6 +661,13 @@ class BaseConnector(ABC):
             # The connector's own code is wrong; the sync goes on without the declaration.
             error_class.log_failure(self.logger, "connector_declaration.refused", e, connector_id=self.connector_id)
             return False
+        except Exception as e:
+            # Building it can read source data (a site's field names), so the error text may hold it.
+            error_class.log_failure(
+                self.logger, "connector_declaration.refused", e, include_error_text=False,
+                connector_id=self.connector_id,
+            )
+            return False
         try:
             graph = graph_provider or self.data_store_provider.graph_provider
             written = await asyncio.wait_for(

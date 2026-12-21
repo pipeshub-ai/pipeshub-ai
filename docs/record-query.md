@@ -344,8 +344,9 @@ access: the engine prunes the walk.
 
 An absent edge or property cannot tell "this record has no assignee" from "this source never stores an
 assignee", or "no sub-items" from "this source keeps a sprint's issues in a property, not under it". Each
-connector instance therefore declares what it writes, and the engine reads that declaration instead of
-guessing from the graph.
+connector instance therefore declares what it writes, so the engine can read that declaration instead of
+guessing from the graph. Connectors store their declarations today; query evaluation (`run_record_query`)
+does not read them yet.
 
 - **The type** is `ConnectorDeclaration` in
   `app/connectors/core/interfaces/connector/declaration.py`. Per record type it holds the person roles
@@ -362,8 +363,9 @@ guessing from the graph.
 - **Validation** (`ConnectorDeclaration.validate`) refuses a role that is not a person role, a field the
   field registry does not have or that does not apply to the record type, a membership kind the
   contract does not have, a link relation that is not a record link (PARENT_CHILD is its own kind), a
-  property no registered field stores, a part declared twice, and a declaration past
-  `MAX_DECLARATION_BYTES`.
+  property no registered field stores, a part declared twice, text that is not valid Unicode, and a
+  declaration past `MAX_DECLARATION_BYTES`. A stored value of the wrong JSON type (a string where a list
+  or a true/false belongs, `true` for a number) makes the document unreadable.
 - **Written by the connector.** `BaseConnector.connector_declaration()` returns it (None declares nothing
   and leaves what is stored); the base class stores it on the connector's node at setup
   (`init_connector`), at the start of each sync run, and when a connector calls `publish_declaration`
