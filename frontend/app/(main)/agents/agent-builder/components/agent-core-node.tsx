@@ -12,6 +12,7 @@ import { skillDisplayName } from '@/chat/utils/tool-display';
 import { REASONING_EFFORT_OPTIONS } from '@/chat/components/chat-panel/expansion-panels/model-selector/model-selector-panel';
 import {
   useFeatureFlagsStore,
+  selectActionsEnabled,
   selectAgentHarnessOn,
   selectSkillsEnabled,
 } from '@/lib/store/feature-flags-store';
@@ -337,6 +338,7 @@ export function AgentCoreNode({
   const storeNodes = useStore((s) => s.nodes);
   const storeEdges = useStore((s) => s.edges);
   const skillsEnabled = useFeatureFlagsStore(selectSkillsEnabled);
+  const actionsEnabled = useFeatureFlagsStore(selectActionsEnabled);
   // A coding engine, gates and environment came with the agent harness: only where it is on for the org (ADR-OPS-08).
   const harnessOn = useFeatureFlagsStore(selectAgentHarnessOn);
 
@@ -648,21 +650,24 @@ export function AgentCoreNode({
             )}
           </Section>
 
-          <Section title={t('agentBuilder.toolsetsSection')} icon="extension">
-            <CoreHandle type="target" position={Position.Left} id="toolsets" nodeDataId={data.id} offsetStyle={{ left: -8 }} />
-            {connected.toolsets.length ? (
-              <ConnectedChips
-                nodes={connected.toolsets}
-                max={MAX_VISIBLE.toolsets}
-                labelOf={toolsetConnectionChipLabel}
-                chipIconKind="toolset"
-              />
-            ) : (
-              <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
-                {t('agentBuilder.optional')}
-              </Text>
-            )}
-          </Section>
+          {/* Kept visible for saved actions even with the flag off, so their edges still have a handle. */}
+          {actionsEnabled || connected.toolsets.length ? (
+            <Section title={t('agentBuilder.toolsetsSection')} icon="extension">
+              <CoreHandle type="target" position={Position.Left} id="toolsets" nodeDataId={data.id} offsetStyle={{ left: -8 }} />
+              {connected.toolsets.length ? (
+                <ConnectedChips
+                  nodes={connected.toolsets}
+                  max={MAX_VISIBLE.toolsets}
+                  labelOf={toolsetConnectionChipLabel}
+                  chipIconKind="toolset"
+                />
+              ) : (
+                <Text size="1" style={{ color: 'var(--agent-flow-text-muted)', fontStyle: 'italic' }}>
+                  {t('agentBuilder.optional')}
+                </Text>
+              )}
+            </Section>
+          ) : null}
 
           {/* Kept visible for saved skills even with the flag off, so their edges still have a handle. */}
           {skillsEnabled || connected.skills.length ? (
