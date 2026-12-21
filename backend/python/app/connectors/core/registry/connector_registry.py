@@ -2001,19 +2001,14 @@ class ConnectorRegistry:
                     connector_id, CollectionNames.APPS.value, node_updates, conditions, transaction=transaction,
                 ):
                     return None
-            else:
-                await graph_provider.update_node(
-                    connector_id,
-                    self._collection_name,
-                    node_updates,
-                    transaction=transaction,
-                )
-
-            result = [updated_document]
-            if not result:
-                self.logger.warning(
-                    f"Failed to update connector instance {connector_id}: not found"
-                )
+            elif not await graph_provider.update_node(
+                connector_id,
+                self._collection_name,
+                node_updates,
+                transaction=transaction,
+            ):
+                # Every store answers False when the node is gone: removed after the read above, so nothing was saved.
+                self.logger.warning("connector.update.not_found connector_id=%s", connector_id)
                 return None
 
             self.logger.debug(f"Updated connector instance {connector_id}")

@@ -1110,6 +1110,7 @@ Node cannot tell personal from org-wide, and `actor` says who.
 | `config.connector.update` | `PUT /:connectorId/name` | `rename` | the connector |
 | `config.connector.update` | `POST /:connectorId/toggle` | `sync_enable`, `sync_disable`, `agent_enable`, `agent_disable`; `toggle` when the request flips the current state (no `enabled`), which Node does not know | the connector |
 | `config.connector.update` | `PATCH /:connectorId/permissions/filter` | `permission_filter` | the connector |
+| `config.connector.update` | `PUT /:connectorId/records-when-off` | `records_when_off` | the connector |
 | `config.connector.delete` | `DELETE /:connectorId` | | the connector |
 | `config.connector_oauth_app.create` | `POST /api/v1/oauth/:connectorType` | | the new OAuth app's id, from the service's answer |
 | `config.connector_oauth_app.update` | `PUT /api/v1/oauth/:connectorType/:configId` | | the OAuth app |

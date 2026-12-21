@@ -10,6 +10,7 @@ import os
 import time
 import weakref
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -172,6 +173,15 @@ def connector_refresh_lock_key(connector_id: str) -> str:
 
 def _once_key(connector_id: str) -> str:
     return f"connector:{connector_id}"
+
+
+@dataclass(frozen=True)
+class RejectedCredential:
+    """The credential the strikes were counted against: the refresh token, or for a connector without one, its access token's
+    digest. None of either when it is not known."""
+
+    refresh_token: Optional[str] = None
+    access_token_digest: Optional[str] = None
 
 
 class TokenRefreshService:
@@ -798,7 +808,9 @@ class TokenRefreshService:
             return
 
         self._invalid_refresh_failures.pop(connector_id, None)
-        await self._mark_connector_unauthenticated(connector_id)
+        await self._mark_connector_unauthenticated(
+            connector_id, rejected=RejectedCredential(refresh_token=refresh_token) if refresh_token is not None else None,
+        )
 
     async def note_access_token_rejected(self, connector_id: str, access_token: str, cause: Exception) -> bool:
         """A sync's access token was rejected and has no refresh token. True when this rejection, the last of
@@ -811,7 +823,9 @@ class TokenRefreshService:
             self._rejected_access_tokens[connector_id] = (digest, strikes)
             return False
         self._rejected_access_tokens.pop(connector_id, None)
-        return await self._mark_connector_unauthenticated(connector_id, reason="access_token_rejected")
+        return await self._mark_connector_unauthenticated(
+            connector_id, reason="access_token_rejected", rejected=RejectedCredential(access_token_digest=digest),
+        )
 
     def note_access_token_accepted(self, connector_id: str) -> None:
         self._rejected_access_tokens.pop(connector_id, None)
@@ -823,7 +837,7 @@ class TokenRefreshService:
         return told_at is not None and time.monotonic() - told_at < SWITCHED_OFF_NOTICE_WINDOW_SECONDS
 
     async def _mark_connector_unauthenticated(
-        self, connector_id: str, *, reason: str = "refresh_token_invalid"
+        self, connector_id: str, *, reason: str = "refresh_token_invalid", rejected: RejectedCredential | None = None,
     ) -> bool:
         """Flip the connector to unauthenticated so refresh scans stop until re-auth.
         Returns whether its owner was told."""
@@ -837,13 +851,13 @@ class TokenRefreshService:
         # land while the event is still being published. Cancelling it must not cut off the event, the state
         # write or the owner's notice: nothing tells them once it is off.
         switch_off = spawn_in_request(
-            self._switch_off(connector_id, reason=reason), name=f"switch-off-{connector_id}"
+            self._switch_off(connector_id, reason=reason, rejected=rejected), name=f"switch-off-{connector_id}"
         )
         self._switch_off_tasks.add(switch_off)
         switch_off.add_done_callback(self._switch_off_tasks.discard)
         return await asyncio.shield(switch_off)
 
-    async def _switch_off(self, connector_id: str, *, reason: str) -> bool:
+    async def _switch_off(self, connector_id: str, *, reason: str, rejected: RejectedCredential | None = None) -> bool:
         now = get_epoch_timestamp_in_ms()
         # The revoked mark first: a failed mark leaves the connector signed in, so the next refresh scan strikes again
         # instead of skipping a switched-off connector that its hide-when-off setting never hides.
@@ -851,6 +865,14 @@ class TokenRefreshService:
             marked = await self._mark_credentials_revoked(connector_id, now)
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_REVOKED_MARK_FAILED, e, level=logging.WARNING)
+            return False
+        # The credentials live in the config store and the mark in the graph, so no one statement can tie the mark to the
+        # rejected credential. A sign-in stores its credentials before it clears the mark: read them after the mark, and a
+        # sign-in that lands earlier is seen here, one that lands later clears the mark and so refuses the switch-off below.
+        if rejected is not None and not await self._still_stored(connector_id, rejected):
+            if marked:
+                await self._unmark_credentials_revoked(connector_id, now)
+            log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="signed_in_again")
             return False
         updates: dict[str, Any] = {
             ConnectorStateKeys.IS_AUTHENTICATED: False,
@@ -894,6 +916,33 @@ class TokenRefreshService:
         return await self.graph_provider.update_node_fields_if_match(
             connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: now}, {CREDENTIALS_REVOKED_AT: None},
         )
+
+    async def _unmark_credentials_revoked(self, connector_id: str, marked_at: int) -> None:
+        """Take back this strike's own mark, only while it is still the stored one; a failure leaves it for the sign-in to clear."""
+        try:
+            await self.graph_provider.update_node_fields_if_match(
+                connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: None}, {CREDENTIALS_REVOKED_AT: marked_at},
+            )
+        except Exception as e:
+            log_refresh_failure(self.logger, EVENT_REVOKED_MARK_FAILED, e, level=logging.WARNING)
+
+    async def _still_stored(self, connector_id: str, rejected: RejectedCredential) -> bool:
+        """Whether the credential that was rejected is still the stored one. A failed read answers True: the strikes were
+        counted against it, and switching off on them is what happened before this check."""
+        try:
+            config = await self.configuration_service.get_config(
+                f"/services/connectors/{connector_id}/config", use_cache=False, raise_on_error=True,
+            )
+        except Exception:
+            return True
+        credentials = (config or {}).get('credentials') or {}
+        if rejected.refresh_token is not None:
+            stored = credentials.get('refresh_token')
+            return not stored or stored == rejected.refresh_token
+        if rejected.access_token_digest is not None:
+            stored = credentials.get('access_token')
+            return not stored or hashlib.sha256(stored.encode()).hexdigest() == rejected.access_token_digest
+        return True
 
     async def _org_of_connector(self, connector_id: str) -> str | None:
         """The connector's org, for the permission events; None (they drop every org's caches) when it cannot be read."""

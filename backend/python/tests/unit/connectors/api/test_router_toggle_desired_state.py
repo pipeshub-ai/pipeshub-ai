@@ -40,9 +40,19 @@ def _instance(**overrides: object) -> dict[str, Any]:
     }
 
 
-def _graph() -> AsyncMock:
+def _api_view(stored: dict[str, Any]) -> dict[str, Any]:
+    """What the registry answers for a stored connector: its API view leaves the admin-off marker out."""
+    return {k: v for k, v in stored.items() if k != "adminOffAt"}
+
+
+def _graph(stored: dict[str, Any] | None = None) -> AsyncMock:
+    connector = _instance() if stored is None else stored
+
+    async def get_document(key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+        return connector if collection == "apps" else {"_key": "o1", "accountType": "free"}
+
     graph = AsyncMock()
-    graph.get_document = AsyncMock(return_value={"_key": "o1", "accountType": "free"})
+    graph.get_document = AsyncMock(side_effect=get_document)
     graph.begin_transaction = AsyncMock(return_value="txn1")
     graph.increment_node_field = AsyncMock(return_value=7)
     return graph
@@ -51,9 +61,10 @@ def _graph() -> AsyncMock:
 async def _toggle(body: dict[str, Any], **instance: object) -> tuple[dict[str, Any], MagicMock, AsyncMock]:
     from app.connectors.api.router import toggle_connector_instance
 
-    request, graph = _request(body), _graph()
+    stored = _instance(**instance)
+    request, graph = _request(body), _graph(stored)
     registry = request.app.state.connector_registry
-    registry.get_connector_instance = AsyncMock(return_value=_instance(**instance))
+    registry.get_connector_instance = AsyncMock(return_value=_api_view(stored))
     registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
     with patch(_BETA_PATCH, new_callable=AsyncMock), patch(_EVICT_PATCH, new_callable=AsyncMock), \
          patch(_CONFIG_PATCH, return_value=AsyncMock()), patch(_FILTERS_PATCH, new_callable=AsyncMock), \

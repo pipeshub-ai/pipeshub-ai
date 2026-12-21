@@ -284,7 +284,7 @@ class TestHandleRefreshTokenInvalid:
         for _ in range(MAX_REFRESH_TOKEN_INVALID_FAILURES):
             await svc._handle_refresh_token_invalid("conn1", error)
 
-        svc._mark_connector_unauthenticated.assert_awaited_once_with("conn1")
+        svc._mark_connector_unauthenticated.assert_awaited_once_with("conn1", rejected=None)  # no token known to bind it to
         assert "conn1" not in svc._invalid_refresh_failures
 
 

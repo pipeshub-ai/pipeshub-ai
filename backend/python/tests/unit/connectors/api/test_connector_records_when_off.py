@@ -2,6 +2,7 @@
 revoked credentials, and the default of a new connector. Every change of the gate's inputs drops the caches keyed on the connector."""
 from __future__ import annotations
 
+import hashlib
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -384,11 +385,12 @@ async def test_a_failed_event_that_restores_the_marker_drops_the_caches_again() 
     from app.connectors.api.router import toggle_connector_instance
     from tests.unit.connectors.api import test_router_toggle_desired_state as h
 
-    request, graph = h._request({"type": "sync", "enabled": False}), h._graph()
+    stored = h._instance(isActive=True)
+    request, graph = h._request({"type": "sync", "enabled": False}), h._graph(stored)
     request.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
     graph.update_node_fields_if_match = AsyncMock(return_value=True)           # the revert applies
     registry = request.app.state.connector_registry
-    registry.get_connector_instance = AsyncMock(return_value=h._instance(isActive=True))
+    registry.get_connector_instance = AsyncMock(return_value=h._api_view(stored))
     registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
     with patch(_NOTIFY, new_callable=AsyncMock) as notify, patch(h._BETA_PATCH, new_callable=AsyncMock), \
          patch(h._EVICT_PATCH, new_callable=AsyncMock), patch(h._CONFIG_PATCH, return_value=AsyncMock()), \
@@ -434,3 +436,118 @@ async def test_a_sign_in_whose_clear_is_not_recorded_fails_and_keeps_no_connecto
     assert "c1" not in container.connectors_map
     dispose.assert_awaited_once_with(connector)
     notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_on_puts_back_the_stored_marker_the_api_view_leaves_out() -> None:
+    """The registry's view of a connector has no admin-off marker; the revert restores the stored one, so a connector an
+    admin turned off stays hidden under ``hide`` when its turn-on fails."""
+    from app.connectors.api.router import toggle_connector_instance
+    from tests.unit.connectors.api import test_router_toggle_desired_state as h
+
+    stored = h._instance(isActive=False, adminOffAt=5, recordsWhenOff="hide")
+    request, graph = h._request({"type": "sync", "enabled": True}), h._graph(stored)
+    request.app.container.messaging_producer.send_message = AsyncMock(side_effect=RuntimeError("broker down"))
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
+    registry = request.app.state.connector_registry
+    registry.get_connector_instance = AsyncMock(return_value=h._api_view(stored))
+    registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
+    with patch(_NOTIFY, new_callable=AsyncMock), patch(h._BETA_PATCH, new_callable=AsyncMock), \
+         patch(h._EVICT_PATCH, new_callable=AsyncMock), patch(h._CONFIG_PATCH, return_value=AsyncMock()), \
+         patch(h._FILTERS_PATCH, new_callable=AsyncMock), patch(h._INIT_PATCH, new_callable=AsyncMock), \
+         patch("app.connectors.api.router._send_revert_disabled", new_callable=AsyncMock), \
+         pytest.raises(HTTPException):
+        await toggle_connector_instance("c1", request, graph_provider=graph)
+    assert _written(request)[ADMIN_OFF_AT] is None                                      # the turn-on cleared it
+    assert graph.update_node_fields_if_match.await_args.args[2][ADMIN_OFF_AT] == 5     # and the revert put it back
+
+
+@pytest.mark.asyncio
+async def test_a_toggle_of_a_connector_removed_since_it_was_read_is_not_found() -> None:
+    from app.connectors.api.router import toggle_connector_instance
+    from tests.unit.connectors.api import test_router_toggle_desired_state as h
+
+    request, graph = h._request({"type": "sync", "enabled": False}), h._graph()
+    graph.get_document = AsyncMock(side_effect=lambda key, collection, **_: None if collection == "apps" else {"_key": "o1"})
+    request.app.state.connector_registry.get_connector_instance = AsyncMock(return_value=h._instance())
+    with patch(h._BETA_PATCH, new_callable=AsyncMock), pytest.raises(HTTPException) as caught:
+        await toggle_connector_instance("c1", request, graph_provider=graph)
+    assert caught.value.status_code == 404
+    request.app.state.connector_registry.update_connector_instance.assert_not_awaited()
+
+
+def _with_stored_credentials(service: MagicMock, **credentials: str) -> MagicMock:
+    service.configuration_service = MagicMock()
+    service.configuration_service.get_config = AsyncMock(return_value={"credentials": credentials})
+    return service
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rejected, stored", [
+    ({"refresh_token": "old"}, {"refresh_token": "new"}),
+    ({"access_token_digest": hashlib.sha256(b"old").hexdigest()}, {"access_token": "new"}),
+])
+async def test_a_sign_in_between_the_last_strike_and_the_mark_keeps_the_connector_signed_in(rejected: dict, stored: dict) -> None:
+    """The last strike was counted against the old credential; a sign-in stored a new one before the mark was written. The
+    mark this strike wrote is taken back and nothing is switched off, so the new sign-in is not turned off or hidden."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), **stored)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        switched = await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(**rejected))
+    assert switched is False
+    assert (graph.doc["isAuthenticated"], graph.doc["isActive"], graph.doc.get(CREDENTIALS_REVOKED_AT)) == (True, True, None), graph.doc
+    service._send_app_disabled_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_strikes_mark_is_left_when_the_credential_changed() -> None:
+    """Only this strike's own mark is taken back: one an earlier strike wrote is the sign-in's to clear."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    graph.doc[CREDENTIALS_REVOKED_AT] = 7
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    assert (graph.doc["isAuthenticated"], graph.doc[CREDENTIALS_REVOKED_AT]) == (True, 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [{"refresh_token": "old"}, {}, None])
+async def test_the_rejected_credential_still_stored_or_unreadable_is_switched_off(stored: dict | None) -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    service = _refresh_service(graph)
+    service.configuration_service = MagicMock()
+    service.configuration_service.get_config = (
+        AsyncMock(side_effect=ConnectionError("kv down")) if stored is None else AsyncMock(return_value={"credentials": stored})
+    )
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    assert graph.doc["isAuthenticated"] is False and isinstance(graph.doc[CREDENTIALS_REVOKED_AT], int)
+
+
+@pytest.mark.asyncio
+async def test_the_last_refresh_strike_passes_the_rejected_token_to_the_switch_off() -> None:
+    from app.connectors.core.base.token_service.oauth_service import (
+        RefreshTokenInvalidError,
+    )
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        MAX_REFRESH_TOKEN_INVALID_FAILURES,
+        RejectedCredential,
+    )
+
+    service = _with_stored_credentials(_refresh_service(_StoredApp()), refresh_token="old")
+    service._invalid_refresh_failures = {"c1": MAX_REFRESH_TOKEN_INVALID_FAILURES - 1}
+    service._mark_connector_unauthenticated = AsyncMock()
+    await service._handle_refresh_token_invalid("c1", RefreshTokenInvalidError("invalid_grant"), "old")
+    service._mark_connector_unauthenticated.assert_awaited_once_with("c1", rejected=RejectedCredential(refresh_token="old"))

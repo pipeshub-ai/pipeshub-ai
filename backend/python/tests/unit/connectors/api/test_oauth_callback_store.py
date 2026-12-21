@@ -81,11 +81,12 @@ class RecordingGraph:
     ) -> dict[str, Any] | None:
         return dict(self.doc) if key == self.doc["_key"] else None
 
-    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> None:
+    async def update_node(self, key: str, _collection: str, updates: dict[str, Any], transaction: object = None) -> bool:
         if self.fail_writes:
             raise ConnectionError("graph down")
         self.flags.append(updates["isAuthenticated"])
         self.doc.update(updates)
+        return True  # as every store answers for a node it found
 
 
 class _Container:

@@ -9532,7 +9532,7 @@ async def _send_revert_disabled(
 async def _revert_toggle(
     graph_provider: IGraphDBProvider,
     connector_id: str,
-    instance: dict[str, Any],
+    stored: dict[str, Any],
     status_field: str,
     owner_updates: dict[str, Any],
     *,
@@ -9546,13 +9546,16 @@ async def _revert_toggle(
     Given the number the toggle took, the revert takes the next one, so the
     appDisabled the caller sends for it is not mistaken for a superseded one.
 
+    ``stored`` is the connector as stored before the toggle, not the API view,
+    which leaves out fields the toggle writes (the admin-off marker).
+
     Returns whether the revert was applied. Never raises, so the caller's error
     propagates.
     """
     reverted: dict[str, Any] = {
         status_field: previous,
         "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-        **{key: instance.get(key) for key in owner_updates},
+        **{key: stored.get(key) for key in owner_updates},
     }
     expected: dict[str, Any] = {"updatedAtTimestamp": written_at}
     if toggle_seq is not None:
@@ -10007,6 +10010,12 @@ async def toggle_connector_instance(
 
         # Before the no-change answer too: a connector being deleted is never reported as on or off.
         _check_connector_not_deleting(instance)
+        # The instance above is the API's view of the connector, which leaves out the admin-off marker: read as stored, so the
+        # no-change answer sees a marker already there and a revert puts back the value it replaced, never a missing one.
+        stored = await get_document_or_503(graph_provider, connector_id, CollectionNames.APPS.value)
+        if not stored:
+            logger.info("connector.update.not_found connector_id=%s op=toggle", connector_id)
+            raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This connector"))
 
         # Determine target status
         if toggle_type == "sync":
@@ -10025,7 +10034,7 @@ async def toggle_connector_instance(
             target_status = requested_enabled
 
         if target_status == current_status:
-            if toggle_type == "sync" and not target_status and not for_config_save and instance.get(ADMIN_OFF_AT) is None:
+            if toggle_type == "sync" and not target_status and not for_config_save and stored.get(ADMIN_OFF_AT) is None:
                 # Off already (a configuration save, revoked credentials) and now turned off by an admin: the off is theirs.
                 # A write, so a running sync's lock refuses it as it refuses any change; a retry that writes nothing is not.
                 _check_connector_not_locked(instance)
@@ -10231,7 +10240,7 @@ async def toggle_connector_instance(
                 reverted = await _revert_toggle(
                     graph_provider,
                     connector_id,
-                    instance,
+                    stored,
                     status_field,
                     owner_updates,
                     previous=not target_status,

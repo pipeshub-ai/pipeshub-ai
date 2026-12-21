@@ -81,6 +81,25 @@ describe('RecordsWhenOffSection', () => {
     expect(hide().getAttribute('data-state')).toBe('checked');
   });
 
+  it('keeps the chosen option enabled and focused while it saves, and starts no second save meanwhile', async () => {
+    let settle: (v: unknown) => void = () => {};
+    update.mockReturnValue(new Promise((resolve) => { settle = resolve; }));
+    renderInTheme(<RecordsWhenOffSection instance={makeInstance({ scope: 'team', recordsWhenOff: 'keep' })} />);
+
+    hide().focus();
+    fireEvent.click(hide());
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+
+    expect(hide().hasAttribute('disabled')).toBe(false);
+    expect(document.activeElement).toBe(hide());
+    fireEvent.click(keep());
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(hide().getAttribute('data-state')).toBe('checked');
+
+    settle({ success: true });
+    await waitFor(() => expect(screen.getByRole('radiogroup').getAttribute('aria-busy')).toBe('false'));
+  });
+
   it('is read-only for a member on a team connector', () => {
     signInAs('member');
     renderInTheme(<RecordsWhenOffSection instance={makeInstance({ scope: 'team', recordsWhenOff: 'hide' })} />);
