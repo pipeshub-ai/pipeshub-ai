@@ -153,6 +153,9 @@ def test_ci_6_citations_of_records_not_read_are_removed_and_counted(read: ReadRe
         ("See the report [the report]({}).", "See the report."),  # already written: not twice
         ("See [source]({}).", "See."),  # a label or a number says nothing without its link
         ("See [3]({}).", "See."),
+        # Words that name a ref would be read as a citation of it.
+        ("See [ref5 of the report]({}).", "See."),
+        ("See [the report (https://ref5.xyz)]({}).", "See."),
     ],
 )
 def test_ci_6_a_removed_link_leaves_its_words_and_no_label(
@@ -160,6 +163,12 @@ def test_ci_6_a_removed_link_leaves_its_words_and_no_label(
 ) -> None:
     out = rewrite(before.replace("{}", target), read)
     assert (out.text, out.kept, out.dropped) == (after, 0, before.count("{}"))
+
+
+@pytest.mark.parametrize("kept", ["[source](ref5)", "[1](ref5)", "[source](ref5) [2](ref5)"])
+def test_ci_6_words_already_written_before_a_kept_citation_are_not_repeated(read: ReadRecords, kept: str) -> None:
+    out = rewrite(f"See the report {kept} [the report](ref9) first.", read)
+    assert out.text == f"See the report {kept} first."
 
 
 # CI-7

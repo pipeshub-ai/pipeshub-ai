@@ -108,6 +108,8 @@ def test_two_refs_in_one_link_without_a_scheme_become_two_links(normalize) -> No
         f"Both agree {REAL_1}.xyz,{REAL_2}.xyz.",
         f"Both agree https://{REAL_1}.xyz,{REAL_2}.xyz.",
         f"Both agree [source](//{REAL_1}.xyz),{REAL_2}.xyz.",
+        f"Both agree {REAL_1},{REAL_2}.xyz.",
+        f"Both agree {REAL_1}.xyz/,{REAL_2}.xyz.",
     ],
 )
 def test_a_list_of_refs_without_spaces_is_read_whole(normalize, answer: str) -> None:
@@ -117,7 +119,13 @@ def test_a_list_of_refs_without_spaces_is_read_whole(normalize, answer: str) -> 
 
 
 @NORMALIZERS
-@pytest.mark.parametrize("targets", ["//{0}.xyz, {1}", "{0}.xyz, [source]({1}.xyz)", "<//{0}.xyz>, <//{1}.xyz>"])
+@pytest.mark.parametrize(
+    "targets",
+    [
+        "//{0}.xyz, {1}", "{0}.xyz, [source]({1}.xyz)", "<//{0}.xyz>, <//{1}.xyz>",
+        "{0},{1}.xyz", "{0}.xyz/,{1}.xyz", "https://{0}.xyz/;{1}.xyz", "{0}.xyz,{1}",
+    ],
+)
 def test_refs_written_in_different_ways_in_one_link_all_resolve(normalize, targets: str) -> None:
     text, cites = _run(normalize, f"Both agree [source]({targets.format(REAL_1, REAL_2)}).")
     assert f"[1]({NIAID}) [2]({PUBMED})" in text
@@ -188,6 +196,10 @@ def test_a_bracketed_tiny_url_in_the_prose_becomes_one_citation(normalize, schem
         "Read [the terms](/list?ids=a,ref1.xyz) first.",
         "Read [the terms](docs/a,ref1.xyz) first.",
         'Read [the terms](https://example.com "about ref1.xyz") first.',
+        "Read [the terms](https://example.com 'ref1.xyz') first.",
+        "Read [the terms](https://example.com (ref1.xyz)) first.",
+        "Read [the terms](/list?ids=ref9.xyz,ref1.xyz) first.",
+        "Read [the terms](/list?ids=ref9,ref1.xyz) first.",
         "Read [ref1.xyz](https://example.com) first.",
         "Read [what ref1.xyz says](https://example.com) first.",
         # With a scheme these would leave for another site, and the citation check would want a source for them.

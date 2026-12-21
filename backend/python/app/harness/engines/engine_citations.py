@@ -342,7 +342,8 @@ def rewrite_engine_citations(text: str, read: ReadRecords, *, known: frozenset[s
             return f"{match.group('space')}[{match.group('label')}]({ref})"
         counts.dropped += 1
         counts.dropped_refs += 1
-        words = dead_link_text(match.group("label"), written)
+        # Words that name a ref would be read as a citation of it, by the answer pipeline or a parent run.
+        words = "" if refs_in(match.group("label")) else dead_link_text(match.group("label"), written)
         return words if not words or words.startswith(" ") else match.group("space") + words
 
     out = sub_in_order(_REF_LINK, out, keep)

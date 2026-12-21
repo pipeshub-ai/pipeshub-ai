@@ -379,25 +379,27 @@ def canonicalize_loose_ref_links(text: str) -> str:
 # the Citation ID they copy. Every pass below reads only the full form, so the bare one stayed in the answer as a
 # link to nowhere. Only a whole token: not inside a longer host, path or URL (``docs.ref5.xyz``, ``/a/ref5.xyz``,
 # ``https://ref5.xyz``) or a list in a query (``?ids=a,ref5.xyz``; a list of refs is one), nor followed by more of one.
-_SCHEMELESS_TINY_URL = (
-    r'(?<![\w/.:@%=?&#+-])(?:(?<![\w/%=&+.-][,;])|(?<=\.xyz[,;]))'
-    rf'(?://)?(?P<ref>{_TINY_URL}(?:/(?![\w-]))?){_TINY_URL_END}(?![?#&=%@][\w:-])'
+_REF_ITEM = (
+    rf'(?:(?:(?:https?:)?//)?{_TINY_URL}(?:/(?![\w-]))?{_TINY_URL_END}(?![?#&=%@][\w:-])'
+    rf'|ref\d+(?![\w/-]|[.?#&=%@]\w))'
 )
+# A list is matched from its first ref, so what comes before a comma tells a list from a query's values.
+_REF_LIST = rf'(?<![\w/.:@%=?&#+-])(?<![\w/%=&+.-][,;])(?P<refs>{_REF_ITEM}(?:[,;]{_REF_ITEM})*)'
+_ITEM_WITHOUT_SCHEME_RE = re.compile(rf'(^|[,;])(?://)?(?={_TINY_URL})')
 # An ordinary URL. Its query or path may name a tiny one, which is then part of it.
 _OTHER_URL = rf'https?://(?!{_TINY_URL}/?{_TINY_URL_END})[^\s<>"\[\]]+'
 _LINK_HEAD = rf'\[{_LINK_TEXT}\]\('
 _ADD_SCHEME_RE = re.compile(
     rf'(?P<head>{_LINK_HEAD})(?:(?P<target>[^)\n\[]*(?:\[[^)\n\[]*){{0,8}})(?=\)))?'
-    rf'|{_OTHER_URL}|{_SCHEMELESS_TINY_URL}'
+    rf'|{_OTHER_URL}|{_REF_LIST}'
 )
 # What the target of a citation link is made of: refs, a page listed beside them, and a link nested in the target.
 _CITATION_TARGET_PART_RE = re.compile(
-    rf'{_SCHEMELESS_TINY_URL}|https?://{_TINY_URL}/?{_TINY_URL_END}|(?<![\w/.:@%=?&#+-]){_ANY_REF_TARGET}(?![\w/.?#&=%@-])'
-    rf'|{_OTHER_URL}|{_LINK_HEAD}'
+    rf'{_REF_LIST}|(?<![\w/.:@%=?&#+-]){_ANY_REF_TARGET}(?![\w/.?#&=%@-])|{_OTHER_URL}|{_LINK_HEAD}'
 )
 _CITATION_TARGET_REST = ' \t.,;:()[]<>`"\''
-# ``[terms](https://example.com "about ref5.xyz")``: an ordinary link with a title.
-_TITLED_URL_RE = re.compile(rf'[ \t]*<?{_OTHER_URL}>?[ \t]+["\']')
+# ``[terms](https://example.com "ref5.xyz")``, or the title in ``'…'`` or ``(…)``: an ordinary link.
+_TITLED_URL_RE = re.compile(rf'[ \t]*<?{_OTHER_URL}>?[ \t]+["\'(]')
 
 
 def _is_citation_target(target: str) -> bool:
@@ -412,8 +414,8 @@ def _add_tiny_url_scheme(text: str) -> str:
     is somebody's page, and with a scheme added it would name another one.
     """
     def _replacer(m: re.Match[str]) -> str:
-        if m.group("ref"):
-            return f"https://{m.group('ref')}"
+        if m.group("refs"):
+            return _ITEM_WITHOUT_SCHEME_RE.sub(r'\1https://', m.group("refs"))
         target = m.group("target")
         if target and _is_citation_target(target):
             return m.group("head") + _ADD_SCHEME_RE.sub(_replacer, target)
@@ -649,7 +651,8 @@ _LINK_ID_TEXT_RE = re.compile(
 # Link text that is a URL: redundant next to a badge that links there, but a dead link's only trace.
 _LINK_URL_TEXT_RE = re.compile(r'^<?(?:https?://|www\.)\S*>?$')
 _LINK_TEXT_WRAPPERS = ' \t\n`\'"[]()<>'
-_CITATION_BADGE = r'\[\d+\]\([^)]*\)'
+# A badge, or the label-only link that becomes one.
+_CITATION_BADGE = rf'\[{_CITATION_LABEL_RE.pattern}\]\([^)]*\)'
 # How far back an already-written copy of the link text is looked for.
 _LINK_TEXT_ECHO_WINDOW = 2000
 # The closing bracket right after a link, which goes when the link leaves nothing in them.
