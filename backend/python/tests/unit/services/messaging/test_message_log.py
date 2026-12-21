@@ -3,6 +3,7 @@
 import asyncio
 import contextvars
 import logging
+import time
 
 import pytest
 from pydantic import ValidationError
@@ -305,3 +306,13 @@ class TestLoopFailures:
         fields = log_record_fields(line)
         assert line.levelno == logging.WARNING and fields["consecutive"] == 1 and fields["error_type"] == "ConnectionError"
         assert "error_message" not in fields and line.exc_info is None  # the delivery's line has the text and stack
+
+    def test_the_escalated_failure_keeps_its_text_when_a_delivery_logged_it_lower(self, caplog: pytest.LogCaptureFixture) -> None:
+        exc = ConnectionError("redis went away")
+        error_class.log_failure(logging.getLogger(LOGGER), "message.end", exc, level=logging.WARNING)
+        failures = ML.LoopFailures(logging.getLogger(LOGGER))
+        failures.consecutive = failures.ERROR_EVERY - 1
+        failures._last = time.monotonic()
+        failures.failed(exc, retry_in_s=1)
+        (line,) = [r for r in caplog.records if r.getMessage() == "consumer.loop_failed"]
+        assert line.levelno == logging.ERROR and "redis went away" in log_record_fields(line)["error_message"]

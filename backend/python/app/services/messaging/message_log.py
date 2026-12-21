@@ -237,8 +237,9 @@ class LoopFailures:
         self._last = now
         level = logging.ERROR if self.consecutive % self.ERROR_EVERY == 0 else logging.WARNING
         fields = {"consecutive": self.consecutive, "retry_in_s": retry_in_s}
-        if logged_level(exc) is not None:
-            # A delivery already wrote this failure's text and stack: the loop's line keeps its level, without them.
+        prior = logged_level(exc)
+        if prior is not None and prior >= level:
+            # A delivery already wrote this failure at this level or higher: the loop's line keeps its level, without the text.
             log_event(self.logger, "consumer.loop_failed", level=level, error_class=classify_error(exc),
                       error_type=type(exc).__name__, **fields)
             return
