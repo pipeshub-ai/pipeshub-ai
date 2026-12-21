@@ -12,7 +12,8 @@ Parts (each reports pass, fail or skip with the reason; the gate fails when any 
              change adds (--baseline-commit). Skipped when no Python, TypeScript or JavaScript file changed.
   zizmor     workflow findings of high severity that the change adds, in the workflow files it touches.
   hardening  pinned actions, top-level permissions, least privilege (a check_workflow_hardening.py under scripts/
-             when the repository has one, else scripts/workflow_lint.py). Skipped when no workflow changed.
+             when the repository has one, else scripts/workflow_lint.py). Skipped when no workflow and none of the files
+             the check reads (HARDENING_RE) changed.
   charts     every Helm profile in scripts/security/chart-profiles/ rendered, scanned with Trivy and gated
              (chart_scan.py). Skipped when no chart or gate file changed.
 
@@ -49,6 +50,10 @@ ZERO_SHA = re.compile(r"^0+$")
 CODE_SUFFIXES = (".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 CHART_RE = re.compile(r"^(deployment/(?:[^/]+/)*helm/|scripts/security/(?:chart|tools|overlay/|overlay-required$))")
 WORKFLOW_RE = re.compile(r"^\.github/(workflows/[^/]+\.ya?ml|actions/.+\.ya?ml)$")
+# What the hardening check reads besides the workflows: the checker itself, the ownership file and the exception list it
+# enforces, and the gate's own files. A change to any of them alone must run it.
+HARDENING_RE = re.compile(r"^(?:scripts/security/|scripts/workflow_lint\.py$|scripts/(?:.+/)?check_workflow_hardening\.py$|"
+                          r"\.github/CODEOWNERS$|contracts/supply-chain/workflow-exceptions\.json$)")
 
 
 class GateError(Exception):
@@ -82,12 +87,14 @@ class Ctx:
         return res.stdout
 
     def changed(self, deleted: bool = False) -> list[str]:
-        """Files the change adds, modifies or renames; with deleted=True also the ones it removes, for relevance (a
-        deleted exception file or rule changes what the gate accepts). Scanners get the default list: files that exist."""
+        """Files the change adds, modifies or renames; with deleted=True every path the change touches in any way, for
+        relevance (a deleted exception file, or one turned into a symlink, changes what the gate reads). Scanners get the
+        default list: files that exist as regular content."""
         if self.base is None:
             raise GateError("no base commit to measure the change from")
-        # --no-renames for relevance: a move out of the gate's paths then also lists its old path, as a deletion.
-        flt = ["--no-renames", "--diff-filter=AMD"] if deleted else ["--diff-filter=AMR"]
+        # Relevance takes no --diff-filter: a filter that lists statuses drops the ones it does not list (T, a file
+        # turned into a symlink, was one). --no-renames: a move out of the gate's paths also lists its old path.
+        flt = ["--no-renames"] if deleted else ["--diff-filter=AMR"]
         # -z: git prints each path literally (no quoting of non-ASCII bytes), NUL-terminated.
         out = self.git("diff", "--name-only", "-z", *flt, f"{self.base}", "HEAD")
         return [path for path in out.split("\0") if path]
@@ -325,8 +332,8 @@ def hardening_script(repo: Path) -> Path | None:
 def part_hardening(ctx: Ctx) -> Result:
     if not ctx.full:
         changed = ctx.changed(deleted=True)
-        if not any(WORKFLOW_RE.match(p) or p.startswith("scripts/security/") for p in changed):
-            return Result("hardening", "skip", "no workflow changed")
+        if not any(WORKFLOW_RE.match(p) or HARDENING_RE.match(p) for p in changed):
+            return Result("hardening", "skip", "no workflow or hardening input changed")
     script = hardening_script(ctx.repo)
     if script is None:
         raise GateError("no workflow hardening check found (scripts/workflow_lint.py)")
@@ -483,6 +490,7 @@ def build_repo(root: Path, planted: bool, token: str) -> None:
         # Assembled from parts so this file does not match the Cypher rule it plants a finding for.
         put("planted.py", "def q(name):\n    return " + "f" + '"MATCH (n {{name: \'{name}\'}}) RETURN n"\n')
         put("planted_multiline.py", "def q(kind):\n    return " + "f" + "'''\n    MATCH (n)\n    WHERE n.kind = {kind}\n    RETURN n\n'''\n")
+        put("planted_create.py", "def q(x):\n    return " + "f" + '"create (n {{id: {x}}})"\n')
         put(".github/workflows/bad.yml",
             "name: bad\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")
     git("add", "-A")
@@ -518,8 +526,9 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
                 problems.append(f"{part}: the planted finding did not fail it ({bad[part].status}: {bad[part].detail})")
             if good[part].status != "pass":
                 problems.append(f"{part}: the clean tree did not pass ({good[part].status}: {good[part].detail})")
-        if "planted_multiline.py" not in bad["semgrep"].detail:
-            problems.append(f"semgrep: the multi-line Cypher f-string was not reported ({bad['semgrep'].detail})")
+        for planted_file, form in (("planted_multiline.py", "multi-line"), ("planted_create.py", "lower-case CREATE")):
+            if planted_file not in bad["semgrep"].detail:
+                problems.append(f"semgrep: the {form} Cypher f-string was not reported ({bad['semgrep'].detail})")
         # hardening reads the whole workflow set; the planted workflow has no permissions and an unpinned action.
         h_bad = execute(Ctx(repo=planted, base=base_p, full=True), ["hardening"])[0]
         if h_bad.status != "fail" or "bad.yml" not in h_bad.detail:

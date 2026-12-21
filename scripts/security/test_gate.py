@@ -167,6 +167,16 @@ class CypherRuleTest(unittest.TestCase):
         'q = Rf"MATCH (n:{label}) RETURN n"',
         'q = fR"MATCH (n:{label}) RETURN n"',
         'q = FR\'\'\'\nMATCH (n:{label})\n\'\'\'',
+        'q = f"match (n {x}) RETURN n"',
+        'q = f"{prefix} MATCH (n {x})"',
+        'q = f"WITH 1 AS a MATCH (n {x})"',
+        'q = f"CREATE (n {{id: {x}}})"',
+        'q = f"\\nMATCH (n {x})"',
+        'q = f"RETURN 1\\nMATCH (n {x})"',
+        'q = f"MATCH (n {{name: \\"{x}\\"}}) RETURN n"',
+        "q = f'MATCH (n {{name: \\'{x}\\'}}) RETURN n'",
+        'q = f"""\n    WITH $ids AS ids\n    unwind ids AS i merge (n:Doc {{id: i}}) SET n.k = {k}\n"""',
+        'q = f"EXISTS {{ MATCH (:Org)-[:R]->({app}) }}"',
     )
     CLEAN = (
         'q = "MATCH (n {name: $name}) RETURN n"',
@@ -175,6 +185,11 @@ class CypherRuleTest(unittest.TestCase):
         'q = f"MATCH (n) RETURN n"\nd = {"a": 1}',
         'q = rf"{x}"',
         'm = f"no cypher here {x}"',
+        'm = f"{n} other partial match(es) also returned"',
+        'm = f"failed to create {x}"',
+        'q = f"CREATE TABLE {leaf} (LIKE {root} INCLUDING ALL)"',
+        'q = f"FOR d IN @@c UPDATE d WITH MERGE({patch}, @f) IN @@c"',
+        'q = f"MATCH (n) RETURN n" + f" LIMIT {limit}"',
     )
 
     def test_each_flagged_form_matches_and_each_clean_form_does_not(self) -> None:
@@ -333,6 +348,16 @@ class RelevanceTest(unittest.TestCase):
             self.assertTrue(gate.CHART_RE.match(path), path)
         self.assertFalse(gate.CHART_RE.match("docs/deployment/helm/x.md"))
 
+    def test_a_change_to_a_hardening_input_alone_runs_the_hardening_part(self) -> None:
+        # The checker, the ownership file and the exception list it enforces decide the verdict as much as a workflow.
+        for path in ("scripts/workflow_lint.py", "scripts/ci/check_workflow_hardening.py", ".github/CODEOWNERS",
+                     "contracts/supply-chain/workflow-exceptions.json", "scripts/security/gate.py"):
+            with mock.patch.object(gate, "hardening_script", return_value=None):
+                with self.assertRaisesRegex(gate.GateError, "no workflow hardening check", msg=path):
+                    gate.part_hardening(self.ctx([path]))
+        for path in ("scripts/other.py", "docs/CODEOWNERS", ".github/dependabot.yml"):
+            self.assertEqual(gate.part_hardening(self.ctx([path])).status, "skip", path)
+
     def test_workflow_regex_covers_workflows_and_local_actions_only(self) -> None:
         for path in (".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/x/action.yml"):
             self.assertTrue(gate.WORKFLOW_RE.match(path), path)
@@ -416,6 +441,33 @@ class PartEdgeTest(unittest.TestCase):
             with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
                 with self.assertRaisesRegex(gate.GateError, "charts ran"):
                     gate.part_charts(ctx)
+
+    def test_a_file_turned_into_a_symlink_runs_the_chart_and_hardening_parts(self) -> None:
+        # git reports the change as T (type change), a status a filter listing A, M, D or R leaves out.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid",  # noqa: E731
+                                             "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout
+            git("init", "-q")
+            exceptions = repo / "scripts/security/chart-exceptions"
+            exceptions.mkdir(parents=True)
+            (exceptions / "eks.txt").write_text("x\n")
+            (repo / "elsewhere.txt").write_text("y\n")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            (exceptions / "eks.txt").unlink()
+            (exceptions / "eks.txt").symlink_to("../../../elsewhere.txt")
+            git("add", "-A")
+            git("commit", "-q", "-m", "type change")
+            self.assertIn("T\tscripts/security/chart-exceptions/eks.txt", git("diff", "--name-status", "HEAD~1", "HEAD"))
+            ctx = gate.Ctx(repo=repo, base=git("rev-parse", "HEAD~1").strip())
+            self.assertIn("scripts/security/chart-exceptions/eks.txt", ctx.changed(deleted=True))
+            with mock.patch.object(gate, "ensure_pinned_binary", side_effect=gate.GateError("charts ran")):
+                with self.assertRaisesRegex(gate.GateError, "charts ran"):
+                    gate.part_charts(ctx)
+            with mock.patch.object(gate, "hardening_script", return_value=None):
+                with self.assertRaisesRegex(gate.GateError, "no workflow hardening check"):
+                    gate.part_hardening(ctx)
 
 
 class OfflineAndProfilesTest(unittest.TestCase):
@@ -562,14 +614,45 @@ class OfflineAndProfilesTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            (repo / "v.yaml").write_text("keep: 1\nnet:\n  cidr: REPLACE_X\n")
-            profile = {"values_tail": {"file": "v.yaml", "from": "^net:", "replace": {}}}
+            (repo / "deployment/helm").mkdir(parents=True)
+            (repo / "deployment/helm/v.yaml").write_text("keep: 1\nnet:\n  cidr: REPLACE_X\n")
+            profile = {"values_tail": {"file": "deployment/helm/v.yaml", "from": "^net:", "replace": {}}}
             with self.assertRaisesRegex(chart_scan.ScanError, "REPLACE_"):
                 chart_scan.helm_args(profile, repo, repo)
             profile["values_tail"]["replace"] = {"REPLACE_X": "10.0.0.0/16"}
             args = chart_scan.helm_args(profile, repo, repo)
             self.assertEqual((repo / "values-tail.yaml").read_text(), "net:\n  cidr: 10.0.0.0/16\n")
             self.assertIn("-f", args)
+
+    def test_a_profile_reads_files_only_from_a_helm_tree_the_gate_watches(self) -> None:
+        # An edit to a profile's values file must run the chart part, so the file must sit where CHART_RE looks.
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            repo = Path(tmp)
+            (repo / "deployment/helm/chart").mkdir(parents=True)
+            (repo / "deployment/helm/chart/values-x.yaml").write_text("a: 1\n")
+            (repo / "site").mkdir()
+            (repo / "site/values.yaml").write_text("a: 1\n")
+            Path(outside, "values.yaml").write_text("a: 1\n")
+            (repo / "deployment/helm/chart/escape.yaml").symlink_to(repo / "site/values.yaml")
+            (repo / "deployment/helm/chart/away.yaml").symlink_to(Path(outside, "values.yaml"))
+            accepted = chart_scan.profile_input("deployment/helm/chart/values-x.yaml", repo)
+            self.assertEqual(accepted, (repo / "deployment/helm/chart/values-x.yaml").resolve())
+            self.assertTrue(gate.CHART_RE.match("deployment/helm/chart/values-x.yaml"))
+            for rel in ("site/values.yaml", "deployment/helm/../../site/values.yaml", "deployment/helm/chart/escape.yaml",
+                        "deployment/helm/chart/away.yaml", str(Path(outside, "values.yaml"))):
+                with self.assertRaisesRegex(chart_scan.ScanError, "only under a deployment/.../helm/ tree"):
+                    chart_scan.profile_input(rel, repo)
+            for key, profile in (("values", {"values": ["site/values.yaml"]}),
+                                 ("values_tail", {"values_tail": {"file": "site/values.yaml", "from": "^a:"}})):
+                with self.assertRaisesRegex(chart_scan.ScanError, "helm/ tree", msg=key):
+                    chart_scan.helm_args(profile, repo, repo)
+
+    def test_every_committed_profile_input_is_a_watched_path(self) -> None:
+        for name, profile in chart_scan.load_profiles().items():
+            files = [*profile.get("values", []), *([profile["values_tail"]["file"]] if "values_tail" in profile else [])]
+            for rel in files:
+                chart_scan.profile_input(rel)
+                self.assertTrue(gate.CHART_RE.match(rel), f"{name}: {rel}")
 
     def test_every_profile_is_rendered_by_the_scan(self) -> None:
         # main() scans every profile unless told otherwise; a profile cannot be left out by accident.

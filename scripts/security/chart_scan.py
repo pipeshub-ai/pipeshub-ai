@@ -50,6 +50,9 @@ RENDER_SECRETS = [
     "mongodb.auth.passwords[0]=ci-render-only", "mongodb.auth.databases[0]=pipeshub",
 ]
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+# A profile reads files (values, values_tail) only from a Helm tree. The gate runs the chart part when a path under one
+# changes (gate.py CHART_RE), so a values file anywhere else could change a render with no scan.
+PROFILE_INPUT_RE = re.compile(r"^deployment/(?:[^/]+/)*helm/")
 
 
 class ScanError(Exception):
@@ -105,21 +108,32 @@ def load_profiles(directory: Path = PROFILES, overlay: Path | None = None,
     return profiles
 
 
+def profile_input(rel: str, repo: Path = REPO) -> Path:
+    """The file a profile names, after checking it is a file under a Helm tree once resolved: a symlink or a `..` cannot
+    lead out of the paths that trigger the scan."""
+    root = repo.resolve()
+    path = (repo / rel).resolve()
+    inside = path.relative_to(root).as_posix() if path.is_relative_to(root) else None
+    if inside is None or not PROFILE_INPUT_RE.match(inside):
+        raise ScanError(f"{rel}: a profile may read files only under a deployment/.../helm/ tree")
+    if not path.is_file():
+        raise ScanError(f"values file {rel} does not exist")
+    return path
+
+
 def helm_args(profile: dict, workdir: Path, repo: Path = REPO) -> list[str]:
     import yaml  # PyYAML from the tools lock
 
     args: list[str] = []
     for value_file in profile.get("values", []):
-        if not (repo / value_file).is_file():
-            raise ScanError(f"values file {value_file} does not exist")
-        args += ["-f", str(repo / value_file)]
+        args += ["-f", str(profile_input(value_file, repo))]
     if "inline_values" in profile:
         inline = workdir / "inline-values.yaml"
         inline.write_text(yaml.safe_dump(profile["inline_values"]), encoding="utf-8")
         args += ["-f", str(inline)]
     tail = profile.get("values_tail")
     if tail:
-        text = (repo / tail["file"]).read_text(encoding="utf-8")
+        text = profile_input(tail["file"], repo).read_text(encoding="utf-8")
         match = re.search(tail["from"], text, re.M)
         if not match:
             raise ScanError(f"values_tail: {tail['from']!r} not found in {tail['file']}")

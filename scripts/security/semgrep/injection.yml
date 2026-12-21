@@ -5,12 +5,15 @@ rules:
   - id: pipeshub-cypher-fstring
     languages: [python]
     severity: ERROR
+    # A statement is recognised by an upper-case clause opening the string (MATCH, MERGE, OPTIONAL MATCH, CALL, UNWIND)
+    # or, anywhere in it and in any case, by MATCH, MERGE or CREATE before a node pattern. A bare keyword anywhere would
+    # also flag prose ("failed to create {x}"), SQL DDL (CREATE TABLE) and AQL's MERGE() function.
     message: >-
       A Cypher statement is built with an f-string, a format call or concatenation. Pass values as query parameters
       ($name); only a label or relationship name from a fixed allow-list may be interpolated, through a helper that
       validates it.
     pattern-either:
-      - pattern-regex: '(?s)\b(?:[rR][fF]|[fF][rR]?)(?:"""\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!""").)*?|''''''\s*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b(?:(?!'''''').)*?|"[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^"\n]*?|''[ \t]*(?:MATCH|MERGE|OPTIONAL MATCH|CALL)\b[^''\n]*?)(?<!\{)(?:\{\{)*\{(?!\{)'
+      - pattern-regex: '(?s)\b(?:[rR][fF]|[fF][rR]?)(?:"""(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:(?!""").)*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:(?!""").)*?(?<!\{)(?:\{\{)*\{(?!\{)|''''''(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:(?!'''''').)*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:(?!'''''').)*?(?<!\{)(?:\{\{)*\{(?!\{)|"(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:\\.|[^"\\\n])*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:\\.|[^"\\\n])*?(?<!\{)(?:\{\{)*\{(?!\{)|''(?=(?:\s|\\[nrt])*(?:MATCH|MERGE|OPTIONAL\s+MATCH|CALL|UNWIND)\b|(?:\\.|[^''\\\n])*?(?:\b|(?<=\\[nrt]))(?i:(?:OPTIONAL\s+)?(?:MATCH|MERGE|CREATE))\s+\(\s*\w*\s*[:){])(?:\\.|[^''\\\n])*?(?<!\{)(?:\{\{)*\{(?!\{))'
       - pattern: |
           "...MATCH ...{}...".format(...)
     paths:
