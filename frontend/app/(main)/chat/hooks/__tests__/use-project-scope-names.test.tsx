@@ -246,4 +246,52 @@ describe('useProjectScopeHydration: a source refused before that the project now
     await settle();
     expect(meta(id)?.unavailable).toBe(true);
   });
+
+  /** A project answer that says the person can't open `id`. */
+  const projectRefusing = (id: string) =>
+    ({
+      _id: `p-${n}`,
+      knowledgeScope: { apps: [], kb: [id] },
+      appliedFilters: { apps: [], kb: [{ id, name: '', nodeType: 'app', connector: 'KB', unavailable: true }] },
+      tools: [],
+    }) as unknown as ProjectDetail;
+
+  it('an older refusing answer hydrated again dates its refusal from its own read, so a newer read naming it lifts it', async () => {
+    const id = `replayed-${n}`;
+    const older = await serverRead(projectRefusing(id));
+    renderHook(() => useProjectScopeHydration(older));
+    await settle();
+    let arrive!: () => void;
+    const newer = serverRead(projectNaming(id), new Promise<void>((resolve) => (arrive = resolve)));
+    await settle();
+    // The older answer hydrated again (another composer of the project mounts) while the newer read runs.
+    renderHook(() => useProjectScopeHydration(older));
+    await settle();
+    expect(meta(id)?.unavailable).toBe(true);
+    arrive();
+    const answer = await newer;
+    renderHook(() => useProjectScopeHydration(answer));
+    await settle();
+    expect(meta(id)?.unavailable).toBeFalsy();
+    expect(meta(id)?.name).toBe('Launch Notes');
+  });
+
+  it('an older refusing answer hydrated again keeps the time of a newer refusal, so a read started before that does not lift it', async () => {
+    const id = `replayed-overtaken-${n}`;
+    const older = await serverRead(projectRefusing(id));
+    renderHook(() => useProjectScopeHydration(older));
+    await settle();
+    let arrive!: () => void;
+    const newer = serverRead(projectNaming(id), new Promise<void>((resolve) => (arrive = resolve)));
+    await settle();
+    refuse(id);
+    await settle();
+    renderHook(() => useProjectScopeHydration(older));
+    await settle();
+    arrive();
+    const answer = await newer;
+    renderHook(() => useProjectScopeHydration(answer));
+    await settle();
+    expect(meta(id)?.unavailable).toBe(true);
+  });
 });

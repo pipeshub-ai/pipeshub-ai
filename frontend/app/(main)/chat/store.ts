@@ -1736,7 +1736,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
         const known = state.collectionMetaCache[id];
         if (unavailable) {
           unnamed.add(id);
-          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true, refusedAt: Date.now() };
+          // The refusal dates from its read's start, not from a replay; a newer refusal known keeps its time.
+          const at = options?.checkedSince ?? Date.now();
+          const refusedAt = !known?.unavailable ? at : known.refusedAt === undefined ? undefined : Math.max(known.refusedAt, at);
+          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true, refusedAt };
           return;
         }
         if (name) {
