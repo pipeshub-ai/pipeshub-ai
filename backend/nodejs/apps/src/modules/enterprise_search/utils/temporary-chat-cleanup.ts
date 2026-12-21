@@ -1,3 +1,4 @@
+import { injectRequestHeaders } from '../../../libs/context/request-context';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { Logger } from '../../../libs/services/logger.service';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
@@ -73,7 +74,7 @@ export async function deleteTemporaryChatAttachments(
         const aiUrl = `${appConfig.aiBackend}/api/v1/chat/attachments/${encodeURIComponent(recordId)}`;
         const aiRes = await fetch(aiUrl, {
           method: 'DELETE',
-          headers: { Authorization: bearer },
+          headers: injectRequestHeaders({ Authorization: bearer }),
           signal: AbortSignal.timeout(ATTACHMENT_DELETE_TIMEOUT_MS),
         });
         if (aiRes.status >= 400 && aiRes.status !== 404) {
