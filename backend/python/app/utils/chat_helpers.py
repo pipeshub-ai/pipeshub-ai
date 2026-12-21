@@ -354,6 +354,10 @@ def _is_base64_image_uncached(s: str) -> bool:
     return False
 
 
+# What an image block with no text of its own is cited as.
+IMAGE_PLACEHOLDER_TEXT = "image"
+
+
 def image_block_text(block: dict[str, Any]) -> str:
     """The text an image block carries, if any.
 
@@ -4059,7 +4063,10 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
             else:
                 page_num = None
             data = block.get("data") if block else None
-            if data:
+            if block_type == BlockType.IMAGE.value and block:
+                # The words read off the image (a scan, a slide, a poster) are what its citation quotes.
+                block_text = image_block_text(block) or IMAGE_PLACEHOLDER_TEXT
+            elif data:
                 if block_type == GroupType.TABLE.value:
                     # Handle both dict and string data types
                     if isinstance(data, dict):
@@ -4075,8 +4082,6 @@ def get_enhanced_metadata(record:dict[str, Any],block:dict[str, Any]|None,meta:d
                         block_text = str(data)
                 elif block_type == BlockType.TEXT.value:
                     block_text = data
-                elif block_type == BlockType.IMAGE.value:
-                    block_text = "image"
                 elif block_type == BlockType.CODE.value:
                     # Code blocks store source text in data["text"]
                     if isinstance(data, dict):
