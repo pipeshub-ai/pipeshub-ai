@@ -219,7 +219,7 @@ startup with an error naming the flag (`InvalidEnvFlag`). C-16 fails on a read t
 | `MCP_ALLOW_CUSTOM_STDIO` | env | deployment | `false` | operator (the query service's, the durable worker's and the connectors service's environment; Compose .env, Helm config.mcpAllowCustomStdio) | custom (non-catalog) STDIO MCP servers (#3887): on, an admin-entered command runs inside the app container with its privileges; off, creating, updating or launching one is refused custom_stdio_disabled; catalog and remote (HTTP) servers are unaffected | Compose: `false`; Helm `config.mcpAllowCustomStdio: false`; env templates: commented out |
 | `PIPESHUB_ENABLE_SKILLS` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | the skills subsystem on both loops (the skill tools, preloading, learning, builtin seeding), under the org's Labs ENABLE_SKILLS; off, no run gets skills whatever the org set | not set anywhere |
 | `PIPESHUB_ENABLE_CODE_EXECUTION` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | the code-execution tools (run_code and the legacy coding and database sandboxes) on both loops; a request's enable_code_execution overrides it; an override that cannot be read turns code execution off (fail closed) | not set anywhere |
-| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | nothing: ignored, every learning-loop skill candidate waits for an org admin; set to true it logs skills.auto_approve_ignored once | not set anywhere |
+| `PIPESHUB_SKILLS_AUTO_APPROVE` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value; set to true it logs skills.auto_approve_ignored once | not set anywhere |
 | `PIPESHUB_SKILLS_WRITE_APPROVAL` | env | deployment | `true` | operator (the query service's and the durable worker's environment) | nothing: ignored, every learning-loop skill candidate waits for review (approve or reject: the person it was learned for or an org admin) whatever its value | not set anywhere |
 | `PIPESHUB_SKILLS_LEARNING_ENABLED` | env | deployment | `false` | operator (the query service's and the durable worker's environment) | the skill-learning loop: after a run, a skill writer proposes candidates from it (both loops); off, no candidate is learned | not set anywhere |
 | `PIPESHUB_AGENT_TRANSPORT` | env | deployment | `langchain` | operator (the query service's and the durable worker's environment; Compose .env, Helm config.agentTransport, install.sh) | the model transport of the agent loop: langchain, or direct (the provider SDK transports; azure_direct is a deprecated alias); store false on the shared Responses transport (A-28) applies under direct | Compose, deployment env template, install.sh: `langchain`; Helm `config.agentTransport: langchain` |
@@ -512,8 +512,10 @@ Conversations deleted **before** the upgrade are not touched until an operator r
     sees and decides every one. Until someone approves it, a candidate is used by no run, and learning keeps
     proposing new ones.
   - **Skills already published without review stay published.** The upgrade changes none of them. They are the
-    skills with `source=agent_created` and no `approvedBy` (`GET /api/v1/skills?source=agent_created`); review them
-    on the Skills page and deprecate or delete any you do not want.
+    skills with `source=agent_created` and no `approvedBy`. An org admin finds every learned skill with
+    `GET /api/v1/skills/admin/skills?source=agent_created`; that list does not say which were approved, so review
+    all of them and disable or delete any you do not want. Each person sees `approvedBy` on their own, in
+    `GET /api/v1/skills?source=agent_created`.
   - **Candidates queued before agent harness v2** were stored without their conversation, so deleting that
     conversation does not erase them. They stay in the review queue (only an org admin sees them, since they name no
     learner) until someone rejects them, and the organisation's erasure removes them.
