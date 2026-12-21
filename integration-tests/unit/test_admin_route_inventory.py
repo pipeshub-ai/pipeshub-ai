@@ -189,6 +189,26 @@ def test_the_python_route_reader_parses_only_files_with_a_route_decorator(tmp_pa
     }
 
 
+@pytest.mark.parametrize("source, route", [
+    ("@(\n    router.get(\"/items\")\n)\nasync def handler(): ...\n", "GET /items"),
+    ("@router. get(\"/items\")\nasync def handler(): ...\n", "GET /items"),
+    ("@router \\\n    .post(\"/items\")\ndef handler(): ...\n", "POST /items"),
+    ("@staticmethod\n@router.put(\n    \"/items/{item_id}\",\n)\nasync def handler(): ...\n", "PUT /items/{item_id}"),
+    ("@router.delete(\n    # a comment\n    \"/items\"\n)\ndef handler(): ...\n", "DELETE /items"),
+], ids=["parenthesised over lines", "space after the dot", "line continuation", "second of two", "comment inside"])
+def test_the_prefilter_keeps_every_decorator_form_the_reader_accepts(tmp_path: Path, source: str, route: str) -> None:
+    # One file per form, with no other decorator in it to make the file pass the prefilter by accident.
+    (tmp_path / "routes.py").write_text(source)
+    assert discover_python_routes(tmp_path) == discover_python_routes(tmp_path, prefilter=False) == {"routes.py::handler": route}
+
+
+def test_the_prefilter_skips_a_file_whose_decorators_call_no_http_method(tmp_path: Path) -> None:
+    from helper import admin_routes
+
+    assert not admin_routes._may_declare_route('@staticmethod\ndef read(config):\n    return config.get("key")\n')
+    assert not admin_routes._may_declare_route('def read(config):\n    return config.get("key")\n')
+
+
 def test_the_python_reader_follows_only_this_module_s_functions(tmp_path: Path) -> None:
     (tmp_path / "routes.py").write_text(textwrap.dedent("""
         @router.get("/{agent_id}")

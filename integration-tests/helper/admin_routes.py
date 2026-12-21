@@ -345,22 +345,31 @@ def _route_decorator(fn: ast.AST) -> tuple[str, str] | None:
     return None
 
 
-# A line that starts a route decorator. A decorator is one expression on its own line, so a file with none has no route.
-_PY_ROUTE_DECORATOR = re.compile(r"^[ \t]*@[^\n]*\.(?:get|post|put|patch|delete)[ \t]*\(", re.M)
+# The text of each decorator list: from a line that starts with ``@`` to the def or class it decorates. A decorator may
+# span lines (``@(\n router.get(...)\n)``) or space its dots (``@router. get(...)``), so the whole list is searched.
+_PY_DECORATORS = re.compile(r"^[ \t]*@(.*?)^[ \t]*(?:async[ \t]+)?(?:def|class)\b", re.M | re.S)
+# An attribute call of an HTTP method, as _route_decorator reads one; whitespace and line continuations may sit between.
+_PY_METHOD_CALL = re.compile(r"\.(?:\s|\\\n)*(?:get|post|put|patch|delete)(?:\s|\\\n)*\(")
+
+
+def _may_declare_route(text: str) -> bool:
+    """False only for a file whose decorators call no HTTP method: such a file has no route. Text that merely looks like
+    a decorator (an ``@`` at a line start inside a string) only makes the file parsed."""
+    return any(_PY_METHOD_CALL.search(m.group(1)) for m in _PY_DECORATORS.finditer(text))
 
 
 def discover_python_routes(app_root: Path = PYTHON_APP, prefilter: bool = True) -> dict[str, str]:
     """``"<file under app>::<handler>"`` -> ``"<METHOD> <path>"`` for every FastAPI route handler.
 
-    Only files with a route decorator line are parsed: the tree holds large generated modules with none, and parsing
-    them all ran past the unit-test timeout.
+    Only files whose decorators call an HTTP method are parsed (``_may_declare_route``): the tree holds large generated
+    modules with none, and parsing them all ran past the unit-test timeout.
     """
     found: dict[str, str] = {}
     for path in sorted(app_root.rglob("*.py")):
         if "/tests/" in str(path):
             continue
         text = path.read_text(encoding="utf-8-sig")
-        if prefilter and not _PY_ROUTE_DECORATOR.search(text):
+        if prefilter and not _may_declare_route(text):
             continue
         for node in ast.walk(ast.parse(text)):
             route = _route_decorator(node)
