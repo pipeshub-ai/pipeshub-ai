@@ -231,7 +231,7 @@ export class EnterpriseSearchAgentContainer {
             teamIdsOf: (req) => resolveCallerTeamIds(req, appConfig),
           }),
         );
-      // Who is told of a chat's change is checked by the guards bound when it is sent, the edition's included.
+      // Who is told of a chat's change is checked by the guards bound when it is sent, an override's included.
       useChatReaders(
         (chat, userIds) =>
           container

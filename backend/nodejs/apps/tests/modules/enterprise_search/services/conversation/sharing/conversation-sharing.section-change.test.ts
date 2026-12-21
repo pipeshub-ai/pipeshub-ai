@@ -228,7 +228,7 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     expect(noticesFor).to.deep.equal([ANN])
   })
 
-  it("the readers are the edition's own check's, asked once for the owner and everyone the share reached; its answer decides the notice too", async () => {
+  it("the readers are the override's own check's, asked once for the owner and everyone the share reached; its answer decides the notice too", async () => {
     const chat = new Chat(PROJECT)
     setConversationRepository(chat.repo())
     const asked: Array<{ chat: unknown; userIds: readonly string[] }> = []
@@ -242,7 +242,7 @@ describe('sharing a project chat tells the sidebars it changes', () => {
     expect(asked).to.deep.equal([{ chat: { orgId: ORG, conversationId: CHAT_ID }, userIds: [OWNER, ANN, BOB] }])
     expect(announced().map((e) => e.room).sort()).to.deep.equal([OWNER, BOB].sort())
     expect(noticesFor).to.deep.equal([BOB])
-    // The edition's check answered: the default rule read nothing.
+    // The override's check answered: the default rule read nothing.
     expect(chat.checks).to.equal(0)
   })
 

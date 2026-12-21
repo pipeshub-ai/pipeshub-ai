@@ -4613,9 +4613,9 @@ export class PgConversationRepository
 
   async moveAgentSessionOutOfProject(
     session: { orgId: string; id: string; projectId: string },
-    edition: Record<string, unknown>,
+    accessUpdate: Record<string, unknown>,
   ): Promise<boolean> {
-    if (Object.keys(edition).length > 0) {
+    if (Object.keys(accessUpdate).length > 0) {
       throw new Error('Access versions are not kept on this document store');
     }
     const id = oidOf(session.id);

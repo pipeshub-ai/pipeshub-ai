@@ -1828,13 +1828,13 @@ export interface ConversationRepository {
   ): Promise<AgentSessionInProject | null>;
   /**
    * Takes an agent chat out of its project as an unlink does: clears `projectId` and `projectVisibility`, applies
-   * `edition` (the access policy's own placement and access-version change, as a document-store update; a store that
+   * `accessUpdate` (the access policy's own placement and access-version change, as a document-store update; a store that
    * keeps none refuses a non-empty one) and moves `rev`. Only while it is still a live agent chat of `orgId` in
    * `projectId`, so running it again writes nothing. True when it wrote.
    */
   moveAgentSessionOutOfProject(
     session: { orgId: string; id: string; projectId: string },
-    edition: Record<string, unknown>,
+    accessUpdate: Record<string, unknown>,
   ): Promise<boolean>;
   /**
    * The pre-migration copies (MongoDB's `conversations` or `agentconversations`) the chat sessions migration flagged,

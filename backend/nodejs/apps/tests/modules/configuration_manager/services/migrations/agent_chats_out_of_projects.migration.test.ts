@@ -21,7 +21,7 @@ function fakeRepo(
   stale: ReadonlyMap<string, string> = new Map(),
 ) {
   const inProject = new Map(chats.map((c) => [c.id, c]))
-  const moves: Array<{ id: string; projectId: string; edition: Record<string, unknown> }> = []
+  const moves: Array<{ id: string; projectId: string; accessUpdate: Record<string, unknown> }> = []
   const reads: string[] = []
   const repo = {
     listAgentSessionsInProjects: async (after: string | null, limit: number) =>
@@ -35,13 +35,13 @@ function fakeRepo(
       const c = inProject.get(id)
       return c !== undefined && c.orgId === orgId ? c : null
     },
-    moveAgentSessionOutOfProject: async (session: { id: string; projectId: string }, edition: Record<string, unknown>) => {
+    moveAgentSessionOutOfProject: async (session: { id: string; projectId: string }, accessUpdate: Record<string, unknown>) => {
       if (failing.has(session.id)) throw new Error('store down')
       const chat = inProject.get(session.id)
       if (!chat || chat.projectId !== session.projectId) return false
       // A failed chat stays listed, so a page after it must still be reached by id.
       inProject.delete(session.id)
-      moves.push({ id: session.id, projectId: session.projectId, edition })
+      moves.push({ id: session.id, projectId: session.projectId, accessUpdate })
       return true
     },
   } as unknown as ConversationRepository
@@ -86,7 +86,7 @@ describe('AgentChatsOutOfProjectsMigration', () => {
     // Nothing missed, so nothing was read again.
     expect(reads).to.deep.equal([])
     // The policy's own bump, in the shape the policy gives it.
-    for (const m of moves) expect(m.edition).to.deep.equal(testAcl.versionBump())
+    for (const m of moves) expect(m.accessUpdate).to.deep.equal(testAcl.versionBump())
     const counts = logger.info.getCalls().find((c) => c.args[0] === 'project.agent_chats_moved_out')
     expect(counts?.args[1]).to.deep.equal({ found: 5, project_readable: 2, with_members: 2, moved: 5, skipped: 0, errored: 0 })
     const listed = logger.info.getCalls().filter((c) => c.args[0] === 'project.agent_chat_with_members_moved_out')

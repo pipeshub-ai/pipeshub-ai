@@ -126,7 +126,7 @@ describe('the project rail with its real rows', () => {
     const { chat } = JSON.parse(readFileSync(join(process.cwd(), 'lib/i18n/locales/en-US.json'), 'utf8'));
     expect(chat.sharedChats).toBe('Shared chats');
     expect(chat.yourChats).toBe('Your chats');
-    // The words the app shows for the two keys (an edition may brand the shared one).
+    // The words the app shows for the two keys (an override may brand the shared one).
     const sharedTitle = testI18n.t('chat.sharedChats');
     const yourTitle = testI18n.t('chat.yourChats');
     expect(sharedTitle).not.toBe('chat.sharedChats');

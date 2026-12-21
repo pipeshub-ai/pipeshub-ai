@@ -74,7 +74,7 @@ export function projectSectionIndexes(
 /**
  * The shared section of a project's list for `userId`, as alternatives the list reads as separate branches: shared,
  * readable by the project, or someone else's chat with share rows. Any chat a list shows that is not the caller's
- * is reached through a share row or the project (`accessFilter`, and an edition's own read filter), so these are
+ * is reached through a share row or the project (`accessFilter`, and an override's own read filter), so these are
  * exactly the chats that are not the caller's own section. Each branch states one condition of
  * `SHARED_PROJECT_CHATS_INDEX`'s filter, which MongoDB needs to read through it.
  */

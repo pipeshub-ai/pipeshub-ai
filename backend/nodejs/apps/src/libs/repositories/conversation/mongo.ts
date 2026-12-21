@@ -3786,16 +3786,16 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async moveAgentSessionOutOfProject(
     session: { orgId: string; id: string; projectId: string },
-    edition: Record<string, unknown>,
+    accessUpdate: Record<string, unknown>,
   ): Promise<boolean> {
     if (!validIds(session.id, session.orgId, session.projectId)) return false;
-    const editionUnset = edition.$unset as Record<string, unknown> | undefined;
-    const editionInc = edition.$inc as Record<string, unknown> | undefined;
+    const accessUnset = accessUpdate.$unset as Record<string, unknown> | undefined;
+    const accessInc = accessUpdate.$inc as Record<string, unknown> | undefined;
     const update = {
-      ...edition,
-      $unset: { ...editionUnset, projectId: '', projectVisibility: '' },
+      ...accessUpdate,
+      $unset: { ...accessUnset, projectId: '', projectVisibility: '' },
       // Merged with the access policy's own `$inc`, never in place of it: both counters move.
-      $inc: { ...editionInc, rev: 1 },
+      $inc: { ...accessInc, rev: 1 },
     };
     const result = await ChatSession.updateOne(
       {

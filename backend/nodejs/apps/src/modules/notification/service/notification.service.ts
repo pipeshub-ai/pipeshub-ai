@@ -471,7 +471,7 @@ export class NotificationService {
     });
   }
 
-  /** Set by an edition: what was held for a user is checked again, in one call, before it reaches them. */
+  /** Set by an override: what was held for a user is checked again, in one call, before it reaches them. */
   useQueuedPushCheck(check: QueuedPushCheck): void {
     this.queuedPushCheck = check;
   }

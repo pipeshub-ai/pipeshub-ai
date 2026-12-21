@@ -139,7 +139,7 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
     expect(chats.bumpAclVersion.firstCall.args).to.deep.equal([ORG, [goes]]);
   });
 
-  it('the default edition, which keeps no access versions, still hands the extension the chats the write took', async () => {
+  it('the default implementation, which keeps no access versions, still hands the extension the chats the write took', async () => {
     useConversationExtensions(undefined);
     install();
     const chatIds = [id()];
@@ -276,7 +276,7 @@ describe('ProjectService delete: the chats deleted with a project reach the exte
     expect(told.firstCall.args[0]).to.deep.include({ projectId: priv._id, projectName: 'Mine', deletedBy: purged, chatIds });
   });
 
-  it('the default edition deletes as before, moves no access version, and its extension does nothing', async () => {
+  it('the default implementation deletes as before, moves no access version, and its extension does nothing', async () => {
     useConversationExtensions(undefined);
     const chatIds = [id()];
     const p = project(chatIds);
