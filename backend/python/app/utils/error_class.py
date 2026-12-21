@@ -109,6 +109,14 @@ def _model_key_refused(exc: BaseException) -> bool:
     )
 
 
+def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int | None:
+    """``model_key_level`` when ``exc`` is a provider's refusal of the model key, else None: for a line that forces
+    its own level (``level or logging.ERROR``) and must still follow the once-an-hour rule for a refused key."""
+    if (error_class or classify_error(exc)) == "misconfigured" and _model_key_refused(exc):
+        return model_key_level("misconfigured")
+    return None
+
+
 def _status_class(status: int) -> str:
     if isinstance(status, bool) or status < 400:
         return "internal"
@@ -537,8 +545,8 @@ def log_failure(
     try:
         include_error_text = include_error_text and not _hides_text(exc)
         cls = error_class or classify_error(exc)
-        if level is None and cls == "misconfigured" and _model_key_refused(exc):
-            level = model_key_level(cls)  # every line of a refused model key, whichever call site writes it
+        if level is None:
+            level = key_refusal_level(exc, cls)  # every line of a refused model key, whichever call site writes it
         want = level if level is not None else level_for(cls)
         prior = _prior_level(exc)
         emitted = want if prior is None or want > prior else logging.DEBUG
