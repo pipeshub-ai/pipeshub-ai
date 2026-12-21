@@ -50,6 +50,7 @@ from helper.admin_route_table import (
 )
 from helper.admin_routes import (
     NODE_SRC,
+    DiscoveredRoute,
     PYTHON_APP,
     SOURCE_READER_DIFFERS,
     admin_routes_in_file,
@@ -149,17 +150,19 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     it. A ``same`` write relies on aiming at an id that does not exist, so its
     path must have one.
     """
-    discovered = {(r.method, r.path): r for r in discover_admin_routes()}
+    chains: dict[tuple[str, str], list[DiscoveredRoute]] = {}
+    for route in discover_admin_routes():
+        chains.setdefault((route.method, route.path), []).append(route)
     # A route this tree does not serve can write nothing, but its row must say why a stack refuses it (SWITCHED_OFF).
     unserved = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.key not in discovered and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
+        if row.key not in chains and not any(row.path.startswith(rule.path_prefix) for rule in SWITCHED_OFF)
     ]
     assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid" and row.key in discovered
-        and "validateRequest" not in discovered[row.key].after_admin
+        if row.admin == "invalid"
+        and any("validateRequest" not in chain.after_admin for chain in chains.get(row.key, ()))
     ]
     assert not unguarded, (
         f"These rows send a malformed admin request, but nothing after the admin "
@@ -236,6 +239,17 @@ def test_admin_routes_are_read_from_the_inventory_with_their_middleware_chain() 
     assert set(routes) == {("PUT", "/api/v1/x"), ("POST", "/api/v1/platform")}
     assert routes[("PUT", "/api/v1/x")].before_admin == ("authenticate", "requireScopes")
     assert routes[("PUT", "/api/v1/x")].after_admin == ("validateRequest",)
+
+
+def test_a_route_registered_twice_gives_each_admin_chain() -> None:
+    inventory = [
+        {"method": "GET", "path": "/api/v1/x", "middleware": ["<anonymous>", "authenticate", "userAdminCheck"]},
+        {"method": "GET", "path": "/api/v1/x", "middleware": ["noStore", "authenticate", "userAdminCheck", "validateRequest"]},
+    ]
+    assert sorted((r.before_admin, r.after_admin) for r in discover_admin_routes(inventory)) == [
+        (("<anonymous>", "authenticate"), ()),
+        (("noStore", "authenticate"), ("validateRequest",)),
+    ]
 
 
 def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:

@@ -499,14 +499,15 @@ def node_routes(path: Path | None = None) -> list[dict]:
 
 
 def discover_admin_routes(inventory: list[dict] | None = None) -> list[DiscoveredRoute]:
-    """Every admin-gated route of the route inventory, with the middleware before and after its admin check."""
-    found: dict[tuple[str, str], DiscoveredRoute] = {}
+    """Every admin-gated route of the route inventory, with the middleware before and after its admin check. A route
+    registered more than once with different middleware gives one entry per chain."""
+    found: dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], DiscoveredRoute] = {}
     for route in node_routes() if inventory is None else inventory:
         chain = route["middleware"]
         at = next((i for i, name in enumerate(chain) if name in ADMIN_MIDDLEWARES), None)
         if at is None:
             continue
-        found[(route["method"], route["path"])] = DiscoveredRoute(
+        found[(route["method"], route["path"], tuple(chain[:at]), tuple(chain[at + 1:]))] = DiscoveredRoute(
             method=route["method"],
             path=route["path"],
             source="node_routes.json",
