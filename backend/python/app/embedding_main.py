@@ -1207,8 +1207,9 @@ class ModelManager:
                 except Exception as local_exc:
                     if hf_hub_offline():
                         if cache_holds(model_name, load_kwargs.get("revision")):
-                            # Every file is on disk, so this is not a missing model (a bad config, no memory, ...):
-                            # fetching would not help. The caller logs it, as it does any other load failure.
+                            # Every file is on disk, so this is not a missing model (a bad config, a broken
+                            # modules.json, no memory, ...): fetching would not help. The caller logs it, as it does
+                            # any other load failure.
                             with self._download_status_lock:
                                 status.status = "failed"
                                 status.error = str(local_exc)

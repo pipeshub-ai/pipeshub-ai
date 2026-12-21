@@ -235,10 +235,23 @@ def _cached(repo: str, revision: str | None, name: str) -> str | None:
     return path if isinstance(path, str) else None
 
 
+class _Unreadable(Exception):
+    """A file the snapshot holds (``modules.json``, a shard index) cannot be read or parsed: it is there, but broken."""
+
+
 def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
     """Whether the snapshot holds what sentence-transformers loads: each module's config, weights (every shard of a
     sharded checkpoint) and tokenizer, plus ``extra``. A plain Transformers checkpoint, one the cache records as having
     no ``modules.json``, loads as one Transformer module at the root, then pooling that reads no file."""
+    try:
+        return _whole(repo, revision, extra)
+    except _Unreadable:
+        return False  # an unreadable or malformed modules.json or index: the model would not load either
+
+
+def _whole(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> bool:
+    """``_loadable``, but a ``modules.json`` or shard index that is there and cannot be read or parsed raises
+    ``_Unreadable`` instead of counting as absent."""
     from huggingface_hub import _CACHED_NO_EXIST, try_to_load_from_cache
 
     plain = try_to_load_from_cache(repo, "modules.json", revision=revision) is _CACHED_NO_EXIST
@@ -258,21 +271,30 @@ def _loadable(repo: str, revision: str | None, extra: tuple[str, ...] = ()) -> b
                     shards = set(json.loads(Path(found).read_text())["weight_map"].values())
                     if not all(_cached(repo, revision, posixpath.join(folder, s)) for s in shards):
                         return False
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return False  # an unreadable or malformed modules.json or index: the model would not load either
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        raise _Unreadable(repo) from error
     return True
 
 
 def cache_holds(model_name: str, revision: str | None) -> bool:
     """Whether ``model_name`` is on disk with every file sentence-transformers loads it from, at ``revision``: a
-    failed offline load of such a model is not a missing model. A local directory counts as held (nothing to fetch);
-    a name the cache cannot look up counts as not held. Reads the disk only."""
+    failed offline load of such a model is not a missing model. A local directory counts as held (nothing to fetch),
+    and so does a snapshot whose ``modules.json`` or shard index is there but cannot be read or parsed (a broken
+    cache, which the fetch would not repair: it keeps files it already has). A name without an organisation is also
+    looked up under ``sentence-transformers/``, where sentence-transformers itself may load it from. A name the cache
+    cannot look up counts as not held. Reads the disk only."""
     if os.path.isdir(model_name):
         return True
-    try:
-        return _loadable(model_name, revision)
-    except Exception:
-        return False
+    names = (model_name,) if "/" in model_name else (model_name, f"sentence-transformers/{model_name}")
+    for name in names:
+        try:
+            if _whole(name, revision):
+                return True
+        except _Unreadable:
+            return True
+        except Exception:
+            continue
+    return False
 
 
 def missing(embedding_model: str | None = None) -> list[str]:

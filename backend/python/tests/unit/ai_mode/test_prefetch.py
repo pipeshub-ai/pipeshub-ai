@@ -286,8 +286,33 @@ def test_cache_holds_a_whole_snapshot_a_local_directory_and_nothing_else(hub, tm
     local = tmp_path / "local-model"
     local.mkdir()
     assert prefetch.cache_holds(str(local), None)
-    with patch.object(prefetch, "_loadable", side_effect=ValueError("not a repository name")):
+    with patch.object(prefetch, "_whole", side_effect=ValueError("not a repository name")):
         assert not prefetch.cache_holds("not a repository name", None)
+
+
+def test_cache_holds_a_bare_name_cached_under_the_sentence_transformers_organisation(hub) -> None:
+    """sentence-transformers loads a name without an organisation from ``sentence-transformers/<name>``: a failed
+    offline load of a model cached there is not a missing model."""
+    assert not prefetch.cache_holds("all-MiniLM-L6-v2", None)
+    _cache(hub, "sentence-transformers/all-MiniLM-L6-v2", "b" * 40, ST_FILES, ref="main")
+    assert prefetch.cache_holds("all-MiniLM-L6-v2", None)
+    assert prefetch.cache_holds("sentence-transformers/all-MiniLM-L6-v2", None)
+    # Only a bare name: one with an organisation is looked up as given.
+    assert not prefetch.cache_holds("org/all-MiniLM-L6-v2", None)
+
+
+@pytest.mark.parametrize("broken", ["{not json", '{"a": 1}', "[1]"])
+def test_cache_holds_a_snapshot_whose_modules_json_is_broken_though_the_check_names_it_missing(hub, broken) -> None:
+    """The file is there, so fetching would not help: the offline loader keeps the load's own error. The installer's
+    check (``missing``) still names the model, as it would not load."""
+    _fill(hub)
+    snapshot = _snapshot_dir(hub, PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    (snapshot / "modules.json").write_text(broken)
+    assert prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
+    assert prefetch.missing() == [PRIVATE_MODE_EMBEDDING_MODEL]
+    # An absent modules.json is still a model that is not held.
+    (snapshot / "modules.json").unlink()
+    assert not prefetch.cache_holds(PRIVATE_MODE_EMBEDDING_MODEL, PRIVATE_MODE_EMBEDDING_REVISION)
 
 
 def test_another_revision_in_the_cache_does_not_count(hub) -> None:
