@@ -124,6 +124,72 @@ class TestReadMachineSize:
         machine, info = await read_machine_size("e2b", CapacitySettings())
         assert machine.source == "fixed" and info is None
 
+    async def test_without_docker_access_the_daemon_is_never_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(capacity_module, "_docker_info", _no_docker)
+        machine, info = await read_machine_size("compose", CapacitySettings(), docker_access=False)
+        assert machine == MachineSize(OWN_MEM, float(os.cpu_count()), None, "proc_fallback")
+        assert info is None
+
+    async def test_host_env_wins_without_docker_access(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(capacity_module, "_docker_info", _no_docker)
+        machine, _ = await read_machine_size(
+            "compose", CapacitySettings(host_memory_bytes=4 * GiB, host_cpu_millis=2000), docker_access=False,
+        )
+        assert machine == MachineSize(4 * GiB, 2.0, 4_194_304, "helm_env")
+
+
+async def _no_docker() -> object:
+    # What the app's client does on a broker install: it has no credential for the Docker proxy.
+    raise RuntimeError("DOCKER_PROXY_TOKEN is not set")
+
+
+_CAPACITY_ENV = (
+    "SANDBOX_MAX_TOTAL", "SANDBOX_MAX_PER_ORG", "SANDBOX_MIN_TOTAL", "SANDBOX_MEMORY_SHARE", "SANDBOX_CPU_FACTOR",
+    "SANDBOX_HOST_MEMORY_BYTES", "SANDBOX_HOST_CPU_MILLIS", "SANDBOX_HOST_PID_LIMIT", "SANDBOX_CAPACITY_DIVISOR",
+    "SANDBOX_DOCKER_TOPOLOGY",
+)
+
+
+class TestProcessCapacity:
+    """``get_sandbox_capacity()`` for the configured backend."""
+
+    @pytest.fixture(autouse=True)
+    def _process(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in _CAPACITY_ENV:
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(capacity_module, "_capacity", None)
+        monkeypatch.setattr(capacity_module, "_docker_info", _no_docker)
+
+    def _backend(self, monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+        from app.agent_loop_lib.sandbox.coding import settings
+
+        monkeypatch.setattr(settings, "resolve_sandbox_mode", lambda: backend)
+
+    async def test_a_broker_install_is_sized_without_the_apps_docker_client(
+        self, monkeypatch: pytest.MonkeyPatch, caplog,
+    ) -> None:
+        self._backend(monkeypatch, "broker")
+        cap = capacity_module.get_sandbox_capacity()
+        with caplog.at_level(logging.WARNING):
+            await cap.ensure_sized(timeout=2)
+        assert cap.mode == "compose" and cap.sized and cap.measured
+        assert cap.plan.machine == MachineSize(OWN_MEM, float(os.cpu_count()), None, "proc_fallback")
+        assert cap.plan.binding in ("memory", "cpu")
+        assert "Docker unreachable" not in caplog.text
+
+    async def test_a_docker_install_still_waits_for_the_daemon(self, monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+        self._backend(monkeypatch, "docker")
+        cap = capacity_module.get_sandbox_capacity()
+        with caplog.at_level(logging.WARNING):
+            await cap.ensure_sized(timeout=2)
+        try:
+            assert not cap.sized and cap.ceiling() == CapacitySettings().min_total
+            assert caplog.text.count("Docker unreachable") == 1
+        finally:
+            assert cap._task is not None
+            cap._task.cancel()
+            await asyncio.gather(cap._task, return_exceptions=True)
+
 
 class TestStartupSizing:
     def _capacity(self, answers: list[object], sleeps: list[float]) -> SandboxCapacity:
