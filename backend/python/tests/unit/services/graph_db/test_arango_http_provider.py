@@ -5277,6 +5277,7 @@ class TestEnsureIndexes:
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
+            ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }
 
 
