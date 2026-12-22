@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTests": 50703,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -28898,14 +28898,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 404,
-   "tests": 3024,
+   "tests": 3029,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 388
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2968
+    "unit": 2973
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29554,7 +29554,7 @@
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/model-roles-section.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 6
+     "tests": 11
     },
     {
      "path": "frontend/app/(main)/workspace/ai-models/__tests__/resolve-model-config-save-error.test.ts",
