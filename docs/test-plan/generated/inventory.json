@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4623,
- "claimedTests": 50729,
+ "claimedTestFiles": 4624,
+ "claimedTests": 50730,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 87,
+  "deployment": 88,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21062,
+   "tests": 21063,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20881
+    "unit": 20882
    },
    "markers": {
     "ai_agents": 6,
@@ -23149,7 +23149,7 @@
      "path": "backend/python/tests/unit/api/routes/test_extraction_routes.py",
      "level": "unit",
      "markers": [],
-     "tests": 38
+     "tests": 39
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_filters_no_echo.py",
@@ -31344,11 +31344,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 156,
+   "files": 157,
    "tests": 585,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 87,
+    "deployment": 88,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31933,6 +31933,12 @@
     },
     {
      "path": "deployment/docker-compose/tests/store_auth_test.sh",
+     "level": "deployment",
+     "markers": [],
+     "tests": null
+    },
+    {
+     "path": "deployment/docker-compose/tests/updater_test.sh",
      "level": "deployment",
      "markers": [],
      "tests": null

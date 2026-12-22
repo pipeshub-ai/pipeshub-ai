@@ -124,7 +124,8 @@ class TestEnd:
     @pytest.mark.parametrize(("disposition", "exc", "level", "cls"), [
         ("retry", None, logging.WARNING, None),
         ("retry", ConnectionError("graph unavailable"), logging.WARNING, "unavailable"),
-        ("retry", KeyError("k"), logging.ERROR, "internal"),
+        ("retry", KeyError("k"), logging.WARNING, "internal"),  # read again: the dead-letter line is the ERROR
+        ("dead_letter", KeyError("k"), logging.ERROR, "internal"),
         ("dead_letter", None, logging.ERROR, None),
         ("dead_letter", ConnectionError("graph unavailable"), logging.ERROR, "unavailable"),
     ])
@@ -161,7 +162,7 @@ class TestEnd:
             ML.note(reason="exception", exc=exc2)
             ML.end("retry")
         record, _ = _only_end(caplog)
-        assert record.levelno == logging.ERROR and record.exc_info is None and record.exc_text is None
+        assert record.levelno == logging.WARNING and record.exc_info is None and record.exc_text is None
 
     def test_control_plain_log_failure_would_demote_the_end_line(self, caplog) -> None:
         exc = ConnectionError("graph unavailable")

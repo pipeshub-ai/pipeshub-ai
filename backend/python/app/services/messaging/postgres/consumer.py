@@ -14,6 +14,7 @@ the priority topic runs up to its lane's cap, with no per-org share and no backp
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import socket
 import threading
@@ -1025,6 +1026,10 @@ class PgMessagingConsumer(IMessagingConsumer):
         except Exception as e:
             if not _database_unavailable(e):
                 expected = is_expected_outcome(e)
+                terminal = (
+                    MessageErrorClassifier.classify_by_exception(e)
+                    == MessageErrorType.TERMINAL
+                )
                 # In a record's run (the indexing consumer) its index.end writes the failure once.
                 if not timing.note(exc=e):
                     if expected:
@@ -1035,13 +1040,11 @@ class PgMessagingConsumer(IMessagingConsumer):
                         )
                     else:
                         # No error text: a pydantic ValidationError quotes the payload, and the handler's own line names the failure.
+                        # A failure that will be retried is a WARNING; the last attempt, or one never retried, keeps its class's level.
                         error_class.log_failure(
-                            self.logger, "message.handler_failed", e, include_error_text=False, message_id=d.message_id
+                            self.logger, "message.handler_failed", e, include_error_text=False,
+                            level=None if final or terminal else logging.WARNING, message_id=d.message_id,
                         )
-                terminal = (
-                    MessageErrorClassifier.classify_by_exception(e)
-                    == MessageErrorType.TERMINAL
-                )
                 if terminal and parsed is not None:
                     parsed.is_final_failure = True
                 reason = f"{error_class.classify_error(e)}: {type(e).__name__}"  # kept in last_error: no text, as above

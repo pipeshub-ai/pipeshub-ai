@@ -32,6 +32,7 @@ from app.models.entities import FileRecord, Record, RecordGroupType, RecordType
 from app.models.blocks import ChildRecord, ChildType, CommentAttachment
 from app.modules.parsers.code_parser.secret_scan import redact_secrets
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.sources.client.gitlab.gitlab import read_rate_limit_headers
 
 from .comments import is_internal_note, is_system_note
 from .constants import IMAGE_EXTENSIONS, UPLOAD_PATTERN
@@ -338,5 +339,10 @@ class AttachmentsHelper:
             )
         # httpx.HTTPStatusError propagates: its status is what the router maps
         # to a real response code, and wrapping it here would erase that.
-        async for chunk in c.data_source.get_attachment_files_content(record_url):
-            yield chunk
+        try:
+            async for chunk in c.data_source.get_attachment_files_content(record_url):
+                yield chunk
+        except httpx.HTTPStatusError as e:
+            # This read does not go through the runtime, so tell it what the refusal said about the quota.
+            c.runtime.note_rate_limit(read_rate_limit_headers(e.response.status_code, e.response.headers))
+            raise
