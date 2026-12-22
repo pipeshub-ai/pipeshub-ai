@@ -23878,13 +23878,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         {self._kh_gate_cypher()}
         RETURN granteeIds AS grantees, gatedApps
         """
-        try:
-            results = await self.client.execute_query(
-                query, parameters={"user_key": user_key, "org_id": org_id},
-                txn_id=transaction, plain=True,
-            )
-        except Exception:
-            raise
+        # The gate is a long statement to plan: through `_kh_query` a request keeps the cached plan, and the plan keeper renews it.
+        results = await self._kh_query(
+            query, parameters={"user_key": user_key, "org_id": org_id}, txn_id=transaction,
+        )
         payload = results[0] if results else {}
         return {
             "grantee_ids": list(dict.fromkeys(payload.get("grantees") or [])),
