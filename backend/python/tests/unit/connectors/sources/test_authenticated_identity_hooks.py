@@ -1391,14 +1391,22 @@ class TestJiraDataCenterSyncOrder:
         step = _steps(order)
         conn = _connector(
             JiraDataCenterConnector, data_source=MagicMock(), config_service=MagicMock(), _user_listing=None,
-            _user_read_unfinished=False, _listed_user_keys={"key-1"},
+            _user_read_unfinished=False, _listed_user_keys={"key-1"}, _seen_user_keys={"key-1"},
         )
         conn.drop_authenticator_link_if_listed = step("drop")
         conn._read_own_account = step("own", ("admin@corp.com", "key-admin"))
         conn._read_server_version = step("version")
         conn.data_entities_processor = MagicMock(
             get_all_active_users=step("active", active_users), on_new_app_users=step("write"),
+            get_app_user_links=AsyncMock(return_value=[]),
         )
+        conn._stored_app_users = []
+        conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
+        conn._without_unproven_handovers = partial(JiraDataCenterConnector._without_unproven_handovers, conn)
+        conn._handovers = partial(JiraDataCenterConnector._handovers, conn)
+        conn._by_address = JiraDataCenterConnector._by_address
+        conn._user_read_complete = partial(JiraDataCenterConnector._user_read_complete, conn)
+        conn._left_addresses = partial(JiraDataCenterConnector._left_addresses, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:
