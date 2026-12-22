@@ -12254,6 +12254,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "Per iniziare",
+    "complete": "Tutto fatto",
+    "progress": "{{done}} di {{total}} completati",
+    "hide": "Nascondi Per iniziare",
+    "startTour": "Avvia il tour",
+    "doneSuffix": "Fatto",
+    "dismiss": "Chiudi la guida",
+    "steps": {
+      "ask": {
+        "label": "Fai la tua prima domanda",
+        "description": "Chiedi del tuo lavoro con parole semplici. Ogni risposta mostra le fonti usate."
+      },
+      "connector": {
+        "label": "Aggiungi il primo connettore",
+        "description": "Collega un’app del tuo team, così le risposte vengono dal vostro lavoro."
+      },
+      "askConnector": {
+        "label": "Chiedi a un connettore",
+        "description": "Indica un connettore con @ e la risposta leggerà solo quell’app."
+      },
+      "skill": {
+        "label": "Usa la tua prima skill",
+        "description": "Una skill è un modo di lavorare salvato. Aggiungila con /."
+      },
+      "createProject": {
+        "label": "Crea un progetto",
+        "description": "Un posto per un lavoro, con chat, file e istruzioni insieme."
+      },
+      "instructions": {
+        "label": "Aggiungi file e istruzioni",
+        "description": "Ogni chat del progetto parte da queste, così non incolli due volte lo stesso contesto."
+      },
+      "askProject": {
+        "label": "Chiedi dentro un progetto",
+        "description": "Le risposte usano prima i file e le istruzioni del progetto."
+      },
+      "upload": {
+        "label": "Carica il primo file",
+        "description": "Aggiungi PDF, presentazioni e note che stanno fuori dalle tue app, così le risposte possono usarli."
+      },
+      "collection": {
+        "label": "Crea la prima raccolta",
+        "description": "Riunisci i file di un argomento in un posto che puoi tenere aggiornato."
+      },
+      "askCollection": {
+        "label": "Chiedi in una raccolta",
+        "description": "Rivolgi una domanda a una raccolta e la risposta userà solo quei file."
+      },
+      "createAgent": {
+        "label": "Crea il primo agente",
+        "description": "Descrivi un’attività che ripeti e configura un agente che la svolga."
+      },
+      "callAgent": {
+        "label": "Chiedi al tuo agente",
+        "description": "Affida un compito al tuo agente in una chat con lui."
+      },
+      "approveAction": {
+        "label": "Approva la sua prima azione",
+        "description": "Chiede prima di agire, così vedi esattamente cosa sta per fare."
+      },
+      "createSchedule": {
+        "label": "Crea la tua prima pianificazione",
+        "description": "Scegli un compito che parta da solo, ogni giorno o all'ora che scegli."
+      },
+      "runSchedule": {
+        "label": "Eseguila una volta",
+        "description": "Prova subito la pianificazione invece di aspettare il suo orario."
+      }
+    },
+    "guides": {
+      "ask": "Chiedi qualsiasi cosa sul tuo lavoro.\nLa risposta mostra le fonti usate.",
+      "connector": "Scegli un’app del tuo team per collegarla.",
+      "askConnector": "Digita @ e scegli un connettore per chiedergli direttamente.",
+      "skill": "Digita / e scegli una skill per la tua domanda.",
+      "createProject": "Fai clic su Nuovo progetto per crearne uno.",
+      "instructions": "Aggiungi file e scrivi istruzioni qui. Si usano anche le raccolte e i connettori che aggiungi.",
+      "askProject": "Chiedi qui. Le risposte partono dai file e dalle istruzioni di questo progetto.",
+      "upload": "Usa Nuovo per caricare un file in questa raccolta.",
+      "collection": "Usa + per creare una raccolta su un argomento.",
+      "askCollection": "Digita @ e scegli una raccolta. La risposta userà solo i suoi file.",
+      "createAgent": "Fai clic su Nuovo agente per configurarne uno.",
+      "callAgent": "Apri uno dei tuoi agenti e chiedigli qualcosa.",
+      "createProjectName": "Dai un nome al progetto e di' a cosa serve.",
+      "openProject": "Apri un progetto per aggiungere file e istruzioni.",
+      "createFirst": "Inizia da Nuovo progetto.",
+      "createAgentFirst": "Prima crea un agente con Nuovo agente.",
+      "openProjectAsk": "Apri il tuo progetto per chiedere lì.",
+      "openCollection": "Apri prima una raccolta, poi usa Nuovo per caricare un file.",
+      "createCollectionFirst": "Crea prima una raccolta con +, poi caricaci i file.",
+      "createSchedule": "Fai clic su Nuova pianificazione per crearne una.",
+      "runSchedule": "Fai clic su Esegui ora per provare questa pianificazione.",
+      "createScheduleFirst": "Crea prima una pianificazione con Nuova pianificazione."
+    },
+    "back": "Indietro",
+    "goals": {
+      "answers": "Ottieni risposte dal tuo lavoro",
+      "projects": "Lavora nei progetti",
+      "knowledge": "Prepara la tua base di conoscenza",
+      "agents": "Crea un agente",
+      "automate": "Automatizza un compito ricorrente"
+    },
+    "completeHint": "Ora sai come muoverti.",
+    "open": "Apri: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} è disponibile. Stai usando la {{current}}.",
     "whatsNew": "Novità",
