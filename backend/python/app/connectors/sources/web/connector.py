@@ -3904,7 +3904,7 @@ class WebConnector(BaseConnector):
             return mime_type, suffix.lstrip('.')
         return mime_type, extension
 
-    def _mime_type_and_default_extension(self, url: str, content_type: str) -> Tuple[MimeTypes, Optional[str]]:
+    def _mime_type_and_default_extension(self, url: str, content_type: str) -> tuple[MimeTypes, str | None]:
         # First, try to get from content-type header
         if content_type:
             content_type_lower = content_type.lower()
