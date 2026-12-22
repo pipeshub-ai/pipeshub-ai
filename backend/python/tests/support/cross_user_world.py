@@ -64,7 +64,7 @@ def graph() -> AsyncMock:
     async def accessible(user_id: str, org_id: str, filters: dict | None = None, **_: object) -> dict[str, str]:
         return {v: f"rec-{v}" for v in readable(user_id)}
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [
             {
                 "_key": rid, "virtualRecordId": rid.removeprefix("rec-"), "origin": "CONNECTOR", "recordName": rid,

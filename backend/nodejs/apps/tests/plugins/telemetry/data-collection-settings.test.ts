@@ -203,6 +203,35 @@ describe('Data Collection settings routes', function () {
       expect(kv.values.has(configPaths.metricsCollection)).to.equal(false)
     })
 
+    it('answers 503 for a stored value it cannot read, and no write replaces it', async () => {
+      const unreadable = `${'0a'.repeat(12)}:${'0b'.repeat(8)}:${'0c'.repeat(16)}`
+      kv.values.set(configPaths.metricsCollection, unreadable)
+      for (const [method, path, body] of [['GET', '/metricsCollection', undefined], ...WRITES] as const) {
+        const r = await served!.send(method, path, body)
+        expect(r.status, `${method} ${path}`).to.equal(503)
+        expect(JSON.stringify(r.body)).to.not.include(unreadable)
+        expect(kv.values.get(configPaths.metricsCollection), `${method} ${path}`).to.equal(unreadable)
+      }
+    })
+
+    it('keeps a field another request stored between the read and the write', async () => {
+      const seal = (value: unknown) => cipher().encrypt(JSON.stringify(value))
+      kv.values.set(configPaths.metricsCollection, seal({ enableMetricCollection: 'true' }))
+      const swap = kv.compareAndSet.bind(kv)
+      let raced = false
+      kv.compareAndSet = async (key, expected, next) => {
+        if (!raced) {
+          raced = true
+          kv.values.set(key, seal({ enableMetricCollection: 'true', serverUrl: 'https://metrics.acme.test/push' }))
+        }
+        return swap(key, expected, next)
+      }
+      expect((await served!.send('PATCH', '/metricsCollection/pushInterval', { pushIntervalMs: 60000 })).status).to.equal(200)
+      expect(stored(kv)).to.deep.equal({
+        enableMetricCollection: 'true', serverUrl: 'https://metrics.acme.test/push', pushIntervalMs: '60000',
+      })
+    })
+
     it('lets no cache keep an answer', async () => {
       for (const [method, path, body] of [['GET', '/metricsCollection', undefined], ...WRITES] as const) {
         expect((await served!.send(method, path, body)).cacheControl, `${method} ${path}`).to.equal('no-store')

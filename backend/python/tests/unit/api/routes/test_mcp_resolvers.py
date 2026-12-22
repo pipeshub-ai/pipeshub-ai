@@ -166,3 +166,25 @@ class TestBuildScheduleRefreshKwargs:
         result = build_schedule_refresh_kwargs("org-1")
         assert result == {}
         assert isinstance(result, dict)
+
+
+# ---------------------------------------------------------------------------
+# unusable_agent_mcp_server_ids
+# ---------------------------------------------------------------------------
+
+
+class TestUnusableAgentMcpServerIds:
+    """Every MCP server attached to an agent may be used, whoever runs it."""
+
+    async def test_returns_no_ids(self) -> None:
+        from app.api.routes.mcp_resolvers import unusable_agent_mcp_server_ids
+
+        attached = [{"instanceId": "i1", "name": "Server A"}]
+        assert await unusable_agent_mcp_server_ids(attached, AsyncMock(), "org-1", "user-1") == frozenset()
+
+    async def test_the_agent_changes_nothing(self) -> None:
+        from app.api.routes.mcp_resolvers import unusable_agent_mcp_server_ids
+
+        attached = [{"instanceId": "i1", "name": "Server A"}]
+        agent = {"_key": "agent-1", "isServiceAccount": True, "mcpServers": attached}
+        assert await unusable_agent_mcp_server_ids(attached, AsyncMock(), "org-1", "user-1", agent=agent) == frozenset()

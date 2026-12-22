@@ -125,7 +125,9 @@ def _skills_manager(monkeypatch: pytest.MonkeyPatch, **methods) -> SimpleNamespa
     ("delete_skill", (EMAIL,),
      {"get_skill": {"side_effect": RegistryError(f"Skill {EMAIL!r} not found")}, "delete": {"return_value": False}},
      "Skill not found."),
-    ("get_version", (EMAIL, EMAIL), {"get_version": {"return_value": None}}, "Skill version not found."),
+    # The skill is found (a version route reads it first, to answer 404 for one the caller cannot see); the version is not.
+    ("get_version", (EMAIL, EMAIL), {"get_skill": {"return_value": SimpleNamespace(metadata=None)}, "get_version": {"return_value": None}},
+     "Skill version not found."),
     ("write_resource", (EMAIL, SimpleNamespace(path="a.md", content="x")),
      {"write_resource": {"return_value": False}}, "Skill not found."),
     ("remove_resource", (EMAIL, EMAIL), {"remove_resource": {"return_value": False}},
@@ -140,6 +142,7 @@ async def test_an_unknown_skill_is_not_named(monkeypatch: pytest.MonkeyPatch, ro
     assert (refused.status_code, refused.detail) == (404, detail)
     if "get_skill" in methods:
         manager.get_skill.assert_awaited_once_with(EMAIL)
+    if "delete" in methods:
         manager.delete.assert_not_awaited()  # the lookup's miss answers before anything is deleted
 
 

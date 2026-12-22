@@ -17,7 +17,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 
 READS = frozenset("""
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
-    kh_pages_read_grants kh_refresh_plans kh_warm_classes
+    kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
@@ -38,7 +38,7 @@ READS = frozenset("""
     find_slack_burst_record_by_ts get_slack_message_records_in_span find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
     get_accessible_containers get_accessible_virtual_record_ids get_account_type get_address_links_batch get_agent
     get_all_agent_templates get_all_agents
-    get_agents_by_model_key get_agents_by_web_search_provider get_all_documents get_all_orgs get_app_creator_user
+    get_agents_by_model_key get_agents_by_web_search_provider get_agents_using_mcp_instance get_all_documents get_all_orgs get_app_creator_user
     get_app_needing_vector_membership_backfill get_app_role_by_external_id get_app_user_by_email get_app_user_links get_app_users
     get_artifact_detail get_child_record_ids_by_relation_type get_connector_instances_with_filters get_connector_stats
     get_departments get_descendant_virtual_record_ids get_document get_linked_document_ids get_documents_by_status get_documents_paginated
