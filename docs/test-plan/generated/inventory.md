@@ -956,6 +956,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/assembly/test_sandbox_isolation.py` unit
 - `backend/python/tests/unit/harness/assembly/test_service_account_identity.py` unit
 - `backend/python/tests/unit/harness/assembly/test_service_account_turn_scope.py` unit
+- `backend/python/tests/unit/harness/assembly/test_services_container_utils.py` unit
 - `backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py` unit
 - `backend/python/tests/unit/harness/assembly/test_smokefix_found_tool_calls.py` unit
 - `backend/python/tests/unit/harness/assembly/test_spendcont_parent.py` unit

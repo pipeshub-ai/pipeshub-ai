@@ -4340,6 +4340,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_services_container_utils.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_slash3_command_assembly.py",
      "level": "unit",
      "markers": []
