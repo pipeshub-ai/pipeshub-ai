@@ -184,6 +184,11 @@ async def ids_by_turn_people(
     people = await turn_people_scope(state)
     if people is None:
         return None
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_of
+
+    # The scope holds the turn's org's records: asked for any other org, it may keep none of them.
+    if not org_id or _org_of(state) != org_id:
+        raise PermissionVerificationUnavailableError()
     held, missed = await _held_by_scope(people, state, graph_provider, org_id, ids)
     if missed:
         held |= await _matching_turn_people(state, graph_provider, org_id, missed)

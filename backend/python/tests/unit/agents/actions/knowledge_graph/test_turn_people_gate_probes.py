@@ -18,6 +18,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import turn_people
 from app.core import org_context
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.record_filter import budget
 from app.services.graph_db.common.utils import RECORDS_MATCHING_MAX_IDS
 from tests.unit.agents.actions.knowledge_graph import test_turn_people_tools as kg
@@ -310,3 +311,53 @@ async def test_a_tool_under_the_people_shows_a_subset_of_what_it_shows_without_t
     by_person = {i for i in unfiltered if kg.RECORD_NODES.get(i, {}).get("indexingStatus") not in (None, "COMPLETED")
                  and _expected(person, [i]) == {i}}
     assert by_person <= filtered, (world, person, sorted(by_person - filtered))
+
+
+# ---------------------------------------------------------------------------
+# Faults part-way through the paged reads, and concurrent calls in one turn (promoted from QA's Recheck 6 probes)
+# ---------------------------------------------------------------------------
+
+
+class _FailOnCall:
+    def __init__(self, inner: Any, fail_on: int) -> None:  # noqa: ANN401
+        self.inner, self.fail_on, self.n = inner, fail_on, 0
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        self.n += 1
+        if self.n == self.fail_on:
+            raise RuntimeError("store went away mid-page")
+        return await self.inner(*args, **kwargs)
+
+
+class TestFaultsAndConcurrency:
+    async def test_a_lookup_that_fails_on_a_later_page_admits_nothing(self, predicate: kg.FakePeoplePredicate) -> None:
+        ids, _ = _bulk(RECORDS_MATCHING_MAX_IDS * 3, random.Random(SEED + 1))
+        state = kg._unindexed_state(kg.DOMINIC, predicate)
+        state["graph_provider"].get_record_ids_matching = _FailOnCall(predicate, 2)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", ids)
+
+    async def test_a_kinds_read_that_fails_on_a_later_page_admits_nothing(self, predicate: kg.FakePeoplePredicate) -> None:
+        ids, _ = _bulk(min(budget.page_size(), turn_people.KINDS_PAGE_MAX) * 2, random.Random(SEED + 2))
+        state = kg._unindexed_state(kg.DOMINIC, predicate)
+        state["graph_provider"].org_node_kinds = _FailOnCall(_async(kg._org_node_kinds), 2)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [*ids, kg.DOM_REC])
+        assert predicate.calls == []
+
+    @pytest.mark.parametrize("in_one_call", [False, True])
+    async def test_concurrent_calls_of_one_turn_each_get_their_own_answer(
+        self, predicate: kg.FakePeoplePredicate, in_one_call: bool,
+    ) -> None:
+        import asyncio
+        import contextlib
+
+        ids, mine = _bulk(150, random.Random(SEED + 3))
+        state = kg._unindexed_state(kg.DOMINIC, predicate)
+        chunks = [ids[k::4] for k in range(4)]
+        with turn_people.one_tool_call() if in_one_call else contextlib.nullcontext():
+            answers = await asyncio.gather(*(
+                turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", chunk) for chunk in chunks
+            ))
+        for chunk, held in zip(chunks, answers, strict=True):
+            assert held == mine & set(chunk)

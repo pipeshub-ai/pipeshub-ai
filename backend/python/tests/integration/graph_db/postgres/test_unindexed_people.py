@@ -79,3 +79,15 @@ async def test_a_node_whose_document_names_another_org_is_not_this_orgs(store: P
 
 async def test_org_binding(store: PgStore) -> None:
     await cases.check_org_binding(store)
+
+
+async def test_journeys(store: PgStore) -> None:
+    await cases.check_journeys(store)
+
+
+async def test_filters_text_never_names_another_orgs_record(store: PgStore) -> None:
+    await cases.check_filters_text_never_names_another_orgs_record(store)
+
+
+async def test_batching_at_large_id_counts(store: PgStore) -> None:
+    await cases.check_batching_at_large_id_counts(store)

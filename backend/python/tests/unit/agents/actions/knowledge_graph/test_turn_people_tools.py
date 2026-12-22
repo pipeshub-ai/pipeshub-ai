@@ -1077,6 +1077,18 @@ class TestRecordsTheScopeMissesUnderPeople:
         held = await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [DOM_REC, ROB_REC, "folder-1"])
         assert held == {DOM_REC, "folder-1"}
 
+    @pytest.mark.parametrize("asked_org", ["org-2", ""])
+    async def test_the_turns_scope_admits_nothing_for_another_org(
+        self, predicate: FakePeoplePredicate, asked_org: str,
+    ) -> None:
+        # The scope is read for the turn's org; asked for any other org, the gate fails closed and keeps none of it.
+        state = _unindexed_state(DOMINIC, predicate)
+        await turn_people_scope(state)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await turn_people.ids_by_turn_people(state, state["graph_provider"], asked_org, [DOM_REC, Q_DOM, "folder-1"])
+        state["graph_provider"].org_node_kinds.assert_not_awaited()
+        assert predicate.calls == []
+
     async def test_a_turn_without_people_reads_nothing(self, predicate: FakePeoplePredicate) -> None:
         state = _unindexed_state(None, predicate)
         assert await turn_people.ids_by_turn_people(state, state["graph_provider"], "org-1", [Q_DOM, Q_ROB]) is None

@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4625,
- "claimedTests": 50759,
+ "claimedTests": 50763,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 986,
-   "tests": 21092,
+   "tests": 21096,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20911
+    "unit": 20915
    },
    "markers": {
     "ai_agents": 6,
@@ -20259,13 +20259,13 @@
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_gate_probes.py",
      "level": "unit",
      "markers": [],
-     "tests": 10
+     "tests": 13
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_turn_people_tools.py",
      "level": "unit",
      "markers": [],
-     "tests": 109
+     "tests": 110
     },
     {
      "path": "backend/python/tests/unit/agents/actions/knowledge_graph/test_user_read_unavailable.py",

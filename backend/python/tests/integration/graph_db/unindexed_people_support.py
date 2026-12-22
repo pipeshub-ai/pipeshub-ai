@@ -340,6 +340,108 @@ async def check_a_node_with_no_org_id_is_its_connectors_orgs(store: Store, *, gr
         await store.clear(world)
 
 
+async def check_journeys(store: Store) -> None:
+    """An unindexed record by the person is admitted and Arjun (org access) may open it; another author's, another
+    org's and a trashed one are refused; one Arjun cannot open is admitted by the gate and refused by his access check;
+    after one is indexed the next call still admits it. (From QA's Recheck 6 journeys.)"""
+    from app.agents.actions.knowledge_graph.ops.scope import ids_the_user_can_read
+    from app.modules.retrieval.selection_scope import resolve_user_key
+
+    world = unindexed_world()
+    await store.load(world)
+    a = store.org(ORG_A)
+    try:
+        with store.scope(ORG_A):
+            state = _state(store, world, ["author"])
+            held = await ids_by_turn_people(state, store.provider, a, [QP, QA, QB, QGONE, QHIDDEN, QLATE])
+            arjun = await resolve_user_key(store.provider, token(ARJUN), a)
+            readable = await ids_the_user_can_read(store.provider, arjun, a, sorted(held))
+            await store.provider.update_node(QP, "records", {"indexingStatus": "COMPLETED"})
+            again = await ids_by_turn_people(state, store.provider, a, [QP, QLATE])
+        assert held == {QP, QHIDDEN, QLATE}, held
+        assert readable == {QP, QLATE}, readable
+        assert again == {QP, QLATE}, again
+    finally:
+        await store.clear(world)
+
+
+async def check_filters_text_never_names_another_orgs_record(store: Store) -> None:
+    """The "left out by the filters" words (``ids_refused_by_turn_filters``) name only records the reader can open in
+    the turn's org: never another org's record, even with a forged grant to the reader or the reader's org, nor a
+    guessed, trashed or unreadable id. (From QA's Recheck 6.)"""
+    from app.agents.actions.knowledge_graph.ops.scope import (
+        ids_refused_by_turn_filters,
+        ids_the_user_can_read,
+    )
+    from app.modules.retrieval.selection_scope import resolve_user_key
+
+    world = unindexed_world()
+    world.grants += [
+        {"kind": "user", "user": ARJUN, "record": QB},  # forged: org A's user granted org B's record
+        {"kind": "org", "org": ORG_A, "record": G1},  # forged: org A granted org B's indexed record
+    ]
+    await store.load(world)
+    a = store.org(ORG_A)
+    try:
+        with store.scope(ORG_A):
+            state = _state(store, world, ["editor"])  # Priya edited QA only: QP, QHIDDEN, QB, G1 are outside the people
+            arjun = await resolve_user_key(store.provider, token(ARJUN), a)
+            asked = [QP, QA, QB, G1, QGONE, QHIDDEN, "guessed-id", f"rg-{store.org(ORG_B)}"]
+            held = await ids_by_turn_people(state, store.provider, a, asked)
+            words = await ids_refused_by_turn_filters(state, store.provider, arjun, a, [i for i in asked if i not in held])
+            can_read = await ids_the_user_can_read(store.provider, arjun, a, [QB, G1])
+        assert QB not in held and G1 not in held, held
+        assert QP in words and words <= {QP, QLATE}, words
+        assert can_read == set(), can_read
+    finally:
+        await store.clear(world)
+
+
+async def check_batching_at_large_id_counts(store: Store, n_mine: int = 250, n_junk: int = 5000) -> None:
+    """``n_mine`` unindexed records by Priya in org A among 120 of org B by her org B person and ``n_junk`` guessed
+    ids: exactly hers are admitted, and the people lookup is asked at most ceil(n_mine / 100) times, for org A and
+    only with org A records. (From QA's Recheck 6, fixed seed.)"""
+    import math
+
+    world = unindexed_world()
+    mine = [f"QQ{i:04d}" for i in range(n_mine)]
+    theirs = [f"QZ{i:04d}" for i in range(120)]
+    for rid in mine:
+        world.records[rid] = {**_rec(rid, ORG_A, "WEBPAGE", 3000, 3000), "status": "QUEUED"}
+        world.edges.append(Edge("records", rid, "users", PRIYA, "AUTHORED_BY"))
+        world.grants.append({"kind": "org", "org": ORG_A, "record": rid})
+    for rid in theirs:
+        world.records[rid] = {**_rec(rid, ORG_B, "WEBPAGE", 3000, 3000), "status": "QUEUED"}
+        world.edges.append(Edge("records", rid, "person", PRIYA_B_PERSON, "AUTHORED_BY"))
+        world.grants.append({"kind": "org", "org": ORG_B, "record": rid})
+    await store.load(world)
+    a = store.org(ORG_A)
+    rnd = random.Random(20261222)
+    junk = ["".join(rnd.choices(string.ascii_letters + string.digits, k=20)) for _ in range(n_junk)]
+    calls: list[list[str]] = []
+    real = store.provider.get_record_ids_matching
+
+    async def counted(ids: list[str], org_id: str, **kw: Any) -> set[str]:  # noqa: ANN401
+        assert org_id == a, org_id
+        calls.append(list(ids))
+        return await real(ids, org_id, **kw)
+
+    store.provider.get_record_ids_matching = counted
+    try:
+        asked = [*junk, *theirs, *mine, QB, G1]
+        rnd.shuffle(asked)
+        with store.scope(ORG_A):
+            held = await ids_by_turn_people(_state(store, world, ["author"]), store.provider, a, asked)
+        assert held == set(mine), (len(held), sorted(held ^ set(mine))[:5])
+        assert len(calls) <= math.ceil(n_mine / 100), len(calls)
+        sent = {i for page in calls for i in page}
+        assert sent <= set(mine) | {QP, QA, QHIDDEN, QLATE, P1}, sorted(sent - set(mine))[:5]
+        assert all(len(page) <= 100 for page in calls), [len(page) for page in calls]
+    finally:
+        store.provider.get_record_ids_matching = real
+        await store.clear(world)
+
+
 async def check_forged_app_links_give_no_app_away(store: Store) -> None:
     """Graph stores (a PostgreSQL row has one partition). An app's ``orgId`` wins over any link; only an unstamped one
     (null or "") goes by its links, and only when they name one org:
@@ -399,6 +501,9 @@ async def check_an_id_with_a_nul_byte_names_nothing(store: Store) -> None:
 
 __all__ = [
     "check_a_legacy_app_is_its_orgs_alone",
+    "check_batching_at_large_id_counts",
+    "check_filters_text_never_names_another_orgs_record",
+    "check_journeys",
     "check_a_node_with_no_org_id_is_its_connectors_orgs",
     "check_org_binding",
     "check_a_node_whose_document_names_another_org_is_not_this_orgs",

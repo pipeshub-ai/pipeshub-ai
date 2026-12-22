@@ -78,3 +78,15 @@ async def test_forged_app_links_give_no_app_away(store: GraphStore) -> None:
 
 async def test_org_binding(store: GraphStore) -> None:
     await cases.check_org_binding(store)
+
+
+async def test_journeys(store: GraphStore) -> None:
+    await cases.check_journeys(store)
+
+
+async def test_filters_text_never_names_another_orgs_record(store: GraphStore) -> None:
+    await cases.check_filters_text_never_names_another_orgs_record(store)
+
+
+async def test_batching_at_large_id_counts(store: GraphStore) -> None:
+    await cases.check_batching_at_large_id_counts(store)
