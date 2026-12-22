@@ -7,7 +7,7 @@ folder, so the same run works on a laptop. It runs on pull requests and every ni
 | Run | SDK | Verdict when it fails |
 | --- | --- | --- |
 | Current | Generated from this checkout's spec | BLOCK |
-| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`) | FLAG |
+| Previous | The latest GitHub release of each SDK (`find_released_sdks.sh`), with the tests in its tag and the hand-written tests of its release day | FLAG |
 
 The previous run starts only for the languages whose current run passed. The report
 goes to the job summary, a comment on the pull request, and Slack
@@ -43,6 +43,11 @@ release is tested from the next run on; there is no tag to update.
   status (a generated test calls the operation and fails on any error). The three
   languages have the same tests, and `handwritten/operations.txt` lists the operations
   they call. `generate_sdks.sh` copies them into the generated SDK.
+- **Tests of the released SDKs:** a release tag holds only the few tests Speakeasy generated
+  for it. `checkout_released_sdks.sh` adds the hand-written tests from the last commit on
+  `main` before the release was published: they expect what that release's users rely on,
+  so a server change that breaks them fails the previous run. A change to a hand-written test
+  does not reach the previous run until the next SDK release.
 
 ## Rules for a test
 

@@ -3,7 +3,8 @@ name: SDK Tests
 # Tests the TypeScript, Python and Go SDKs against the app built from this commit.
 #   Current run:  SDKs generated from this commit's spec and tests.arazzo.yaml. A failure is BLOCK.
 #   Previous run: the latest GitHub release of each SDK (find_released_sdks.sh) with the tests in
-#                 its tag, only for the languages whose current run passed. A failure is FLAG.
+#                 its tag and the hand-written tests of its release day, only for the languages
+#                 whose current run passed. A failure is FLAG.
 # One job, one app: the three suites run side by side and each test checks only what it created.
 # FLAG does not stop the merge; a person accepts it with a label (sdk-break-approval.yml).
 # integration-tests/sdk_tests/README.md has the rules and the local run steps.
@@ -316,6 +317,8 @@ jobs:
         id: previous
         continue-on-error: true
         env:
+          # checkout_released_sdks.sh reads each release's date to find its hand-written tests.
+          GH_TOKEN: ${{ github.token }}
           PIPESHUB_TEST_USER_EMAIL: ${{ secrets.PIPESHUB_TEST_USER_EMAIL }}
           PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
         run: |
