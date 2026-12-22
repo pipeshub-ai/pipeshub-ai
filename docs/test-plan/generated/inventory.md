@@ -3462,6 +3462,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_langchain_transport_accumulation.py` unit
 - `backend/python/tests/unit/agents/adapter/test_langchain_transport_merge.py` unit
 - `backend/python/tests/unit/agents/adapter/test_lazy_tools_wiring.py` unit
+- `backend/python/tests/unit/agents/adapter/test_llm_error_class.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_access.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_factory_wiring.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_live_digests.py` unit
@@ -4168,6 +4169,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/app/(main)/chat/__tests__/rail-rows-in-place.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/reasoning-effort.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/record-preview-error.test.ts` unit
+- `frontend/app/(main)/chat/__tests__/record-preview-range.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/recs2-engine-sandbox-missing.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/remote-run-poll.test.ts` unit
 - `frontend/app/(main)/chat/__tests__/request-extras-absent.test.ts` unit
@@ -4661,10 +4663,14 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `frontend/lib/record-content/__tests__/grant-source.test.ts` unit
 - `frontend/lib/record-content/__tests__/no-persistent-storage.test.ts` unit
 - `frontend/lib/record-content/__tests__/open-record-content.test.ts` unit
+- `frontend/lib/record-content/__tests__/pdf-range-transport.handover.real-pdfjs.test.ts` unit
 - `frontend/lib/record-content/__tests__/pdf-range-transport.lifecycle.test.ts` unit
+- `frontend/lib/record-content/__tests__/pdf-range-transport.page-tree.real-pdfjs.test.ts` unit
 - `frontend/lib/record-content/__tests__/pdf-range-transport.real-pdfjs.test.ts` unit
 - `frontend/lib/record-content/__tests__/pdf-range-transport.span-remount-destroy.real-pdfjs.test.ts` unit
 - `frontend/lib/record-content/__tests__/pdf-range-transport.test.ts` unit
+- `frontend/lib/record-content/__tests__/warm-pages.real-pdfjs.test.ts` unit
+- `frontend/lib/record-content/__tests__/warm-pages.when-idle.test.ts` unit
 - `frontend/lib/socket/__tests__/notification-socket.session-check.test.ts` unit
 - `frontend/lib/socket/__tests__/notification-socket.test.ts` unit
 - `frontend/lib/storage/__tests__/chat-drafts.test.ts` unit

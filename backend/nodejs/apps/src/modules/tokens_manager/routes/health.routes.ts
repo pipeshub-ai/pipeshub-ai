@@ -9,6 +9,8 @@ import { ICacheService } from '../../../libs/services/cache/cacheService.interfa
 import { TokenEventProducer } from '../services/token-event.producer';
 import { Logger }  from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
+import { OutageLevel } from '../../../libs/utils/outage-level';
+import { probeServiceHealth } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -115,6 +117,83 @@ const probeFailure = (error: unknown): Record<string, unknown> =>
 const logger = Logger.getInstance({
   service: 'HealthStatus'
 });
+
+// The services the container's own health check requires. One down this long (as long as the container's start period,
+// so a normal start never alerts) is one ERROR: its own outage lines are warnings, so nothing else would page.
+const ALERTING_SERVICES = new Set([
+  'query',
+  'connector',
+  'indexing',
+  'docling',
+]);
+const SERVICE_DOWN_ALERT_MS = 5 * 60_000;
+
+/** One ERROR per outage of an alerting service, once it has stayed down `SERVICE_DOWN_ALERT_MS`. */
+const downAlerter = () => {
+  const outages = new Map<string, OutageLevel>();
+  return (services: Record<string, string>): void => {
+    for (const [service, state] of Object.entries(services)) {
+      if (!ALERTING_SERVICES.has(service)) continue;
+      let outage = outages.get(service);
+      if (!outage) {
+        outage = new OutageLevel(SERVICE_DOWN_ALERT_MS, { seesRecovery: true });
+        outages.set(service, outage);
+      }
+      if (state === 'healthy') outage.recovered();
+      else if (outage.failed() === 'error') {
+        logger.error('health.service.down', {
+          service,
+          state,
+          down_s: Math.round(outage.downMs() / 1000),
+        });
+      }
+    }
+  };
+};
+
+// How often the Node process asks the alerting services for their health itself: no probe is relied on to call a route
+// (Helm probes other paths, and the dashboard asks only while a tab is open).
+export const SERVICE_WATCH_INTERVAL_MS = 30_000;
+
+/** Probes query, connector, indexing and docling every `intervalMs`, and writes one ERROR per outage that lasts
+ * `SERVICE_DOWN_ALERT_MS`. The timer does not keep the process alive; stop it with `clearInterval`. */
+export function watchServiceOutages(
+  appConfig: AppConfig,
+  intervalMs = SERVICE_WATCH_INTERVAL_MS,
+): NodeJS.Timeout {
+  const note = downAlerter();
+  const doclingBackend = process.env.DOCLING_BACKEND;
+  const urls: Record<string, string> = {
+    query: `${appConfig.aiBackend}/health`,
+    connector: `${appConfig.connectorBackend}/health`,
+    indexing: `${appConfig.indexingBackend}/health`,
+    docling: `${doclingBackend !== undefined && doclingBackend !== '' ? doclingBackend : 'http://localhost:8081'}/health`,
+  };
+  let running = false;
+  const timer = setInterval(() => {
+    if (running) return; // a probe slower than the interval: never two at once
+    running = true;
+    void Promise.all(
+      Object.entries(urls).map(async ([service, url]) => {
+        // Readiness's probe: no proxy, no redirect, no retry, and serving includes a connector service answering 200
+        // `degraded` while it syncs.
+        const serving = await probeServiceHealth(
+          url,
+          SERVICE_HEALTH_TIMEOUT_MS,
+        );
+        return [service, serving ? 'healthy' : 'unhealthy'] as const;
+      }),
+    )
+      .then((states) => {
+        note(Object.fromEntries(states));
+      })
+      .finally(() => {
+        running = false;
+      });
+  }, intervalMs);
+  timer.unref();
+  return timer;
+}
 
 type CheckState = 'healthy' | 'unhealthy' | 'unknown';
 

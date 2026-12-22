@@ -2956,9 +2956,9 @@ class VectorStore(Transformer):
                 connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.VECTOR_MEMBERSHIP_BACKFILLED: False},
             )
         except Exception as exc:
+            # At its class's level: the stale marker the caller wrote is redone anyway, so an outage is a WARNING.
             log_failure(
-                self.logger, "membership.repair_request_failed", exc,
-                level=logging.ERROR, include_error_text=False,
+                self.logger, "membership.repair_request_failed", exc, include_error_text=False,
                 virtual_record_id=virtual_record_id, record_id=record_id,
             )
 

@@ -16,7 +16,7 @@ class Client:
         self.calls: list[dict] = []
 
     async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
-        self.calls.append({"query": query, "parameters": parameters, **kw})
+        self.calls.append({"query": query, "parameters": parameters, "txn_id": txn_id, **kw})
         return [{"ok": True}]
 
 
@@ -52,6 +52,32 @@ async def test_a_statement_in_use_is_planned_again_once_its_plan_is_old() -> Non
     # The lists travel in one map (`_kh_query`), kept empty: the plan cache keys them by type only.
     assert call["parameters"] == {"app_id": "a1", p._KH_LISTS: {"gated": []}}
     assert await p.kh_refresh_plans(max_age=3600) == 0  # just planned
+
+
+@pytest.mark.asyncio
+async def test_the_grantee_lookup_keeps_its_plan_and_is_planned_again_off_the_request_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
+    p, client = provider()
+    await p._kh_v3_connector_grantees("u1", "c1", None)
+    [first] = client.calls
+    assert first["query"].startswith("CYPHER replan=skip MATCH (u:User {id: $user_key})")
+    assert first["parameters"] == {"user_key": "u1", "connector_id": "c1"}
+    age(p, 7200)
+    await p._kh_v3_connector_grantees("u2", "c2", None)
+    client.calls.clear()
+    assert await p.kh_refresh_plans(max_age=3600) == 1
+    [call] = client.calls
+    assert call["query"].startswith("CYPHER replan=force EXPLAIN MATCH (u:User {id: $user_key})")
+
+
+@pytest.mark.asyncio
+async def test_the_grantee_lookup_inside_a_transaction_runs_in_it_as_written() -> None:
+    p, client = provider()
+    await p._kh_v3_connector_grantees("u1", "c1", "txn-1")
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and call["plain"] is True
+    assert "CYPHER" not in call["query"]
+    assert p._kh_statements() == {}
 
 
 @pytest.mark.asyncio

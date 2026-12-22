@@ -10,9 +10,13 @@ from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway.gateway import (
     LLMGateway,
     ProviderUnavailableError,
+    RateLimited,
     provider_key,
 )
+from app.services.llm_gateway.wire import FAIL, WireOutcome
+from app.services.spend_guard.retry_policy import NOT_RETRYABLE
 from app.utils.llm import LLMUnavailableError
+from tests.support.provider_errors import openai_error
 
 
 class _Model:
@@ -114,6 +118,36 @@ async def test_a_rate_limit_is_retried_outside_the_permit(monkeypatch: pytest.Mo
     model = _Model(_Status(429))
     assert (await gateway.invoke(model, [], provider="p")).content == "ok"
     assert model.calls == 2 and len(slept) == 1 and gateway.limiter.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_a_used_up_balance_is_not_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+
+    async def no_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
+    model = _Model(openai_error(
+        429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"},
+        headers={"retry-after": "30"},
+    ))
+    with pytest.raises(RateLimited) as raised:
+        # What the caller got before, only without the retries in the call: indexing pauses the record for the
+        # provider's wait without spending an attempt, and it finishes once the balance is topped up.
+        await LLMGateway(1).invoke(model, [], provider="p")
+    assert raised.value.retry_after == 30.0
+    assert model.calls == 1 and slept == []
+
+
+def test_a_used_up_balance_is_handed_back_with_its_wait_like_a_throttle() -> None:
+    # Not retried in the call (NOT_RETRYABLE), it is still deferred with the provider's wait, as before: the caller
+    # pauses the work rather than failing it on a billing state the customer can fix.
+    quota = openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"})
+    seen = WireOutcome(sent=True, status=429, retry_after=30.0)
+
+    assert LLMGateway._retry_kind(quota, None, seen, FAIL, trial=False, caller_expired=False) is None
+    assert LLMGateway._deferral_wait(quota, None, seen, NOT_RETRYABLE, 30.0) == 30.0
 
 
 @pytest.mark.asyncio
