@@ -192,20 +192,6 @@ describe('Data Collection settings routes', function () {
       expect(read.body).to.deep.equal({ enableMetricCollection: 'true' })
     })
 
-    it('answers the switch as the usage sender reads it, and leaves what was stored', async () => {
-      const cases: Array<[unknown, string]> = [
-        [undefined, 'true'], ['', 'true'], [true, 'true'], [false, 'false'], ['TRUE', 'true'], ['no', 'false'], [1, 'false'],
-      ]
-      for (const [value, shown] of cases) {
-        const sealed = cipher().encrypt(JSON.stringify(value === undefined ? {} : { enableMetricCollection: value }))
-        kv.values.set(configPaths.metricsCollection, sealed)
-        const read = await served!.send('GET', '/metricsCollection')
-        expect(read.status, `stored ${JSON.stringify(value)}`).to.equal(200)
-        expect(read.body, `stored ${JSON.stringify(value)}`).to.deep.equal({ enableMetricCollection: shown })
-        expect(kv.values.get(configPaths.metricsCollection), `stored ${JSON.stringify(value)}`).to.equal(sealed)
-      }
-    })
-
     it('lets a service switch collection off through the internal route', async () => {
       const r = await served!.send('POST', '/internal/metricsCollection/toggle', { enableMetricCollection: false })
       expect(r.status).to.equal(200)

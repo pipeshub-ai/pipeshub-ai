@@ -3,10 +3,7 @@ import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import type { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { emitPlatformEvent } from '../../../libs/platform-events';
-import {
-  COLLECTION_NEEDS_CONSENT,
-  METRICS_CONSENT_DEFAULT,
-} from '../../../edition';
+import { COLLECTION_NEEDS_CONSENT } from '../../../edition';
 import { getCapability } from '../../../libs/plugins/capabilities';
 import {
   NO_CHANGE,
@@ -16,7 +13,6 @@ import {
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { loadConfigurationManagerConfig } from '../../../modules/configuration_manager/config/config';
 import { configPaths } from '../../../modules/configuration_manager/paths/paths';
-import { parseBoolean } from '../../../modules/storage/utils/utils';
 
 /** The stored setting: every value is the string the write routes stored. */
 type StoredSetting = Record<string, unknown>;
@@ -94,21 +90,6 @@ export const toggleMetricsCollection =
     }
   };
 
-/**
- * The switch as the usage sender reads it, so the page shows what takes effect: unset or empty takes the default,
- * a boolean or a string in any case counts, anything else reads as off. The stored value is not changed.
- */
-const effectiveSwitch = (stored: unknown): string =>
-  String(
-    stored == null || stored === ''
-      ? METRICS_CONSENT_DEFAULT
-      : parseBoolean(
-          typeof stored === 'boolean' || typeof stored === 'string'
-            ? stored
-            : null,
-        ),
-  );
-
 export const getMetricsCollection =
   (keyValueStoreService: KeyValueStoreService): SettingsHandler =>
   async (_req, res, next) => {
@@ -118,12 +99,9 @@ export const getMetricsCollection =
         await getMetricsCollectionConfig(keyValueStoreService);
       // A build or deployment that cannot collect says so, whatever was stored.
       const canCollect = getCapability('data-collection')?.isActive() === true;
-      const shown = {
-        ...metricsCollection,
-        enableMetricCollection: canCollect
-          ? effectiveSwitch(metricsCollection.enableMetricCollection)
-          : 'false',
-      };
+      const shown = canCollect
+        ? metricsCollection
+        : { ...metricsCollection, enableMetricCollection: 'false' };
       // Where recording waits for consent, the page shows Data Collection only
       // while telemetry can run, so whatever is collected can be seen and stopped.
       res
