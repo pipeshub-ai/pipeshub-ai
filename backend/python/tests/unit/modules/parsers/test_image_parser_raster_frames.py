@@ -264,3 +264,18 @@ def test_a_thousand_frame_tiff_keeps_only_the_frames_one_record_may_describe(par
     result = parser.parse_image(_encoded("TIFF", frames), "tiff")
 
     assert [b.citation_metadata.page_number for b in result.blocks] == list(range(1, DEFAULT_MAX_IMAGES_PER_RECORD + 1))
+
+
+def test_a_tiff_whose_frames_point_at_each_other_ends(parser: ImageParser) -> None:
+    """Two IFDs that link to each other: the frame walk stops instead of looping."""
+    import struct
+
+    data = bytearray(_encoded("TIFF", [Image.new("L", (8, 8), 0), Image.new("L", (8, 8), 255)]))
+    first = struct.unpack("<I", data[4:8])[0]
+    count = struct.unpack("<H", data[first:first + 2])[0]
+    second = struct.unpack("<I", data[first + 2 + 12 * count:first + 6 + 12 * count])[0]
+    count2 = struct.unpack("<H", data[second:second + 2])[0]
+    data[second + 2 + 12 * count2:second + 6 + 12 * count2] = struct.pack("<I", first)
+    result = parser.parse_image(bytes(data), "tiff")
+
+    assert [b.citation_metadata.page_number for b in result.blocks] == [1, 2]
