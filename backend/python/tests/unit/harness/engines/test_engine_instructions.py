@@ -38,8 +38,10 @@ from tests.support.parity_cases.wave1_cases import load_cases, load_knowledge
 # shell redirect); no live engine run has checked it yet (DEC-B made no model call).
 # WS5: the citation sentence no longer says "not a superseded or older version you did not use"; it says to answer from
 # the current version and carries DISAGREEING_SOURCES_RULE (report each differing value, cited). Set by the coordinator's
-# ruling; no live engine run has checked it yet.
-STAGE1_INSTRUCTIONS_SHA256 = "75219706618122510a4fe113f26903b52a61b216dec574c808f25bd771414ed4"
+# ruling; no live engine run has checked it yet. Then "Answer from the current version of a record." became
+# "When versions of a record differ, give each value with its citation, and say which is current only when a record
+# shows it.", so it no longer reads as dropping an older value; also unmeasured on a live engine.
+STAGE1_INSTRUCTIONS_SHA256 = "b1a81d1a0a38fd74f126a8f100771d01aefdf456be489719fc9c6ee1d97eecb0"
 
 
 def test_sr_17_the_instructions_are_stage_1s_text_byte_for_byte() -> None:
@@ -152,15 +154,17 @@ def test_fixp2_b1_the_rest_of_the_directory_is_the_conversations_kept_workspace(
 
 
 def test_ws5_the_engine_keeps_both_values_when_sources_disagree() -> None:
-    """An engine hand-off answers the user too. It may answer from the current version of a record, but when sources
-    give different values for the same item it says so and cites each: "not a superseded or older version you did not
-    use" read as permission to drop the other value."""
+    """An engine hand-off answers the user too. When sources or versions give different values for the same item it
+    says so and cites each: "not a superseded or older version you did not use", and then "answer from the current
+    version", read as permission to drop the other value."""
     from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
 
     knowledge = ENGINE_TASK_INSTRUCTIONS.split("\n")[1]
     assert DISAGREEING_SOURCES_RULE in knowledge
     assert "superseded or older version you did not use" not in ENGINE_TASK_INSTRUCTIONS
-    assert "current version" in knowledge
+    # The versions sentence agrees with the rule after it: every value, cited; "current" only when a record says so.
+    assert "When versions of a record differ, give each value with its citation" in knowledge
+    assert "Answer from the current version of a record" not in knowledge
 
 
 @pytest.mark.parametrize("text", [GIVEN_FACTS, CITATIONS_IN_ANSWER, DELIVERABLE_SOURCES])

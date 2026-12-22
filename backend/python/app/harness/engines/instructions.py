@@ -86,7 +86,8 @@ ENGINE_TASK_INSTRUCTIONS = (
     "shows a few blocks of each; read the whole record with the fetch_record tool before you state its facts. Each block a knowledge tool returns is labelled "
     "[index|refN]. Cite a block by writing [source](refN) right after the sentence that uses it, with the refN "
     "exactly as the tool wrote it. Cite only blocks whose text supports that sentence: not records you only looked at, "
-    "not records that are merely related. Answer from the current version of a record. "
+    "not records that are merely related. When versions of a record differ, give each value with its citation, and say "
+    "which is current only when a record shows it. "
     + DISAGREEING_SOURCES_RULE
     + " Do not cite with numbered footnotes, a list of sources, record titles or record ids. "
     + CITATIONS_IN_ANSWER
