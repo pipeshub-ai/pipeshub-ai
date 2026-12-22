@@ -261,6 +261,12 @@ async def read_record_content(
         # Past the access check, so a record without indexed content is
         # described rather than reported as missing.
         unindexed = (result.get("not_indexed_records") or {}).get(record_id)
+        if not unindexed and (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR:
+            # The store failed (the reader logged it where it failed): a read failure, not a missing record.
+            raise HTTPException(
+                status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                detail="Failed to fetch record content",
+            )
         content = (
             f"{unindexed['context']}\n\n{not_indexed_note(unindexed['status'], preparing=unindexed.get('preparing'), waited=unindexed.get('waited'))}"
             if unindexed else "No record found"

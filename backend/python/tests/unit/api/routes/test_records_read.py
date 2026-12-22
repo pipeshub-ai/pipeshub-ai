@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from app.api.routes import records as route
 from app.models.blocks import BlockType
 from app.modules.demo_data import access as demo_access
+from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -256,6 +257,29 @@ class TestRecordMode:
             body = await _read(request)
 
         assert "preparing" not in body
+
+    async def test_a_store_that_failed_is_a_500_not_no_record_found(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still a read failure."""
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": STORAGE_ERROR},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert (err.value.status_code, err.value.detail) == (500, "Failed to fetch record content")
+
+    async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": UNAVAILABLE},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert body["content"] == "No record found"
 
     async def test_the_first_page_may_start_a_parse_and_a_later_page_never_does(self) -> None:
         request, _, _ = _request()
