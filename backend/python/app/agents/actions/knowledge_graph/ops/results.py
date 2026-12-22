@@ -72,20 +72,22 @@ def dedupe_append_final_results(
     return appended
 
 
-def _tool_record_key(record: Any) -> str | None:  # noqa: ANN401
-    """A shown record's stable identity: its id (``id``, else the graph ``_key``), else its content id. Never ``_id``: the records
-    built for the model (``get_record``) do not carry it."""
+def _tool_record_key(record: Any) -> tuple[str, str] | None:  # noqa: ANN401
+    """A shown record's stable identity: its id (``id``, else the graph ``_key``) with its content id (``virtual_record_id``)
+    where it has one. Both, since records with the same id can hold different content (each stored part of a file is read
+    as the file's record) and records with different ids can share stored content. Never ``_id``: the records built for the
+    model (``get_record``) do not carry it."""
     if not isinstance(record, dict):
         return None
-    key = record.get("id") or record.get("_key") or record.get("virtual_record_id")
-    return str(key) if key else None
+    record_id, content_id = record.get("id") or record.get("_key"), record.get("virtual_record_id")
+    return (str(record_id or ""), str(content_id or "")) if record_id or content_id else None
 
 
-def tool_record_slot(record: Any) -> tuple[bool, str] | None:  # noqa: ANN401
+def tool_record_slot(record: Any) -> tuple[bool, str, str] | None:  # noqa: ANN401
     """Where ``record`` sits in ``tool_records``: its identity, a listing's row (``LISTED_FACTS_KEY``) apart from the record
     it lists, since the row quotes what a listing said, not the record's content. ``None``: it has no identity."""
     key = _tool_record_key(record)
-    return None if key is None else (LISTED_FACTS_KEY in record, key)
+    return None if key is None else (LISTED_FACTS_KEY in record, *key)
 
 
 def dedupe_append_tool_records(existing: Any, shown: list[Any]) -> list[Any]:  # noqa: ANN401
@@ -95,7 +97,7 @@ def dedupe_append_tool_records(existing: Any, shown: list[Any]) -> list[Any]:  #
     (``tool_record_slot``). A record with no identity is appended. Accumulated state of the wrong shape starts over, as
     ``dedupe_append_final_results`` does. The citation journal restores ``tool_records`` with this merge too.
     """
-    new: dict[tuple[bool, str], Any] = {}
+    new: dict[tuple[bool, str, str], Any] = {}
     unkeyed: list[Any] = []
     for record in shown:
         slot = tool_record_slot(record)

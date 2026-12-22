@@ -133,7 +133,7 @@ def test_records_keyed_by_graph_key_or_content_id_and_unkeyed_ones_are_kept() ->
     by_key = {"_key": "k1", "virtual_record_id": "x"}
     by_vrid = {"virtual_record_id": "y"}
     nothing = {"record_name": "no identity"}
-    got = dedupe_append_tool_records([by_key, by_vrid, nothing, "not a record"], [{"_key": "k1", "n": 2}, {"virtual_record_id": "y", "n": 2}])
+    got = dedupe_append_tool_records([by_key, by_vrid, nothing, "not a record"], [{"_key": "k1", "virtual_record_id": "x", "n": 2}, {"virtual_record_id": "y", "n": 2}])
     assert got[:2] == [nothing, "not a record"] and [r.get("n") for r in got[2:]] == [2, 2]
     assert dedupe_append_tool_records({"oops": 1}, [by_vrid]) == [by_vrid]
 
@@ -183,3 +183,33 @@ async def test_a_resumed_run_restores_tool_records_after_a_timeline_shows_a_reco
         events.append(_event(seq, dict(delta)))
     assert _ids(state) == ["rec-b", "rec-c", "rec-a"]
     assert await _restored_ids(events) == _ids(state)
+
+
+def test_records_that_share_an_id_are_each_kept_by_their_content_id() -> None:
+    """Records with one id can hold different content (each stored part of a file is read as the file's record, with its
+    own content id), and records with different ids can share stored content: each is kept, and only the same record
+    shown again replaces its copy."""
+    part_1, part_2 = {**_record("p1"), "id": "rec-file"}, {**_record("p2"), "id": "rec-file"}
+    held = dedupe_append_tool_records([], [part_1, part_2])
+    assert [r["virtual_record_id"] for r in held] == ["p1", "p2"]
+    again = {**_record("p1"), "id": "rec-file", "record_name": "newer"}
+    assert [(r["virtual_record_id"], r["record_name"]) for r in dedupe_append_tool_records(held, [again])] == [
+        ("p2", "Doc p2"), ("p1", "newer"),
+    ]
+    one, two = {**_record("same"), "id": "rec-1"}, {**_record("same"), "id": "rec-2"}
+    assert [r["id"] for r in dedupe_append_tool_records([one], [two])] == ["rec-1", "rec-2"]
+
+
+@pytest.mark.asyncio
+async def test_records_that_share_an_id_both_survive_a_journal_round_trip() -> None:
+    state: dict[str, Any] = {}
+    journal = CitationJournal(_context(state))
+    events = []
+    for seq, vrid in enumerate(("p1", "p2"), 1):
+        state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), [{**_record(vrid), "id": "rec-file"}])
+        delta = journal.delta(f"c{seq}")
+        assert delta is not None
+        events.append(_event(seq, dict(delta)))
+    resumed: dict[str, Any] = {}
+    await CitationJournal(_context(resumed)).restore(events)
+    assert [r["virtual_record_id"] for r in resumed["tool_records"]] == [r["virtual_record_id"] for r in state["tool_records"]] == ["p1", "p2"]
