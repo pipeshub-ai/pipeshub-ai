@@ -186,8 +186,16 @@ class ContainerUtils:
     async def create_entity_vector_store(
         self, logger, config_service, vector_db_service, collection_name: str,
         recreate_on_dimension_mismatch: bool = False,
+        collection_registry: CollectionRegistry | None = None,
     ) -> EntityVectorStore:
-        """Async factory for EntityVectorStore"""
+        """Async factory for EntityVectorStore.
+
+        ``collection_registry`` is the process's registry. The harness worker
+        passes it because it builds through whichever ``ContainerUtils``
+        ``app.edition.container_utils`` supplies, and a subclass may name the
+        entities collection through the registry; this factory names it from
+        ``collection_name``.
+        """
         from app.modules.transformers.entity_vectorstore import EntityVectorStore
 
         return EntityVectorStore(

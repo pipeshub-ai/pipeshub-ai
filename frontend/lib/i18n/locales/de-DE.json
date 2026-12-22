@@ -470,7 +470,11 @@
     "clearFilters": "Filter zurücksetzen",
     "gridView": "Rasteransicht",
     "listView": "Listenansicht",
-    "closeSearch": "Suche schließen"
+    "closeSearch": "Suche schließen",
+    "sourceRemoved": {
+      "label": "Quelle gelöscht",
+      "hint": "Der Inhalt wurde entfernt, weil eine Quelle, aus der er stammt, gelöscht wurde. Führe den Chat erneut aus, um ihn neu zu erstellen."
+    }
   },
   "notifications": {
     "title": "Benachrichtigungen",
@@ -625,6 +629,8 @@
     "deleteCollectionBody": "'{{name}}' und alle Inhalte werden endgültig gelöscht. Sie wird auch aus allen Agenten entfernt, die sie verwenden. Dies kann nicht rückgängig gemacht werden.",
     "deleteFolderBody": "'{{name}}' und alle Inhalte werden aus dieser Sammlung gelöscht.",
     "deleteFileBody": "'{{name}}' wird aus dieser Sammlung gelöscht.",
+    "deleteAnswersNote": "Antworten, die es verwendet haben, werden entfernt. Sie können diese Fragen erneut stellen.",
+    "deleteAnswersNoteBulk": "Antworten, die sie verwendet haben, werden entfernt. Sie können diese Fragen erneut stellen.",
     "typedConfirmMismatch": "Stimmt nicht überein. Gib es genau wie angezeigt ein.",
     "deleteCollectionTitle": "Sammlung löschen?",
     "deleteFolderTitle": "Ordner löschen?",
@@ -1703,6 +1709,7 @@
     },
     "voiceSttNotConfigured": "Konfigurieren Sie in den KI-Modelleinstellungen ein Speech-to-Text-Modell (STT), um die Spracheingabe zu aktivieren.",
     "voiceSttLoading": "Sprachfunktionen werden geprüft…",
+    "voiceSttCheckFailed": "Die Spracheingabe konnte gerade nicht geprüft werden. Versuchen Sie es gleich noch einmal.",
     "expandComposer": "Eingabefeld vergrößern",
     "stopGenerating": "Generierung stoppen",
     "backToChat": "Zurück zum Chat",
@@ -2138,6 +2145,7 @@
     },
     "citationPopover": {
       "page": "Seite {{page}}",
+      "slide": "Folie {{page}}",
       "paragraph": "Absatz {{paragraph}}"
     },
     "searchDegraded": "Die Ergebnisse sind möglicherweise unvollständig.",
@@ -2255,6 +2263,9 @@
       "retry": "Erneut versuchen"
     },
     "responseTabs": "Ansichten der Antwort",
+    "sourceRemoved": {
+      "notice": "Diese Antwort wurde entfernt, weil eine Datei gelöscht wurde, die sie verwendet hat."
+    },
     "notFound": {
       "title": "Ich konnte in Ihrem Wissen nichts zu „{{subject}}“ finden.",
       "nothing": "Diese Antwort stützt sich auf keines Ihrer Dokumente dazu.",
@@ -7114,6 +7125,7 @@
     "fileInformation": "Dateiinformationen",
     "citationLabel": "Zitat {{index}}",
     "page": "Seite {{number}}",
+    "slide": "Folie {{number}}",
     "paragraph": "Absatz {{number}}",
     "showMore": "Mehr anzeigen",
     "showLess": "Weniger anzeigen",
