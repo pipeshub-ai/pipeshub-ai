@@ -12464,6 +12464,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "Začínáme",
+    "complete": "Vše hotovo",
+    "progress": "Hotovo {{done}} z {{total}}",
+    "hide": "Skrýt Začínáme",
+    "startTour": "Spustit průvodce",
+    "doneSuffix": "Hotovo",
+    "dismiss": "Zavřít nápovědu",
+    "steps": {
+      "ask": {
+        "label": "Položte první otázku",
+        "description": "Zeptejte se na svou práci vlastními slovy. Každá odpověď ukazuje zdroje."
+      },
+      "connector": {
+        "label": "Přidejte první konektor",
+        "description": "Připojte aplikaci svého týmu, aby odpovědi vycházely z vaší práce."
+      },
+      "askConnector": {
+        "label": "Zeptejte se konektoru",
+        "description": "Uveďte konektor pomocí @ a odpověď bude číst jen tuto aplikaci."
+      },
+      "skill": {
+        "label": "Použijte první dovednost",
+        "description": "Dovednost je uložený pracovní postup. Přidejte ji pomocí /."
+      },
+      "createProject": {
+        "label": "Vytvořte projekt",
+        "description": "Místo pro jeden úkol, s chaty, soubory a pokyny pohromadě."
+      },
+      "instructions": {
+        "label": "Přidejte soubory a pokyny",
+        "description": "Každý chat v projektu jimi začíná, takže stejný kontext nevkládáte dvakrát."
+      },
+      "askProject": {
+        "label": "Zeptejte se v projektu",
+        "description": "Odpovědi vycházejí nejprve ze souborů a pokynů projektu."
+      },
+      "upload": {
+        "label": "Nahrajte první soubor",
+        "description": "Přidejte PDF, prezentace a poznámky mimo vaše aplikace, ať z nich odpovědi mohou čerpat."
+      },
+      "collection": {
+        "label": "Vytvořte první kolekci",
+        "description": "Shromážděte soubory k jednomu tématu na místě, které budete udržovat aktuální."
+      },
+      "askCollection": {
+        "label": "Zeptejte se v kolekci",
+        "description": "Zaměřte otázku na jednu kolekci a odpověď použije jen její soubory."
+      },
+      "createAgent": {
+        "label": "Vytvořte prvního agenta",
+        "description": "Popište úkol, který opakujete, a nastavte agenta, který ho zvládne."
+      },
+      "callAgent": {
+        "label": "Zeptejte se svého agenta",
+        "description": "Zadejte agentovi úkol v chatu s ním."
+      },
+      "approveAction": {
+        "label": "Schvalte jeho první akci",
+        "description": "Před akcí se zeptá, takže přesně vidíte, co chce udělat."
+      },
+      "createSchedule": {
+        "label": "Vytvořte první plán",
+        "description": "Vyberte úkol, který se spustí sám, každý den nebo v čase, který zvolíte."
+      },
+      "runSchedule": {
+        "label": "Jednou ho spusťte",
+        "description": "Vyzkoušejte plán hned, místo čekání na jeho čas."
+      }
+    },
+    "guides": {
+      "ask": "Zeptejte se na cokoli ze své práce.\nOdpověď ukáže použité zdroje.",
+      "connector": "Vyberte aplikaci svého týmu a připojte ji.",
+      "askConnector": "Napište @ a vyberte konektor, kterého se chcete zeptat.",
+      "skill": "Napište / a vyberte dovednost pro svou otázku.",
+      "createProject": "Kliknutím na Nový projekt jej založíte.",
+      "instructions": "Tady přidejte soubory a napište pokyny. Použijí se i kolekce a konektory, které přidáte.",
+      "askProject": "Zeptejte se tady. Odpovědi vycházejí ze souborů a pokynů tohoto projektu.",
+      "upload": "Přes Nový nahrajte soubor do této kolekce.",
+      "collection": "Přes + vytvořte kolekci k jednomu tématu.",
+      "askCollection": "Napište @ a vyberte kolekci. Odpověď použije jen její soubory.",
+      "createAgent": "Kliknutím na Nový agent jej nastavíte.",
+      "callAgent": "Otevřete některého ze svých agentů a na něco se ho zeptejte.",
+      "createProjectName": "Pojmenujte projekt a napište, k čemu je.",
+      "openProject": "Otevřete projekt a přidejte mu soubory a pokyny.",
+      "createFirst": "Začněte tlačítkem Nový projekt.",
+      "createAgentFirst": "Nejprve vytvořte agenta přes Nový agent.",
+      "openProjectAsk": "Otevřete svůj projekt a zeptejte se v něm.",
+      "openCollection": "Nejdřív otevřete kolekci, pak přes Nový nahrajte soubor.",
+      "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
+      "createSchedule": "Klikněte na Nový plán a nastavte ho.",
+      "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+    },
+    "back": "Zpět",
+    "goals": {
+      "answers": "Získejte odpovědi ze své práce",
+      "projects": "Práce v projektech",
+      "knowledge": "Nastavte si znalostní bázi",
+      "agents": "Vytvořte agenta",
+      "automate": "Automatizujte opakovanou práci"
+    },
+    "completeHint": "Už se tu vyznáte.",
+    "open": "Otevřít: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",
     "whatsNew": "Co je nového",

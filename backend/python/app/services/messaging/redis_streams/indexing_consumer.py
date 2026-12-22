@@ -79,7 +79,7 @@ from app.services.messaging.lanes.backlog import (
 from app.services.messaging.lanes.hash_router import RedisLaneRouter
 from app.services.messaging.lease import LeaseRenewer
 from app.services.messaging.membership import register_group
-from app.services.messaging.message_log import bound_message
+from app.services.messaging.message_log import LoopFailures, bound_message
 from app.services.messaging.precision_check import PrecisionHandBack, counted
 from app.services.messaging.redis_streams.backlog import (
     PendingBounds,
@@ -3649,10 +3649,11 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     stream_name, message_id, fields, parsed[position]
                 )
             except Exception as e:
-                self.logger.error(
-                    "Error enqueuing message %s for fair scheduling: %s",
-                    message_id,
-                    e,
+                # The type only: a ValidationError's text quotes the payload's values. The entry stays pending and
+                # is read again: a WARNING.
+                self.logger.warning(
+                    "Error enqueuing message %s for fair scheduling", message_id,
+                    extra={"error_type": type(e).__name__},
                 )
 
     def _heavy_free_key(self, consumer_name: str) -> str:
@@ -4171,6 +4172,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # Initial drain on startup
             await self._wait_out_backpressure()
             await self._drain_pending()
+            failures = LoopFailures(self.logger)
             while self.running:
                 try:
                     await self._wait_out_backpressure()
@@ -4273,22 +4275,21 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                                     stream_name, message_id, fields
                                 )
                             except Exception as e:
-                                self.logger.error(
-                                    "Error processing individual message: %s", e
-                                )
+                                # The entry stays pending and is recovered later.
+                                log_failure(self.logger, "consumer.message_failed", e, level=logging.WARNING,
+                                            stream=stream_name, message_id=message_id)
                                 continue
 
                 except asyncio.CancelledError:
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
-                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
+                    failures.failed(e, retry_in_s=1)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(
