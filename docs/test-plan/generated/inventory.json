@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2161,
  "claimedTestFiles": 4663,
- "claimedTests": 51125,
+ "claimedTests": 51126,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18169,7 +18169,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 998,
-   "tests": 21256,
+   "tests": 21257,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18184,7 +18184,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 21075
+    "unit": 21076
    },
    "markers": {
     "ai_agents": 6,
@@ -22675,7 +22675,7 @@
      "path": "backend/python/tests/unit/api/middlewares/test_auth.py",
      "level": "unit",
      "markers": [],
-     "tests": 101
+     "tests": 102
     },
     {
      "path": "backend/python/tests/unit/api/middlewares/test_auth_catchall_log_once.py",

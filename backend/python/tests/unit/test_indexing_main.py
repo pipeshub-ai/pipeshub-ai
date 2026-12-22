@@ -4106,6 +4106,29 @@ class TestRepublishStrandedRecords:
         assert _republishes_since_queued(record) == 3
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stamps", "resend"),
+        [
+            ({}, 1),  # never re-sent: a first recovery
+            ({"queuedAtTimestamp": 1, "lastRepublishedAt": 2, "republishCount": 2}, 3),  # re-sent twice since it was queued
+        ],
+    )
+    async def test_the_republish_line_says_which_resend_it_is(self, stamps: dict, resend: int) -> None:
+        """The line's age alone fits both a first re-send held back by a backlog and a later one after a back-off."""
+        graph = _sweep_graph({ProgressStatus.QUEUED.value: [self._old_record(**stamps)]}, active_ids={"live"})
+        logger = MagicMock()
+
+        with _stranded_env():
+            assert await _run_stranded(graph, AsyncMock(), logger=logger) == 1
+
+        lines = [c.args[0] % c.args[1:] for c in logger.warning.call_args_list if c.args[0].startswith("Re-published stranded record")]
+        assert len(lines) == 1
+        assert lines[0].startswith("Re-published stranded record r1 (")
+        assert f"re-send {resend} since it was queued" in lines[0]
+        claims = [c.args[2] for c in graph.update_node.call_args_list if len(c.args) > 2 and "republishCount" in c.args[2]]
+        assert claims and claims[-1]["republishCount"] == resend
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("clock", ["inf", "nan"])
     async def test_a_non_finite_republish_clock_does_not_block_recovery(self, clock: str) -> None:
         graph = _sweep_graph(

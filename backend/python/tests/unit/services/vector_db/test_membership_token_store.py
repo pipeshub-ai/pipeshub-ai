@@ -8,6 +8,7 @@ store does not take it."""
 from __future__ import annotations
 
 import asyncio
+import logging
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -17,6 +18,8 @@ import pytest
 
 from app.services import pg_state
 from app.services.vector_db import membership_seq as seq
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.support.membership_seq import InMemoryMarkGraph, RecordingCounter
 
 #: The real store factory, taken at import (before any fixture runs): the autouse fixture in tests/conftest.py replaces it with an
@@ -344,6 +347,35 @@ async def test_a_bump_that_hangs_is_cut_at_half_a_second(monkeypatch: pytest.Mon
     async with seq.bump_before_write(["a"]):
         pass
     assert len(mark_graph.writes) == 1
+
+
+@pytest.mark.parametrize(
+    ("how", "error_class", "error_type"),
+    [("refuses", "unavailable", "ConnectionError"), ("hangs", "timeout", "TimeoutError")],
+)
+async def test_the_unpublished_bump_warning_says_why_the_last_try_failed_without_its_text(
+    monkeypatch: pytest.MonkeyPatch, mark_graph: InMemoryMarkGraph, caplog: pytest.LogCaptureFixture,
+    how: str, error_class: str, error_type: str,
+) -> None:
+    """A try cut at the timeout and a store that refuses the write are told apart on the line, by class and type only."""
+    monkeypatch.setattr(seq, "STORE_CALL_TIMEOUT_S", 0.05)
+
+    class _Store:
+        async def bump(self, vrids: Any) -> None:
+            if how == "hangs":
+                await asyncio.sleep(5)
+            raise ConnectionError("store refuses writes")
+
+    monkeypatch.setattr(seq, "membership_seq", lambda: _Store())
+    with caplog.at_level(logging.WARNING, logger=seq.logger.name):
+        async with seq.bump_before_write(["a"]):
+            pass
+    line = logged_line(caplog.records, logging.WARNING, "was not published")
+    assert line.getMessage() == "A membership token bump for 1 virtual record(s) was not published; the refused mark is written"
+    fields = log_record_fields(line)
+    assert (fields.get("error_class"), fields.get("error_type")) == (error_class, error_type)
+    assert_text_free([line], "store refuses writes")
+    assert len(mark_graph.writes) == 1, "the fallback is unchanged: the mark is still written"
 
 
 async def test_a_refused_bump_with_no_org_bound_writes_the_mark_in_each_org(mark_graph: InMemoryMarkGraph) -> None:
