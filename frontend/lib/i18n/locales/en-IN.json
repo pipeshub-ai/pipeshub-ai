@@ -3928,6 +3928,21 @@
         "title": "Plan",
         "description": "Open source and self-hosted. Business adds permission sync and SAML sign-in; Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more.",
         "descriptionPro": "Business includes permission sync and SAML sign-in; the {{license}} page shows what this installation's key covers. Enterprise Edition adds multi-tenancy, SCIM provisioning, audit logs and more."
+      },
+      "version": {
+        "title": "Version",
+        "description": "Share these with support when you report a problem.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Version",
+        "commit": "Commit",
+        "notSet": "Not set",
+        "copy": "Copy version and commit",
+        "copied": "Version and commit copied",
+        "copyFailed": "Couldn't copy. Select the text instead.",
+        "readFailed": "Couldn't read the version this server runs now."
       }
     },
     "mcpAccess": {
