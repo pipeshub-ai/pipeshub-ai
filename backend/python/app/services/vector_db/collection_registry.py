@@ -376,7 +376,7 @@ class CollectionRegistry:
                 continue
             try:
                 dimension = await self._existing_dimension(entry.name)
-            except Exception as exc:  # noqa: BLE001 - one unreadable collection must not block the others
+            except Exception as exc:  # One unreadable collection must not block the others
                 self._logger.warning(
                     "Could not read the dimension of collection '%s' (%s); "
                     "it is left out of the Ollama dimension resolution while another one is readable",

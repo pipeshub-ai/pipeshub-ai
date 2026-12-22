@@ -3178,13 +3178,13 @@ class VectorStore(Transformer):
             return False
         try:
             resolved = await self.collection_registry.resolve_embedding_config(config)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.logger.warning("Could not re-check the Ollama embedding width: %s", type(exc).__name__)
             return False
         return (resolved.get("configuration") or {}).get("dimensions") != self._embedding_built_dimensions
 
     async def _build_embedding_model(
-        self, embedding_configs: List[dict] | None, config_hash: str, *, rebuild: bool = False
+        self, embedding_configs: list[dict] | None, config_hash: str, *, rebuild: bool = False
     ) -> bool:
         """Construct the dense embedding client and publish it on ``self``."""
         is_multimodal = False

@@ -867,10 +867,10 @@ class TestARejectedManifestWriteIsRetried:
         stored: dict = {}
         state = {"reject_next_write": True}
 
-        async def get_config(key, default=None, raise_on_error=False, use_cache=False):
+        async def get_config(key, default=None, raise_on_error=False, use_cache=False) -> object:
             return stored.get(key, default)
 
-        async def set_config(key, value, **_):
+        async def set_config(key, value, **_) -> bool:
             if state["reject_next_write"]:
                 state["reject_next_write"] = False
                 return False  # what set_config answers on a store failure

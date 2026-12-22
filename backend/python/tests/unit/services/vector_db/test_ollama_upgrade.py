@@ -212,7 +212,7 @@ async def test_entity_reset_moves_the_index_to_the_configured_width(monkeypatch)
 
     built: list[int] = []
 
-    async def build(_cfg_service, effective, **_kwargs):
+    async def build(_cfg_service, effective, **_kwargs) -> MagicMock:
         built.append(effective["configuration"]["dimensions"])
         return MagicMock()
 

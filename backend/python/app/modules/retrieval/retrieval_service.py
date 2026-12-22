@@ -998,7 +998,7 @@ class RetrievalService:
             return False
         try:
             resolved = await self.collection_registry.resolve_embedding_config(selected_config)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             self.logger.warning("Could not re-check the Ollama embedding width: %s", type(exc).__name__)
             return False
         return (resolved.get("configuration") or {}).get("dimensions") != self._cached_embedding_dimensions
