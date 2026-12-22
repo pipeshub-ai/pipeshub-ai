@@ -577,7 +577,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 3,
@@ -609,7 +610,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 4,
@@ -705,7 +707,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 7,
@@ -769,7 +772,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 9,
@@ -801,7 +805,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 10,
@@ -929,7 +934,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 14,
@@ -1025,7 +1031,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 17,
@@ -1121,7 +1128,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 20,
@@ -1185,7 +1193,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 22,
@@ -1217,7 +1226,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 23,
@@ -1313,7 +1323,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 26,
@@ -1345,7 +1356,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 27,
@@ -1473,7 +1485,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 31,
@@ -1537,7 +1550,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 33,
@@ -1601,7 +1615,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 35,
@@ -1633,7 +1648,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 36,
@@ -1729,7 +1745,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 39,
@@ -1825,7 +1842,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 42,
@@ -1857,7 +1875,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 1
     },
     {
       "index": 43,

@@ -579,7 +579,8 @@
       "image_metadata": null,
       "semantic_metadata": null,
       "children_records": null,
-      "content_hash": null
+      "content_hash": null,
+      "heading_level": 4
     },
     {
       "index": 12,
