@@ -1769,6 +1769,7 @@
     },
     "voiceSttNotConfigured": "請在「AI 模型」設定中設定語音轉文字（STT）模型，以啟用語音輸入。",
     "voiceSttLoading": "正在檢查語音功能…",
+    "voiceSttCheckFailed": "目前無法檢查語音輸入。請稍後再試。",
     "expandComposer": "展開輸入框",
     "stopGenerating": "停止產生",
     "backToChat": "返回對話",

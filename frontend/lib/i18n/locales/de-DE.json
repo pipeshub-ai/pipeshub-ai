@@ -1709,6 +1709,7 @@
     },
     "voiceSttNotConfigured": "Konfigurieren Sie in den KI-Modelleinstellungen ein Speech-to-Text-Modell (STT), um die Spracheingabe zu aktivieren.",
     "voiceSttLoading": "Sprachfunktionen werden geprüft…",
+    "voiceSttCheckFailed": "Die Spracheingabe konnte gerade nicht geprüft werden. Versuchen Sie es gleich noch einmal.",
     "expandComposer": "Eingabefeld vergrößern",
     "stopGenerating": "Generierung stoppen",
     "backToChat": "Zurück zum Chat",
