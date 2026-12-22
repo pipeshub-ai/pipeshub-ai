@@ -66,6 +66,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -216,6 +217,7 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
   // Its probe timer would outlive the test and call real URLs.
   sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);

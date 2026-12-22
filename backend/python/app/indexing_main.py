@@ -32,6 +32,7 @@ from app.capacity.cells import (
     read_cells,
     write_cell,
 )
+from app.config.boot_keys import boot_guard
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -3116,11 +3117,13 @@ async def _republish_stranded_records(
                     republished += 1
                     logger.warning(
                         "Re-published stranded record %s (%s, status %s, "
-                        "no consumer picked it up for %.0fs)",
+                        "no consumer picked it up for %.0fs, re-send %d since it was queued)",
                         record_key,
                         record.get("recordName"),
                         status_value,
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
+                        # The count the claim just stored: 1 is a first recovery, a higher one a record whose re-sent events keep not landing.
+                        republishes + 1,
                     )
 
     if foreign_org_rows:
@@ -4653,8 +4656,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.error(f"❌ Error shutting down PDF rasterization pool: {e}")
 
 
+def _boot_store(app: FastAPI) -> object | None:
+    container = getattr(app, "container", None)
+    return container.key_value_store() if container is not None else None
+
+
 app = FastAPI(
-    lifespan=lifespan,
+    lifespan=boot_guard("indexing", lifespan, _boot_store, logging.getLogger("indexing.boot")),
     title="Vector Search API",
     description="API for semantic search and document retrieval with message consumer",
     version="1.0.0",

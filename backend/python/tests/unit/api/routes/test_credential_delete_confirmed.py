@@ -135,6 +135,7 @@ def _api_app(shared: bool) -> Callable[[object, pytest.MonkeyPatch, pytest.Fixtu
     def build(config: object, monkeypatch: pytest.MonkeyPatch, _request: pytest.FixtureRequest) -> FastAPI:
         instance = SimpleNamespace(
             id=INST, name="Acme", use_shared_credential=shared, auth_scheme=SimpleNamespace(type=AuthType.API_KEY),
+            model_dump=lambda **_: {"id": INST, "old": True},  # the record X8 stores, so its PUT is not a 409
         )
 
         async def admin(*_: object) -> CallerRole:
