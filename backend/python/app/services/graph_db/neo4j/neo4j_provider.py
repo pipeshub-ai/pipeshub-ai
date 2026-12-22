@@ -24388,8 +24388,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                 # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
-                # planning runs on, and past the deadline nobody reads the answer.
-                await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                # planning runs on, and past the deadline nobody reads the answer. A caller's own limit ends its wait too.
+                await self._kh_timed(self._kh_until_deadline(
+                    asyncio.shield(task), None if timeout is None else deadline - time.monotonic()))
                 break
             try:
                 await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(max(deadline - time.monotonic(), 0)))
@@ -24404,9 +24405,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             if limit <= 0:
                 raise KnowledgeHubListingBusy(timed_out=True)
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
-        # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
+        # answered at its deadline, or at its caller's own limit, whichever it is doing, and a statement already sent
+        # ends at that limit on the server.
         return await self._kh_timed(self._kh_until_deadline(
-            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit))
+            self.client.execute_query(text, parameters=parameters, plain=True, timeout=self._kh_time_left(limit)),
+            None if timeout is None else limit,
         ))
 
     # A listing statement keeps its cached plan whatever the counts have done since (`replan=skip`): the plan is the
@@ -24473,9 +24476,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         left = max(left, 0.0)
         return left if limit is None else min(limit, left)
 
-    async def _kh_until_deadline(self, run: Awaitable[list[dict]]) -> list[dict]:
-        """``run``, answered busy at the request's deadline. A shielded planner goes on; anything else is cancelled."""
-        left = self._kh_time_left(None)
+    async def _kh_until_deadline(self, run: Awaitable[list[dict]], limit: float | None = None) -> list[dict]:
+        """``run``, answered busy at the request's deadline, or after ``limit`` seconds when that is sooner. A shielded
+        planner goes on; anything else is cancelled."""
+        left = self._kh_time_left(limit)
         if left is None:
             return await run
         try:

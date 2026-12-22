@@ -8,7 +8,7 @@ The planning is an ``EXPLAIN``: every request then runs its own read, and a slow
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +19,7 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.db_query_log import CALLER_FRAME
 from app.utils.logger import log_record_fields
 from app.utils.request_deadline import deadline_after
+from tests.support.settle import settle
 
 
 class FakeClient:
@@ -124,16 +125,19 @@ async def test_a_failed_planner_hands_planning_to_a_waiter() -> None:
 
 
 class SlowFirstRead:
-    """Plans in a moment; the read of the user named ``slow`` is held until ``release`` is set."""
+    """Holds the planning until ``plan`` is set, and the read of the user named ``slow`` until ``release`` is."""
 
     def __init__(self) -> None:
+        self.planning = asyncio.Event()
+        self.plan = asyncio.Event()
         self.release = asyncio.Event()
         self.calls: list[str] = []
 
     async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
         self.calls.append(query)
         if " EXPLAIN " in query:
-            await asyncio.sleep(0.01)
+            self.planning.set()
+            await self.plan.wait()
         elif (parameters or {}).get("user") == "slow":
             await self.release.wait()
         return [{"user": (parameters or {}).get("user")}]
@@ -142,16 +146,62 @@ class SlowFirstRead:
 @pytest.mark.asyncio
 async def test_a_slow_first_read_holds_up_no_other_request() -> None:
     client = SlowFirstRead()
-    p = provider(client, wait_s=0.2)  # type: ignore[arg-type]
+    # A wait for the slow read would outlast the hang backstop.
+    p = provider(client, wait_s=3600.0)  # type: ignore[arg-type]
     text = "MATCH (u:User {id: $user}) RETURN u.id AS user"
     slow = asyncio.create_task(p._kh_query(text, {"user": "slow"}))
-    await asyncio.sleep(0)
-    others = await asyncio.gather(*(p._kh_query(text, {"user": f"u{i}"}) for i in range(4)), return_exceptions=True)
-    assert others == [[{"user": f"u{i}"}] for i in range(4)]  # answered, none of them busy
+    await settle(client.planning.wait())
+    others = [asyncio.create_task(p._kh_query(text, {"user": f"u{i}"})) for i in range(4)]
+    await asyncio.sleep(0)  # they wait for the plan
+    client.plan.set()
+    assert await settle(asyncio.gather(*others)) == [[{"user": f"u{i}"}] for i in range(4)]  # answered, none of them busy
     assert not slow.done()
     assert sum(" EXPLAIN " in q for q in client.calls) == 1  # still one planner
     client.release.set()
-    assert await slow == [{"user": "slow"}]
+    assert await settle(slow) == [{"user": "slow"}]
+
+
+class OneSlowRead:
+    """Holds the read whose parameters name ``slow`` until ``release`` is set; every other statement is answered."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+        self.planned: list[str] = []
+
+    async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        if "EXPLAIN " in query:
+            self.planned.append(query)
+            await asyncio.sleep(0)
+            return []
+        if "'slow'" in repr(parameters):
+            self.reading.set()
+            await self.release.wait()
+        ids = (parameters or {}).get("kh_lists", {}).get("kh_ids") or []
+        return [{"grantees": ["g1"], "gatedApps": ["app"], "grantSets": [],
+                 "items": [{"id": i, "vrid": None, "connectorId": None, "indexingStatus": None, "isInternal": False} for i in ids]}]
+
+
+async def _grantees(p: Neo4jProvider, name: str) -> bool:
+    return await p._kh_v3_connector_grantees(name, "c1", None) == ["g1"]
+
+
+async def _access_check(p: Neo4jProvider, name: str) -> bool:
+    return name in (await p.check_access(f"user-{name}", "org-1", node_ids=[name], timeout=10.0)).node_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ask", [_grantees, _access_check], ids=["grantee-lookup", "access-check"])
+async def test_one_users_slow_first_read_fails_no_other_users_access_check(ask: Callable[[Neo4jProvider, str], Awaitable[bool]]) -> None:
+    client = OneSlowRead()
+    p = provider(client, wait_s=3600.0)  # type: ignore[arg-type]
+    slow = asyncio.create_task(ask(p, "slow"))
+    await settle(client.reading.wait())
+    assert await settle(asyncio.gather(*(ask(p, f"n{i}") for i in range(3)))) == [True] * 3
+    assert not slow.done()
+    assert len(client.planned) == 1  # and none of them planned it again
+    client.release.set()
+    assert await settle(slow)
 
 
 @pytest.mark.asyncio

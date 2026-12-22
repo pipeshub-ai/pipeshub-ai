@@ -24,10 +24,15 @@ class HeldClient:
     def __init__(self) -> None:
         self.release = asyncio.Event()
         self.calls: list[dict] = []
+        self.cancelled = 0
 
     async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
         self.calls.append({"query": query, "txn_id": txn_id, **kw})
-        await self.release.wait()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
         return [{"n": len(self.calls)}]
 
 
@@ -54,17 +59,44 @@ async def test_a_check_plans_a_cold_statement_under_its_own_limit() -> None:
 
 @pytest.mark.asyncio
 async def test_a_check_whose_limit_went_on_the_planning_sends_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = HeldClient()
+    now = [100.0]
+
+    class Client(HeldClient):
+        async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+            now[0] += 2.5  # the planning takes longer than the limit
+            return await super().execute_query(query, parameters, txn_id, **kw)
+
+    client = Client()
     client.release.set()
     p = provider(client)
-    clock = iter([100.0, 102.5])  # the limit starts, and is over once the plan is made
-    monkeypatch.setattr(p, "_kh_seen", lambda *_a: None)
-    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: next(clock, 102.5)))
+    monkeypatch.setattr("app.services.graph_db.neo4j.neo4j_provider.time", SimpleNamespace(monotonic=lambda: now[0]))
 
     with pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query(STATEMENT, timeout=2.0)
     assert busy.value.timed_out
     assert ["EXPLAIN" in call["query"] for call in client.calls] == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_check_is_answered_at_its_limit_whatever_its_client_call_is_waiting_for() -> None:
+    # The client gives its limit to the server only: a wait for a pooled connection or a retry can outlast it.
+    client = HeldClient()
+    p = provider(client)
+
+    with pytest.raises(KnowledgeHubListingBusy) as busy:  # held while it plans
+        await settle(p._kh_query(STATEMENT, timeout=0.05))
+    assert busy.value.timed_out
+    [planning] = p._kh_plans()[0].values()
+    assert not planning.done()  # the planning goes on for the next check
+
+    client.release.set()
+    await settle(planning)
+    client.release.clear()
+    with pytest.raises(KnowledgeHubListingBusy) as busy:  # held while it reads
+        await settle(p._kh_query(STATEMENT, timeout=0.05))
+    assert busy.value.timed_out
+    assert ["EXPLAIN" in call["query"] for call in client.calls] == [True, False]
+    assert client.cancelled == 1  # the read nobody waits for any more
 
 
 @pytest.mark.asyncio

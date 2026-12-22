@@ -21,6 +21,7 @@ from app.services.graph_db.interface import graph_db_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils import request_deadline as request_deadline_module
 from app.utils.request_deadline import deadline_after, seconds_left
+from tests.support.settle import settle
 
 TEXT = "MATCH (a:App) RETURN a"
 
@@ -106,21 +107,23 @@ async def test_the_planners_own_request_is_answered_at_its_deadline_and_the_plan
 
 
 @pytest.mark.asyncio
-async def test_the_planners_own_read_ends_at_what_the_planning_left_of_its_deadline() -> None:
+async def test_the_planners_own_read_ends_at_what_the_planning_left_of_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(request_deadline_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
     class Client(FakeClient):
         async def execute_query(self, query: str, *args: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
             if " EXPLAIN " in query:
                 self.calls.append({"query": query, **kw})
-                await asyncio.sleep(0.05)
+                now[0] += 9.95
                 return []
             return await super().execute_query(query, *args, **kw)
 
     client = Client()
-    with deadline_after(0.3), pytest.raises(KnowledgeHubListingBusy) as busy:
-        await provider(client)._kh_query(TEXT)
+    with deadline_after(10.0), pytest.raises(KnowledgeHubListingBusy) as busy:
+        await settle(provider(client)._kh_query(TEXT))
     assert busy.value.timed_out
-    assert 0 < client.calls[1]["timeout"] <= 0.25  # the server ends the read by then too
-    assert client.running == 0
+    assert client.calls[1]["timeout"] == pytest.approx(0.05)  # the server ends the read by then too
 
 
 @pytest.mark.asyncio
