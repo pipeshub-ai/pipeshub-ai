@@ -360,7 +360,7 @@ async def test_a_large_kept_output_round_trips(provider: IGraphDBProvider) -> No
 
 @pytest.mark.asyncio
 async def test_a_paused_output_is_kept_apart_from_the_finished_one_and_cleared(provider: IGraphDBProvider) -> None:
-    """``pausedOutput`` is not declared in the stored schema: every backend accepts it, returns it and drops it."""
+    """Every backend stores ``pausedOutput`` beside ``output``, returns it and drops it."""
     vrid = str(uuid.uuid4())
     assert await provider.stage_state_create(_entities_state(vrid, ProgressStatus.IN_PROGRESS))
     key, running, paused = f"{vrid}:rev-a:entities", ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value
