@@ -1303,6 +1303,7 @@ column platform.queue_deliveries.admission_ms type=bigint notnull=false identity
 column platform.queue_deliveries.attempts type=integer notnull=true identity= generated= default=0
 column platform.queue_deliveries.consumer type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.group_id type=text notnull=true identity= generated= default=-
+column platform.queue_deliveries.lane_key type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.last_error type=text notnull=false identity= generated= default=-
 column platform.queue_deliveries.locked_until type=timestamp with time zone notnull=false identity= generated= default=-
 column platform.queue_deliveries.message_id type=bigint notnull=true identity= generated= default=-
@@ -2927,6 +2928,7 @@ index platform.outbox_pkey on platform.outbox unique=true exclusion=false valid=
 index platform.outbox_published on platform.outbox unique=false exclusion=false valid=true def=4d81917431befee1de38776558d41fe7
 index platform.queue_deliveries_by_message on platform.queue_deliveries unique=false exclusion=false valid=true def=95d363ac9cc9c05ff75a3d5bd63763c8
 index platform.queue_deliveries_key on platform.queue_deliveries unique=false exclusion=false valid=true def=29cb2c01c3ab61859e445da3a1009988
+index platform.queue_deliveries_lane on platform.queue_deliveries unique=false exclusion=false valid=true def=b0c5a26b96d492bbf4957077943f974c
 index platform.queue_deliveries_open on platform.queue_deliveries unique=false exclusion=false valid=true def=384c937ce9fce4be55d7c9417680f2ba
 index platform.queue_deliveries_pkey on platform.queue_deliveries unique=true exclusion=false valid=true def=b0b6fd7cf71a2c75e1b4bc4aa1953356
 index platform.queue_groups_pkey on platform.queue_groups unique=true exclusion=false valid=true def=bd3526951208b0a18aefb4e082ab6f01

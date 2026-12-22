@@ -36,6 +36,8 @@ export interface JanitorContext {
   attempts: AttemptLedger;
   now: Date;
   logger: Logger;
+  /** Aborted once the runner has given up on this batch (it ran past the tick's budget) and may release the lease. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -46,7 +48,8 @@ export interface JanitorContext {
  * - every store call goes through `libs/repositories` or the key-value service, on every backend;
  * - a second run with nothing left reports `deleted: 0` and changes nothing;
  * - in dry-run (`ctx.task.dryRun`) it writes nothing and counts would-deletes in `deleted`;
- * - an item that keeps failing goes through `ctx.attempts`: once blocked it is skipped and counted in `skipped`.
+ * - an item that keeps failing goes through `ctx.attempts`: once blocked it is skipped and counted in `skipped`;
+ * - the runner does not cancel a batch it gave up on, so a task checks `ctx.signal` before a destructive write.
  */
 export interface JanitorTask {
   /** camelCase, unique across the Python and Node services. */
