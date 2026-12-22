@@ -184,6 +184,17 @@ def _consumer(tracker: RetryManager, sink: Sink, handler: Indexer) -> IndexingRe
     return consumer
 
 
+def _record_lease_manager(sink: Sink) -> AsyncMock:
+    """Every lease is free; the sink notes whether the record's own lease was let go before it was told."""
+    manager = AsyncMock()
+    manager.try_acquire.return_value = True
+    sink.lease_released_first = []
+    sink.on_abandon = lambda: sink.lease_released_first.append(
+        any(call.args[0] == "record:r1" for call in manager.release.await_args_list)
+    )
+    return manager
+
+
 def _fields(record_id: str) -> dict[str, str]:
     return {"value": json.dumps({"eventType": "newRecord", "payload": {"recordId": record_id}})}
 
@@ -289,6 +300,20 @@ class TestRedisConsumer:
         assert sink.abandoned == [("r1", 2)]
         assert released_before_failing == [True]
 
+    async def test_a_record_whose_last_attempt_fails_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        """Holding its own lease while it told the sink, the delivery read as a live holder: the record stayed
+        IN_PROGRESS, its counters were cleared, and the stale scan handed it out again with a fresh budget, for ever."""
+        sink = Sink()
+        consumer = _consumer(tracker, sink, Indexer(tracker, fail={"r1": ConnectionError("stream read timed out")}))
+        consumer.concurrency_manager = _record_lease_manager(sink)
+        for _ in range(messaging_env.max_delivery_attempts - 1):
+            await tracker.increment_and_check("1-0", messaging_env.max_delivery_attempts)
+
+        assert await consumer._process_message_wrapper("t", "1-0", _fields("r1")) is False
+
+        assert sink.abandoned == [("r1", messaging_env.max_delivery_attempts)]
+        assert sink.lease_released_first == [True]
+
     async def test_redis_delivery_counts_no_longer_drop_entries(self, tracker) -> None:
         """Every restart claims every entry the dead consumer held, adding one each."""
         sink = Sink()
@@ -346,6 +371,18 @@ async def _run(consumer: IndexingKafkaConsumer, record_id: str, offset: int = 0)
 
 
 class TestKafkaConsumer:
+    async def test_a_record_whose_last_attempt_fails_is_given_up_after_its_lease_is_let_go(self, tracker) -> None:
+        sink = Sink()
+        consumer = _kafka_consumer(tracker, sink, Indexer(tracker, fail={"r1": ConnectionError("stream read timed out")}))
+        consumer.concurrency_manager = _record_lease_manager(sink)
+        for _ in range(messaging_env.max_delivery_attempts - 1):
+            await tracker.increment_and_check("record-events-0-0", messaging_env.max_delivery_attempts)
+
+        assert await _run(consumer, "r1") is False
+
+        assert sink.abandoned == [("r1", messaging_env.max_delivery_attempts)]
+        assert sink.lease_released_first == [True]
+
     async def test_a_record_whose_attempts_never_finished_twice_is_failed_and_committed_without_running(
         self, tracker
     ) -> None:
