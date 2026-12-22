@@ -10,7 +10,7 @@ import { TokenEventProducer } from '../services/token-event.producer';
 import { Logger }  from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
 import { OutageLevel } from '../../../libs/utils/outage-level';
-import { SERVING_STATUSES } from './health-ready.route';
+import { probeServiceHealth } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -162,11 +162,12 @@ export function watchServiceOutages(
   intervalMs = SERVICE_WATCH_INTERVAL_MS,
 ): NodeJS.Timeout {
   const note = downAlerter();
+  const doclingBackend = process.env.DOCLING_BACKEND;
   const urls: Record<string, string> = {
     query: `${appConfig.aiBackend}/health`,
     connector: `${appConfig.connectorBackend}/health`,
     indexing: `${appConfig.indexingBackend}/health`,
-    docling: `${process.env.DOCLING_BACKEND || 'http://localhost:8081'}/health`,
+    docling: `${doclingBackend !== undefined && doclingBackend !== '' ? doclingBackend : 'http://localhost:8081'}/health`,
   };
   let running = false;
   const timer = setInterval(() => {
@@ -174,27 +175,18 @@ export function watchServiceOutages(
     running = true;
     void Promise.all(
       Object.entries(urls).map(async ([service, url]) => {
-        try {
-          const res = await axios.get(url, {
-            timeout: SERVICE_HEALTH_TIMEOUT_MS,
-          });
-          // Serving as readiness counts it: a connector service still syncing answers 200 `degraded`.
-          const status: unknown = res.data?.status;
-          return [
-            service,
-            res.status >= 200 &&
-            res.status < 300 &&
-            typeof status === 'string' &&
-            SERVING_STATUSES.includes(status)
-              ? 'healthy'
-              : 'unhealthy',
-          ] as const;
-        } catch {
-          return [service, 'unhealthy'] as const;
-        }
+        // Readiness's probe: no proxy, no redirect, no retry, and serving includes a connector service answering 200
+        // `degraded` while it syncs.
+        const serving = await probeServiceHealth(
+          url,
+          SERVICE_HEALTH_TIMEOUT_MS,
+        );
+        return [service, serving ? 'healthy' : 'unhealthy'] as const;
       }),
     )
-      .then((states) => note(Object.fromEntries(states)))
+      .then((states) => {
+        note(Object.fromEntries(states));
+      })
       .finally(() => {
         running = false;
       });

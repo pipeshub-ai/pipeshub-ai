@@ -4153,15 +4153,6 @@ const runFork = async (
         ),
       );
   } catch (error) {
-    const failure = error instanceof Error ? error : new Error(String(error));
-    logger.error(`Error forking ${target.label}`, {
-      requestId,
-      conversationId,
-      messageId,
-      error: failure.message,
-      stack: failure.stack,
-      duration: Date.now() - startTime,
-    });
     if (copy.started) {
       // The artifacts live outside MongoDB, so no rollback reaches them.
       try {

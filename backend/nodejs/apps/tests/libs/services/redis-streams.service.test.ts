@@ -6,6 +6,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { EventEmitter } from 'events';
 import { MessageBrokerError } from '../../../src/libs/errors/messaging.errors';
+import { OutageLevel } from '../../../src/libs/utils/outage-level';
 import { createMockLogger, MockLogger } from '../../helpers/mock-logger';
 import { stubGetRedisProvider } from '../../helpers/fake-redis-provider';
 import { IRedisConnectionProvider } from '../../../src/libs/services/redis/connectionProvider.interface';
@@ -1163,19 +1164,42 @@ describe('Redis Streams Service', () => {
         expect(mockLogger.error.called).to.be.false;
       });
 
-      it('should handle XAUTOCLAIM errors and break', async () => {
+      it('a failed XAUTOCLAIM is a WARNING, counted on the read loop outage', async () => {
         mockRedis.xautoclaim.rejects(new Error('XAUTOCLAIM failed'));
-
         mockRedis.xreadgroup.callsFake(async () => {
           consumer.running = false;
           return null;
         });
 
-        const handler = sinon.stub().resolves();
-        await consumer.consume(handler);
+        await consumer.consume(sinon.stub().resolves());
         await consumer.consumeLoopPromise;
+        expect(mockLogger.warn.calledWithMatch('Error during XAUTOCLAIM')).to.be
+          .true;
+        expect(mockLogger.error.called).to.be.false;
+      });
 
-        expect(mockLogger.error.calledWithMatch('Error during XAUTOCLAIM')).to.be.true;
+      it('a failed XAUTOCLAIM in a read loop outage of 30 s is its ERROR', async () => {
+        mockRedis.xautoclaim.rejects(new Error('XAUTOCLAIM failed'));
+        mockRedis.xreadgroup.callsFake(async () => {
+          consumer.running = false;
+          return null;
+        });
+        let now = 0;
+        const outage = new OutageLevel(30_000, {
+          now: () => now,
+          seesRecovery: true,
+        });
+        outage.failed();
+        now = 30_000;
+        (consumer as unknown as { outage: OutageLevel }).outage = outage;
+
+        await consumer.consume(sinon.stub().resolves());
+        await consumer.consumeLoopPromise;
+        expect(
+          mockLogger.error.calledWithMatch('Error during XAUTOCLAIM', {
+            down_ms: 30_000,
+          }),
+        ).to.be.true;
       });
 
       it('should follow nextId pagination until 0-0', async () => {
@@ -1342,6 +1366,40 @@ describe('Redis Streams Service', () => {
           ),
         ).to.be.true;
         expect(mockLogger.error.called).to.be.false;
+      });
+
+      it('XACK failing while reads succeed is a WARNING each time, and one ERROR once it has failed for 30 s', async () => {
+        const xreadResult = [
+          [
+            'test-stream',
+            [['1-0', ['key', 'k', 'value', JSON.stringify('v')]]],
+          ],
+        ];
+        let now = 0;
+        (consumer as unknown as { ackOutage: OutageLevel }).ackOutage =
+          new OutageLevel(30_000, { now: () => now, seesRecovery: true });
+        mockRedis.xack.rejects(new Error('NOPERM'));
+        let callCount = 0;
+        mockRedis.xreadgroup.callsFake(async () => {
+          callCount++;
+          now = (callCount - 1) * 15_000;
+          if (callCount <= 4) return xreadResult;
+          consumer.running = false;
+          return null;
+        });
+
+        await consumer.consume(sinon.stub().resolves());
+        await consumer.consumeLoopPromise;
+
+        expect(
+          mockLogger.warn.withArgs('Error processing Redis stream message')
+            .callCount,
+        ).to.equal(4);
+        const alerts = mockLogger.error.withArgs(
+          'Redis stream acknowledgements keep failing',
+        );
+        expect(alerts.callCount).to.equal(1);
+        expect(alerts.firstCall.args[1]).to.include({ down_ms: 30_000 });
       });
 
       it('should warn and continue on unexpected xreadgroup result shape', async () => {

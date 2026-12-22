@@ -338,7 +338,7 @@ the auth middleware bound.
   `http.request.error` line; Python logs it on this one.
 - Node: `http.request.error` has `error_message`, the error's message on one line, redacted and cut at 160 characters, so
   the first line says why (a Slack preview shows little more). It is the one free-text field in Node's ` | k=v` suffix; the
-  full error stays in `metadata.error`.
+  full error stays in `metadata.error` in text format, and in the top-level `error` field with `LOG_FORMAT=json`.
 - Node: a request a route's schema refuses (`ValidationMiddleware`: the zod schema, the array/key/depth guard, the
   stack-overflow net, and a value a schema callback can't read, which gets a fixed message and no field) writes no line
   of its own. `http.request.error` (WARNING, `bad_request`) names each issue in
@@ -540,17 +540,20 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   The give-up is the one ERROR: `Set aside a message after its last delivery failed`, after `maxDeliveries` (3). The broadcast
   subscriber's `Error processing Redis stream message` stays ERROR: it passes the message, and no other process gets that copy.
   A pending entry the stream's retention trimmed before it was handled (XAUTOCLAIM reports it deleted) is lost: one ERROR
-  `Pending messages were trimmed before they were handled` per claim, with `stream`, `group` and `count`.
+  `Pending messages were trimmed before they were handled` per claim, with `stream`, `group` and `count`. XPENDING and XACK
+  failures add up on their own (a read that succeeds says nothing about them): one ERROR
+  `Redis stream acknowledgements keep failing`, with `group` and `down_ms`, once they have failed for 30 seconds.
 - **Kafka.** `Error processing message` is WARNING when the offset is left uncommitted, so the message comes again (a frozen or
-  absent store, or a handler failure under manual commit), and ERROR when it is skipped (an unreadable or refused message, or any
-  failure under auto-commit). It has `topic`, `partition` and `offset`. KafkaJS retries a message with no give-up, so a partition
+  absent store, whatever the commit mode, or a handler failure under manual commit), and ERROR when it is skipped (an
+  unreadable or refused message, or any other failure under auto-commit). It has `topic`, `partition` and `offset`. KafkaJS retries a message with no give-up, so a partition
   stuck on failures for 30 seconds writes one ERROR, with `stuck_ms`; a message that gets through on the partition ends it.
-- **Something that retries by itself** (the Redis client's reconnects, the Redis Streams read and broadcast loops, and the Mongo,
+- **Something that retries by itself** (the Redis client's reconnects, the Redis Streams read and broadcast loops and their
+  XAUTOCLAIM, and the Mongo,
   Kafka and Redis Streams health checks) is WARNING on each failure, and one ERROR once it has been failing for 30 seconds
   (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
-  outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client reports its errors but never its
-  recovery, so for it 30 seconds without a failure also ends the outage; the checks and loops see each success, so a check run
-  only every 30 seconds or more still adds its failures up to one outage.
+  outage; the next one alerts again (`libs/utils/outage-level.ts`). The Redis client's `ready` event ends its outage at once;
+  when no `ready` came, 30 seconds without a failure also ends it. The checks and loops see each success, so a check run only
+  every 30 seconds or more still adds its failures up to one outage.
 
 ## Indexing
 
@@ -1615,8 +1618,8 @@ middleware: one `http.request.error` and a 500.
 The Node process asks `query`, `connector`, `indexing` and `docling` for their health itself every 30 seconds
 (`watchServiceOutages`; no route has to be called, so it works under Helm with no dashboard open), and writes one ERROR
 `health.service.down` with `service`, `state` and `down_s` when one has not been serving for 5 minutes, the container's
-start period, so a normal start never alerts. Serving is what readiness counts: a 2xx that says `healthy` or `degraded` (a
-connector service still syncing). It is the alert for a Python service that is down entirely, whose own lines are
+start period, so a normal start never alerts. It asks the way readiness does (`probeServiceHealth`: no proxy, no redirect,
+no retry), and serving is what readiness counts: a 2xx that says `healthy` or `degraded` (a connector service still syncing). It is the alert for a Python service that is down entirely, whose own lines are
 warnings. One per outage: a serving answer ends it. `embedding`, `parsing` and `extraction` are not watched (embedding may be
 absent, or download its model for minutes).
 

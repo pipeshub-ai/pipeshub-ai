@@ -1609,6 +1609,12 @@ describe('tokens_manager/routes/health.routes', () => {
           probed.some((url) => url.includes(':8002')),
           'the optional embedding service is not watched',
         ).to.equal(false);
+        // readiness's probe: a proxy the pod sets, a redirect or a retried blip never decides it
+        expect(axiosModule.get.firstCall.args[1]).to.deep.include({
+          proxy: false,
+          maxRedirects: 0,
+          'axios-retry': { retries: 0 },
+        });
       } finally {
         clearInterval(timer);
         clock.restore();
