@@ -94,6 +94,7 @@ _FIXED_VENDOR_HOST = {
     "registry:Airtable": "api.airtable.com",
     "registry:Linear": "api.linear.app",
     "slack/individual": "slack.com",
+    "taskade": "www.taskade.com; no endpoint field",
 }
 # No network address at all.
 _NO_NETWORK_ADDRESS = {"local_fs", "local_repo"}
