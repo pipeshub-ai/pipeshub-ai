@@ -1430,8 +1430,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       view.citations = m.citations.map((c) => {
         const id = recordIdOf(c);
         const doc = citedDocOrData(c) as
-          | (Record<string, unknown> & { metadata?: unknown })
-          | undefined;
+          (Record<string, unknown> & { metadata?: unknown }) | undefined;
         if (
           c === null ||
           id === undefined ||
@@ -1449,7 +1448,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           : { ...c, citationId: blank };
       });
     const parts = partsWithoutToolResults(m.parts);
-    if (parts !== null) view.parts = parts as M['parts'];
+    if (parts !== null) view.parts = parts;
     return view as M;
   };
   // Another person's row, hidden or shown, names none of their runs.
@@ -1466,7 +1465,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isOthers(m)) {
       const own = keptDeleted.has(turnOf[i] ?? 0) ? withoutDeletedText(m) : m;
       if (!own.citations) return own;
-      return Object.assign({}, own, { citations: addProvenance(own.citations) });
+      return Object.assign({}, own, {
+        citations: addProvenance(own.citations),
+      });
     }
     const view: Record<string, unknown> = { ...(m as object) };
     if (m.citations)

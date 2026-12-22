@@ -77,7 +77,12 @@ describe('an answer whose cited source was deleted', () => {
     const shown = (await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), messages, ownerOf, {
       known: readable,
       askerKeepsDeleted: true,
-    }))[1] as ViewerMessage & { answerHidden?: unknown; citations: Array<{ citationData: Record<string, any> }>; parts: Array<Record<string, unknown>> }
+    }))[1] as unknown as {
+      answerHidden?: unknown
+      content?: string
+      citations: Array<{ citationData: Record<string, any> }>
+      parts: Array<Record<string, unknown>>
+    }
 
     expect(shown.answerHidden).to.equal(undefined)
     expect(shown.content).to.equal(TEXT)
