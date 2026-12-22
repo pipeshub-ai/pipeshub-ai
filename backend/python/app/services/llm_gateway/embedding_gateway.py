@@ -259,6 +259,10 @@ class EmbeddingGateway:
             except Exception as exc:
                 # What this attempt put on the wire failed: it counts against the stage job's sends, like a model call's.
                 wire.charge_failed_sends(seen.requests)
+                if seen.allowance_refused or wire.refused_by_allowance(exc):
+                    # The stage job has used its sends: this request never left and a repeat is refused the same way, so
+                    # none is made and no retry-budget token is spent. The refusal is the job's, as the caller gets it.
+                    raise
                 decision = self.decide(attempt, exc, slept_s=slept)
                 if not decision.retry:
                     limited = self.rate_limited(exc, decision)

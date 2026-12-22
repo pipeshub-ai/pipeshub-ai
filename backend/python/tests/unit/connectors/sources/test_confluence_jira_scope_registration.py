@@ -26,6 +26,7 @@ logging.disable(logging.CRITICAL)
 import app.connectors.sources.atlassian.confluence_cloud.connector  # startup registers connectors first
 from app.agents.registry.toolset_registry import get_toolset_registry
 get_toolset_registry().discover_toolsets(["app.agents.actions.confluence.confluence"])  # then the toolsets
+from tests.support.config_double import bridge_cas
 from app.connectors.api.router import _create_or_update_oauth_config
 from app.connectors.core.registry.auth_utils import auth_field_to_dict
 from app.connectors.core.registry.oauth_config_registry import get_oauth_config_registry
@@ -46,6 +47,7 @@ async def save(oauth_app_id, existing):
     service = AsyncMock()
     service.get_config = AsyncMock(return_value=existing)
     service.set_config = AsyncMock(return_value=True)
+    bridge_cas(service)
     await _create_or_update_oauth_config(
         connector_type="Confluence",
         auth_config={"clientId": "c", "clientSecret": "s", "includeJiraScope": "yes"},

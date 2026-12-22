@@ -9,6 +9,7 @@ import en from '@/lib/i18n/locales/en-US.json';
 const WORKSPACE_PATH = '/workspace/general';
 const PERSONAL_PATH = '/workspace/profile';
 let currentPath = WORKSPACE_PATH;
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => currentPath,
 }));

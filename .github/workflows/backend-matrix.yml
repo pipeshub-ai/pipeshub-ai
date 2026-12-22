@@ -112,6 +112,7 @@ on:
       - 'backend/python/app/connectors/sources/linear/**'
       - 'backend/python/app/sources/client/linear/**'
       - 'backend/python/app/sources/external/linear/**'
+      - 'backend/python/app/connectors/sources/atlassian/jira_data_center/connector.py'
       - 'backend/python/app/indexing_main.py'
       # The local repository browse migration graph_db/test_local_repo_browse_real_backends.py runs on each store.
       - 'backend/python/app/migrations/local_repo_browse_migration.py'
@@ -235,6 +236,12 @@ on:
       - 'backend/python/app/modules/parsers/code_parser/**'
       - 'backend/python/app/connectors/core/base/sync_point/**'
       - 'backend/python/app/connectors/core/registry/filters.py'
+      # The pin and include entries and the guards the GitLab sync shares with GitHub's.
+      - 'backend/python/app/connectors/core/registry/code_repo_entries.py'
+      - 'backend/python/app/connectors/core/registry/code_repo_canonical.py'
+      - 'backend/python/app/connectors/core/registry/code_indexing_flags.py'
+      - 'backend/python/app/connectors/sources/github_teams/pins.py'
+      - 'backend/python/app/connectors/sources/github_teams/prune_guard.py'
       # The base connector decides the creator's token view and link the GitLab suite checks
       # (test_gitlab_sim_authenticator.py).
       - 'backend/python/app/connectors/core/base/connector/connector_service.py'
@@ -493,7 +500,8 @@ jobs:
             compose: integration/docker-compose.integration.graph-db.yml
             services: neo4j-graph-it
             tests: tests/integration/gitlab_simulated
-            select: neo4j
+            # graph_free: tests that use no graph store (the conftest marks them), so they run once, here
+            select: neo4j or graph_free
           - suite: gitlab
             backend: arangodb
             compose: integration/docker-compose.integration.graph-db.yml

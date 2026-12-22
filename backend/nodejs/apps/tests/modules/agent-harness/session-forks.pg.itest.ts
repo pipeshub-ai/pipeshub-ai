@@ -158,6 +158,7 @@ for (const bin of pgBins()) {
                   ? { sessionType: 'agent' as const, agentKey: conversation.agentKey }
                   : { sessionType: 'chat' as const }),
                 ...(conversation.durable === true ? { harnessVersion: 'durable-v1' as const } : {}),
+                ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
               });
               if (conversation.shares.length > 0) {
                 await repo().setSharing({ kind: session.sessionType ?? 'chat', ...(conversation.agentKey !== undefined ? { agentKey: conversation.agentKey } : {}) } as never, session._id, {
@@ -182,6 +183,11 @@ for (const bin of pgBins()) {
               }
               return session._id;
             }),
+          memoryOff: async (sessionId) => {
+            const orgId = await orgOf(sessionId);
+            if (orgId === null) return false;
+            return (await inOrg(orgId, () => repo().findHarnessSession(sessionId, orgId)))?.memoryOff === true;
+          },
           unshare: async (sessionId, userId) => {
             await stack.admin((c) =>
               c.query(`DELETE FROM conversation.chat_session_members WHERE session_id = $1 AND user_id = $2`, [
