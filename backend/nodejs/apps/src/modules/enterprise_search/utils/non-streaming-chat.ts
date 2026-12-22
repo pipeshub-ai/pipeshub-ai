@@ -86,7 +86,8 @@ export const nonStreamingRunDeadlineMs = (): number => {
 
 /** Creates the session and its first message in one short unit of work. */
 export const openConversation = (
-  fields: NewSession,
+  // A first turn starts a conversation: it never copies one.
+  fields: Omit<NewSession, 'copyOf'>,
   userMessage: IMessage,
 ): Promise<{
   conversation: TurnSession;
