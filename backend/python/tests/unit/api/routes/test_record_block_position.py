@@ -86,6 +86,14 @@ async def test_a_spreadsheet_row_answers_its_sheet_and_row() -> None:
     assert "pageNum" not in got
 
 
+async def test_a_spreadsheet_block_without_a_row_names_no_row_or_sheet() -> None:
+    """The record page then opens the file at the top, not at sheet 1 row 1."""
+    book = _workbook()
+    book["block_containers"]["blocks"][0]["data"] = "a sheet's summary"
+    got = await _position(book, 0)
+    assert got == {"recordId": "r-1", "blockIndex": 0, "text": "a sheet's summary"}
+
+
 async def test_no_access_is_the_404_a_missing_record_gets_and_nothing_is_read() -> None:
     request, _, _ = _request(access=False)
     fetch = AsyncMock()

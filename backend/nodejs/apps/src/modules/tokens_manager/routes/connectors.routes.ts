@@ -636,7 +636,7 @@ const getConnectorStatsSchema = z.object({
 const MAX_BLOCK_INDEX = 2 ** 31 - 1;
 
 /** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
-const getRecordBlockPositionSchema = z.object({
+export const getRecordBlockPositionSchema = z.object({
   params: z.object({
     recordId: z.string().min(1),
     blockIndex: z.preprocess(

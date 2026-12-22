@@ -55,6 +55,23 @@ describe('a spreadsheet citation opens on its own sheet', () => {
   });
 });
 
+describe('a citation that names no place (a whole-file summary)', () => {
+  it('opens the first sheet at the top and marks no row', async () => {
+    const bytes = workbook();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
+    const citation = { id: 'c1', content: 'This workbook lists stock by lot.' };
+    const { container } = render(
+      <Theme>
+        <SpreadsheetRenderer fileUrl="blob:x" fileName="s.xlsx" citations={[citation]} activeCitationId="c1" />
+      </Theme>,
+    );
+    await waitFor(() => expect(screen.getByText('summary-2')).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 200));
+    expect(screen.getByText('summary-2')).toBeTruthy();
+    expect(container.querySelectorAll('tr[data-citation-id]').length).toBe(0);
+  });
+});
+
 describe('the reader moves between sheets while a citation is active', () => {
   it('opens the cited sheet once, then another sheet stays open', async () => {
     await open({ id: 'c1', content: 'summary-2', paragraphNumbers: [3], sheetName: 'Summary', sheetNum: 1 });

@@ -123,4 +123,9 @@ describe('citationFromPosition', () => {
       paragraphNumbers: [9], sheetName: 'Stock', sheetNum: 2,
     });
   });
+
+  it('claims no page, row or sheet for a block the server places nowhere', () => {
+    const c = citationFromPosition({ recordId: 'r', blockIndex: 0, text: 'a sheet summary' });
+    expect([c.pageNumbers, c.paragraphNumbers, c.sheetName, c.sheetNum, c.slideNumber]).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
 });
