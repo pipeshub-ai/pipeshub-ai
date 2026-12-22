@@ -1404,6 +1404,9 @@ class TestJiraDataCenterSyncOrder:
         conn._link_app_users = partial(JiraDataCenterConnector._link_app_users, conn)
         conn._without_unproven_handovers = partial(JiraDataCenterConnector._without_unproven_handovers, conn)
         conn._handovers = partial(JiraDataCenterConnector._handovers, conn)
+        conn._by_address = JiraDataCenterConnector._by_address
+        conn._user_read_complete = partial(JiraDataCenterConnector._user_read_complete, conn)
+        conn._left_addresses = partial(JiraDataCenterConnector._left_addresses, conn)
         self.listing = _creator_listing("creator@corp.com")
 
         async def fetch() -> list:

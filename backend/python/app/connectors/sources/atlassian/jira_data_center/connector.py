@@ -5,7 +5,7 @@ import asyncio
 import base64
 import json
 import re
-from collections import ChainMap, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from collections.abc import AsyncGenerator
 from collections.abc import Set as AbstractSet
 from datetime import datetime, timezone
@@ -2425,9 +2425,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                                 "deactivated")
         return [u for u in jira_users if id(u) not in unproven], links
 
-    def _handovers(self, jira_users: list[AppUser], links: list[Any]) -> list[tuple[Any, AppUser, bool]]:
-        """(stored link, listed account, proven) for each address whose one stored link names another account than the
-        one account listed with it."""
+    @staticmethod
+    def _by_address(jira_users: list[AppUser], links: list[Any]) -> tuple[dict[str, list[AppUser]], dict[str, list[Any]]]:
+        """The listed accounts and the stored links, each by lowercased address."""
         listed: dict[str, list[AppUser]] = defaultdict(list)
         for user in jira_users:
             if user.email and user.source_user_id:
@@ -2436,14 +2436,44 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         for link in links:
             if link.email and link.source_user_id and link.id:
                 stored[link.email.lower()].append(link)
+        return listed, stored
+
+    def _user_read_complete(self) -> bool:
+        return self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
+
+    def _handovers(self, jira_users: list[AppUser], links: list[Any]) -> list[tuple[Any, AppUser, bool]]:
+        """(stored link, listed account, proven) for each address whose one stored link names another account than the
+        one account listed with it."""
+        listed, stored = self._by_address(jira_users, links)
         # shortcut: an address held by two accounts on either side is left as it was, since the email upsert cannot
         # place two accounts on one address; revisit with links keyed by account.
-        complete = self._directory_read_complete() and self._user_listing is not None and not self._user_listing.is_cut
+        complete = self._user_read_complete()
         deactivated = self._seen_user_keys - self._listed_user_keys
         return [
             (stored[email][0], users[0], complete or stored[email][0].source_user_id in deactivated)
             for email, users in listed.items()
             if len(users) == 1 and len(stored.get(email, [])) == 1 and stored[email][0].source_user_id != users[0].source_user_id
+        ]
+
+    def _left_addresses(self, jira_users: list[AppUser], links: list[Any]) -> list[Any]:
+        """The stored links at addresses their account has left. An account keeps its key when its email changes
+        (https://developer.atlassian.com/server/jira/platform/renamable-users-in-jira-6-0/,
+        https://confluence.atlassian.com/adminjiraserver/create-edit-or-remove-a-user-938847025.html): on a complete
+        read, an address no account is listed with whose one link names an account stored at no other address and
+        listed once, at another address, holds nothing. Its grants and its link go, by node: a stale link would still
+        resolve the account to it. Guests count as any stored user (the stored view includes them). A complete read
+        proves every handover, so no account was left out of ``jira_users`` as unproven."""
+        if not self._user_read_complete():
+            return []
+        listed, stored = self._by_address(jira_users, links)
+        # Stored at one address only: with emails hidden (REST then omits ``emailAddress``) an account is listed at the
+        # address ``_fetch_users`` fills in from one of its links, which says nothing about its other links.
+        stored_at = Counter(u.source_user_id for held in stored.values() for u in held)
+        listed_at = Counter(u.source_user_id for users in listed.values() for u in users)
+        return [
+            held[0] for email, held in stored.items()
+            if email not in listed and len(held) == 1
+            and stored_at[held[0].source_user_id] == 1 and listed_at[held[0].source_user_id] == 1
         ]
 
     async def _link_app_users(self, jira_users: list[AppUser], links: list[Any] | None = None) -> None:
@@ -2469,15 +2499,21 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         changes = [(old, new) for old, new, proven in handovers if proven]
         unproven = {id(new) for _old, new, proven in handovers if not proven}
         replaced = [old for old, _new in changes]
+        moved = self._left_addresses(jira_users, links)
         # A new holder already linked at another address is not newly listed, yet its issues granted that address:
         # queued for reread before anything is removed, so a pass that fails midway still reads them.
         linked = {link.source_user_id for link in links}
-        if again := {new.source_user_id for _old, new in changes} & linked:
+        if again := ({new.source_user_id for _old, new in changes} & linked) | {u.source_user_id for u in moved}:
             self._newly_listed_user_keys = await self._note_people_to_reread(again)
         for old in replaced:
             await self.data_entities_processor.remove_user_node_access_to_connector(self.connector_id, old.id)
+        for old in moved:
+            await self.data_entities_processor.withdraw_user_from_connector(self.connector_id, old.id)
         gone = {old.source_user_id for old in replaced}
-        self._stored_app_users = [u for u in self._stored_app_users if u.source_user_id not in gone]
+        left_ids = {old.id for old in moved}
+        self._stored_app_users = [
+            u for u in self._stored_app_users if u.source_user_id not in gone and u.id not in left_ids
+        ]
         if linkable := [u for u in jira_users if id(u) not in unproven]:
             await self.data_entities_processor.on_new_app_users(linkable)
 
