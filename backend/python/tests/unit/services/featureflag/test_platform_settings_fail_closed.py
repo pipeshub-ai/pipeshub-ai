@@ -11,10 +11,14 @@ answers False instead; without it the helper behaves exactly as before.
 
 from __future__ import annotations
 
+import logging
+
 from app.services.featureflag.platform_settings import (
     PLATFORM_SETTINGS_KEY,
     read_platform_feature_flag,
 )
+from app.utils import error_class
+from app.utils.logger import log_record_fields
 
 
 class _Store:
@@ -68,3 +72,25 @@ class TestDefaultBehaviourIsUnchanged:
         store = _Store(fail=True)
         assert await read_platform_feature_flag("ENABLE_MCP", store) is True
         assert await read_platform_feature_flag("ENABLE_SOFT_DELETE", store) is True
+
+
+class _LoggingStore(_Store):
+    """The real store logs the failure it raises (config.read_failed)."""
+
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, *,
+                         raise_on_error: bool = False) -> object:
+        try:
+            return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error)
+        except RuntimeError as e:
+            error_class.log_failure(logging.getLogger("test.config"), "config.read_failed", e, level=logging.WARNING)
+            raise
+
+
+async def test_a_failure_the_store_already_logged_still_says_what_stood_in(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    assert await read_platform_feature_flag("ENABLE_MCP", _LoggingStore(fail=True), fail_closed=True) is False
+
+    (line,) = [r for r in caplog.records if r.getMessage() == "feature_flags.read_failed"]
+    fields = log_record_fields(line)
+    assert line.levelno == logging.WARNING and fields["fallback"] == "ENABLE_MCP=False"
+    assert "error_message" not in fields and line.exc_info is None  # the store's line has the text

@@ -183,3 +183,33 @@ async def test_a_non_retryable_error_passes_through_unchanged_and_untried_again(
     assert model.calls == 1
     assert gateway.breaker("p").state == "closed"
     assert gateway.limiter.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_timeout_is_retried_after_the_providers_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 524 from a gateway in front of a busy model is a transient failure: sent again after its Retry-After."""
+    import httpx
+
+    from app.services.llm_gateway import wire
+
+    slept: list[float] = []
+
+    async def no_sleep(seconds: float) -> None:
+        slept.append(seconds)
+
+    class _TimesOutOnce:
+        calls = 0
+
+        async def ainvoke(self, _messages: Any, /, **_kwargs: Any) -> Any:  # noqa: ANN401
+            self.calls += 1
+            wire._request_hook(httpx.Request("POST", "http://gateway/v1/chat"))
+            if self.calls == 1:
+                wire.note_response(524, retry_after=7.0)
+                raise RuntimeError("Error code: 524")
+            wire.note_response(200)
+            return SimpleNamespace(content="ok", usage_metadata=None)
+
+    monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
+    model = _TimesOutOnce()
+    assert (await LLMGateway(1).invoke(model, [], provider="p")).content == "ok"
+    assert model.calls == 2 and slept == [7.0]
