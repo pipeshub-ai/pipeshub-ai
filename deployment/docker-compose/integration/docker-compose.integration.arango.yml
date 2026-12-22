@@ -103,6 +103,8 @@ services:
       # The tests call /internal/ routes from the host through the published port, which the app sees as public.
       - INTERNAL_ROUTES_PUBLIC_ACCESS=${INTERNAL_ROUTES_PUBLIC_ACCESS:-log}
       - TELEMETRY_COLLECTION_FLAG=${TELEMETRY_COLLECTION_FLAG:-}
+      - READ_ONLY_SOURCES=${READ_ONLY_SOURCES:-}
+      - SHAREPOINT_PERMISSION_RESCAN_HOURS=${SHAREPOINT_PERMISSION_RESCAN_HOURS:-}
       - SAML_SP_ENTITY_ID=${SAML_SP_ENTITY_ID:-}
       # Security settings - allow override with custom secret
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY to a random key, e.g. the output of openssl rand -base64 32 (install.sh generates one)}

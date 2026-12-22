@@ -355,6 +355,9 @@ def _stub_run_sync_parts(c) -> None:
     c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
+    # Never confirmed, so past the freshness bound: a site that failed is withdrawn (SEC-81).
+    c.data_entities_processor.on_record_group_deleted = AsyncMock()
+    c._forget_site = AsyncMock()
 
 
 def _make_sync_site(site_id, display_name, name) -> MagicMock:
@@ -1758,6 +1761,7 @@ class TestRunIncrementalSync:
             await connector.run_incremental_sync()
         connector.notify.assert_awaited_once()
         assert connector.full_sync_coverage().complete is False
+        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with("site-1", connector.connector_id)
 
     @pytest.mark.asyncio
     async def test_incremental_sync_outer_error(self):

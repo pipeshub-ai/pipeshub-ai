@@ -8,6 +8,7 @@ app has to sign in with a certificate, and hold the SharePoint (not Graph)
 """
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -22,6 +23,10 @@ from urllib.parse import urlparse
 import httpx
 from aiolimiter import AsyncLimiter
 from azure.core.exceptions import ClientAuthenticationError
+
+from app.sources.client.http.read_only import ReadOnlyGuard
+
+_logger = logging.getLogger(__name__)
 
 GUID_PATTERN = re.compile(r'([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})')
 
@@ -162,7 +167,8 @@ class SharePointPermissionScopeReader:
     async def _pages(self, url: str, *, follow_next: bool = False) -> AsyncGenerator[dict[str, Any], None]:
         resource = f"https://{urlparse(url).netloc}"
         next_url: str | None = url
-        async with httpx.AsyncClient(timeout=30.0) as http_client:
+        # Only reads: every request passes a read-only guard (app/sources/client/http/read_only.py).
+        async with ReadOnlyGuard("SharePoint", _logger).httpx_client(timeout=30.0) as http_client:
             while next_url:
                 headers = {**SHAREPOINT_REST_HEADERS, 'Authorization': f'Bearer {await self._token_for(resource)}'}
                 payload: dict[str, Any] = (await self._get(http_client, next_url, headers)).json()

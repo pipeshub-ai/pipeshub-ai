@@ -9,12 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import jwt
 import pytest
 from azure.core.exceptions import ClientAuthenticationError
 
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    GRAPH_PERMISSION_SYNC_POINT_KEY,
     PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
     PERMISSION_RESCAN_SYNC_POINT_KEY,
@@ -39,6 +41,7 @@ from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check i
     permission_rescan_due,
     permission_rescan_hours,
     permission_rescan_interval_text,
+    permissions_stale,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -307,27 +310,47 @@ def _graph_client(root: object, permissions: object) -> SimpleNamespace:
     return SimpleNamespace(sites=SimpleNamespace(by_site_id=lambda _site_id: site))
 
 
+def _credential(claims: object) -> SimpleNamespace:
+    """The app's credential: its Graph token carries ``claims`` (an exception: the token cannot be had)."""
+    if isinstance(claims, Exception):
+        return SimpleNamespace(get_token=AsyncMock(side_effect=claims))
+    token = claims if isinstance(claims, str) else jwt.encode(claims, "k" * 32, algorithm="HS256")
+    return SimpleNamespace(get_token=AsyncMock(return_value=SimpleNamespace(token=token)))
+
+
+GRANTED = {"roles": ["Sites.Read.All", "Sites.FullControl.All"]}
+NOT_GRANTED = {"roles": ["Sites.Read.All", "Sites.Selected"]}
+
+
 class TestGraphPermissionCheck:
-    @pytest.mark.parametrize(("root", "permissions", "missing"), [
-        ("site", [], False),
-        ("site", _GraphError(403), True),
-        ("site", _GraphError(429), None),
-        ("site", _GraphError(503), None),
-        (_GraphError(403), _GraphError(403), None),
+    @pytest.mark.parametrize(("claims", "missing"), [
+        (GRANTED, False),
+        (NOT_GRANTED, True),
+        # Full control granted on chosen sites only, the root among them: still not the permission over every site.
+        ({"roles": ["Sites.Selected"]}, True),
+        ({}, True),
+        ({"roles": "Sites.FullControl.All"}, True),
+        (RuntimeError("no token"), None),
+        ("not-a-jwt", None),
     ])
-    async def test_missing_only_when_the_site_reads_and_its_permissions_answer_403(
-        self, root: object, permissions: object, missing: bool | None
-    ) -> None:
-        assert await graph_sites_fullcontrol_missing(_graph_client(root, permissions), asyncio.Semaphore(1)) is missing
+    async def test_only_the_permission_over_every_site_counts(self, claims: object, missing: bool | None) -> None:
+        assert await graph_sites_fullcontrol_missing(_credential(claims)) is missing
+
+    async def test_a_root_site_whose_permissions_read_proves_nothing(self) -> None:
+        """the old check read the root site's permissions; a Sites.Selected grant on the root passed it."""
+        credential = _credential({"roles": ["Sites.Selected"]})
+        assert await graph_sites_fullcontrol_missing(credential) is True
+        credential.get_token.assert_awaited_once_with("https://graph.microsoft.com/.default")
 
 
-def _permission_connector(permissions: object) -> object:
+def _permission_connector(claims: object) -> object:
     from app.connectors.sources.microsoft.sharepoint_online.connector import (
         SharePointConnector,
     )
 
     connector = SharePointConnector.__new__(SharePointConnector)
-    connector.client = _graph_client("site", permissions)
+    connector.client = _graph_client("site", [])
+    connector.credential = _credential(claims)
     connector.rate_limiter = asyncio.Semaphore(1)
     connector.logger = MagicMock()
     connector.created_by = "admin"
@@ -347,7 +370,7 @@ def _permission_connector(permissions: object) -> object:
 class TestMissingGraphPermission:
     async def test_the_connection_test_passes_without_the_graph_permission(self) -> None:
         """A read-only app (no Sites.FullControl.All) is a supported setup: the re-scan keeps access right."""
-        connector = _permission_connector(_GraphError(403))
+        connector = _permission_connector(NOT_GRANTED)
         connector.client.sites.get = AsyncMock()
 
         async def rest_pages(_url: str) -> AsyncIterator[dict]:
@@ -364,7 +387,7 @@ class TestMissingGraphPermission:
             assert await connector.test_connection_and_access() is True
 
     async def test_the_admin_is_told_once_while_it_stays_missing(self) -> None:
-        connector = _permission_connector(_GraphError(403))
+        connector = _permission_connector(NOT_GRANTED)
 
         assert await connector._report_missing_graph_permission() is True
         assert await connector._report_missing_graph_permission() is True
@@ -376,7 +399,7 @@ class TestMissingGraphPermission:
         assert "every hour" in sent["message"]
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
-        connector = _permission_connector(_GraphError(429))
+        connector = _permission_connector(RuntimeError("no token"))
 
         assert await connector._report_missing_graph_permission() is None
 
@@ -422,7 +445,7 @@ class TestPermissionRescan:
 
     @staticmethod
     def _connector(rescanned_minutes_ago: int | None, stored_at: object = None) -> object:
-        connector = _permission_connector(_GraphError(403))
+        connector = _permission_connector(NOT_GRANTED)
         stored: dict = {PERMISSION_MODEL_SYNC_POINT_KEY: {"version": PERMISSION_MODEL_VERSION}}
         if rescanned_minutes_ago is not None:
             now = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -462,10 +485,51 @@ class TestPermissionRescan:
         connector = self._connector(120)
         assert await connector._full_read_due(graph_missing=True) is True
 
-        await connector._record_full_read()
+        started = int(datetime.now(timezone.utc).timestamp() * 1000)
+        await connector._record_permissions_confirmed(started, full_read=True)
 
         assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION}
+        assert connector.stored[PERMISSION_RESCAN_SYNC_POINT_KEY] == {"at": started, "keepOnFullSync": True}
         assert await connector._full_read_due(graph_missing=True) is False
+
+    async def test_the_interval_counts_from_when_the_confirming_run_began(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """a run that took 50 minutes and began 70 minutes ago leaves the next one due now."""
+        monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
+        connector = self._connector(None)
+        began = int(datetime.now(timezone.utc).timestamp() * 1000) - 70 * _MINUTE_MS
+
+        await connector._record_permissions_confirmed(began, full_read=True)
+
+        assert await connector._full_read_due(graph_missing=True) is True
+
+    async def test_a_delta_run_confirms_only_the_model_it_read(self) -> None:
+        connector = self._connector(None)
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": PERMISSION_MODEL_VERSION - 1}
+
+        await connector._record_permissions_confirmed(1, full_read=False)
+
+        assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION - 1}
+        assert connector.stored[PERMISSION_RESCAN_SYNC_POINT_KEY]["at"] == 1
+
+    async def test_a_permission_granted_since_the_last_run_reads_everything_once(self) -> None:
+        """Delta may never report a sharing change made before the grant."""
+        connector = self._connector(10)
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {"missing": True}
+        connector.credential = _credential(GRANTED)
+
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is True
+        await connector._record_permissions_confirmed(1, full_read=True)
+        assert await connector._full_read_due(graph_missing=False) is False
+
+    async def test_a_permission_granted_all_along_reads_nothing_again(self) -> None:
+        connector = self._connector(10)
+        connector.credential = _credential(GRANTED)
+
+        assert await connector._report_missing_graph_permission() is False
+
+        assert await connector._full_read_due(graph_missing=False) is False
 
     @pytest.mark.parametrize(("minutes_ago", "reflected"), [(61, True), (10, False)])
     async def test_a_sharing_change_delta_does_not_report_shows_after_the_interval(
@@ -523,7 +587,7 @@ class TestPermissionRescan:
         connector.msgraph_client.get_delta_response_sharepoint = AsyncMock(side_effect=delta)
 
         connector._rewrite_all_items = await connector._full_read_due(graph_missing=await graph_sites_fullcontrol_missing(
-            connector.client, connector.rate_limiter
+            _credential(NOT_GRANTED)
         ))
         written = [r async for r in connector._process_drive_delta("site-1", "drive-1") if r is not DRIVE_CHECKPOINT]
 
@@ -579,7 +643,24 @@ def _selected_sites_connector(granted: dict[str, object], *chosen: str) -> objec
     connector.sharepoint_domain = "https://contoso.sharepoint.com"
     connector.connector_id = "conn-sp-1"
     connector.config_service = MagicMock()
+    connector._withdrawn_site_ids = set()
+    connector._unread_site_ids = set()
     return connector
+
+
+class TestFreshnessBound:
+    """SEC-81 (1): stored access not confirmed within two re-scan intervals is withdrawn until read again."""
+
+    @pytest.mark.parametrize(("env", "minutes_ago", "stale"), [
+        ("", None, True), ("", 119, False), ("", 120, True), ("6", 700, False), ("6", 720, True), ("0", 0, True),
+    ])
+    def test_stale_past_two_intervals_or_never_confirmed(
+        self, env: str, minutes_ago: int | None, stale: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(PERMISSION_RESCAN_HOURS_ENV, env)
+        now = 1_800_000_000_000
+        confirmed = None if minutes_ago is None else now - minutes_ago * _MINUTE_MS
+        assert permissions_stale(confirmed_at_ms=confirmed, now_ms=now) is stale
 
 
 class TestSitesSelected:
@@ -596,23 +677,32 @@ class TestSitesSelected:
         assert connector._discovered_site_ids == {_SITE_A}
         connector.client.sites.get.assert_not_awaited()
 
-    async def test_a_chosen_site_the_app_cannot_read_leaves_the_run_incomplete(self) -> None:
-        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot")}, _SITE_A, _SITE_B)
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_chosen_site_answering_403_or_404_is_withdrawn_at_once(self, status: int) -> None:
+        """Its grant was withdrawn (Sites.Selected), or it is gone: a definite answer, not a failed read."""
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: _GraphError(status)},
+                                              _SITE_A, _SITE_B)
 
         sites = await connector._get_all_sites()
 
         assert [s.id for s in sites] == [_SITE_A]
-        assert not connector._health.complete
-        assert connector._discovery_complete is False
-
-    async def test_a_chosen_site_that_is_gone_is_not_found_and_the_discovery_completes(self) -> None:
-        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: _GraphError(404)},
-                                              _SITE_A, _SITE_B)
-
-        await connector._get_all_sites()
-
+        assert connector._withdrawn_site_ids == {_SITE_B}
+        assert connector._unread_site_ids == set()
         assert connector._discovery_complete is True
         assert _SITE_B not in connector._discovered_site_ids
+
+    @pytest.mark.parametrize("failure", [_GraphError(400), _GraphError(401), _GraphError(429), _GraphError(500),
+                                         _GraphError(503), TimeoutError()], ids=str)
+    async def test_a_chosen_site_that_fails_otherwise_is_unread_and_the_run_incomplete(self, failure: Exception) -> None:
+        connector = _selected_sites_connector({_SITE_A: _site(_SITE_A, "pilot"), _SITE_B: failure}, _SITE_A, _SITE_B)
+
+        sites = await connector._get_all_sites()
+
+        assert [s.id for s in sites] == [_SITE_A]
+        assert connector._unread_site_ids == {_SITE_B}
+        assert connector._withdrawn_site_ids == set()
+        assert not connector._health.complete
+        assert connector._discovery_complete is False
 
     async def test_the_connection_test_reads_the_chosen_site_and_its_permissions(self) -> None:
         site = _site(_SITE_A, "pilot")
@@ -662,10 +752,90 @@ class TestSitesSelected:
         assert (_SITE_B in connector._filtered_out_site_ids) is removed
 
 
+def _known_sites_connector(chosen: tuple[str, ...], granted: dict[str, object], complete: bool) -> object:
+    connector = _selected_sites_connector(granted, *chosen)
+    connector._discovered_site_ids = {site_id for site_id, answer in granted.items() if site_id in chosen
+                                      and not isinstance(answer, Exception)}
+    connector._discovery_complete = complete
+    connector._filtered_out_site_ids = set()
+    connector._filtered_out_sites = []
+    connector.data_entities_processor = MagicMock(full_sync_running=MagicMock(return_value=False),
+                                                  on_record_group_deleted=AsyncMock())
+    connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=AsyncMock(return_value={}),
+                                                       update_sync_point=AsyncMock())
+    return connector
+
+
+_SITE_C = "contoso.sharepoint.com," + "e" * 8 + "-eeee-eeee-eeee-" + "e" * 12 + "," + "f" * 8 + "-ffff-ffff-ffff-" + "f" * 12
+
+
+class TestSitesTheDiscoveryDidNotFind:
+    """a site taken out of the filter goes whether or not it reads, even while another one is unread."""
+
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_an_excluded_unreadable_site_is_removed_whether_or_not_the_discovery_completed(
+        self, complete: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from app.connectors.sources.microsoft.sharepoint_online import (
+            connector as module,
+        )
+
+        # In [A, B]: B times out (unread), C was taken out of the filter and its grant withdrawn (403).
+        connector = _known_sites_connector((_SITE_A, _SITE_B), {_SITE_A: _site(_SITE_A, "pilot")}, complete)
+        connector._unread_site_ids = {_SITE_B}
+        monkeypatch.setattr(module.ContainerTracker, "known", AsyncMock(return_value={_SITE_A, _SITE_B, _SITE_C}))
+        monkeypatch.setattr(module.ContainerTracker, "remember", AsyncMock())
+
+        await connector._remove_deleted_sites()
+
+        assert _SITE_C in connector._filtered_out_site_ids
+        assert _SITE_C not in {site.id for site in connector._filtered_out_sites}  # not readable: not held
+
+    async def test_without_a_hold_an_excluded_site_is_not_even_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.connectors.sources.microsoft.sharepoint_online import (
+            connector as module,
+        )
+
+        connector = _known_sites_connector((_SITE_A,), {_SITE_A: _site(_SITE_A, "pilot")}, True)
+        probe = AsyncMock(return_value=(False, None))
+        connector._graph_probe = probe
+        monkeypatch.setattr(module.ContainerTracker, "known", AsyncMock(return_value={_SITE_A, _SITE_C}))
+        monkeypatch.setattr(module.ContainerTracker, "remember", AsyncMock())
+
+        await connector._remove_deleted_sites()
+
+        assert connector._filtered_out_site_ids == {_SITE_C}
+        probe.assert_not_awaited()
+
+    async def test_an_included_site_an_incomplete_discovery_missed_is_unread(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from app.connectors.sources.microsoft.sharepoint_online import (
+            connector as module,
+        )
+
+        connector = _known_sites_connector((), {}, False)
+        connector.sync_filters = SimpleNamespace(get=lambda key, default=None: default)
+        monkeypatch.setattr(module.ContainerTracker, "known", AsyncMock(return_value={_SITE_C}))
+        monkeypatch.setattr(module.ContainerTracker, "remember", AsyncMock())
+
+        await connector._remove_deleted_sites()
+
+        assert connector._unread_site_ids == {_SITE_C}
+        connector.data_entities_processor.on_record_group_deleted.assert_not_awaited()
+
+    async def test_a_withdrawn_site_loses_its_records_and_delta_tokens(self) -> None:
+        connector = _known_sites_connector((), {}, True)
+        connector._forget_site = AsyncMock()
+
+        await connector._withdraw_sites({_SITE_B})
+
+        connector.data_entities_processor.on_record_group_deleted.assert_awaited_once_with(_SITE_B, "conn-sp-1")
+        connector._forget_site.assert_awaited_once_with(_SITE_B)
+
+
 class TestTokenFailure:
     async def test_a_credential_that_stops_working_is_reported_once_a_run(self) -> None:
         """Every SharePoint REST read asks for a token; the admin gets one notification, not one per read."""
-        connector = _permission_connector([])
+        connector = _permission_connector(NOT_GRANTED)
         connector.sharepoint_domain = "https://contoso.sharepoint.com"
         connector.credential = SimpleNamespace(get_token=AsyncMock(side_effect=ClientAuthenticationError("expired")))
         connector._token_failure_notified = False
@@ -680,7 +850,7 @@ class TestFilteredOutContainers:
     async def test_an_excluded_container_is_deleted_once_and_again_after_it_is_included_and_excluded_again(
         self,
     ) -> None:
-        connector = _permission_connector([])
+        connector = _permission_connector(NOT_GRANTED)
         connector.connector_id = "c1"
         connector.data_entities_processor = SimpleNamespace(on_record_group_deleted=AsyncMock())
         forgotten: list[str] = []
@@ -697,3 +867,80 @@ class TestFilteredOutContainers:
         deleted = [c.args[0] for c in connector.data_entities_processor.on_record_group_deleted.await_args_list]
         assert deleted == ["site-a", "site-b", "site-a"]
         assert forgotten == deleted
+
+
+class TestAnItemWhosePermissionsCannotBeRead:
+    """SEC-81 (1), item level: inside the bound it keeps its stored access; past it, it loses it until read again."""
+
+    @staticmethod
+    def _connector(*, stale: bool, existing: object) -> tuple[object, object]:
+        from app.config.constants.arangodb import Connectors
+        from app.connectors.core.registry.filters import FilterCollection
+        from tests.unit.connectors.sources.test_sharepoint_connector_workflow import (
+            _make_connector,
+        )
+
+        connector, dep, _dsp, _cs, tx = _make_connector()
+        connector.connector_name = Connectors.SHAREPOINT_ONLINE
+        connector.msgraph_client = MagicMock(get_signed_url=AsyncMock(return_value=None))
+        connector._drive_item_access = AsyncMock(return_value=None)
+        connector._pass_drive_date_filters = MagicMock(return_value=True)
+        connector._pass_extension_filter = MagicMock(return_value=True)
+        connector.sync_filters = FilterCollection()
+        connector.indexing_filters = FilterCollection()
+        connector._permissions_stale = stale
+        tx.get_record_by_external_id = AsyncMock(return_value=existing)
+        dep.get_record_by_external_id = AsyncMock(return_value=existing)
+        dep.get_file_record_by_id = AsyncMock(return_value=existing)
+        dep.inheritance_when_unreadable = AsyncMock(return_value=True)
+        return connector, dep
+
+    @staticmethod
+    def _stored(etag: str) -> MagicMock:
+        from app.config.constants.arangodb import ProgressStatus
+
+        existing = MagicMock(id="existing-id", external_revision_id=etag, quick_xor_hash="h", version=1,
+                             record_status=ProgressStatus.NOT_STARTED.value, is_deleted=False)
+        existing.delete_source = None
+        return existing
+
+    @pytest.mark.parametrize("etag", ["old-etag", "same-etag"], ids=["changed", "unchanged"])
+    async def test_past_the_bound_its_grants_are_replaced_by_none(self, etag: str) -> None:
+        from tests.unit.connectors.sources.test_sharepoint_connector_workflow import (
+            _make_mock_drive_item,
+        )
+
+        connector, _dep = self._connector(stale=True, existing=self._stored(etag))
+        item = _make_mock_drive_item("item-3", "plan.docx", e_tag="same-etag")
+
+        result = await connector._process_drive_item(item, "site-1", "drive-1", [])
+
+        assert result.record is not None
+        assert result.record.inherit_permissions is False
+        assert result.permissions_changed is True and result.new_permissions == []
+        assert result.permissions_known is False  # the run stays incomplete, so the next one reads it again
+
+    async def test_inside_the_bound_it_keeps_what_was_stored(self) -> None:
+        from tests.unit.connectors.sources.test_sharepoint_connector_workflow import (
+            _make_mock_drive_item,
+        )
+
+        connector, dep = self._connector(stale=False, existing=self._stored("old-etag"))
+        item = _make_mock_drive_item("item-3", "plan.docx", e_tag="new-etag")
+
+        result = await connector._process_drive_item(item, "site-1", "drive-1", [])
+
+        assert result.permissions_changed is False
+        assert result.record.inherit_permissions is True
+        dep.inheritance_when_unreadable.assert_awaited_once()
+
+    async def test_a_new_item_is_never_written_without_its_permissions(self) -> None:
+        from tests.unit.connectors.sources.test_sharepoint_connector_workflow import (
+            _make_mock_drive_item,
+        )
+
+        connector, _dep = self._connector(stale=True, existing=None)
+
+        result = await connector._process_drive_item(_make_mock_drive_item("item-9", "new.docx"), "site-1", "drive-1", [])
+
+        assert result.record is None

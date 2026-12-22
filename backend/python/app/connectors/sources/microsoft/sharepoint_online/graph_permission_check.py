@@ -6,27 +6,29 @@ added to or removed from it). Graph documents this ("to process permissions corr
 to request Sites.FullControl.All"), and a live tenant behaved so. The permission is not required: a read-only app
 keeps access correct by a full read of every library's permissions once per interval (permission_rescan_due).
 
-Listing a site's permissions (GET /sites/{id}/permissions) needs exactly that permission, and every tenant has
-a root site, so the answer depends on nothing but the grant. It counts as missing only when the root site
-itself can be read and its permissions answer 403: any other answer (throttling, a server error, a site that
-cannot be read) proves nothing, and the check says it cannot tell.
+The answer is read from the app's own Graph token: its ``roles`` claim lists the application permissions an admin
+granted. A grant on chosen sites (Sites.Selected, the root site included) shows there as Sites.Selected,
+never as Sites.FullControl.All, so it never switches the re-scan off. A token that cannot be read tells nothing.
 """
 
 from __future__ import annotations
 
 import math
 import os
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
+import jwt
+
 if TYPE_CHECKING:
-    from aiolimiter import AsyncLimiter
-    from msgraph import GraphServiceClient
+    from azure.core.credentials_async import AsyncTokenCredential
 
 GRAPH_PERMISSION = "Sites.FullControl.All"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
 PERMISSION_RESCAN_HOURS_ENV = "SHAREPOINT_PERMISSION_RESCAN_HOURS"
 DEFAULT_PERMISSION_RESCAN_HOURS = 1.0
 _MS_PER_HOUR = 3_600_000
+# Stored access not confirmed within this many re-scan intervals is withdrawn until read again.
+FRESHNESS_BOUND_INTERVALS = 2
 
 
 def permission_rescan_hours() -> float:
@@ -52,7 +54,8 @@ def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int 
     """Whether this run must read every item's permissions, as delta may have left a change to them out.
 
     Only a granted permission (False) lets delta be trusted; one that is missing or could not be told (None) is
-    read in full once the interval since the last complete full read has passed, or when there never was one.
+    read in full once the interval since the start of the last run that confirmed every item's permissions has
+    passed, or when there never was one.
     """
     if graph_missing is False:
         return False
@@ -61,17 +64,22 @@ def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int 
     return now_ms - last_rescan_at_ms >= permission_rescan_hours() * _MS_PER_HOUR
 
 
-async def graph_sites_fullcontrol_missing(client: "GraphServiceClient", rate_limiter: "AsyncLimiter") -> bool | None:
-    """True when the permission is missing, False when it is granted, None when the answer was not definite."""
+def permissions_stale(*, confirmed_at_ms: int | None, now_ms: int) -> bool:
+    """Whether the stored access is past its freshness bound: no run that confirmed every item's permissions started
+    within FRESHNESS_BOUND_INTERVALS re-scan intervals. Then what a run cannot read loses its access in PipesHub until
+    it is read again; inside the bound a throttled or failing read keeps what was stored. Never confirmed is stale."""
+    if confirmed_at_ms is None:
+        return True
+    return now_ms - confirmed_at_ms >= FRESHNESS_BOUND_INTERVALS * permission_rescan_hours() * _MS_PER_HOUR
+
+
+async def graph_sites_fullcontrol_missing(credential: "AsyncTokenCredential") -> bool | None:
+    """True when the app's Graph token does not carry the permission, False when it does, None when the token could
+    not be read. The token is the one PipesHub was just given by Microsoft, so its signature is not checked here."""
     try:
-        async with rate_limiter:
-            await client.sites.by_site_id("root").get()
+        token = (await credential.get_token(GRAPH_SCOPE)).token
+        roles = jwt.decode(token, options={"verify_signature": False}).get("roles")
     except Exception:
-        # The root site must be readable for the next answer to mean anything.
         return None
-    try:
-        async with rate_limiter:
-            await client.sites.by_site_id("root").permissions.get()
-    except Exception as e:
-        return True if getattr(e, "response_status_code", None) == HTTPStatus.FORBIDDEN else None
-    return False
+    # No roles claim, or one not shaped as a list, grants nothing.
+    return not (isinstance(roles, list) and GRAPH_PERMISSION in roles)

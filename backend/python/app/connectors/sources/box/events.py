@@ -188,7 +188,7 @@ class Revocation:
 class Classified:
     marks: list[Mark] = field(default_factory=list)
     revocation: Optional[Revocation] = None
-    delete: Optional[str] = None
+    deleted: Optional[str] = None
     # A user an event added to a group: their root is owed a read (the walk's discovery of a user's root).
     joined: Optional[str] = None
     # A user an event took a share from, or removed from a group: what their "Shared with Me" holds is owed a check.
@@ -307,7 +307,7 @@ def classify(event: Mapping[str, Any] | object, *, live: bool) -> Classified:
     if not item_id:
         return out
     if event_type == 'DELETE':
-        out.delete = item_id
+        out.deleted = item_id
         return out
     out.marks.append(Mark(
         'item', item_id, item_type, owner, actor, narrowing=event_type in _NARROWING_ITEM, replay=not live,
@@ -442,13 +442,13 @@ class EventReconciler:
                 continue
             if live:
                 # Box changed these after any read a walk of this run made of them: the apply reads them afresh.
-                self.c._forget_reads([out.delete or ''] + [m.id for m in out.marks if m.kind == 'item'])
-            if out.delete:
-                held = self.marks.pop(f"item:{out.delete}", None)
+                self.c._forget_reads([out.deleted or ''] + [m.id for m in out.marks if m.kind == 'item'])
+            if out.deleted:
+                held = self.marks.pop(f"item:{out.deleted}", None)
                 if held is not None and held.revocations:
                     # A removal not applied yet goes with the delete, in case the delete fails too.
-                    carried.setdefault(out.delete, []).extend(held.revocations)
-                deletes.append(out.delete)
+                    carried.setdefault(out.deleted, []).extend(held.revocations)
+                deletes.append(out.deleted)
                 continue
             if out.revocation is not None and await self._revoke(out.revocation) != APPLIED and out.marks:
                 # Not applied (a graph fault, or no grantee found): kept on the mark and retried first, every run,

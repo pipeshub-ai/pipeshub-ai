@@ -13,3 +13,6 @@
 /deployment/                                     @pipeshub-ai/maintainers
 /scripts/supply_chain.py                         @pipeshub-ai/maintainers
 /scripts/workflow_lint.py                        @pipeshub-ai/maintainers
+# What lets the Box and SharePoint connectors send a request that is not a read (read-only sources).
+/backend/python/app/sources/client/http/read_only.py                 @pipeshub-ai/maintainers
+/backend/python/tests/unit/connectors/test_source_read_only_calls.py @pipeshub-ai/maintainers

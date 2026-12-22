@@ -2,8 +2,8 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTestFiles": 4624,
+ "claimedTests": 50706,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3843
+  "unit": 3844
  },
  "components": [
   {
@@ -18082,15 +18082,15 @@
    "id": "LEG",
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
-   "files": 985,
-   "tests": 21031,
+   "files": 986,
+   "tests": 21039,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
     "integration-docker": 2,
     "live": 6,
     "replay": 1,
-    "unit": 966
+    "unit": 967
    },
    "testsByLevel": {
     "contract": 93,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20858
    },
    "markers": {
     "ai_agents": 6,
@@ -22446,6 +22446,12 @@
      "level": "unit",
      "markers": [],
      "tests": 14
+    },
+    {
+     "path": "backend/python/tests/unit/agents/test_read_only_sources.py",
+     "level": "unit",
+     "markers": [],
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/agents/test_run_definition.py",

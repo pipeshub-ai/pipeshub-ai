@@ -770,8 +770,9 @@ class SharePointPermissionsMixin:
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
 
     async def _site_groups_with_members(self, site: Site) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """A site's SharePoint groups with their members. A group whose members can't be read is left out
-        (its stored members stay); a group the site no longer has is written with no members."""
+        """A site's SharePoint groups with their members. A group whose members can't be read is left out (its stored
+        members stay), but past the freshness bound it is written with no members until they are read again; a group
+        the site no longer has is written with no members."""
         site_id = site.id
         site_web_url = (site.web_url or '').rstrip('/')
         if not site_web_url:
@@ -808,6 +809,8 @@ class SharePointPermissionsMixin:
                 self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
                                      sanitize_azure_error(member_error))
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
+                if getattr(self, '_permissions_stale', False):
+                    out.append((user_group, []))
                 continue
             out.append((user_group, members))
         # The site no longer has these groups: nobody is in them any more.
@@ -986,6 +989,9 @@ class SharePointPermissionsMixin:
             if isinstance(result, Exception):
                 complete = False
                 self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
+                if getattr(self, '_permissions_stale', False):
+                    # Past the freshness bound its stored members lose what it grants until they are read again.
+                    group_with_members.append((self._app_user_group(group), []))
             else:
                 group_with_members.append(result)
         if group_with_members:
@@ -1049,6 +1055,8 @@ class SharePointPermissionsMixin:
                 except Exception as e:
                     applied = False
                     self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
+                    if getattr(self, '_permissions_stale', False):
+                        refreshed.append((self._app_user_group(group), []))
             if refreshed:
                 await self.data_entities_processor.on_new_user_groups(refreshed)
             if not applied:

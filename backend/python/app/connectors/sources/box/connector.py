@@ -188,6 +188,7 @@ from app.sources.client.box.box import (
     BoxClient,
     BoxResponse,
 )
+from app.sources.client.http.read_only import ReadOnlyGuard
 from app.sources.external.box.box import BoxDataSource
 from app.utils import error_class
 from app.utils.api_call import ApiCallError
@@ -742,6 +743,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._kept_unread_this_run = False
 
         self.data_source: Optional[BoxDataSource] = None
+        # Every request to Box this connector sends passes it: only reads leave the process.
+        self._read_only = ReadOnlyGuard("Box", self.logger)
         self._executor: Optional[ThreadPoolExecutor] = None
         self.batch_size = 100
         self.max_concurrent_batches = 5
@@ -869,6 +872,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 pool_size=workers,
             )
             client = await BoxClient.build_with_config(config_obj)
+            client.get_client().read_only = self._read_only
             await client.get_client().create_client()
             if self.data_source is not None:
                 self.data_source.close()
@@ -1102,6 +1106,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._item_reads = {}
         # The scope the mixin's coverage rule reads is this run's, never one an earlier run passed to a removal.
         self._folder_scope_used = None
+        self._read_only.start_run()
         if self.data_source is not None:
             self.data_source.start_run()
 
@@ -3960,6 +3965,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             ended = False
             try:
                 await self._run_sync()
+                # A refused write fails the run even where the code above caught the refusal.
+                self._read_only.raise_if_refused()
                 ended = True
             finally:
                 await self._place_what_the_run_could_not_vouch_for(ended=ended)

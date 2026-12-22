@@ -104,3 +104,23 @@ def test_the_settings_reach_the_container(name: str) -> None:
     assert f"- {name}=${{{name}:-}}" in (DEPLOYMENT / "docker-compose/docker-compose.yml").read_text()
     assert f"\n{name}=" in (DEPLOYMENT / "docker-compose/env.template").read_text()
     assert f"- name: {name}" in (DEPLOYMENT / "helm/pipeshub-ai/templates/_helpers.tpl").read_text()
+
+
+def _standalone_compose_files() -> list[Path]:
+    """Every Compose file that runs the app on its own: it lists the app's settings itself (an overlay does not)."""
+    return sorted(
+        path for path in DEPLOYMENT.rglob("docker-compose*.y*ml")
+        if "- ALLOWED_ORIGINS=" in path.read_text() or "- TELEMETRY_COLLECTION_FLAG=" in path.read_text()
+    )
+
+
+def test_every_standalone_compose_file_is_found() -> None:
+    assert len(_standalone_compose_files()) >= 9
+
+
+@pytest.mark.parametrize("path", _standalone_compose_files(), ids=lambda p: str(p.relative_to(DEPLOYMENT)))
+def test_every_standalone_compose_file_passes_the_settings(path: Path) -> None:
+    """An install from any of them must be able to turn the switch on from its .env."""
+    text = path.read_text()
+    for name in (READ_ONLY_SOURCES_ENV, "SHAREPOINT_PERMISSION_RESCAN_HOURS"):
+        assert f"- {name}=${{{name}:-}}" in text, name

@@ -647,16 +647,20 @@ class TestASiteFilterEntryThatNamesNoSite:
         assert set(db.records) == before
         assert site_notices(synced) == []
 
-    async def test_a_site_listed_no_more_that_graph_still_has_is_kept_while_the_filter_holds(
+    async def test_an_excluded_site_that_can_no_longer_be_read_goes_even_while_the_filter_holds(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
+        """SEC-81: a held filter keeps an excluded site syncing only while it reads; kept unread, its records would
+        hold the access it had when last read."""
         api.on("GET", "/v1.0/sites", page([]))
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
         set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
 
-        unlinked = await run_full_sync(synced, db, checkpoints)
+        await run_full_sync(synced, db, checkpoints)
 
-        assert unlinked == set()
+        assert not OPS_RECORDS & set(db.records)
+        assert OPS_ID not in db.record_groups
+        assert {"i1", "i2"} <= set(db.records)
 
     async def test_a_site_removed_then_included_while_held_is_removed_again_by_a_later_exclusion(
         self, synced: Any, api: Any, db: Any,  # noqa: ANN401

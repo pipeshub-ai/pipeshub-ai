@@ -22,6 +22,7 @@ from kiota_http.kiota_client_factory import KiotaClientFactory  # type: ignore
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
+from app.sources.client.http.read_only import httpx_body
 from app.sources.client.http.send_ambiguity import (
     classify_status,
     is_unsafe,
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from kiota_abstractions.authentication import AuthenticationProvider  # type: ignore
     from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
 
+    from app.sources.client.http.read_only import ReadOnlyGuard
     from app.sources.client.resilience import ResiliencePolicy
 
 
@@ -87,32 +89,51 @@ class SendReportHandler(BaseMiddleware):
         return response
 
 
+class ReadOnlyHandler(BaseMiddleware):
+    """Refuses every attempt that is not a read (``ReadOnlyGuard``), redirects included, before it is sent."""
+
+    def __init__(self, guard: ReadOnlyGuard) -> None:
+        super().__init__()
+        self._guard = guard
+
+    @override
+    async def send(self, request: httpx.Request, transport: httpx.AsyncBaseTransport) -> httpx.Response:
+        self._guard.check(request.method, str(request.url), httpx_body(request))
+        return cast("httpx.Response", await super().send(request, transport))  # pyright: ignore[reportUnknownMemberType]
+
+
 def send_safe_graph_adapter(
-    authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None
+    authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None,
+    read_only: ReadOnlyGuard | None = None,
 ) -> HttpxRequestAdapter:
     """``HttpxRequestAdapter(authentication_provider)`` with kiota's default middleware under the send-safe rule;
-    with ``resilience`` (a syncing connector's), every attempt is paced by it."""
+    with ``resilience`` (a syncing connector's), every attempt is paced by it; with ``read_only``, every attempt
+    that is not a read is refused."""
     middleware: list[BaseMiddleware] = [
         SendSafeRetryHandler() if isinstance(handler, RetryHandler) else handler
         for handler in KiotaClientFactory.get_default_middleware(None)
     ]
     if resilience is not None:
         middleware.append(ResilienceHandler(resilience))
+    if read_only is not None:
+        middleware.append(ReadOnlyHandler(read_only))
     client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()])
     return HttpxRequestAdapter(authentication_provider=authentication_provider, http_client=client)
 
 
 def credential_graph_adapter(
-    credential: AsyncTokenCredential, *, resilience: ResiliencePolicy | None = None
+    credential: AsyncTokenCredential, *, resilience: ResiliencePolicy | None = None,
+    read_only: ReadOnlyGuard | None = None,
 ) -> HttpxRequestAdapter:
     """What ``GraphServiceClient(credential, scopes=[".default"])`` builds, through ``send_safe_graph_adapter``: for
     a connector that holds an azure-identity credential, so its sync is paced and reports its throttles too."""
     provider = AzureIdentityAuthenticationProvider(credential, scopes=[GRAPH_DEFAULT_SCOPE])
-    return send_safe_graph_adapter(provider, resilience=resilience)
+    return send_safe_graph_adapter(provider, resilience=resilience, read_only=read_only)
 
 
 __all__ = [
     "GRAPH_DEFAULT_SCOPE",
+    "ReadOnlyHandler",
     "ResilienceHandler",
     "SendReportHandler",
     "SendSafeRetryHandler",

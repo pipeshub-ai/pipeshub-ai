@@ -1,0 +1,271 @@
+"""The Box and SharePoint connectors cannot write to the source at run time, however the call is written.
+
+Each case plants a write the static check (``test_source_read_only_calls.py``) once let through, and sends it through
+the real clients these connectors build: the Microsoft Graph client with its middleware, the SharePoint REST httpx
+client, and the Box SDK client on its requests session. Every one is refused before it leaves the process, and the
+guard keeps the refusal, so a run whose code caught it still fails. Reads, the token exchange, Graph search and a
+batch of GETs still go out.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+import requests
+from azure.core.credentials import AccessToken
+from box_sdk_gen import CreateFolderParent
+from kiota_abstractions.method import Method as M
+from kiota_abstractions.request_information import RequestInformation
+from msgraph import GraphServiceClient
+from msgraph.generated.models.drive_item import DriveItem
+from requests.adapters import HTTPAdapter
+
+from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    SharePointConnector,
+)
+from app.sources.client.box.box import BoxClient, BoxRESTClientViaToken
+from app.sources.client.http.read_only import (
+    ReadOnlyGuard,
+    SourceWriteRefused,
+    reads_only,
+)
+from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
+from app.sources.external.box.box import BoxDataSource
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+GRAPH = "https://graph.microsoft.com/v1.0"
+
+
+class _Credential:
+    async def get_token(self, *_scopes: str, **_kwargs: object) -> AccessToken:
+        return AccessToken("token", int(time.time()) + 3600)
+
+
+class _Sent:
+    """The network: records what reached it and answers 200 with an empty JSON body."""
+
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str]] = []
+
+    def httpx(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append((request.method, str(request.url)))
+        return httpx.Response(200, json={"value": []})
+
+
+def _graph(guard: ReadOnlyGuard, sent: _Sent) -> GraphServiceClient:
+    """The Graph client the SharePoint connector builds, its last hop answered by ``sent``."""
+    adapter = credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
+    adapter._http_client._transport.pipeline._transport = httpx.MockTransport(sent.httpx)
+    return GraphServiceClient(request_adapter=adapter)
+
+
+def _sharepoint(guard: ReadOnlyGuard, sent: _Sent) -> SharePointConnector:
+    connector = SharePointConnector.__new__(SharePointConnector)
+    connector._read_only = guard
+    connector.client = _graph(guard, sent)
+    connector.rate_limiter = asyncio.Semaphore(1)
+    connector.logger = MagicMock()
+    return connector
+
+
+@pytest.fixture
+def guard() -> ReadOnlyGuard:
+    return ReadOnlyGuard("source", MagicMock())
+
+
+@pytest.fixture
+def sent() -> _Sent:
+    return _Sent()
+
+
+def _item(client: GraphServiceClient) -> Any:  # noqa: ANN401
+    return client.drives.by_drive_id("d").items.by_drive_item_id("i")
+
+
+async def _refused(call: Awaitable[object], guard: ReadOnlyGuard, sent: _Sent) -> None:
+    with pytest.raises(SourceWriteRefused):
+        await call
+    assert sent.requests == []
+    with pytest.raises(SourceWriteRefused):
+        guard.raise_if_refused()
+
+
+class TestGraphWritesAreRefused:
+    async def test_an_uncalled_write_method_passed_to_the_read_helper(self, guard, sent) -> None:
+        connector = _sharepoint(guard, sent)
+        await _refused(connector._graph_read(_item(connector.client).delete), guard, sent)
+
+    async def test_a_partial_of_a_write_passed_to_the_probe_that_swallows_errors(self, guard, sent) -> None:
+        connector = _sharepoint(guard, sent)
+        write = functools.partial(_item(connector.client).patch, DriveItem(name="x"))
+
+        assert await connector._graph_probe(write) == (False, None)
+
+        assert sent.requests == []
+        with pytest.raises(SourceWriteRefused, match="PATCH"):
+            guard.raise_if_refused()
+
+    async def test_a_write_reached_by_getattr(self, guard, sent) -> None:
+        client = _graph(guard, sent)
+        await _refused(getattr(_item(client), "patch")(DriveItem(name="x")), guard, sent)
+
+    async def test_a_new_list_and_a_sharing_link(self, guard, sent) -> None:
+        client = _graph(guard, sent)
+        from msgraph.generated.drives.item.items.item.create_link.create_link_post_request_body import (
+            CreateLinkPostRequestBody,
+        )
+        from msgraph.generated.models.list_ import List_
+
+        await _refused(client.sites.by_site_id("s").lists.post(List_(display_name="x")), guard, sent)
+        await _refused(_item(client).create_link.post(CreateLinkPostRequestBody(type="view")), guard, sent)
+
+    @pytest.mark.parametrize("method", [M.POST, M["PUT"], M.DELETE, M.PATCH])
+    async def test_a_hand_built_request_with_any_write_method(self, method: M, guard, sent) -> None:
+        client = _graph(guard, sent)
+        info = RequestInformation(method, f"{GRAPH}/sites/root/lists")
+        info.http_method = method
+        await _refused(client.request_adapter.send_primitive_async(info, "bytes", {}), guard, sent)
+
+    async def test_a_batch_that_holds_a_write(self, guard, sent) -> None:
+        client = _graph(guard, sent)
+        info = RequestInformation(M.POST, f"{GRAPH}/$batch")
+        body = {"requests": [{"id": "1", "method": "GET", "url": "/me"}, {"id": "2", "method": "DELETE", "url": "/x"}]}
+        info.set_stream_content(json.dumps(body).encode(), "application/json")
+        await _refused(client.request_adapter.send_primitive_async(info, "bytes", {}), guard, sent)
+
+
+class TestSharePointRestWritesAreRefused:
+    @pytest.mark.parametrize("send", [
+        lambda c, u: c.send(httpx.Request("POST", u)),
+        lambda c, u: c.request(method="POST", url=u),
+        lambda c, u: c.request("post", u),
+        lambda c, u: c.post(u, json={}),
+        lambda c, u: c.request("MERGE", u),
+    ], ids=["httpx.Request", "method keyword", "lowercase", "post", "merge"])
+    async def test_every_form(self, send: Callable[..., Awaitable[httpx.Response]], guard, sent) -> None:
+        async with guard.httpx_client() as client:
+            client._transport._inner = httpx.MockTransport(sent.httpx)
+            await _refused(send(client, "https://contoso.sharepoint.com/_api/web/lists"), guard, sent)
+
+
+class _Adapter(HTTPAdapter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[tuple[str, str]] = []
+
+    def send(self, request: requests.PreparedRequest, *_args: object, **_kwargs: object) -> requests.Response:
+        self.sent.append((request.method or "", request.url or ""))
+        response = requests.Response()
+        response.status_code, response._content = 200, b'{"id": "1", "type": "file"}'
+        response.headers["content-type"] = "application/json"
+        response.request, response.url = request, request.url or ""
+        return response
+
+
+async def _box(guard: ReadOnlyGuard) -> tuple[Any, BoxRESTClientViaToken, _Adapter]:
+    holder = BoxRESTClientViaToken("token")
+    holder.read_only = guard
+    raw = await holder.create_client()
+    session = holder.network_session.network_client.requests_session  # type: ignore[union-attr]
+    network = _Adapter()
+    session.adapters["https://"]._inner = network
+    return raw, holder, network
+
+
+def _box_refused(call: Callable[[], object], guard: ReadOnlyGuard, network: _Adapter) -> None:
+    with pytest.raises(SourceWriteRefused):
+        call()
+    assert network.sent == []
+    with pytest.raises(SourceWriteRefused):
+        guard.raise_if_refused()
+
+
+class TestBoxWritesAreRefused:
+    async def test_the_raw_client_held_in_a_variable(self, guard) -> None:
+        raw, _, network = await _box(guard)
+        _box_refused(lambda: raw.files.delete_file_by_id("1"), guard, network)
+
+    async def test_a_shared_link_create(self, guard) -> None:
+        raw, _, network = await _box(guard)
+        _box_refused(lambda: raw.shared_links_files.add_share_link_to_file("1", "shared_link"), guard, network)
+
+    async def test_an_update_that_sets_a_shared_link(self, guard) -> None:
+        raw, _, network = await _box(guard)
+        _box_refused(lambda: raw.files.update_file_by_id("1", name="x"), guard, network)
+
+    async def test_a_create(self, guard) -> None:
+        raw, _, network = await _box(guard)
+        _box_refused(lambda: raw.folders.create_folder("x", CreateFolderParent(id="0")), guard, network)
+
+    async def test_a_data_source_write_reached_by_getattr_fails_the_run_though_it_is_answered_as_a_failure(
+        self, guard
+    ) -> None:
+        _, holder, network = await _box(guard)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ds = BoxDataSource(BoxClient(holder), pool)
+            response = await getattr(ds, "files_delete_file_by_id")("1")
+
+        assert response.success is False
+        assert network.sent == []
+        with pytest.raises(SourceWriteRefused, match="DELETE"):
+            guard.raise_if_refused()
+
+
+class TestReadsStillGoOut:
+    async def test_a_graph_read_search_and_a_batch_of_gets(self, guard, sent) -> None:
+        client = _graph(guard, sent)
+        await client.sites.by_site_id("root").get()
+        info = RequestInformation(M.POST, f"{GRAPH}/$batch")
+        info.set_stream_content(json.dumps({"requests": [{"id": "1", "method": "GET", "url": "/me"}]}).encode(),
+                                "application/json")
+        await client.request_adapter.send_primitive_async(info, "bytes", {})
+        search = RequestInformation(M.POST, f"{GRAPH}/search/query")
+        search.set_stream_content(b"{}", "application/json")
+        await client.request_adapter.send_primitive_async(search, "bytes", {})
+
+        assert [m for m, _ in sent.requests] == ["GET", "POST", "POST"]
+        guard.raise_if_refused()
+
+    async def test_a_box_read(self, guard) -> None:
+        raw, _, network = await _box(guard)
+        raw.files.get_file_by_id("1")
+        assert [m for m, _ in network.sent] == ["GET"]
+        guard.raise_if_refused()
+
+    @pytest.mark.parametrize(("method", "url", "body", "read"), [
+        ("POST", "https://api.box.com/oauth2/token", b"grant_type=client_credentials", True),
+        ("POST", "https://api.box.com/oauth2/revoke", b"", False),
+        ("POST", "https://graph.microsoft.com/beta/search/query", b"{}", True),
+        ("POST", "https://graph.microsoft.com/v1.0/search/query/x", b"{}", False),
+        ("POST", "http://graph.microsoft.com/v1.0/search/query", b"{}", False),
+        ("POST", "https://evil.example/v1.0/search/query", b"{}", False),
+        ("POST", "https://graph.microsoft.com/v1.0/$batch", b"not json", False),
+        ("POST", "https://graph.microsoft.com/v1.0/$batch", None, False),
+        ("POST", "https://graph.microsoft.com/v1.0/$batch", b'{"requests": []}', False),
+        ("HEAD", "https://api.box.com/2.0/files/1", None, True),
+        ("OPTIONS", "https://api.box.com/2.0/files/1", None, False),
+    ])
+    def test_only_the_listed_posts_read(self, method: str, url: str, body: bytes | None, read: bool) -> None:
+        assert reads_only(method, url, body) is read
+
+    def test_a_refusal_logs_no_query(self, guard) -> None:
+        with pytest.raises(SourceWriteRefused):
+            guard.check("DELETE", "https://api.box.com/2.0/files/1?sig=secret")
+        assert guard.logger.log.called
+        assert "secret" not in str(guard.logger.log.call_args) + str(guard.refused)
+
+    def test_a_new_run_starts_with_no_refusal(self, guard) -> None:
+        with pytest.raises(SourceWriteRefused):
+            guard.check("PUT", "https://api.box.com/2.0/files/1")
+        guard.start_run()
+        guard.raise_if_refused()

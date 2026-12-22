@@ -7,6 +7,7 @@ databases are in-memory fakes.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import sys
@@ -80,6 +81,7 @@ from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    PERMISSION_RESCAN_SYNC_POINT_KEY,
     SharePointConnector,
     SharePointRecordType,
 )
@@ -2347,3 +2349,125 @@ class TestIndexingSwitchesReachUnchangedRecords:
         await sync_site(connector)
 
         assert not [r for batch in db.record_batches for r in batch if r.external_record_id == "pg1"]
+
+
+class TestTheFreshnessBound:
+    """SEC-81 (1): a site PipesHub cannot read keeps its access only inside two re-scan intervals from the start of
+    the last run that confirmed every item; a chosen site Graph answers 403 or 404 for is withdrawn at once. The
+    first sync stores Eng and Ops and confirms them."""
+
+    @pytest.fixture(autouse=True)
+    def hourly(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SHAREPOINT_PERMISSION_RESCAN_HOURS", raising=False)
+
+    @pytest.fixture
+    async def synced(self, connector, api, db) -> SharePointConnector:
+        serve_eng_and_ops(api)
+        await connector.run_sync()
+        assert f"{RECORDS}/o1" in stored_nodes(db)
+        return connector
+
+    @pytest.fixture
+    def removed(self, db, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        """The record groups the connector asks the processor to delete (this fake does not cascade to libraries)."""
+        asked: list[str] = []
+        delete = db.on_record_group_deleted
+
+        async def spy(external_group_id: str, connector_id: str, **kw: object) -> bool:
+            asked.append(external_group_id)
+            return await delete(external_group_id, connector_id, **kw)
+
+        monkeypatch.setattr(db, "on_record_group_deleted", spy)
+        return asked
+
+    @staticmethod
+    async def confirmed_hours_ago(connector: SharePointConnector, hours: float) -> None:
+        at = int(datetime.now(timezone.utc).timestamp() * 1000 - hours * 3_600_000)
+        await connector.drive_delta_sync_point.update_sync_point(
+            PERMISSION_RESCAN_SYNC_POINT_KEY, sync_point_data={"at": at, "keepOnFullSync": True}
+        )
+
+    @staticmethod
+    def ops_unreadable(api, status: int) -> None:
+        api.on("GET", "/v1.0/sites", page([]))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(status, "serviceNotAvailable"))
+
+    async def test_the_first_sync_confirmed_every_item_from_when_it_began(self, connector, api, checkpoints) -> None:
+        serve_eng_and_ops(api)
+        began = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        await connector.run_sync()
+
+        at = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+        assert began <= at <= int(datetime.now(timezone.utc).timestamp() * 1000)
+
+    async def test_a_site_that_fails_to_read_keeps_its_access_inside_the_bound(self, synced, api, db) -> None:
+        self.ops_unreadable(api, 503)
+        await self.confirmed_hours_ago(synced, 1.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
+            await synced.run_sync()
+
+        assert f"{RECORDS}/o1" in stored_nodes(db)
+
+    async def test_past_the_bound_a_site_that_fails_to_read_loses_its_access(self, synced, api, db, removed) -> None:
+        self.ops_unreadable(api, 503)
+        await self.confirmed_hours_ago(synced, 2.5)
+
+        with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
+            await synced.run_sync()
+
+        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert f"{RECORDS}/i1" in stored_nodes(db)
+
+    async def test_a_run_that_could_not_read_a_site_confirms_nothing(self, synced, api, checkpoints) -> None:
+        self.ops_unreadable(api, 429)
+        before = checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"]
+
+        with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
+            await synced.run_sync()
+
+        assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+    @pytest.mark.parametrize("status", [403, 404])
+    async def test_a_chosen_site_answering_403_or_404_is_withdrawn_at_once(
+        self, synced, api, db, removed, status: int
+    ) -> None:
+        synced.config_service.config["filters"] = {"sync": {"values": {
+            "site_ids": {"operator": "in", "value": [SITE_ID, OPS_ID], "type": "multiselect"},
+        }}}
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(status, "accessDenied"))
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+
+        await synced.run_sync()
+
+        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+        assert f"{RECORDS}/i1" in stored_nodes(db)
+
+    async def test_a_site_taken_out_of_the_filter_goes_while_another_chosen_site_is_unread(
+        self, synced, api, db, removed
+    ) -> None:
+        """In [Eng, a site that times out]; Ops was taken out and its grant withdrawn."""
+        unread = f"{SP_HOST},{'7' * 32},{'8' * 32}"
+        synced.config_service.config["filters"] = {"sync": {"values": {
+            "site_ids": {"operator": "in", "value": [SITE_ID, unread], "type": "multiselect"},
+        }}}
+        api.on("GET", f"/v1.0/sites/{unread}", graph_error(503, "serviceNotAvailable"))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
+
+        with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
+            await synced.run_sync()
+
+        assert OPS_ID in removed and f"{RECORD_GROUPS}/{OPS_ID}" not in stored_nodes(db)
+
+    @pytest.mark.parametrize(("hours", "members"), [(1.5, ["ana@contoso.com"]), (2.5, [])])
+    async def test_a_site_group_whose_members_fail_to_read_keeps_them_only_inside_the_bound(
+        self, synced, api, db, hours: float, members: list[str]
+    ) -> None:
+        api.on("GET", f"{OPS_REST}/sitegroups/GetById(6)/users", graph_error(503, "serviceNotAvailable"))
+        await self.confirmed_hours_ago(synced, hours)
+
+        with contextlib.suppress(SharePointSyncIncomplete):  # the run may fail; what it keeps is the point
+            await synced.run_sync()
+
+        assert db.user_groups[f"{OPS_ID}-6"] == members

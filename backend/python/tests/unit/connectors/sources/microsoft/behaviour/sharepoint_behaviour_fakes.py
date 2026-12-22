@@ -89,6 +89,11 @@ def route_sharepoint_http(monkeypatch: pytest.MonkeyPatch, stub: MicrosoftCloudS
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(f"{MODULE}.httpx", SimpleNamespace(**{**vars(httpx), "AsyncClient": _async_client}))
+    # The SharePoint REST clients are built by the read-only guard: its last hop is the stub, the guard stays in front.
+    monkeypatch.setattr(
+        "app.sources.client.http.read_only.httpx",
+        SimpleNamespace(**{**vars(httpx), "AsyncHTTPTransport": lambda *_a, **_k: httpx.MockTransport(stub)}),
+    )
     # The connector no longer imports aiohttp; kept for a module that still does.
     monkeypatch.setattr(
         f"{MODULE}.aiohttp", SimpleNamespace(**{**vars(aiohttp), "ClientSession": lambda *a, **k: _AiohttpSession(stub)}),
