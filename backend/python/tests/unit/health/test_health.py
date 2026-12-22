@@ -153,7 +153,7 @@ class TestHealthCheckConnectorService:
                 await Health.health_check_connector_service(container)
 
     @pytest.mark.asyncio
-    async def test_connection_error_attempt_is_info_and_exhaustion_is_error(self):
+    async def test_connection_error_attempt_is_info_and_exhaustion_is_error(self) -> None:
         """A refused connection is one retried attempt (INFO); only exhaustion is an ERROR."""
         container = _make_container()
         logger = container.logger.return_value
@@ -184,7 +184,7 @@ class TestHealthCheckConnectorService:
         logger.error.assert_called_once_with(f"❌ {expected}")
 
     @pytest.mark.asyncio
-    async def test_non_200_answer_keeps_warning(self):
+    async def test_non_200_answer_keeps_warning(self) -> None:
         """A connector that answers with a non-200 status is still a WARNING per attempt."""
         container = _make_container()
         logger = container.logger.return_value
