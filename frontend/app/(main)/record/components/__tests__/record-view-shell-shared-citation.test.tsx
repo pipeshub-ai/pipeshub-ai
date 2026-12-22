@@ -54,7 +54,10 @@ vi.mock('@/lib/record-content', async () => {
 
 import { RecordViewShell } from '../record-view-shell';
 import RecordPage from '../../page';
-import { blockIndexFromHash, citationFromPosition } from '../../hooks/use-shared-citation';
+import { BLOCK_RETRY_DELAYS_MS, blockIndexFromHash, citationFromPosition } from '../../hooks/use-shared-citation';
+
+/** A failed call as the API client rejects it. */
+const refused = (statusCode: number) => ({ type: statusCode === 404 ? 'NOT_FOUND' : 'SERVER_ERROR', message: 'x', statusCode });
 
 beforeAll(() => {
   URL.createObjectURL = () => 'blob:x';
@@ -94,11 +97,46 @@ describe('a pasted citation link', () => {
     await waitFor(() => expect(env.rendered.length).toBeGreaterThan(0));
     expect(env.position).not.toHaveBeenCalled();
     cleanup();
+    env.rendered.length = 0;
     window.location.hash = '#blockIndex=2';
-    env.position.mockRejectedValue(new Error('404'));
+    env.position.mockRejectedValue(refused(404));
     render(<Theme><RecordViewShell recordId="r1" /></Theme>);
     await waitFor(() => expect(env.position).toHaveBeenCalled());
-    expect(env.rendered.at(-1)?.activeCitationId ?? null).toBeNull();
+    await waitFor(() => expect(env.rendered.length).toBeGreaterThan(0));
+    await new Promise((r) => setTimeout(r, BLOCK_RETRY_DELAYS_MS[0] + 100));
+    // The second mount's own preview, with no citation; a refusal is not asked again.
+    expect(env.rendered.at(-1)).toMatchObject({ activeCitationId: null, citations: undefined });
+    expect(env.position).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again after a failed read, then opens at the block', async () => {
+    window.location.hash = '#blockIndex=5';
+    env.position.mockRejectedValueOnce(refused(500)).mockResolvedValue({ recordId: 'r1', blockIndex: 5, pageNum: [4], text: 'Dose' });
+    render(<Theme><RecordViewShell recordId="r1" /></Theme>);
+    await waitFor(() => expect(env.rendered.at(-1)?.activeCitationId).toBe('shared-link'), { timeout: 3000 });
+    expect(env.position).toHaveBeenCalledTimes(2);
+  });
+
+  it('follows a link pasted over the open record: only the fragment changes', async () => {
+    window.location.hash = '#blockIndex=2';
+    env.position.mockImplementation(async (_r: string, n: number) => ({ recordId: 'r1', blockIndex: n, pageNum: [n], text: `block ${n}` }));
+    render(<Theme><RecordViewShell recordId="r1" /></Theme>);
+    await waitFor(() => expect(env.rendered.at(-1)?.citations).toEqual([expect.objectContaining({ content: 'block 2' })]));
+    window.location.hash = '#blockIndex=5';
+    await waitFor(() => expect(env.rendered.at(-1)?.citations).toEqual([expect.objectContaining({ content: 'block 5', pageNumbers: [5] })]));
+    window.location.hash = '';
+    await waitFor(() => expect(env.rendered.at(-1)?.activeCitationId ?? null).toBeNull());
+    expect(env.position.mock.calls).toEqual([['r1', 2], ['r1', 5]]);
+  });
+
+  it('hands the preview the same citations on a re-render, so a page turn does not jump back to the cited page', async () => {
+    window.location.hash = '#blockIndex=5';
+    env.position.mockResolvedValue({ recordId: 'r1', blockIndex: 5, pageNum: [4], text: 'Dose' });
+    const view = render(<Theme><RecordViewShell recordId="r1" /></Theme>);
+    await waitFor(() => expect(env.rendered.at(-1)?.activeCitationId).toBe('shared-link'));
+    const before = env.rendered.at(-1)?.citations;
+    view.rerender(<Theme><RecordViewShell recordId="r1" /></Theme>);
+    expect(env.rendered.at(-1)?.citations).toBe(before);
   });
 });
 

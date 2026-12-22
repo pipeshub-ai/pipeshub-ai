@@ -30,6 +30,18 @@ describe('a citation keeps its sheet and slide', () => {
     expect(citations['streaming-2']).toMatchObject({ slideNumber: 3 });
   });
 
+  it('names a slide by its slide number even when its page number differs or is missing', () => {
+    const raw = [
+      { citationId: 'a', citationData: { _id: 'a', content: 'x', chunkIndex: 1, citationType: 'v', metadata: { ...slide, pageNum: [2], slideNumber: 3 } } },
+      { citationId: 'b', citationData: { _id: 'b', content: 'x', chunkIndex: 2, citationType: 'v', metadata: { ...slide, pageNum: [null], slideNumber: 4 } } },
+    ] as unknown as CitationApiResponse[];
+    const { citations } = buildCitationMapsFromApi(raw);
+    expect([citations.a.pageNum, citations.a.slideNumber]).toEqual([[3], 3]);
+    expect([citations.b.pageNum, citations.b.slideNumber]).toEqual([[4], 4]);
+    const streamed = buildCitationMapsFromStreaming([{ content: 'x', chunkIndex: 1, citationType: 'v', metadata: { ...slide, pageNum: [2], slideNumber: 3 } }] as unknown as StreamingCitationData[]);
+    expect(streamed.citations['streaming-1'].pageNum).toEqual([3]);
+  });
+
   it('drops a malformed sheet or slide rather than open the wrong place', () => {
     const raw = [{ citationId: 'c', citationData: { _id: 'c', content: 'x', chunkIndex: 1, citationType: 'v', metadata: { ...row, sheetName: '', sheetNum: 0, slideNumber: 'three' } } }] as unknown as CitationApiResponse[];
     const c = buildCitationMapsFromApi(raw).citations.c;

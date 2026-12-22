@@ -84,6 +84,7 @@ type ViewerAction =
   | { type: 'SET_WORKBOOK_DATA'; data: WorkbookData; sheets: string[] }
   | { type: 'SET_SELECTED_SHEET'; sheet: string }
   | { type: 'SET_HIGHLIGHT'; row: number | null; citationId: string | null; pulse: boolean }
+  | { type: 'END_PULSE'; row: number; citationId: string }
   | { type: 'RESET' };
 
 const INITIAL_STATE: ViewerState = {
@@ -120,6 +121,11 @@ function viewerReducer(state: ViewerState, action: ViewerAction): ViewerState {
         selectedCitation: action.citationId,
         highlightPulse: action.pulse,
       };
+    case 'END_PULSE':
+      // Only the highlight that pulsed: a sheet change in between cleared it, and it stays cleared.
+      return state.highlightedRow === action.row && state.selectedCitation === action.citationId
+        ? { ...state, highlightPulse: false }
+        : state;
     case 'RESET':
       return { ...INITIAL_STATE };
     default:
@@ -523,7 +529,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
 
       // Auto-dismiss pulse after animation
       setTimeout(() => {
-        dispatch({ type: 'SET_HIGHLIGHT', row: rowNum, citationId, pulse: false });
+        dispatch({ type: 'END_PULSE', row: rowNum, citationId });
       }, 700);
     },
     [],

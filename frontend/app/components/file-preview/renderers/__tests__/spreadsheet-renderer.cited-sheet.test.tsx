@@ -84,6 +84,26 @@ describe('the reader moves between sheets while a citation is active', () => {
   });
 });
 
+describe('a sheet change while the cited row still pulses', () => {
+  it('leaves the same row number on the newly opened sheet unmarked', async () => {
+    const bytes = workbook();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, arrayBuffer: async () => bytes })));
+    const citation = { id: 'c1', content: 'summary-2', paragraphNumbers: [3], sheetName: 'Summary', sheetNum: 1 };
+    const { container } = render(
+      <Theme>
+        <SpreadsheetRenderer fileUrl="blob:x" fileName="s.xlsx" citations={[citation]} activeCitationId="c1" />
+      </Theme>,
+    );
+    const lit = () => [...container.querySelectorAll('tr')].filter((r) => r.style.backgroundColor === 'rgba(16, 185, 129, 0.25)');
+    await waitFor(() => expect(lit().map((r) => r.textContent)).toEqual([expect.stringContaining('summary-2')]));
+    fireEvent.click(screen.getByText('Stock'));
+    await waitFor(() => expect(screen.getByText('stock-2')).toBeTruthy());
+    // Past the pulse's end (700 ms): its timer must not mark row 3 of the sheet the reader moved to.
+    await new Promise((r) => setTimeout(r, 900));
+    expect(lit()).toEqual([]);
+  });
+});
+
 describe('the same row number on several sheets', () => {
   it('only the cited sheet marks its row', async () => {
     const bytes = workbook(['Summary', 'Stock', 'Archive']);

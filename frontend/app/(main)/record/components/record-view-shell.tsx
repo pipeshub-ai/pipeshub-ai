@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertDialog, Box, Flex, Text, IconButton, Button, Tooltip } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
@@ -96,6 +96,8 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const { appearance } = useThemeAppearance();
   const previewHostRef = useRef<HTMLDivElement>(null);
   const sharedCitation = useSharedCitation(recordId);
+  // One array per citation: a new one each render would send the PDF back to the cited page on every page turn or zoom.
+  const sharedCitations = useMemo(() => (sharedCitation ? [sharedCitation] : undefined), [sharedCitation]);
 
   const [recordDetails, setRecordDetails] = useState<RecordDetailsResponse | null>(null);
   const [fileName, setFileName] = useState('');
@@ -758,7 +760,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   rangeSource={rangeSource}
                   webUrl={webUrl}
                   pagination={paginationControls}
-                  citations={sharedCitation ? [sharedCitation] : undefined}
+                  citations={sharedCitations}
                   activeCitationId={sharedCitation?.id ?? null}
                 />
               </div>

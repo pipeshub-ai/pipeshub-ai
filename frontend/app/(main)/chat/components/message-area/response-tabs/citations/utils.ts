@@ -176,13 +176,18 @@ const personOf = (value: unknown): CitationData['author'] => {
 const epochOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
 /** Where in a spreadsheet or deck the citation is, when the server says: its sheet, or its slide. */
-export function positionOf(metadata: unknown): Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber'> {
+export function positionOf(metadata: unknown): Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> {
   const m = (metadata ?? {}) as Record<string, unknown>;
   const positive = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
-  const out: Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber'> = {};
+  const out: Pick<CitationData, 'sheetName' | 'sheetNum' | 'slideNumber' | 'pageNum'> = {};
   if (typeof m.sheetName === 'string' && m.sheetName) out.sheetName = m.sheetName;
   if (positive(m.sheetNum)) out.sheetNum = positive(m.sheetNum);
-  if (positive(m.slideNumber)) out.slideNumber = positive(m.slideNumber);
+  const slide = positive(m.slideNumber);
+  if (slide) {
+    // A deck's page is its slide (its page in the converted PDF): every badge and the preview read the one number.
+    out.slideNumber = slide;
+    out.pageNum = [slide];
+  }
   return out;
 }
 
