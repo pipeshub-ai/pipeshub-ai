@@ -110,7 +110,9 @@ function servedRoutes(): string[] {
   // does not; the agent-harness routes this test reads are mounted by the app itself.
   singletons.stub(editionBoot, 'mountRoutes');
   // configureRoutes starts the service watcher; its timer would outlive this test and call real URLs.
-  singletons.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
+  singletons
+    .stub(healthRoutes, 'watchServiceOutages')
+    .returns(undefined as never);
   // Every DI container the Application reads (any field named *Container) is the stub,
   // so a container added to app.ts later needs no change here.
   const server = new Proxy(Object.create(Application.prototype) as Record<string, unknown>, {

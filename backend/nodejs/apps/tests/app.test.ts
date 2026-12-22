@@ -356,7 +356,8 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
     // configureRoutes reads it to start the service watcher.
-    if (name === 'token') c.bind('AppConfig').toConstantValue(createMockAppConfig());
+    if (name === 'token')
+      c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }
