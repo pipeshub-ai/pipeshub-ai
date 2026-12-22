@@ -641,3 +641,22 @@ async def test_a_pass_that_fails_after_its_give_ups_still_alerts(
     # The two give-ups on the first page are saved as reported, so this pass is the only one that can alert on them.
     logged_line(caplog.records, logging.ERROR, "points_repair.given_up_surge")
     assert sorted(sweep.state()["reported"]) == ["r0", "r1"]
+
+
+async def test_a_report_evicted_from_tried_by_a_failed_write_is_not_repeated(
+    sweep: Sweep, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(points_repair, "TRIED_CAP", 1)
+    sweep.graph.records["r1"] = record("r1", "v1")
+    await sweep.run()
+    sweep.graph.records["r1"]["indexingStatus"] = "COMPLETED"
+    sweep.graph.records["r2"] = record("r2", "v2")
+
+    with caplog.at_level(logging.WARNING, logger="repair"):
+        sweep.kv.refuse_writes = True
+        with pytest.raises(ConfigStoreUnavailable):
+            await sweep.run(now=NOW + HOUR_MS)  # reports r1, then requeuing r2 evicts r1 from tried; the write fails
+        sweep.kv.refuse_writes = False
+        await sweep.run(now=NOW + 2 * HOUR_MS)  # the stored tried map still holds r1 at the revision reported
+
+    assert len([r for r in caplog.records if "points_repair.given_up: record r1" in r.getMessage()]) == 1

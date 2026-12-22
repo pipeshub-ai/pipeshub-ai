@@ -362,8 +362,9 @@ async def _save(
     tried: dict[str, str], reported: dict[str, str],
 ) -> None:
     kept = {k: v for k, v in reported.items() if tried.get(k) == v}
-    # Remembered until a write lands: a failed one (raised) must not make the next pass report these again.
-    _unsaved_reported[org_id] = kept
+    # Remembered until a write lands: a failed one (raised) must not make the next pass report these again. All of them, not
+    # only those still in tried: the stored tried map, unchanged by the failed write, may still hold one this pass evicted.
+    _unsaved_reported[org_id] = dict(reported)
     await config_service.update_config(
         state_key(org_id), lambda _current: {
             "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried, "reported": kept,
