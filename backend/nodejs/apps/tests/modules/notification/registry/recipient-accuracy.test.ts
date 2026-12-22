@@ -6,10 +6,19 @@ import {
   forOrg,
   getCurrentOrgId,
 } from '../../../../src/libs/context/orgContext';
+import * as groupRepo from '../../../../src/libs/repositories/group';
 import * as userRepo from '../../../../src/libs/repositories/user';
-import { USER_ROLE_CHANGED_ADMINS } from '../../../../src/modules/notification/registry/account-events';
+import {
+  GROUP_MEMBER_ADDED,
+  GROUP_MEMBER_REMOVED,
+  groupsBeforeChange,
+  notifyGroupMembership,
+} from '../../../../src/modules/notification/registry/group-events';
 import { NotificationEmitter } from '../../../../src/modules/notification/registry/notification-emitter';
-import { resetNotifier } from '../../../../src/modules/notification/registry/notifier';
+import {
+  resetNotifier,
+  setNotifier,
+} from '../../../../src/modules/notification/registry/notifier';
 import { buildNotificationRegistry } from '../../../../src/modules/notification/registry/shared-events';
 import { userRepositoryEmails } from '../../../../src/modules/notification/service/registry-email.dispatcher';
 
@@ -49,20 +58,48 @@ describe('notification recipients and context', () => {
       logger,
       () => true,
       {
-        NOTIFICATION_EVENTS_LIVE: USER_ROLE_CHANGED_ADMINS,
+        NOTIFICATION_EVENTS_LIVE: GROUP_MEMBER_ADDED,
       },
     );
     const input = {
       orgId: 'org-b',
       recipientUserIds: ['u'],
-      data: { subjectId: 'u', previousRole: 'a', role: 'b', bucket: 1 },
+      data: { groupId: 'g', groupName: 'G', bucket: 1 },
     };
-    expect(await emitter.emit(USER_ROLE_CHANGED_ADMINS, input)).to.equal(true);
+    expect(await emitter.emit(GROUP_MEMBER_ADDED, input)).to.equal(true);
     expect(
       await forOrg('org-a', 'test', () =>
-        emitter.emit(USER_ROLE_CHANGED_ADMINS, input),
+        emitter.emit(GROUP_MEMBER_ADDED, input),
       ),
     ).to.equal(true);
     expect(seen).to.deep.equal(['org-b', 'org-b']);
+  });
+
+  it('tells only the people a membership change really touched', async () => {
+    sinon.stub(groupRepo, 'getGroupRepository').returns({
+      getLive: async () => ({ _id: 'g1', name: 'Sales', users: ['in'] }),
+    } as any);
+    const emit = sinon.stub().resolves(true);
+    setNotifier(() => ({ emit }) as any);
+    const before = await groupsBeforeChange('o', ['g1']);
+
+    await notifyGroupMembership(GROUP_MEMBER_ADDED, 'o', before, ['in', 'new']);
+    await notifyGroupMembership(GROUP_MEMBER_REMOVED, 'o', before, [
+      'in',
+      'stranger',
+    ]);
+
+    expect(
+      emit.getCalls().map((c) => c.args[1].recipientUserIds),
+    ).to.deep.equal([['new'], ['in']]);
+  });
+
+  it('tells nobody when the groups cannot be read', async () => {
+    sinon.stub(groupRepo, 'getGroupRepository').returns({
+      getLive: async () => {
+        throw new Error('down');
+      },
+    } as any);
+    expect(await groupsBeforeChange('o', ['g1'])).to.deep.equal([]);
   });
 });

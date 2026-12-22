@@ -114,6 +114,30 @@ async def test_a_failed_reflection_call_is_logged_with_its_attempt(log) -> None:
     assert_text_free(log.records, *SENTINELS)
 
 
+async def test_reflections_that_all_hit_a_refused_key_end_with_a_warning(log) -> None:
+    # The first answer does not parse; each reflection call is then refused on the key.
+    llm = _structured_llm(AIMessage(content="not json"), openai_error(401), openai_error(401))
+
+    assert await _structured(llm, max_retries=2) is None
+
+    ends = ("structured_llm.failed", "All reflection attempts failed")
+    lines = [(r.getMessage(), r.levelno) for r in log.records if r.getMessage() in ends]
+    assert lines == [
+        ("structured_llm.failed", logging.ERROR),    # the org's first refusal this hour
+        ("structured_llm.failed", logging.WARNING),
+        ("All reflection attempts failed", logging.WARNING),  # the refusals already alerted
+    ]
+
+
+async def test_reflections_that_failed_for_another_reason_end_with_an_error(log) -> None:
+    llm = _structured_llm(AIMessage(content="not json"), openai_error(401), AIMessage(content='{"wrong": 1}'))
+
+    assert await _structured(llm, max_retries=2) is None
+
+    [summary] = [r for r in log.records if r.getMessage() == "All reflection attempts failed"]
+    assert summary.levelno == logging.ERROR
+
+
 async def test_a_reflection_answer_that_does_not_fit_stays_a_warning_without_it(log) -> None:
     llm = _structured_llm(AIMessage(content="not json"), AIMessage(content=f'{{"wrong": "{MARK}"}}'))
 

@@ -39,7 +39,12 @@ from app.utils.aimodels import (
     is_multimodal_llm,
 )
 from app.utils.env_config import env_int, env_positive_int
-from app.utils.error_class import log_failure
+from app.utils.error_class import (
+    classify_error,
+    key_refusal_level,
+    log_failure,
+    model_key_level,
+)
 from app.utils.is_truncated import is_truncated
 from app.utils.llm import (
     LLMUnavailableError,
@@ -835,7 +840,7 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                             # One page the model cannot read must not cost the document.
                             log_failure(
                                 self.logger, "vlm_ocr.page_failed", e, include_error_text=False,
-                                page=page_number, attempts=attempt + 1,
+                                level=model_key_level(classify_error(e)), page=page_number, attempts=attempt + 1,
                             )
                             return unread(page, page_number, "", e)
                 raise AssertionError("unreachable: the last attempt returns")
@@ -913,7 +918,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
         if pages and last_unreadable is not None and unreadable_count == len(pages):
             # Every page yielding no text at all (no rendered images, every answer a loop) is
             # systemic: an empty document would be indexed as a success. Fail the record.
-            self.logger.error("❌ VLM OCR could not read any of the %d pages", len(pages))
+            self.logger.log(key_refusal_level(last_unreadable) or logging.ERROR,
+                            "VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
 
         doc_markdown = "\n\n---\n\n".join([page["markdown"] for page in pages_results])

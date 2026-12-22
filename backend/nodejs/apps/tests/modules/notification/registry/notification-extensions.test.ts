@@ -39,9 +39,9 @@ describe('notification extensions', () => {
   it('has the shared kinds and no duplicate type', () => {
     const types = SHARED_NOTIFICATION_EVENTS.map((e) => e.type);
     expect(new Set(types).size).to.equal(types.length);
-    expect(
-      buildNotificationRegistry().get('auth.passwordChanged'),
-    ).to.not.equal(undefined);
+    expect(buildNotificationRegistry().get('group.deleted')).to.not.equal(
+      undefined,
+    );
   });
 
   it('adds the kinds a host registers', () => {

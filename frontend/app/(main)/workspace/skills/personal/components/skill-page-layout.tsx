@@ -6,7 +6,6 @@ import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Box, Button, Callout, Flex, Grid, Heading, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { WorkspaceHeaderIconButton } from '../../../components';
 import type { SkillMetadata } from '../types';
 import type { SkillsPageAction } from './skills-page-extras';
@@ -91,7 +90,6 @@ export function SkillPageLayout({
             <Heading size="5" weight="medium" style={{ color: 'var(--gray-12)' }}>
               {t('workspace.skills.title')}
             </Heading>
-            <BetaBadge />
           </Flex>
           <Text size="2" style={{ color: 'var(--gray-11)' }}>
             {t('workspace.skills.subtitle')}

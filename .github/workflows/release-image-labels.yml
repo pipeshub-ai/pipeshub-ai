@@ -1,0 +1,83 @@
+name: Release — published image labels
+
+# Every image the release workflow publishes says which release it is: the `org.opencontainers.image.version`
+# label, set from the same build argument as the APP_VERSION the app reads to know its own version. Without them
+# the app cannot tell an update is available, so the update notice and the one-click upgrade stay off on every
+# install of that image.
+#
+# Images pushed by hand have gone out without it (1.1.0 and 1.3.0, each after its release run failed). This
+# checks the newest release tag's images, and :latest and :slim, every three hours, and opens an issue when one is
+# wrong. The fix is never another hand push: re-run the release (RELEASE.md, When a gate fails).
+
+on:
+  schedule:
+    # Every three hours: a hand push is caught the same day. Four registry lookups a run.
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-labels
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the published labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      IMAGE: pipeshubai/pipeshub-ai
+      TITLE: Published app images do not say which release they are
+    steps:
+      - name: Check the tags of the latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The newest stable release tag: a tag push is what publishes, and a GitHub release can lag behind it.
+          version="$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" --jq '.[].ref' \
+            | sed -n 's|^refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -V | tail -n 1)"
+          [ -n "$version" ] || { echo "::error::no release tag found"; exit 1; }
+          wrong=()
+          unread=()
+          for tag in "$version" "${version}-slim" latest slim; do
+            # One version per platform; every platform must carry the release's.
+            if ! found="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Image}}' \
+                | python3 -I -c 'import json,sys
+          d = json.load(sys.stdin)
+          imgs = d.values() if "config" not in d else [d]
+          print(" ".join(sorted({(i.get("config", {}).get("Labels") or {}).get("org.opencontainers.image.version") or "(none)" for i in imgs})))')"; then
+              unread+=("${IMAGE}:${tag}")
+              continue
+            fi
+            echo "${IMAGE}:${tag} -> ${found}"
+            [ "$found" = "$version" ] || wrong+=("\`${IMAGE}:${tag}\` says \`${found}\`")
+          done
+          if [ "${#wrong[@]}" -eq 0 ]; then
+            # Not read is not verified: the run fails, without an issue, as a registry error may clear by the next run.
+            if [ "${#unread[@]}" -gt 0 ]; then
+              echo "::error::could not read $(printf '%s ' "${unread[@]}")- not checked; a missing tag stays red until it is published"
+              exit 1
+            fi
+            echo "Every tag says ${version}."
+            exit 0
+          fi
+          body="$(printf '%s\n' \
+            "The newest release tag is v${version}, but these tags do not say so in \`org.opencontainers.image.version\`:" "" \
+            "$(printf -- '- %s\n' "${wrong[@]}")" "" \
+            "An image the release workflow did not build for this version carries no version or another one, and the same build argument sets the APP_VERSION the app reads: installs of an image with none get no update notice and no one-click upgrade. Most likely they were pushed by hand, or \`latest\`/\`slim\` still point at an earlier release." \
+            "Republish through the release workflow, not by hand: see \`deployment/docker-compose/RELEASE.md\`, When a gate fails." "" \
+            "Found by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}")"
+          open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body" >/dev/null
+          fi
+          echo "::error::$(printf '%s; ' "${wrong[@]}")"
+          exit 1

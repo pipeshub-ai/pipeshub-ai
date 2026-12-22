@@ -608,4 +608,4 @@ class TestAFailureIsLoggedOnce:
         with patch.object(fake, "get", side_effect=ConnectionError("etcd down")):
             assert await store.get_key("/k") is None
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
