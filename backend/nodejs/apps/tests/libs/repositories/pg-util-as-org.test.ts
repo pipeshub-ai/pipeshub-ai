@@ -12,6 +12,7 @@ import {
   system,
 } from '../../../src/libs/context/orgContext'
 import { asOrg } from '../../../src/libs/repositories/pg-util'
+import { envGuard } from '../../helpers/env-guard'
 
 const A = 'aaaaaaaaaaaaaaaaaaaaaaaa'
 const B = 'bbbbbbbbbbbbbbbbbbbbbbbb'
@@ -25,12 +26,14 @@ const org = (): Promise<string | undefined> => Promise.resolve(getCurrentOrgId()
 const refusal = (fn: () => Promise<unknown>): Promise<unknown> => Promise.resolve().then(fn).catch((e: unknown) => e)
 
 describe('asOrg: a unit of work keeps the organisation it is bound to', () => {
+  const env = envGuard()
   beforeEach(() => {
+    env.snapshot()
     process.env.PG_JOBS_URL = 'in-test'
     configurePg(new PgRuntime({ pool: new FakePool(), jobsPool: new FakePool(), defaultService: 'node', sleep: async () => {} }))
   })
   afterEach(() => {
-    delete process.env.PG_JOBS_URL
+    env.restore()
     configurePg(undefined)
   })
 
