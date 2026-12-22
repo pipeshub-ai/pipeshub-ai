@@ -100,9 +100,11 @@ frontend vitest and Node mocha; `scripts/verify.sh --list` shows what would run.
    rows; the upgrade suite with runs in flight; isolation lane once QA-25's runner exists (until then the release
    notes say runc only was verified).
 5. **Counts only grow** (the execution plan §5 regression rule): a test removed must be named in the PR with the test
-   that replaces it. A test function removed shows in the diff of its own test file; a test file removed, moved or
-   re-marked shows as its line leaving `generated/inventory.md`, which `scripts/harness_test_inventory.py --check`
-   keeps current. To compare totals, run `--counts` on the PR and on its base.
+   that replaces it. A test function removed shows in the diff of its own test file. A test file removed or moved, or
+   one whose recorded level or file-level markers change, shows in its line of `generated/inventory.md`, which
+   `scripts/harness_test_inventory.py --check` keeps current; `skip`, `skipif` and `xfail` are not recorded, so
+   skipping a test leaves that line as it was. To compare totals, run `--counts` on the PR and on its base; a base
+   older than `--counts` has the total as `claimedTests` in its committed `generated/inventory.json`.
 6. **Skips:** a real-service lane fails on any skip (backend matrix rule; `PXH_REQUIRE_DOCKER=1` for Docker). A
    platform skip (no `runsc`, no KVM) is allowed only with a reason string naming the
    lane that runs the case.
@@ -155,6 +157,8 @@ Lanes that call a real model run only where an operator supplies a key and opts 
 - Every lane uploads junit XML; the nightly summary lists failures by component (path → component via
   `data/components.json`).
 - `generated/inventory.md` is regenerated in the PR that adds, moves or re-marks a test file; `--check` fails a stale one (QA-35).
-  It holds no counts, so adding a test to an existing file leaves it unchanged; `--check` prints the totals in the CI log.
+  It holds no counts, so a test added to an existing file leaves it unchanged unless the test changes the file's
+  recorded level or markers (a first `@pytest.mark.slow`, say), which needs a regeneration that `--check` enforces.
+  `--check` prints the totals in the CI log.
 - The e2e lanes write one line per row: row id, stack, oracle expectation, observed route, card, outcome, effects,
   pass or fail, so a red row shows which factor combination broke.
