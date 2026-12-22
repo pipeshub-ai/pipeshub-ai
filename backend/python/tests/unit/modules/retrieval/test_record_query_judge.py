@@ -219,9 +219,10 @@ async def test_the_call_opens_its_scope_and_names_every_candidate_it_reads_prune
             return await super().ainvoke(messages, config)
 
     ledger = _Recording()
-    model = _Scoped(_reply({"id": "c1", "verdict": "contradicts", "quote": "is assigned to Ann"}))
+    model = _Scoped(_reply({"id": "c2", "verdict": "contradicts", "quote": "is assigned to Ann"}))
     with bind_ledger(ledger):
-        await judge.judge(_getter(model), CONDITIONS, _cands(2))
+        outcome = await judge.judge(_getter(model), CONDITIONS, _cands(2))
+    assert outcome.of("r1") is Verdict.CONTRADICTS
     assert ledger.calls == [("record_judge", CallKind.INSIDE_TOOL)]
     assert sorted(ledger.shown_records) == ["r0", "r1"]
     assert [(s.site, s.kind) for s in scopes] == [("record_judge", CallKind.INSIDE_TOOL)]
