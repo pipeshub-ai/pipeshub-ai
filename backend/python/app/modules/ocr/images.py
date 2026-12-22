@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 from app.config.file_types import FILE_TYPES, Route
 from app.modules.ocr.pipeline import _document_slot, _in_worker
 from app.modules.ocr.result import MEMORY_LIMIT
+from app.utils.image_utils import eight_bit_on_white
 
 if TYPE_CHECKING:
     import logging
@@ -63,16 +64,9 @@ class ImageText:
 
 def _ocr_ready(picture: Any, max_ocr_mpixels: float) -> Any:  # noqa: ANN401 - PIL images
     """The current frame of ``picture`` as an upright 8-bit RGB image on white, no larger than the OCR raster."""
-    from PIL import Image, ImageOps
+    from PIL import ImageOps
 
-    frame = ImageOps.exif_transpose(picture) or picture.copy()
-    if frame.mode in ("I;16", "I;16L", "I;16B", "I;16N", "I"):
-        # 16-bit grey: scale to 8 bits, so text and background keep their contrast instead of clipping to white.
-        frame = frame.convert("I").point(lambda v: v * (1 / 257)).convert("L")
-    if frame.mode in ("RGBA", "LA", "PA") or (frame.mode == "P" and "transparency" in frame.info):
-        rgba = frame.convert("RGBA")
-        frame = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
-    frame = frame.convert("RGB")
+    frame = eight_bit_on_white(ImageOps.exif_transpose(picture) or picture.copy()).convert("RGB")
     pixels = frame.width * frame.height
     limit = max_ocr_mpixels * 1_000_000
     if pixels > limit:

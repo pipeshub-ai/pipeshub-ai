@@ -18,6 +18,7 @@ from app.utils.env_utils import env_int
 from app.utils.image_utils import (
     INDEX_IMAGE_LONG_EDGE_PX,
     INDEX_RECORD_IMAGE_BYTES,
+    eight_bit_on_white,
     fit_image_for_index,
     get_extension_from_mimetype,
     supported_mime_types,
@@ -66,12 +67,10 @@ def _png_data_uri(frame: Any) -> str:  # noqa: ANN401 - a Pillow image, imported
     """``frame`` as a PNG data URI no larger than indexing keeps, in a mode a vision model reads."""
     from PIL import Image
 
-    if frame.mode.startswith("I;16"):  # 16-bit greys: an 8-bit conversion clips them to white
-        frame = frame.convert("I").point(lambda v: v / 256).convert("L")
-    alpha = "A" in frame.mode or "transparency" in frame.info
+    flat = eight_bit_on_white(frame)
     # A copy in every case (the frame is the open TIFF, seeked); a bilevel scan becomes grey, so shrinking it keeps
     # its text instead of dropping pixels.
-    ready = frame.convert("L" if frame.mode in ("1", "L") else "RGBA" if alpha else "RGB")
+    ready = flat.convert("L" if flat.mode in ("1", "L") else "RGB")
     ready.thumbnail((INDEX_IMAGE_LONG_EDGE_PX, INDEX_IMAGE_LONG_EDGE_PX), Image.LANCZOS)
     buffer = io.BytesIO()
     ready.save(buffer, format="PNG")
