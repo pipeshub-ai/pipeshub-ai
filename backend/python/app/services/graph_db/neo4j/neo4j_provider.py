@@ -275,6 +275,7 @@ from app.services.graph_db.common.utils import (
     TRASHED_EXTERNAL_ID_PREFIX,
     EntityCandidateRows,
     PermittedEntityRows,
+    agent_refs_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -456,6 +457,7 @@ from app.services.graph_db.vector_membership_queries import (
     can_use_membership_cleanup,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, shown_id
@@ -14201,23 +14203,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         )
         return int((results or [{}])[0].get("removed") or 0)
 
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when the user has no USER_APP_RELATION edge to the connector, checked in the same statement."""
-        query = """
-        MATCH (u:User)-[p:PERMISSION]->(n)
-        WHERE (n:Record OR n:RecordGroup OR n:Group OR n:Role) AND n.connectorId = $connector_id
-          AND NOT EXISTS { MATCH (u)-[:USER_APP_RELATION]->(:App {id: $connector_id}) }
-        DELETE p
-        RETURN count(p) AS removed
-        """
-        results = await self.client.execute_query(query, parameters={"connector_id": connector_id}, txn_id=transaction)
-        return int((results or [{}])[0].get("removed") or 0)
-
     @staticmethod
     def _owned_records_subquery() -> str:
         """Rows of ``r``: the records of ``$connector_id`` whose stored owner is one of ``$owner_ids`` (users or people), and
@@ -25084,6 +25069,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self._kh_state_next_check = now + 60
         try:
             flag = await self.config_service.get_config(KH_LISTING_STATE_FLAG, raise_on_error=True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_kh_listing_state_ready")
@@ -32507,6 +32494,29 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         except Exception:
             raise
+
+    async def get_agents_using_mcp_instance(
+        self, instance_id: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached; an agent's org is its creator's."""
+        if not org_id:
+            raise ValueError("org_id is required")
+        mcp_server_label = collection_to_label(CollectionNames.AGENT_MCP_SERVERS.value)
+        agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
+        user_label = collection_to_label(CollectionNames.USERS.value)
+        agent_has_mcp_server_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_MCP_SERVER.value)
+        query = f"""
+        MATCH (server:{mcp_server_label} {{instanceId: $instance_id}})
+        MATCH (agent:{agent_label})-[:{agent_has_mcp_server_rel}]->(server)
+        WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+        MATCH (creator:{user_label} {{id: agent.createdBy}})
+        WHERE creator.orgId = $org_id
+        RETURN DISTINCT agent.id AS agentId, agent.name AS agentName
+        """
+        rows = await self.client.execute_query(
+            query, parameters={"instance_id": instance_id, "org_id": org_id}, txn_id=transaction,
+        )
+        return agent_refs_by_id(rows)
 
     async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
         """

@@ -102,11 +102,11 @@ class TestRedisKvStore(KvStoreContract):
         replicas = [ConfigurationService(LOGGER, EncryptedKeyValueStore(LOGGER)) for _ in range(2)]
         reader, writer = replicas
         try:
-            await writer.set_config(key, {"version": 1})
+            await _write(writer, key, {"version": 1})
             await _subscribed(reader, writer, key)
             assert await reader.get_config(key, use_cache=True) == {"version": 1}
 
-            await writer.set_config(key, {"version": 2})
+            await _write(writer, key, {"version": 2})
 
             deadline = time.monotonic() + DELIVERY_S
             while await reader.get_config(key, use_cache=True) != {"version": 2}:
@@ -117,6 +117,11 @@ class TestRedisKvStore(KvStoreContract):
                 await replica.close()
 
 
+async def _write(writer: ConfigurationService, key: str, value: object) -> None:
+    """A replace of the key: under /it/claims it is secret-bearing, which set_config only creates and update_config replaces."""
+    assert await writer.update_config(key, lambda _current: value)
+
+
 async def _subscribed(reader: ConfigurationService, writer: ConfigurationService, key: str) -> None:
     """Waits until the reader's watch thread delivers invalidations: until then a write could go unseen."""
     probe = f"{key}/probe"
@@ -124,11 +129,11 @@ async def _subscribed(reader: ConfigurationService, writer: ConfigurationService
     n = 0
     while True:
         n += 1
-        await writer.set_config(probe, n)
+        await _write(writer, probe, n)
         await asyncio.sleep(0.1)
         if await reader.get_config(probe, use_cache=True) == n:
             # Cached now; the next write must reach the cache through the channel, not a miss.
-            await writer.set_config(probe, n + 1)
+            await _write(writer, probe, n + 1)
             inner = time.monotonic() + 1.0
             while time.monotonic() < inner:
                 if await reader.get_config(probe, use_cache=True) == n + 1:

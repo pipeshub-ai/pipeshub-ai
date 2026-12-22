@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.agents.credential_target import FINGERPRINT_FIELD
 from app.agents.mcp import service as mcp_service
 from app.api.routes import mcp_servers as mcp_routes
 from app.harness.credentials import legacy_records as legacy_records_module
@@ -45,6 +46,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> tuple[DictConfig, FakeBindingWrite
     monkeypatch.setattr(mcp_routes, "legacy_records", lambda _config: seam)
     monkeypatch.setattr(mcp_routes, "current_org_id", lambda: ORG)
     return config, writer, seam
+
+
+def _unstamped(record: dict[str, Any]) -> dict[str, Any]:
+    """The record without the stamp of the target it was obtained for (credential_target.py)."""
+    return {k: v for k, v in record.items() if k != FINGERPRINT_FIELD}
 
 
 async def durable(config: DictConfig) -> Any:  # noqa: ANN401

@@ -5573,6 +5573,7 @@
         "other": "{{name}} se ha añadido, pero aún no funciona. Abajo verás por qué.",
         "dismiss": "Listo"
       },
+      "unavailable": "Los servidores MCP no están disponibles temporalmente porque no se puede acceder al almacén de ajustes. No se ha cambiado nada. Vuelve a intentarlo en un momento.",
       "searchYourServers": "Buscar en tus servidores",
       "categories": {
         "communication": "Comunicación",
@@ -6622,7 +6623,9 @@
         "previewCut": "Se muestran los primeros 200 KB. Descarga el archivo para verlo entero.",
         "previewError": "No se ha podido abrir el archivo",
         "removeTitle": "¿Eliminar {{path}}?",
-        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan."
+        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan.",
+        "downloadWarnTitle": "¿Descargar {{path}}?",
+        "downloadAnyway": "Descargar"
       },
       "versions": {
         "empty": "Todavía no hay historial de versiones.",
@@ -6650,6 +6653,7 @@
         "preview": "Vista previa",
         "previewError": "No se ha podido previsualizar esta skill",
         "confirmImport": "Importar Skill",
+        "confirmWithoutRefused": "Importar sin estos archivos",
         "source": "Origen: {{source}}",
         "nameHint": "En minúsculas y con guiones. Cámbielo si el nombre original ya corresponde a una skill integrada (por ejemplo, pptx).",
         "nameInvalid": "El nombre solo puede contener letras minúsculas, números y guiones simples.",
@@ -6657,10 +6661,9 @@
         "resourceCount_one": "{{count}} recurso",
         "resourceCount_other": "{{count}} recursos",
         "resourceCount_many": "{{count}} de recursos",
-        "skippedBinary_one": "No se ha importado {{count}} archivo. Consulta las advertencias.",
-        "skippedBinary_many": "No se han importado {{count}} de archivos. Consulta las advertencias.",
-        "skippedBinary_other": "No se han importado {{count}} archivos. Consulta las advertencias.",
-        "filesLabel": "Archivos del paquete"
+        "filesLabel": "Archivos del paquete",
+        "refusedTitle": "Archivos que no se pueden importar",
+        "refusedNote": "No se importa nada a menos que importes la habilidad sin estos archivos."
       },
       "candidates": {
         "title": "Skills candidatas pendientes",
@@ -6693,16 +6696,29 @@
         "sampleArguments": "Argumentos de ejemplo",
         "tryIt": "Probar",
         "saveFirst": "Guarda los cambios para probarlos.",
-        "share": "Quién puede usarlo",
-        "shareDescription": "Un comando compartido aparece en el menú / de todas las personas con las que se comparte, con el nombre de su autor.",
-        "sharePersonal": "Solo tú",
-        "shareTeam": "Equipo: {{team}}",
-        "shareOrg": "Todos en tu organización",
-        "shareError": "Guardado, pero no se pudo compartir el comando. Vuelve a intentarlo.",
         "problemShadowed": "Oculto por el comando integrado /{{name}}. Cámbiale el nombre para usarlo.",
         "shadowedTitle": "Algunos comandos están ocultos por comandos integrados",
         "shadowedBody": "PipesHub ahora tiene comandos integrados con estos nombres, por lo que se ejecuta el integrado. Cámbiales el nombre para usarlos:",
         "shadowedDismiss": "Entendido"
+      },
+      "sharing": {
+        "title": "Compartir {{name}}",
+        "share": "Compartir",
+        "owner": "Propietario",
+        "editor": "Editor",
+        "editorDescription": "Puede cambiar su contenido y sus archivos",
+        "viewer": "Lector",
+        "viewerDescription": "Puede leerla y usarla",
+        "org": "Todos en tu organización",
+        "orgDescription": "Permite que todos en la organización encuentren y usen esta habilidad.",
+        "orgOff": "Sin acceso",
+        "orgError": "No se pudo cambiar el acceso de la organización. Inténtalo de nuevo.",
+        "sharedBy": "Compartida por {{author}} · {{role}}",
+        "formerMember": "un antiguo miembro",
+        "viewerReadOnly": "{{author}} la compartió contigo para leerla y usarla. Solo su propietario o un editor pueden cambiarla.",
+        "editorNotice": "{{author}} la compartió contigo como editor. Solo su propietario puede compartirla o eliminarla.",
+        "filterAll": "Todas",
+        "filterShared": "Compartidas conmigo"
       },
       "scan": {
         "findingsTitle": "Qué encontró el analizador",
@@ -8404,6 +8420,7 @@
     "somethingWentWrong": "Algo salió mal",
     "serverBusy": "El servidor está ocupado",
     "connectedServiceProblem": "Problema con un servicio conectado",
+    "settingsUnreadable": "No se pueden leer los ajustes guardados",
     "accessDeniedDescription": "No tienes permiso para hacer esto. Pide acceso al administrador de tu espacio de trabajo.",
     "invalidRequestDescription": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo.",
     "notFoundDescription": "Puede que se haya movido o eliminado. Actualiza la página e inténtalo de nuevo.",
@@ -9106,6 +9123,30 @@
     "fileTooLarge": "Cada archivo debe ser de 5 MB o menos.",
     "tooManyFiles": "Puedes adjuntar hasta 5 archivos.",
     "filesTotalTooLarge": "Los archivos pueden ocupar hasta 8 MB en total."
+  },
+  "storedSettings": {
+    "unreadable": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Es probable que la SECRET_KEY del servidor no sea la misma con la que se guardó: restaura esa clave para recuperarla.",
+    "unreadableMember": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Pide a tu administrador que revise la SECRET_KEY del servidor.",
+    "conflict": "Otra persona ha cambiado esto. Vuelve a cargar e inténtalo de nuevo.",
+    "badge": "No se puede leer",
+    "replace": "Reemplazar la configuración guardada",
+    "replaceHint": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a introducir todos los valores secretos, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacing": "Estás reemplazando la configuración guardada. Vuelve a introducir todos los valores secretos obligatorios, porque los antiguos no se pueden leer.",
+    "replaceHintNoSecrets": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a elegir cada ajuste, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacingNoSecrets": "Estás reemplazando la configuración guardada. Revisa cada ajuste antes de guardar, porque los valores antiguos no se pueden leer.",
+    "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
+    "replacePickType": "Elige la acción que quieres volver a configurar.",
+    "replacePickTypePlaceholder": "Elegir una acción",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "¿No puedes restaurar la clave? Elimina los servidores que no se pueden leer y vuelve a añadirlos. También se eliminan sus credenciales, y el registro de auditoría anota cada eliminación.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Se eliminó {{count}} servidor que no se podía leer. Vuelve a añadirlo para usarlo.",
+    "deletedUnreadable_many": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadable_other": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadableAgents_one": "{{count}} agente perdió un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a este agente:",
+    "deletedUnreadableAgents_many": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "deletedUnreadableAgents_other": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {
@@ -12253,6 +12294,111 @@
         "action": "Invitar personas"
       }
     }
+  },
+  "gettingStarted": {
+    "title": "Primeros pasos",
+    "complete": "Todo listo",
+    "progress": "{{done}} de {{total}} completados",
+    "hide": "Ocultar primeros pasos",
+    "startTour": "Empezar recorrido",
+    "doneSuffix": "Hecho",
+    "dismiss": "Cerrar la guía",
+    "steps": {
+      "ask": {
+        "label": "Haz tu primera pregunta",
+        "description": "Pregunta sobre tu trabajo con tus palabras. Cada respuesta muestra sus fuentes."
+      },
+      "connector": {
+        "label": "Añade tu primer conector",
+        "description": "Conecta una aplicación de tu equipo para que las respuestas salgan de vuestro trabajo."
+      },
+      "askConnector": {
+        "label": "Pregunta a un conector",
+        "description": "Nombra un conector con @ y la respuesta solo leerá esa aplicación."
+      },
+      "skill": {
+        "label": "Usa tu primera habilidad",
+        "description": "Una habilidad es una forma de trabajar guardada. Añádela con /."
+      },
+      "createProject": {
+        "label": "Crea un proyecto",
+        "description": "Un lugar para un trabajo, con sus chats, archivos e instrucciones juntos."
+      },
+      "instructions": {
+        "label": "Añade archivos e instrucciones",
+        "description": "Cada chat del proyecto empieza con ellas, así no pegas el mismo contexto dos veces."
+      },
+      "askProject": {
+        "label": "Pregunta dentro de un proyecto",
+        "description": "Las respuestas usan primero los archivos e instrucciones del proyecto."
+      },
+      "upload": {
+        "label": "Sube tu primer archivo",
+        "description": "Añade los PDF, presentaciones y notas que están fuera de tus aplicaciones para que las respuestas los usen."
+      },
+      "collection": {
+        "label": "Crea tu primera colección",
+        "description": "Reúne los archivos de un tema en un lugar que puedas mantener al día."
+      },
+      "askCollection": {
+        "label": "Pregunta en una colección",
+        "description": "Dirige una pregunta a una colección y la respuesta usará solo esos archivos."
+      },
+      "createAgent": {
+        "label": "Crea tu primer agente",
+        "description": "Describe una tarea que repites y configura un agente que la haga."
+      },
+      "callAgent": {
+        "label": "Pregunta a tu agente",
+        "description": "Encarga una tarea a tu agente en un chat con él."
+      },
+      "approveAction": {
+        "label": "Aprueba su primera acción",
+        "description": "Pregunta antes de actuar, así ves exactamente lo que va a hacer."
+      },
+      "createSchedule": {
+        "label": "Crea tu primera programación",
+        "description": "Elige una tarea que se ejecute sola, cada día o a la hora que elijas."
+      },
+      "runSchedule": {
+        "label": "Ejecútala una vez",
+        "description": "Prueba tu programación ahora en lugar de esperar a su hora."
+      }
+    },
+    "guides": {
+      "ask": "Pregunta lo que quieras sobre tu trabajo.\nLa respuesta muestra sus fuentes.",
+      "connector": "Elige una aplicación de tu equipo para conectarla.",
+      "askConnector": "Escribe @ y elige un conector para preguntarle directamente.",
+      "skill": "Escribe / y elige una habilidad para tu pregunta.",
+      "createProject": "Pulsa Nuevo proyecto para crear uno.",
+      "instructions": "Añade archivos y escribe instrucciones aquí. También se usan las colecciones y conectores que añadas.",
+      "askProject": "Pregunta aquí. Las respuestas parten de los archivos e instrucciones de este proyecto.",
+      "upload": "Usa Nuevo para subir un archivo a esta colección.",
+      "collection": "Usa + para crear una colección sobre un tema.",
+      "askCollection": "Escribe @ y elige una colección. La respuesta usará solo sus archivos.",
+      "createAgent": "Pulsa Nuevo agente para configurar uno.",
+      "callAgent": "Abre uno de tus agentes y pregúntale algo.",
+      "createProjectName": "Ponle nombre al proyecto y di para qué es.",
+      "openProject": "Abre un proyecto para añadir sus archivos e instrucciones.",
+      "createFirst": "Empieza con Nuevo proyecto.",
+      "createAgentFirst": "Primero crea un agente con Nuevo agente.",
+      "openProjectAsk": "Abre tu proyecto para preguntar en él.",
+      "openCollection": "Abre primero una colección y luego usa Nuevo para subir un archivo.",
+      "createCollectionFirst": "Crea primero una colección con + y luego sube archivos a ella.",
+      "createSchedule": "Haz clic en Nueva programación para crear una.",
+      "runSchedule": "Haz clic en Ejecutar ahora para probar esta programación.",
+      "createScheduleFirst": "Crea primero una programación con Nueva programación."
+    },
+    "back": "Atrás",
+    "goals": {
+      "answers": "Obtén respuestas de tu trabajo",
+      "projects": "Trabaja en proyectos",
+      "knowledge": "Prepara tu base de conocimiento",
+      "agents": "Crea un agente",
+      "automate": "Automatiza una tarea rutinaria"
+    },
+    "completeHint": "Ya sabes moverte.",
+    "open": "Abrir: {{step}}"
   },
   "updateNotice": {
     "available": "PipesHub {{latest}} está disponible. Usas la versión {{current}}.",
