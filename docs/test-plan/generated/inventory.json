@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4632,
- "claimedTests": 50761,
+ "claimedTests": 50769,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -16682,7 +16682,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 471,
+   "tests": 472,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16697,7 +16697,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 398
+    "unit": 399
    },
    "markers": {
     "docker": 1
@@ -16983,7 +16983,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -17480,7 +17480,7 @@
    "name": "Labs, flags and rollout",
    "status": "built",
    "files": 45,
-   "tests": 396,
+   "tests": 397,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
@@ -17491,7 +17491,7 @@
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 335
+    "unit": 336
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17675,7 +17675,7 @@
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_fail_closed.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_kh_scope.py",
@@ -28934,14 +28934,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 406,
-   "tests": 3044,
+   "tests": 3045,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 390
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2988
+    "unit": 2989
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30820,7 +30820,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -31393,7 +31393,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 157,
-   "tests": 585,
+   "tests": 591,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 88,
@@ -31412,7 +31412,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 390
+    "unit": 396
    },
    "markers": {
     "docker": 2,
@@ -32395,7 +32395,7 @@
      "path": "scripts/test_workflow_lint.py",
      "level": "unit",
      "markers": [],
-     "tests": 35
+     "tests": 41
     }
    ]
   },
