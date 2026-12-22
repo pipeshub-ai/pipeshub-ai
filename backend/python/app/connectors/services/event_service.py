@@ -1,6 +1,7 @@
 """Generic Event Service for handling connector-specific events"""
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import os
@@ -25,6 +26,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    priority_reindex,
     unless_synced_since,
 )
 from app.connectors.core.base.data_processor.storage_cleanup import (
@@ -1677,6 +1679,7 @@ class EventService:
 
         batch_size = 100
         after_key: str | None = None
+        fetches = 0
         total_processed = 0
         failed_batches = 0
         first_error: Exception | None = None
@@ -1740,6 +1743,7 @@ class EventService:
                 )
 
             fetched_count = len(records)
+            fetches += 1
             last_id = records[-1].id if records else None
             records = [r for r in records if not r.is_placeholder]
             # The children a user may reindex are the ones the permission model
@@ -1807,11 +1811,15 @@ class EventService:
 
             batch_error: Exception | None = None
             withheld: set[str] = set()
+            # A small selection a user asked for (a record, a folder or a record group whose whole selection came in
+            # one fetch) goes ahead of the backlog, on the priority topic; a connector-wide reindex never does.
+            small_selection = (record_id is not None or record_group_id is not None) and fetches == 1 and fetched_count < batch_size
             async with unless_synced_since(self.graph_provider, connector_id) as stamp:
                 try:
                     # A permission read the licence gate skipped is never written as read, even if the licence
                     # returns partway through the batch.
-                    with permission_skip_scope(), reindex_withhold_scope() as withheld:
+                    with permission_skip_scope(), reindex_withhold_scope() as withheld, (
+                            priority_reindex() if small_selection else contextlib.nullcontext()):
                         await connector.reindex_records(records)
                 except Exception as error:
                     if not stamp.tripped:
@@ -1828,7 +1836,8 @@ class EventService:
                 # NOT_STARTED is reindexed as stored, which after a sync is the sync's newer state.
                 requeued: int | None = None
                 try:
-                    requeued = await EventService._requeue_not_started(self, connector, records, withheld)
+                    with priority_reindex() if small_selection else contextlib.nullcontext():
+                        requeued = await EventService._requeue_not_started(self, connector, records, withheld)
                 except Exception as requeue_error:
                     if batch_error is None:
                         # Records left NOT_STARTED with no event: the run must not end as complete.
