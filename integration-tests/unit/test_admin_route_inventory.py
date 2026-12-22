@@ -262,6 +262,16 @@ def test_an_entry_for_a_method_the_reader_cannot_prove_is_refused_even_when_noth
     assert _unserved_problems((NotServed("PATCH", row.path, "replaced"),), (patch_row,), tmp_path) == []
 
 
+@pytest.mark.parametrize("method", sorted(PROVABLE_UNSERVED_METHODS))
+def test_this_tree_can_prove_a_route_of_each_provable_method_unserved(method: str) -> None:
+    """``PROVABLE_UNSERVED_METHODS`` holds only while no route of the method on this tree reads as serving every path
+    (an ``all`` route, or a root or template route behind a mount the reader does not follow). Such a route would make
+    every entry of the method fail as still served; this names the cause instead."""
+    assert routes_serving(method, "/api/v1/configurationManager/no-such-route") == [], (
+        f"a {method} route on this tree reads as serving every path, so {method} absences can no longer be proven: "
+        "take it out of PROVABLE_UNSERVED_METHODS or pin the route's mount")
+
+
 # Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read
 # must read as served. Every router here is mounted at /api/v1/other, and the second case also somewhere unread.
 _MAY_SERVE = {
