@@ -389,6 +389,11 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
 failed run's exception is logged once there; `SyncTaskManager` then logs it at DEBUG (`task.failed`).
+A run that went on past parts of the source it could not read fails with the class of what it skipped: the source's
+(a Graph 403 is `forbidden`; a part given only a reason, such as "unreadable", takes the class of the error behind it
+when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
+or `internal` once a part failed in our own code or was given a reason with neither. Only
+`internal` is an ERROR. SharePoint's `SyncHealth` does this.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
@@ -472,12 +477,14 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
+| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it), whatever the class: a retried failure is a WARNING until the last attempt fails; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
-- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
-  delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
-  pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
-  window after the XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
+- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision,
+  except a dead-letter: Kafka writes it before the commit (a failed commit counts as settled there), Redis Streams right after
+  the XACK and before the retry count is cleared, so a stop while settling never leaves a dropped message without its ERROR.
+  A delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry
+  stays pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
+  window after an ack's XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
 - `attempt` is the number of this delivery: 1 for a new message; after failures, the failure count with a retry tracker, or Redis's
   delivery count (`times_delivered`) without one.
 - Kafka with no retry tracker commits a failed message: `disposition=dead_letter`. Redis with none leaves it pending: `retry`.
@@ -486,8 +493,13 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   message), `envelope_rejected` with `code` (`bad_signature`, `stale`, `malformed`, `org_mismatch`, `no_key`, …),
   `attempts_exhausted` (dead-lettered before running again), `no_handler`, `cancelled`. A rejected envelope is ERROR with no stack:
   most codes are our own configuration (a key rotation, a backlog older than the age limit), and each drops every message on the topic.
-- A handler logs its own failure once (`entity_event.failed`, `entity_event.step_failed` with `step`, `message.handler_failed`,
-  `ai_config.refresh_failed`) and raises; `message.end` does not repeat its text. A handler returns true when done or when the
+- A handler logs its own failure once (`entity_event.failed`, `message.handler_failed`, `ai_config.refresh_failed`, and
+  `entity_event.step_failed` with `step` for a step whose failure the handler raises and a redelivery redoes) at WARNING,
+  as the message will be read again; `message.end` does not repeat its text, except on the dead-letter line, which is the ERROR and carries it. A
+  step the handler logs and gets past (the message is acknowledged, as `send_sync_event` is under `appEnabled`), or that a
+  redelivery cannot finish (`erase_skill_author`: the records go before the files), keeps its class's level: no later line
+  records it. PostgreSQL's `message.handler_failed` keeps its
+  class's level on the last attempt and for a failure that is never retried. A handler returns true when done or when the
   message is not for it (skipped at DEBUG), false only to ask for it again, and raises on failure, so the consumer's classifier
   decides: a terminal error (4xx, validation, `NonRetryableError` for a malformed message) is dead-lettered on its first delivery,
   a transient one is retried. The sync handler's connector build (an init event, or the lazy init that start, resync and
@@ -528,7 +540,7 @@ Levels and outcome:
 - Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
   `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
   is one INFO line when it starts, and one with the count once the worker next sees it has ended).
-- A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
+- A failure that will be retried: `failure`, `retry`, at WARNING whatever its class. The dead-letter line is the ERROR.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
   a human reindexes the record. Kafka with no retry tracker commits the failure: `dead_letter`, `reason=no_retry_tracker`.
@@ -640,7 +652,14 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
 - `llm_calls` and the token totals sum the request's usage ledger: every model call through the request's transports plus tool-made
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
-- A provider 401/403 on a model call is `misconfigured` (the deployment's key was refused), not `auth_expired`.
+- A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
+  customer's own, so every `log_failure` line whose exception chain holds a provider's refusal of the key (an OpenAI- or
+  Anthropic-style 401/403, LiteLLM's included, or the agent transport's `TransportError` 401/403) and that passes no
+  `level` is ERROR the first time for the org within an hour and WARNING after (`error_class.model_key_level`), whichever
+  call site writes it: `llm_call.failed`, `structured_llm.failed`, the parser, OCR, extraction and search lines alike. That is
+  one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
+  its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
+  keeps its ERROR every time.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
@@ -792,7 +811,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `search.failed` | `log_failure` policy | the search's catch-all (a refused query embedding lands here) |
 | `parse.drain_answered` | WARNING for a parse cut at the deadline, INFO for one refused because the service was already stopping | the parsing service answered `/api/v1/parse` with the marked 503 (`X-Parsing-Draining: 1`, code `PARSE_DRAINING`) because it is stopping; `outcome` (`drained`, `refused_while_stopping`), `answer_seconds` (`PARSING_DRAIN_ANSWER_SECONDS`, on a cut parse). The indexing service sends the file again once and spends no attempt for it |
 | `parse.failed` | `log_failure` policy | `provider`, `parse_ms`; the parsing service's catch-all. An error VLM OCR already logged (no page read) keeps this line at its level, without a second stack |
-| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
+| `parse.refused_memory` | WARNING for `full` (at most one per 30 s), ERROR for `never_fits` (at most one per 10 min; throttled apart from the warning, so a warning never hides the terminal error) | `reason` (`full`, `never_fits`, `host_short` when only the host's memory shortfall keeps a quiet pod from holding it, or `make_way` for a request that gives way to one that has waited longer), `footprint_bytes` or `limit_bytes`, `min_limit_bytes`; the parsing service's memory guard refused a parse (429 or terminal 422). No file name, content or org id |
 | `parse.would_refuse_memory` | WARNING, at most one per 30 s | `reason`, `footprint_bytes`; the guard in `observe` mode would have refused |
 | `parse.memory_persistently_full` | ERROR, once per 10 min | `limit_bytes`, `used_bytes`, `price_bytes`; nothing runs and a measured price has been refused for 5 minutes on a pod that a fresh one of this size would hold: the file is admitted and `/health` carries `persistently_full` |
 | `parse.memory_reclaim_slow` | WARNING, at most one per 30 s | `seconds`; the guard's reclaim of idle workers did not finish in time under the admission lock: the decision went on as if nothing was given back, so a pod that runs nothing answers 429 (no admission alone, no declined fallback) until a reclaim finishes (the slow reclaim is not cancelled; the next decision waits for that same one, since a new one would find the stopped worker's handle gone and return at once) |

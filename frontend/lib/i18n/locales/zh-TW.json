@@ -11753,6 +11753,15 @@
     "copy": "複製",
     "copied": "已複製",
     "otherInstalls": "以其他方式安裝（例如 Helm）？請依照版本說明中的升級步驟操作。",
-    "dismiss": "關閉"
+    "dismiss": "關閉",
+    "upgradeNow": "立即升級",
+    "confirmUpgrade": "升級期間 PipesHub 會重新啟動，幾分鐘內無法使用。",
+    "confirm": "升級至 {{latest}}",
+    "cancel": "取消",
+    "requested": "已要求升級至 {{latest}}。正在等待伺服器上的升級小幫手…",
+    "upgrading": "正在升級至 {{latest}}。PipesHub 將在幾分鐘內重新啟動，此頁面會自動重新連線。",
+    "upgradeFailed": "升級至 {{latest}} 失敗，且未還原任何內容。返回之前，請先閱讀安裝資料夾中的 .pipeshub-upgrade.log：其中記錄了先前執行的版本與出錯原因。",
+    "upgradeRefused": "伺服器上的升級小幫手拒絕了升級至 {{latest}}。",
+    "requestFailed": "無法要求升級。請再試一次，或改為執行升級指令。"
   }
 }

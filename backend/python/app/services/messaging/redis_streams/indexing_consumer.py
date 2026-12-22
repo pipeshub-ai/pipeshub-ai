@@ -4282,12 +4282,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error("Error in consume_messages loop: %s", e)
+                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
+                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error("Fatal error in consume_messages: %s", e)
+            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(
