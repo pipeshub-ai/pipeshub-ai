@@ -54,9 +54,10 @@ describe('ChatResponse answer removed because a file it used was deleted', () =>
     expect(screen.getByTestId('source-removed-notice').textContent).toBe(`${REMOVED}Ask again`);
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByRole('tabpanel')).toBeNull();
-    // The answer's own action row (rate, copy, regenerate, read aloud) is gone; Like is only ever in it.
-    expect(screen.queryByRole('button', { name: 'Like' })).toBeNull();
-    expect(screen.queryByLabelText('Regenerate')).toBeNull();
+    // The answer's own action row (rate, copy, regenerate, read aloud), and its ⋯ with them, is gone.
+    expect(answerOffers('Like')).toBe(false);
+    expect(answerOffers('Regenerate')).toBe(false);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Ask again' }).className).toContain('touch-size');
   });
 
@@ -104,7 +105,7 @@ describe('ChatResponse answer removed because a file it used was deleted', () =>
     renderRow({ answer: KEPT, sourceRemoved: { scope: 'part' } as never });
     expect(screen.queryByTestId('source-removed-notice')).toBeNull();
     expect(document.body.textContent).toContain(KEPT);
-    expect(screen.getByRole('button', { name: 'Like' })).toBeTruthy();
+    expect(answerOffers('Like')).toBe(true);
   });
 
   it('a saved removed reply loads into a row that renders the line', () => {
