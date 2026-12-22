@@ -49,6 +49,8 @@ export interface ICitationMetadata {
   hideWeburl?: boolean;
   /** ISO time the cited record was last updated at its source. */
   updatedAt?: string;
+  /** The record was deleted: the citation keeps its id and place, and no text of it. */
+  recordDeleted?: boolean;
 }
 
 export interface ICitation extends Document {
@@ -99,7 +101,13 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   topics: [{ type: String }],
   languages: [{ type: String }],
   bounding_box: [boundingBoxSchema],
-  recordName: { type: String, required: true },
+  // A redacted citation's name is empty; a fork copies it as it is.
+  recordName: {
+    type: String,
+    required: function (this: ICitationMetadata) {
+      return this.recordDeleted !== true;
+    },
+  },
   origin: { type: String, required: true },
   extension: { type: String },
   _id: { type: String },
@@ -109,11 +117,19 @@ const citationMetadataSchema = new Schema<ICitationMetadata>({
   previewRenderable: { type: Boolean, default: true },
   hideWeburl: { type: Boolean },
   updatedAt: { type: String },
+  recordDeleted: { type: Boolean },
 });
 
 const citationSchema = new Schema<ICitation, ICitationModel>(
   {
-    content: { type: String, required: true },
+    content: {
+      type: String,
+      required: function (this: ICitation) {
+        // Validation runs before `metadata` is known to be set.
+        const metadata = this.metadata as ICitationMetadata | undefined;
+        return metadata?.recordDeleted !== true;
+      },
+    },
     chunkIndex: { type: Number, required: true },
     metadata: { type: citationMetadataSchema, required: true },
     citationType: { type: String, required: true },
@@ -131,6 +147,8 @@ citationSchema.index({ 'metadata.recordId': 1 });
 citationSchema.index({ 'metadata.recordName': 1 });
 // The org erase removes an organisation's citations by it.
 citationSchema.index({ 'metadata.orgId': 1 });
+// The deleted-record sweep walks an organisation's cited records in order.
+citationSchema.index({ 'metadata.orgId': 1, 'metadata.recordId': 1 });
 
 citationSchema.statics.createFromAIResponse = async function (
   aiCitation,

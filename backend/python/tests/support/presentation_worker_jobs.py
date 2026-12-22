@@ -30,3 +30,30 @@ def held_deck(content: bytes, caps: object) -> object:
 
     hold_until(os.environ[RELEASE_ENV])
     return presentation_to_blocks(content, caps)  # type: ignore[arg-type]
+
+
+def inflate_refused_deck(content: bytes, caps: object) -> object:
+    """Runs in the worker in place of ``presentation_to_blocks``: reads the deck with every inflate failing as zlib
+    fails when the memory limit refuses its window (``Z_MEM_ERROR``), which is where a real limit lands at random."""
+    import zipfile
+    import zlib
+
+    from app.modules.parsers.pptx.chat_presentation import presentation_to_blocks
+
+    class _Refused:
+        unconsumed_tail = b""
+        eof = False
+
+        def decompress(self, *_a: object) -> bytes:
+            raise zlib.error("Error -4 while decompressing data")
+
+    real = zipfile._get_decompressor  # type: ignore[attr-defined]
+
+    def refused(compress_type: int) -> object:
+        return _Refused() if compress_type == zipfile.ZIP_DEFLATED else real(compress_type)
+
+    zipfile._get_decompressor = refused  # type: ignore[attr-defined]
+    try:
+        return presentation_to_blocks(content, caps)  # type: ignore[arg-type]
+    finally:
+        zipfile._get_decompressor = real  # type: ignore[attr-defined]

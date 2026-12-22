@@ -175,6 +175,24 @@ export const AuthApi = {
       getAuthSessionRequestConfig(),
     );
   },
+
+  /** Redeem the single-use code a browser SAML sign-in left in this browser's HttpOnly cookie. */
+  async exchangeSamlCode(codeVerifier?: string): Promise<SignInResponse> {
+    const { data } = await publicAuthClient.post<SignInResponse>(
+      '/api/v1/saml/exchange',
+      codeVerifier ? { codeVerifier } : {},
+    );
+    return data;
+  },
+
+  /** Redeem the single-use code a desktop SAML sign-in hands back by deep link. */
+  async exchangeSamlDesktopCode(code: string, codeVerifier: string): Promise<SignInResponse> {
+    const { data } = await publicAuthClient.post<SignInResponse>(
+      '/api/v1/saml/desktop/exchange',
+      { code, codeVerifier },
+    );
+    return data;
+  },
 };
 
 export default AuthApi;

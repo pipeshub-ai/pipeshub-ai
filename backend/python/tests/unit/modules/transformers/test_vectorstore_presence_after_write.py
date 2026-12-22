@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.core import org_context
 from app.modules.transformers import vectorstore as vs
 from app.modules.transformers.vectorstore import VectorStore
 from tests.support.vector_db import make_collection_registry
@@ -52,10 +53,11 @@ async def test_a_record_deleted_before_the_kept_points_are_rewritten_is_released
         store._read_points_whole = AsyncMock(return_value=[point])  # type: ignore[method-assign]
         store.collection_registry.resolve_write_collection = MagicMock(return_value="records")  # type: ignore[method-assign]
         released = AsyncMock()
-        with patch.object(vs, "rewrite_or_delete_virtual_record", released), patch.object(vs, "_require_lease", AsyncMock()), \
+        with patch.object(store, "release_abandoned_virtual_record", released, create=True), patch.object(vs, "_require_lease", AsyncMock()), \
                 patch.object(vs, "_attempt_rev", return_value=None), \
                 patch.object(vs, "sync_vector_membership", AsyncMock()):
-            await store._refresh_kept_points(record)  # type: ignore[arg-type]
+            with org_context.for_org("org", job="test"):
+                await store._refresh_kept_points(record)  # type: ignore[arg-type]
         store.vector_db_service.upsert_points.assert_awaited()  # the kept point was rewritten
     finally:
         vs._POINTED.reset(token)

@@ -135,7 +135,7 @@ def _graph(readers: dict[tuple[str, str], set[str]] = _READERS) -> AsyncMock:
         readable = readers.get((user_id, org_id), set())
         return {vrid: f"rec-{vrid}" for vrid in vrids if vrid in readable}
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [_record(rid.removeprefix("rec-"), org_id) for rid in record_ids]
 
     # Hits are verified by the batch check, keyed by the user's graph key.

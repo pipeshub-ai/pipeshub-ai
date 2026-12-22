@@ -16,6 +16,7 @@ from app.config.providers.etcd.etcd_env import etcd_store_config
 from app.services.messaging.kafka.config.kafka_config import kafka_security_kwargs
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
     from app.containers.container import BaseAppContainer
@@ -74,7 +75,7 @@ class Health:
                 )
 
                 # TODO: remove aiohttp dependency and use http client from sources module
-                async with aiohttp.ClientSession() as session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("health_probe")) as session:
                     async with session.get(connector_url) as response:
                         if response.status == HttpStatusCode.SUCCESS.value:
                             logger.info("✅ Connector service health check passed")
@@ -91,7 +92,9 @@ class Health:
                 last_error_msg = (
                     f"Connection error during connector service health check: {str(e)}"
                 )
-                logger.warning(f"⚠️ {last_error_msg}")
+                # One attempt of the start-up wait for the connector service: retried below,
+                # and logged at ERROR after the loop when every attempt has failed.
+                logger.info(f"⚠️ {last_error_msg}")
             except Exception as e:
                 last_error_msg = f"Connector service health check failed: {str(e)}"
                 logger.error(f"❌ {last_error_msg}")
@@ -227,7 +230,7 @@ class Health:
                 )
 
                 # TODO: remove aiohttp dependency and use http client from sources module
-                async with aiohttp.ClientSession() as session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("health_probe")) as session:
                     async with session.get(
                         f"{etcd_url}/health", timeout=aiohttp.ClientTimeout(total=5.0), ssl=tls_context or True
                     ) as response:

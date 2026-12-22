@@ -22,6 +22,7 @@ from app.modules.indexing.connector_off_events import (
     ReadTimeOutcome,
     RecordHeldForDelete,
     SameBytesSkipPending,
+    auto_indexing_turned_off,
     clears_embeddings_first,
     connector_off_updates,
     connector_state,
@@ -875,3 +876,34 @@ class TestTheReadLoopSettlesUnderEachMessagesOrg:
         assert graph.orgs == []
         assert sum(graph.calls.values()) == 0
         assert graph.records["r1"]["indexingStatus"] == ProgressStatus.QUEUED.value
+
+
+_OFF = ProgressStatus.AUTO_INDEX_OFF.value
+
+
+@pytest.mark.parametrize(
+    ("event_type", "payload", "record", "skipped"),
+    [
+        # Queued, then a save turned automatic indexing off: not run.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": _OFF, "reason": None}, True),
+        (EventTypes.UPDATE_RECORD.value, {}, {"indexingStatus": _OFF}, True),
+        # Parked while the connector was off: the turn-on re-queue and the sweep send these as they stand.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}, False),
+        # Published before its record is marked QUEUED.
+        (EventTypes.REINDEX_RECORD.value, {}, {"indexingStatus": _OFF}, False),
+        # Asked for.
+        (EventTypes.NEW_RECORD.value, {"forceReindex": True}, {"indexingStatus": _OFF}, False),
+        (EventTypes.NEW_RECORD.value, {"firstUse": True}, {"indexingStatus": _OFF}, False),
+        (EventTypes.NEW_RECORD.value, {"vectorDbOnly": True}, {"indexingStatus": _OFF}, False),
+        # Automatic indexing still on.
+        (EventTypes.NEW_RECORD.value, {}, {"indexingStatus": ProgressStatus.QUEUED.value}, False),
+    ],
+)
+def test_auto_indexing_turned_off(event_type: str, payload: dict, record: dict, skipped: bool) -> None:
+    assert auto_indexing_turned_off(event_type, payload, record) is skipped
+
+
+def test_a_record_parked_while_off_is_skipped_when_its_connector_waits_for_manual_indexing() -> None:
+    record = {"indexingStatus": _OFF, "reason": CONNECTOR_OFF}
+    assert auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {}, record, held_for_manual=True)
+    assert not auto_indexing_turned_off(EventTypes.NEW_RECORD.value, {"forceReindex": True}, record, held_for_manual=True)

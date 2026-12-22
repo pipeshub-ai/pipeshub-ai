@@ -15,6 +15,7 @@ import { Logger } from '../../../../src/libs/services/logger.service'
 import type { LeaseHandle } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import type { IChatSessionDocument, IMessage } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
 import { InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import { asRequestUser } from '../../../helpers/request-org-context'
 
 /**
  * The session document is read and rewritten on every turn, so the writes to it stay few and its
@@ -78,10 +79,13 @@ describe('hot session document', () => {
       const update = sinon.stub(ChatSession, 'updateOne').resolves({ matchedCount: 1 } as never)
       const stream = new EventEmitter()
 
-      keepRunAlive(stream, oid(), 'reservation-1')
-      clock.tick(2 * 60_000)
-      stream.emit('close')
-      clock.tick(2 * 60_000)
+      // The beats run in the request's org, as the chat routes run them.
+      asRequestUser({ orgId: String(ORG), userId: String(OWNER) }, () => {
+        keepRunAlive(stream, oid(), 'reservation-1')
+        clock.tick(2 * 60_000)
+        stream.emit('close')
+        clock.tick(2 * 60_000)
+      })
 
       expect(update.callCount).to.equal(2)
     })

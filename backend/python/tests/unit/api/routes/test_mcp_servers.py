@@ -45,6 +45,7 @@ from app.api.routes.mcp_servers import (
     remove_credentials,
 )
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 
 def _mock_request(user=None, headers=None, app_state=None) -> MagicMock:
@@ -626,6 +627,28 @@ class TestBuildCredentialRecord:
             _build_credential_record(instance, payload, "user-1", "org-1")
         assert exc.value.status_code == 400
 
+    @pytest.mark.parametrize(
+        ("auth_mode", "payload", "field"),
+        [
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "k9z"}, "apiToken"),
+            (MCPAuthMode.API_TOKEN.value, {"apiToken": "   "}, "apiToken"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "abc"}, "headerValue"),
+            (MCPAuthMode.HEADERS.value, {"headerValue": "Token a"}, "The last word of headerValue"),
+        ],
+    )
+    def test_a_credential_under_four_characters_is_refused(self, auth_mode: str, payload: dict, field: str) -> None:
+        """A server can echo the credential in an error; one this short can't be masked inside words."""
+        instance = {"_id": "inst-1", "authMode": auth_mode}
+        with pytest.raises(HTTPException) as exc:
+            _build_credential_record(instance, AuthenticateRequest(**payload), "user-1", "org-1")
+        assert exc.value.status_code == 400
+        assert exc.value.detail == f"{field} must be at least 4 characters."
+
+    def test_a_credential_of_four_characters_is_accepted(self) -> None:
+        instance = {"_id": "inst-1", "authMode": MCPAuthMode.HEADERS.value}
+        record = _build_credential_record(instance, AuthenticateRequest(headerValue="Token abcd"), "user-1", "org-1")
+        assert record["credentials"]["headerValue"] == "Token abcd"
+
 
 # ---------------------------------------------------------------------------
 # _resolve_effective_user_auth
@@ -655,8 +678,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_own_record_when_no_admin_auth(self) -> None:
@@ -664,8 +687,8 @@ class TestResolveEffectiveUserAuth:
         config_service = MagicMock()
         config_service.get_config = AsyncMock(return_value={"isAuthenticated": True})
         await _resolve_effective_user_auth(instance, "user-2", config_service)
-        called_path = config_service.get_config.await_args.args[0]
-        assert called_path.endswith("/inst-1/user-2")
+        called = [c.args[0] for c in config_service.get_config.await_args_list]
+        assert any(path.endswith("/inst-1/user-2") for path in called)  # the credential read (the OAuth app is read too)
 
     @pytest.mark.asyncio
     async def test_no_record_returns_none(self) -> None:
@@ -802,6 +825,7 @@ class TestBuildOauthAuthorizationUrlDcrReuse:
         svc = MagicMock()
         svc.get_config = AsyncMock(side_effect=_get_config)
         svc.set_config = AsyncMock()
+        bridge_cas(svc)
         svc.create_config_if_absent = AsyncMock(return_value=True)
         return svc
 
@@ -1594,6 +1618,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         tokens = MagicMock()
@@ -1627,6 +1652,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service, state_record
 
     @pytest.mark.asyncio
@@ -1698,6 +1724,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
 
         with (
@@ -1726,6 +1753,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         request = _mock_request(user={"userId": "user-1", "orgId": "org-1"}, app_state={"config_service": config_service})
         tokens = OAuthTokens(access_token="at", refresh_token="rt", token_endpoint_auth_method="client_secret_basic")
 
@@ -1786,6 +1814,7 @@ class TestHandleOauthCallback:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     async def _call_back(self, config_service: MagicMock, exchange: AsyncMock) -> dict:
@@ -1969,6 +1998,7 @@ class TestTheSignInStateBelongsToItsInitiator:
         config_service.delete_config = AsyncMock()
         config_service.create_config_if_absent = AsyncMock(return_value=True)
         config_service.set_config = AsyncMock()
+        bridge_cas(config_service)
         return config_service
 
     @staticmethod

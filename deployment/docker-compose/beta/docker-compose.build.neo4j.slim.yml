@@ -70,6 +70,7 @@ services:
         max-file: "${LOG_MAX_FILE:-15}"
         compress: "true"
     environment:
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       # Core environment settings
       - NODE_ENV=${NODE_ENV:-production}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -151,7 +152,8 @@ services:
       - HIDE_SECRET_CONFIG=${HIDE_SECRET_CONFIG:-true}
 
       # MCP OAuth scopes
-      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:write,conversation:write,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES=${MCP_SCOPES:-openid,profile,email,offline_access,semantic:read,semantic:write,conversation:write,conversation:read,conversation:chat,kb:read,kb:write,kb:upload,team:read,user:read,usergroup:read,config:read,agent:read,agent:execute,connector:read,connector:write,connector:sync,code:read,project:read,project:write,project:delete}
+      - MCP_SCOPES_VERSION=${MCP_SCOPES_VERSION:-}
 
       # Token config
       - ACCESS_TOKEN_EXPIRY=${ACCESS_TOKEN_EXPIRY:-24h}
@@ -182,6 +184,8 @@ services:
       # Most characters one agent turn may stream before it is stopped as a
       # runaway. Blank keeps the built-in 1000000; 0 removes the limit.
       - PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS=${PIPESHUB_AGENT_MAX_TURN_OUTPUT_CHARS:-}
+      - PIPESHUB_AGENT_MAX_TURNS=${PIPESHUB_AGENT_MAX_TURNS:-}
+      - PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH=${PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH:-}
       # true: features that trade some compute or tokens per question for
       # better answers (keyword hits merged by rank fusion, search results
       # with the most relevant record first, answer composition and
@@ -229,6 +233,11 @@ services:
       
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # AWS credentials (for Bedrock IAM role access from inside the container)
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
@@ -552,6 +561,7 @@ services:
       - NEO4J_dbms_memory_heap_max__size=2G
       - NEO4J_dbms_cypher_min__replan__interval=30m
       - NEO4J_dbms_memory_pagecache_size=1G
+      - NEO4J_db_tx__log_rotation_retention__policy=2 files
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs

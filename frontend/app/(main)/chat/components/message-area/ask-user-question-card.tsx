@@ -67,6 +67,14 @@ function sameText(a: string | undefined, b: string | undefined): boolean {
   return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
 }
 
+/**
+ * The question card's frame: the card's own neutral border, drawn inside its box. No ring around it: a ring is drawn
+ * outside the box, where the timeline's column clips it (its right edge read broken), and the card is not amber.
+ */
+export const questionCardStyle = (active: boolean): React.CSSProperties => ({
+  backgroundColor: active ? 'var(--color-panel-solid)' : 'var(--olive-2)',
+});
+
 export function normalizeAskUserQuestionPayload(
   raw: AskUserQuestionPayload,
 ): AskUserQuestionPayload {
@@ -949,12 +957,8 @@ export function AskUserQuestionCard({
       data-status={status}
       data-interaction-active={isActive ? 'true' : undefined}
       onKeyDown={onKeyDown}
-      style={{
-        marginTop: 'var(--space-2)',
-        borderRadius: 'var(--radius-4)',
-        border: '1px solid var(--accent-a6)',
-        ...(isActive ? { boxShadow: '0 0 0 2px var(--amber-7)' } : {}),
-      }}
+      // The approval cards' frame: the card's own outline, and the amber ring while it is the reply's call to action.
+      style={{ marginTop: 'var(--space-2)', ...questionCardStyle(isActive) }}
     >
       {isActive ? (
         <span id={`${ids}-keys`} style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' }}>
@@ -1119,7 +1123,7 @@ export function AskUserQuestionCard({
         )}
 
         <Flex align="center" justify="between" gap="3" wrap="wrap">
-          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} style={{ minHeight: 44 }}>
+          <Button type="button" variant="soft" onClick={handleBack} disabled={step === 0 || sending} className="touch-size">
             {t('askUserQuestion.back')}
           </Button>
           {submitHeld ? (
@@ -1127,9 +1131,9 @@ export function AskUserQuestionCard({
               {submitHeld}
             </Text>
           ) : null}
-          <Flex gap="2" wrap="wrap">
+          <Flex align="center" gap="2" wrap="wrap" data-testid="ask-card-actions">
             {total > 1 ? (
-              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held}>
+              <Button type="button" variant="outline" color="gray" onClick={handleSkipAll} disabled={sending || locked || held} className="touch-size">
                 {t('askUserQuestion.skipAll')}
               </Button>
             ) : null}
@@ -1139,7 +1143,7 @@ export function AskUserQuestionCard({
               color="gray"
               onClick={handleSkip}
               disabled={sending || locked || (held && isLast)}
-              style={{ minHeight: 44 }}
+              className="touch-size"
             >
               {t('askUserQuestion.skip')}
             </Button>
@@ -1148,7 +1152,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleContinue}
                 disabled={locked || !stepValid || sending}
-                style={{ minHeight: 44 }}
+                className="touch-size"
               >
                 {t('askUserQuestion.next')}
               </Button>
@@ -1157,7 +1161,7 @@ export function AskUserQuestionCard({
                 type="button"
                 onClick={handleSubmit}
                 disabled={locked || held || !stepValid || sending}
-                style={{ minHeight: 44 }}
+                className="touch-size"
               >
                 {t('askUserQuestion.submit')}
               </Button>

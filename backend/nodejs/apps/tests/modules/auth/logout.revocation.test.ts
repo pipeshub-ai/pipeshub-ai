@@ -12,6 +12,7 @@ import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys'
 import { setOrgRepository } from '../../../src/libs/repositories/org'
 import { userActivitiesType } from '../../../src/libs/utils/userActivities.utils'
 import { sessionNow, setSessionClockSource, syncSessionClock } from '../../../src/libs/utils/session-clock'
+import { asRequestUser } from '../../helpers/request-org-context'
 
 // After a sign-out, or anything else that ends a session, every token of that session is refused at once: the access
 // token, the refresh token, and any token minted from them while the sign-out was happening. A session ends when an
@@ -277,8 +278,9 @@ describe('a password change does not mint a session over a sign-out that landed 
   afterEach(() => sinon.restore())
 
   const row = (activityType: string, userId = 'u1', orgId = ORG) => ({ userId, orgId, activityType, createdAt: new Date(STARTED + 100) })
+  // As the password-change route runs it: in the org of the signed-in request.
   const check = (sst: number | undefined = STARTED) =>
-    controller.refuseIfSessionEndedBesidesOwnPasswordChange('u1', ORG, sst).then(() => undefined, (e: Error) => e)
+    asRequestUser({ orgId: ORG }, () => controller.refuseIfSessionEndedBesidesOwnPasswordChange('u1', ORG, sst)).then(() => undefined, (e: Error) => e)
 
   it('accepts when the only thing that ended the session is the change itself', async () => {
     rows = [row(userActivitiesType.PASSWORD_CHANGED)]

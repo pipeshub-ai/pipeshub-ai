@@ -124,10 +124,10 @@ def _capture_queries(provider: Neo4jProvider) -> list[tuple[str, dict[str, Any]]
     real = provider.client.execute_query
 
     async def recording(
-        query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None,
+        query: str, parameters: dict[str, Any] | None = None, txn_id: str | None = None, **kw: Any,  # noqa: ANN401
     ) -> list[dict[str, Any]]:
         captured.append((query, dict(parameters or {})))
-        return await real(query, parameters=parameters, txn_id=txn_id)
+        return await real(query, parameters=parameters, txn_id=txn_id, **kw)
 
     provider.client.execute_query = recording  # type: ignore[method-assign]
     return captured

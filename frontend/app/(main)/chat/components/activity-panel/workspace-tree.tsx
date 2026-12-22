@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatBytes } from '../../activity';
 import { ChatApi } from '../../api';
+import { useChatPageOptions } from '../../chat-page-options';
 import type { DurableAgentRunHandle, WorkspaceFileList } from '../../types';
 import { ReferenceLines, treeLines } from '../message-area/sandbox-result-rows';
 
@@ -15,9 +16,11 @@ type TreeState = { status: 'closed' } | { status: 'loading' } | { status: 'ready
  * C10.06 (WP-89): the conversation's saved files as a read-only tree, only here in the activity
  * drawer and folded until opened, so the chat's main view keeps no workspace of its own. It reads `/files`' list
  * (sizes only, never content) when opened; reading a file stays the chat's `/open` and `/download`.
+ * Not in an embedded page: it reaches only search and chat, so its chats have no files to list.
  */
 export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
   const { t, i18n } = useTranslation();
+  const { embedded } = useChatPageOptions();
   const [state, setState] = useState<TreeState>({ status: 'closed' });
   const contentId = useId();
   const open = state.status !== 'closed';
@@ -33,6 +36,7 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
   }, [state.status, run]);
   const lines = useMemo(() => (state.status === 'ready' ? treeLines(state.list.files) : []), [state]);
   const size = (bytes: number | undefined) => (bytes === undefined ? '' : formatBytes(bytes, i18n.language));
+  if (embedded) return null;
   return (
     <Box data-testid="activity-section-workspace">
       <h3 style={{ margin: 0 }}>

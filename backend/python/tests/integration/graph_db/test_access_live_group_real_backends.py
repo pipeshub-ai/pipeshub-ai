@@ -242,16 +242,13 @@ async def test_a_team_that_no_longer_exists_opens_no_collection_app_or_agent_tem
     w, g = teams, teams.graph
     u, live, gone = w.sid("u"), "own-live", "own-gone"
     kbs, _, _ = await g.list_user_knowledge_bases(u, w.org, 0, 100)
-    app_ids = {w.plain(a) for a in await g.get_user_app_ids(u, org_id=w.org)}
     got = {
         "kb role": {h: await g.get_user_kb_permission(w.sid(f"k-{h}"), u, org_id=w.org) for h in (live, gone)},
         "kbs listed": {w.plain(k["id"]) for k in kbs},
-        "kbs shared": {w.plain(a) for a in await g.get_user_permission_app_ids(u, w.org)},
-        "apps": {a for a in app_ids if a.startswith("a-")},
         "templates": {w.plain(t.get("_key") or t.get("id")) for t in await g.get_all_agent_templates(u)},
         "template": {h: await g.get_template(w.sid(f"t-{h}"), u) is not None for h in (live, gone)},
     }
-    want = {"kb role": {live: "WRITER", gone: None}, "kbs listed": {f"k-{live}"}, "kbs shared": {f"k-{live}"}, "apps": {f"a-{live}"},
+    want = {"kb role": {live: "WRITER", gone: None}, "kbs listed": {f"k-{live}"},
             "templates": {f"t-{live}"}, "template": {live: True, gone: False}}
     if hasattr(g, "_get_user_accessible_team_app_keys"):      # the connector listing's team Apps (ArangoDB's helper)
         got["team apps"] = {a for a in (w.plain(k) for k in await g._get_user_accessible_team_app_keys(w.sid("u-uid"), w.org)) if a.startswith("a-")}

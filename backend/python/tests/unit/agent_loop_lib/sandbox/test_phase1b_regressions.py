@@ -759,7 +759,7 @@ class TestNetworkFlagStaysConsistentAcrossLayers:
         settings = await EnvSandboxSettingsLoader().load(SandboxContext())
         assert settings.allow_network == sandbox_network_enabled(), raw
 
-    async def test_both_default_to_disabled_when_unset(self, monkeypatch) -> None:
+    async def test_both_default_to_disabled_mode(self, monkeypatch) -> None:
         from app.agent_loop_lib.sandbox.coding.settings import (
             EnvSandboxSettingsLoader,
         )

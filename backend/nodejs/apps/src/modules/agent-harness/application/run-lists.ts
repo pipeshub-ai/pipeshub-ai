@@ -23,8 +23,15 @@ import type { AgentNameReader } from '../ports/agent-names';
 import type { ChatTitleReader } from '../ports/chat-titles';
 import type { SessionExecutionScope } from '../ports/chat-session-repository';
 import type { ConversationSeenMarks, RunLists } from '../ports/run-lists';
+import type { ErasureJobStore } from '../ports/session-erasure';
 import type { RunInputSeal } from './run-input-seal';
 import type { SessionRunService } from './session-run-service';
+
+/**
+ * Reads one page may make past deleted chats' runs before it hands back what it has and a cursor to continue from,
+ * so one request never walks a long deleted history. The page can then be empty with a cursor: not the list's end.
+ */
+const ERASED_SKIP_READS = 5;
 
 /** One run or job as a person's list shows it (`person-runs.schema.json`): plain fields, no internals. */
 export interface PersonRunView {
@@ -76,6 +83,22 @@ export interface RunListServiceDeps {
   names?: { agents?: AgentNameReader | null; chats?: ChatTitleReader | null };
   /** Opens a job's sealed goal for its title (UI-B5, UIP2-FU-1); absent: jobs list without titles. */
   inputs?: Pick<RunInputSeal, 'open'>;
+  /**
+   * The conversations deleted for erasure (E7): their runs stay stored until erased and would open only to a 410,
+   * so the list leaves them out. Absent: nothing is left out.
+   */
+  erasures?: Pick<ErasureJobStore<unknown>, 'findMany'>;
+  /**
+   * Whether the caller may watch another person's run live, as its stream decides it (`maySharedWatch`). A run they may
+   * not watch is not named in their chat list. Absent: every participant may, as a shared view. A rule that fails says no.
+   */
+  mayWatch?: (watch: {
+    orgId: string;
+    sessionId: string;
+    runId: string;
+    viewerId: string;
+    actorId: string;
+  }) => Promise<boolean>;
   now?: () => number;
 }
 
@@ -99,21 +122,7 @@ export class RunListService {
       Math.max(1, filter.limit ?? DEFAULT_RUN_LIST_LIMIT),
       MAX_RUN_LIST_LIMIT,
     );
-    const listed = await this.deps.runs.personRuns({
-      orgId: caller.orgId,
-      actorId: caller.actorId,
-      ...(filter.states !== undefined ? { states: filter.states } : {}),
-      ...(filter.agentKey !== undefined ? { agentKey: filter.agentKey } : {}),
-      ...(filter.kind !== undefined ? { kind: filter.kind } : {}),
-      ...(filter.createdFrom !== undefined
-        ? { createdFrom: filter.createdFrom }
-        : {}),
-      ...(filter.createdTo !== undefined
-        ? { createdTo: filter.createdTo }
-        : {}),
-      ...(filter.after !== undefined ? { after: filter.after } : {}),
-      limit: limit + 1,
-    });
+    const { listed, scannedTo } = await this.listedRuns(caller, filter, limit);
     const page = listed.slice(0, limit);
     const last = page[page.length - 1];
     const runs = page.map((item) => item.run);
@@ -125,9 +134,11 @@ export class RunListService {
           ),
         ),
       ]) ?? new Map<string, string>(),
-      this.deps.names?.chats?.titles(caller.orgId, [
-        ...new Set(runs.map((run) => run.sessionId)),
-      ]) ?? new Map<string, string>(),
+      this.deps.names?.chats?.titles(
+        caller.orgId,
+        [...new Set(runs.map((run) => run.sessionId))],
+        caller.actorId,
+      ) ?? new Map<string, string>(),
       this.jobTitles(runs),
     ]);
     return {
@@ -138,8 +149,58 @@ export class RunListService {
               createdAt: last.run.createdAt,
               runId: last.run.runId,
             })
-          : null,
+          : scannedTo !== null
+            ? encodeRunListCursor(scannedTo)
+            : null,
     };
+  }
+
+  /**
+   * Up to `limit + 1` of the caller's runs whose conversation was not deleted, reading on past a deleted chat's runs
+   * a bounded number of times. `scannedTo` is where a read that stopped at that bound left off (null otherwise), so a
+   * short or empty page still carries on.
+   */
+  private async listedRuns(
+    caller: { orgId: string; actorId: string },
+    filter: PersonRunFilter,
+    limit: number,
+  ): Promise<{ listed: ListedRun[]; scannedTo: RunListCursor | null }> {
+    const kept: ListedRun[] = [];
+    let after = filter.after;
+    for (let read = 0; read < ERASED_SKIP_READS; read += 1) {
+      const listed = await this.deps.runs.personRuns({
+        orgId: caller.orgId,
+        actorId: caller.actorId,
+        ...(filter.states !== undefined ? { states: filter.states } : {}),
+        ...(filter.agentKey !== undefined ? { agentKey: filter.agentKey } : {}),
+        ...(filter.kind !== undefined ? { kind: filter.kind } : {}),
+        ...(filter.createdFrom !== undefined
+          ? { createdFrom: filter.createdFrom }
+          : {}),
+        ...(filter.createdTo !== undefined
+          ? { createdTo: filter.createdTo }
+          : {}),
+        ...(after !== undefined ? { after } : {}),
+        limit: limit + 1,
+      });
+      const erased =
+        this.deps.erasures !== undefined && listed.length > 0
+          ? await this.deps.erasures.findMany(caller.orgId, [
+              ...new Set(listed.map((item) => item.run.sessionId)),
+            ])
+          : null;
+      kept.push(
+        ...(erased === null
+          ? listed
+          : listed.filter((item) => !erased.has(item.run.sessionId))),
+      );
+      const end = listed[listed.length - 1];
+      if (kept.length > limit || listed.length <= limit || end === undefined) {
+        return { listed: kept, scannedTo: null };
+      }
+      after = { createdAt: end.run.createdAt, runId: end.run.runId };
+    }
+    return { listed: kept, scannedTo: after ?? null };
   }
 
   /**
@@ -179,7 +240,34 @@ export class RunListService {
       this.deps.runs.lastEndedRuns(caller.orgId, caller.actorId, ids),
       this.deps.seen.read(caller.orgId, caller.actorId, ids),
     ]);
-    return conversationRunStates(caller.actorId, ids, open, ended, seen);
+    const states = conversationRunStates(
+      caller.actorId,
+      ids,
+      open,
+      ended,
+      seen,
+    );
+    const mayWatch = this.deps.mayWatch;
+    if (mayWatch === undefined) return states;
+    const byId = new Map(open.map((run) => [run.runId, run]));
+    return Promise.all(
+      states.map(async (state) => {
+        const root =
+          state.activeRun === null
+            ? undefined
+            : byId.get(state.activeRun.runId);
+        if (root === undefined || root.actorId === caller.actorId) return state;
+        const watches = await mayWatch({
+          orgId: caller.orgId,
+          sessionId: root.sessionId,
+          runId: root.runId,
+          viewerId: caller.actorId,
+          actorId: root.actorId,
+        }).catch(() => false);
+        // Still working, as the chat shows it; the run is not named to someone kept from watching it.
+        return watches ? state : { ...state, activeRun: null };
+      }),
+    );
   }
 
   /**

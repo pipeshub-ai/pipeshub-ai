@@ -245,7 +245,11 @@ async def test_the_record_page_hides_a_switched_off_demo_record(excluded, expect
         else:
             result = await connector_router.get_record_by_id(record_id="rec-1", request=_http_request(), graph_provider=graph)
             # Shown, with the stage track the record page reads (empty: no revision yet).
-            assert result == {**details, "stageStates": []}
+            assert result == {
+                **details,
+                "record": {**dict.fromkeys(connector_router.RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"]},
+                "stageStates": [],
+            }
 
 
 @pytest.mark.asyncio

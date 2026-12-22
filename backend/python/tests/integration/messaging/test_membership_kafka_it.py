@@ -77,8 +77,9 @@ async def test_kafka_membership_reports_an_untagged_member_of_a_stable_group(kaf
         # Several groups on one coordinator, as the indexing service checks them (a stage group nobody has joined included).
         assert await membership.kafka_untagged(admin, [f"{group}-never-joined", group]) == [OLD_POD]
 
-        async def check(groups: dict[str, list[str]]) -> list[str]:
-            return await membership.kafka_untagged(admin, sorted(groups))
+        async def check(groups: dict[str, list[str]]) -> membership.UntaggedMembers:
+            names = await membership.kafka_untagged(admin, sorted(groups))
+            return membership.UntaggedMembers(live=names, including_idle=names)
 
         entries: list[dict] = []
 

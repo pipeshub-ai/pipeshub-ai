@@ -207,10 +207,15 @@ export const createOAuthConfig = (appConfig: AppConfig) =>
       }
     },
     (req) => {
-      const { oauthInstanceName, config, baseUrl } = req.body;
+      const { oauthInstanceName, config, baseUrl, replaceUnreadable } =
+        req.body;
       const payload: Record<string, unknown> = { oauthInstanceName, config };
       if (baseUrl) {
         payload.baseUrl = baseUrl;
+      }
+      // Carried as sent: the connector service checks the grant (admin session, fresh secrets).
+      if (replaceUnreadable === true) {
+        payload.replaceUnreadable = true;
       }
       return payload;
     },
@@ -269,8 +274,9 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
       }
     },
     (req) => {
-      const { oauthInstanceName, config, baseUrl } = req.body;
-      const payload: any = {};
+      const { oauthInstanceName, config, baseUrl, replaceUnreadable } =
+        req.body;
+      const payload: Record<string, unknown> = {};
       if (oauthInstanceName) {
         payload.oauthInstanceName = oauthInstanceName;
       }
@@ -279,6 +285,9 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
       }
       if (baseUrl) {
         payload.baseUrl = baseUrl;
+      }
+      if (replaceUnreadable === true) {
+        payload.replaceUnreadable = true;
       }
       return payload;
     },
@@ -297,8 +306,11 @@ export const updateOAuthConfig = (appConfig: AppConfig) =>
 export const deleteOAuthConfig = (appConfig: AppConfig) =>
   createOAuthApiHandler(
     appConfig,
+    // The connector service decides what force means; only an exact request is passed on.
     (req) =>
-      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}`,
+      `/api/v1/oauth/${encodeURIComponent(req.params.connectorType as string)}/${encodeURIComponent(req.params.configId as string)}${
+        req.query.force === 'true' ? '?force=true' : ''
+      }`,
     (req) => {
       if (!req.params.connectorType) {
         throw new BadRequestError('Connector type is required');

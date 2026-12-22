@@ -217,6 +217,9 @@ class CreatePermissionsResponse(BaseModel):
     role: str = Field(..., description="Granted role")
     kbId: str = Field(..., description="Knowledge base ID")
     details: Dict[str, Any] = Field(..., description="Details of the permissions created")
+    addedUsers: list[str] = Field(default_factory=list, description="Users who had no access before this call")
+    addedTeams: list[str] = Field(default_factory=list, description="Teams that had no access before this call")
+    updatedUsers: list[str] = Field(default_factory=list, description="Users who had access with another role")
 
 
 class UpdatePermissionResponse(BaseModel):
@@ -226,6 +229,7 @@ class UpdatePermissionResponse(BaseModel):
     teamIds: List[str] = Field(..., description="Team ID")
     newRole: str = Field(..., description="New role")
     kbId: str = Field(..., description="Knowledge base ID")
+    changedUsers: list[str] = Field(default_factory=list, description="Users whose role this call changed")
 
 
 class RemovePermissionResponse(BaseModel):
@@ -234,6 +238,7 @@ class RemovePermissionResponse(BaseModel):
     userIds: List[str] = Field(..., description="User ID")
     teamIds: List[str] = Field(..., description="Team ID")
     kbId: str = Field(..., description="Knowledge base ID")
+    removedUsers: list[str] = Field(default_factory=list, description="Users who had access before this call")
 
 
 class ListPermissionsResponse(BaseModel):
@@ -255,6 +260,12 @@ class SuccessResponse(BaseModel):
     """Response model for successful operations"""
     success: bool = Field(True, description="Success status")
     message: Optional[str] = Field(None, description="Success message")
+
+class KnowledgeBaseDeletedResponse(SuccessResponse):
+    """A deleted knowledge base: who could open it, for the notice Node sends. Node drops these before answering."""
+    notifyUsers: list[str] = Field(default_factory=list)
+    notifyTeams: list[str] = Field(default_factory=list)
+    name: Optional[str] = None
 
 class RestoredRecord(BaseModel):
     """One item brought back from the trash"""
@@ -367,6 +378,7 @@ class FolderInfo(BaseModel):
 
 class SkippedFileInfo(BaseModel):
     filePath: str = Field("", description="Path of the skipped file")
+    recordKey: Optional[str] = Field(None, description="Record key of the skipped file; one upload can hold two files with the same path")
     name: str = Field("", description="Name of the skipped file")
     reason: str = Field("DUPLICATE_NAME", description="Why the file was skipped")
 
@@ -378,6 +390,7 @@ class UploadRecordsinKBResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")
@@ -395,6 +408,7 @@ class UploadRecordsinFolderResponse(BaseModel):
     foldersCreated: int = Field(None, description="Total created folders")
     createdFolders: List[FolderInfo] = Field(None, description="Created folders info")
     failedFiles : List[str] = Field(None, description="Failed files")
+    failedRecordKeys: list[str] = Field(default_factory=list, description="Record keys of the files that got no record and were not skipped")
     skippedFiles: List[SkippedFileInfo] = Field(default_factory=list, description="Files skipped because a record with the same name already exists")
     kbId : str = Field(None, description="Knowledge base id")
     parentFolderId : Optional[str] = Field(None, description="Parent folder Id")

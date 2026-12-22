@@ -11,25 +11,33 @@
  */
 
 import { Router } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
 import { Container } from 'inversify';
-import multer from 'multer';
-import { createMulter } from '../../../libs/utils/multer.utils';
+import { LargePayloadError } from '../../../libs/errors/http.errors';
+import {
+  createMulter,
+  requestDiskStorage,
+} from '../../../libs/utils/multer.utils';
 
 import { AuthMiddleware } from '../../../libs/middlewares/auth.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
-import { createSkillsImportRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
+import {
+  createSkillCreateWithFilesRateLimiter,
+  createSkillFileUploadRateLimiter,
+  createSkillsImportRateLimiter,
+} from '../../../libs/middlewares/rate-limit.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { Logger } from '../../../libs/services/logger.service';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
   listSkills,
-  listOrgSkills,
   getSkillCategories,
   searchSkills,
   getSkill,
   createSkill,
+  createSkillWithFiles,
   updateSkill,
   patchSkillBody,
   deprecateSkill,
@@ -41,11 +49,12 @@ import {
   listSkillVersions,
   getSkillVersion,
   rollbackSkill,
-  getCommandShareTargets,
   getCommandProvenance,
   publishCommand,
+  transferSkills,
   getSkillResource,
   writeSkillResource,
+  uploadSkillResourceFile,
   removeSkillResource,
   getPendingSkillCandidates,
   approveSkillCandidate,
@@ -54,24 +63,91 @@ import {
   previewUrlSkillImport,
   previewUploadSkillImport,
   finalizeSkillImport,
+  saveNpmSkillImport,
+  saveUrlSkillImport,
+  saveUploadSkillImport,
   exportSkill,
   decideSkillCandidateThroughWorkflow,
   type CandidateWorkflowFactory,
 } from '../controller/skills.controller';
 import { CONTROL_PLANE_APPROVALS_FACTORY } from '../../agent-harness/composition';
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 
-// A skill import archive is markdown + small scripts, never model weights —
-// mirrors the npm-tarball/URL-archive ceiling enforced server-side in
+// A skill import archive is markdown and scripts, and at most a few document
+// templates — mirrors the npm-tarball/URL-archive ceiling enforced server-side in
 // `package_importer.py` (`_MAX_ARCHIVE_BYTES`).
-const SKILL_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
+const SKILL_UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
+// One skill file — mirrors `MAX_RESOURCE_FILE_BYTES` in Python's skill validator.
+const SKILL_FILE_MAX_BYTES = 25 * 1024 * 1024;
+// A new skill's files, sent with it: at most the files a skill holds beside SKILL.md (Python's
+// `MAX_RESOURCE_FILES`, 499) and one to spare: past that the skills service answers 400 itself.
+const SKILL_CREATE_MAX_FILES = 500;
+// The skill's files are at most 50 MiB together, SKILL.md included; the rest is the fields and multipart framing.
+const SKILL_CREATE_MAX_REQUEST_BYTES = 66 * 1024 * 1024;
+// `payload` holds the SKILL.md body (up to 200,000 characters, Python's `MAX_BODY_LENGTH`) and `paths` the paths.
+const SKILL_CREATE_MAX_FIELD_BYTES = 2 * 1024 * 1024;
+
+type Uploading = Request & { oversizedFileName?: string };
+
+/**
+ * `storage`, noting the first file that runs past the size limit so the refusal can name it. Noted from that file's
+ * own stream: the refusal can come after the next file has begun.
+ */
+function notingOversized(storage: multer.StorageEngine): multer.StorageEngine {
+  return {
+    _handleFile(req, file, cb) {
+      file.stream.once('limit', () => {
+        (req as Uploading).oversizedFileName ??= file.originalname;
+      });
+      storage._handleFile(req, file, cb);
+    },
+    _removeFile: (req, file, cb) => storage._removeFile(req, file, cb),
+  };
+}
+
+/**
+ * A file past `maxBytes` is refused as "<name>: too large (limit N MB)", as the skills service words it; any other
+ * refusal passes on unchanged to the error middleware.
+ */
+function namingOversizedFile(
+  upload: RequestHandler,
+  maxBytes: number,
+): RequestHandler {
+  return (req, res, next) =>
+    upload(req, res, (error?: unknown) => {
+      const name = (req as Uploading).oversizedFileName;
+      if (
+        error instanceof multer.MulterError &&
+        error.code === 'LIMIT_FILE_SIZE' &&
+        name
+      ) {
+        next(
+          new LargePayloadError(
+            `${name}: too large (limit ${Math.round(maxBytes / (1024 * 1024))} MB)`,
+          ),
+        );
+        return;
+      }
+      next(error);
+    });
+}
 
 /** UI-B4: the name people see, checked here as Python's `RenameRequest` checks it. */
 export const skillRenameSchema = z.object({
   params: z.object({ name: z.string().min(1).max(200) }),
   body: z
     .object({ displayName: z.string().max(120).nullable().optional() })
+    .strict(),
+});
+
+/** An admin's transfer of one user's skills to another, checked here as Python's `TransferRequest` checks it. */
+export const skillTransferSchema = z.object({
+  body: z
+    .object({
+      fromUserId: z.string().min(1).max(128),
+      toUserId: z.string().min(1).max(128),
+    })
     .strict(),
 });
 
@@ -111,22 +187,48 @@ export function createSkillsRouter(container: Container): Router {
   const logger = (container.get('Logger') as Logger | undefined)
     ?? Logger.getInstance({ service: 'SkillsRoutes' });
   const importLimiter = createSkillsImportRateLimiter(logger);
+  const fileUploadLimiter = createSkillFileUploadRateLimiter(logger);
+  const createWithFilesLimiter = createSkillCreateWithFilesRateLimiter(logger);
 
+  // Streamed to a private temporary folder, not held in memory, and streamed on to the skills service from there.
   const skillUpload = createMulter({
-    storage: multer.memoryStorage(),
+    storage: notingOversized(requestDiskStorage()),
     limits: { fileSize: SKILL_UPLOAD_MAX_BYTES, files: 1 },
+  });
+  const skillFileUpload = createMulter({
+    storage: notingOversized(requestDiskStorage()),
+    limits: { fileSize: SKILL_FILE_MAX_BYTES, files: 1 },
+  });
+  const skillCreateUpload = createMulter({
+    storage: notingOversized(requestDiskStorage()),
+    limits: {
+      fileSize: SKILL_FILE_MAX_BYTES,
+      files: SKILL_CREATE_MAX_FILES,
+      fields: 2,
+      fieldSize: SKILL_CREATE_MAX_FIELD_BYTES,
+    },
+    maxRequestBytes: SKILL_CREATE_MAX_REQUEST_BYTES,
   });
 
   // ---- Catalog / search --------------------------------------------------
 
-  router.get('/', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), listSkills(appConfig));
-  router.get('/categories', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillCategories(appConfig));
-  router.get('/search', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), searchSkills(appConfig));
   router.get(
-    '/admin/skills',
-    authenticate,
+    '/',
+    authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SKILL_READ),
-    listOrgSkills(appConfig),
+    listSkills(appConfig),
+  );
+  router.get(
+    '/_categories',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    getSkillCategories(appConfig),
+  );
+  router.get(
+    '/_search',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.SKILL_READ),
+    searchSkills(appConfig),
   );
 
   // ---- Learning-loop candidate review (before '/:name' so 'candidates' never matches as a skill name) --
@@ -167,7 +269,7 @@ export function createSkillsRouter(container: Container): Router {
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     importLimiter,
-    skillUpload.single('file'),
+    namingOversizedFile(skillUpload.single('file'), SKILL_UPLOAD_MAX_BYTES),
     previewUploadSkillImport(appConfig),
   );
   router.post(
@@ -176,6 +278,28 @@ export function createSkillsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     importLimiter,
     finalizeSkillImport(appConfig),
+  );
+  router.post(
+    '/import/npm/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    saveNpmSkillImport(appConfig),
+  );
+  router.post(
+    '/import/url/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    saveUrlSkillImport(appConfig),
+  );
+  router.post(
+    '/import/upload/save',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    importLimiter,
+    namingOversizedFile(skillUpload.single('file'), SKILL_UPLOAD_MAX_BYTES),
+    saveUploadSkillImport(appConfig),
   );
 
   // ---- CRUD -----------------------------------------------------------------
@@ -186,17 +310,29 @@ export function createSkillsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.SKILL_READ),
     getCommandProvenance(appConfig),
   );
-  router.get(
-    '/commands/share-targets',
-    authenticate,
-    requireScopes(OAuthScopeNames.SKILL_READ),
-    getCommandShareTargets(appConfig),
-  );
   router.post(
     '/',
     authenticate,
     requireScopes(OAuthScopeNames.SKILL_WRITE),
     createSkill(appConfig),
+  );
+  router.post(
+    '/_transfer',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    ValidationMiddleware.validate(skillTransferSchema),
+    transferSkills(appConfig),
+  );
+  router.post(
+    '/with-files',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    createWithFilesLimiter,
+    namingOversizedFile(
+      skillCreateUpload.array('files', SKILL_CREATE_MAX_FILES),
+      SKILL_FILE_MAX_BYTES,
+    ),
+    createSkillWithFiles(appConfig),
   );
   router.get(
     '/:name',
@@ -261,6 +397,14 @@ export function createSkillsRouter(container: Container): Router {
 
   router.get('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_READ), getSkillResource(appConfig));
   router.put('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), writeSkillResource(appConfig));
+  router.put(
+    '/:name/resource/file',
+    authenticate,
+    requireScopes(OAuthScopeNames.SKILL_WRITE),
+    fileUploadLimiter,
+    namingOversizedFile(skillFileUpload.single('file'), SKILL_FILE_MAX_BYTES),
+    uploadSkillResourceFile(appConfig),
+  );
   router.delete('/:name/resource', authMiddleware.authenticate, requireScopes(OAuthScopeNames.SKILL_WRITE), removeSkillResource(appConfig));
 
   return router;

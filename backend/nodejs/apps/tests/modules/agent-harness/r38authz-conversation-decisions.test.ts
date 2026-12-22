@@ -102,7 +102,7 @@ async function world() {
   const alice = await claim((await h.admit({ agentKey: 'agent-1', authorization: 'Bearer user' })).run, 'w-alice');
   const sessionId = alice.run.sessionId;
   const bobId = `${h.tenant.actorId.slice(0, 20)}b0b0`;
-  const children = new ChildRunService({ runs: backend.executionStore, children: backend.childRuns!, journals });
+  const children = new ChildRunService({ runs: backend.executionStore, inputs: backend.inputs, children: backend.childRuns!, journals });
   const spawned = await children.spawn(
     { orgId: alice.run.orgId, runId: alice.run.runId, workerId: alice.workerId, attemptId: alice.attemptId, fence: alice.run.fence },
     { invocationId: 't1.0', goal: 'File the PAY-1423 ticket', grants: {} },

@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import logging
 import re
 from collections import defaultdict
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -84,7 +85,15 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.work_periods import (
+    WorkPeriod,
+    is_work_period,
+    keep_stored_work_periods,
+    stream_work_period,
+)
 from app.connectors.sources.linear.api_gateway import (
+    NESTED_PAGE_SIZE,
+    TEAM_PAGE_SIZE,
     Invoke,
     LinearApiError,
     LinearAuthError,
@@ -96,22 +105,22 @@ from app.connectors.sources.linear.api_gateway import (
     classify,
 )
 from app.connectors.sources.linear.common.apps import LinearApp
+from app.connectors.sources.linear.cycles import (
+    cycle_external_id,
+    cycle_name,
+    cycles_sync_point_key,
+    sync_team_cycles,
+)
 from app.connectors.sources.linear.listing_checkpoint import (
     ListingCheckpoint,
     ListingRun,
 )
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import SourceReconciler
-from app.connectors.sources.linear.team_access import (
-    WORKSPACE_MEMBERS_GROUP_ID,
-    WORKSPACE_MEMBERS_GROUP_NAME,
-    boundary_ancestors,
-    is_full_member,
-    team_permissions,
-    visibility,
-)
 from app.connectors.utils.record_ids import new_record_id
 from app.connectors.utils.value_mapper import ValueMapper, map_relationship_type
+from app.ee.permission_sync.linear import LinearPermissionsMixin
+from app.ee.permission_sync.linear_team_access import is_full_member, visibility
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -128,6 +137,7 @@ from app.models.blocks import (
 from app.models.entities import (
     AppUser,
     AppUserGroup,
+    DeliveryStatus,
     FileRecord,
     ItemType,
     LinkPublicStatus,
@@ -146,6 +156,7 @@ from app.models.entities import (
     WebpageRecord,
 )
 from app.models.permission import Permission
+from app.models.work_state import StateCategory
 from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
@@ -157,6 +168,8 @@ from app.sources.client.linear.upload_urls import (
     is_linear_upload_url,
 )
 from app.sources.external.linear.linear import LinearDataSource
+from app.utils import error_class
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Linear connector
@@ -164,6 +177,74 @@ LINEAR_CONFIG_PATH = "/services/connectors/{connector_id}/config"
 # Renamed when projects stopped being shared into their non-lead teams, and again when archived
 # projects joined the listing: a key with no checkpoint re-lists every project once.
 PROJECTS_CHECKPOINT_KEY = "projects-with-archived"
+# Renamed when listings included archived issues, and again when an issue came to name its cycle and link to its
+# project: Linear does not advance an issue's updatedAt for that, so a key with no checkpoint re-lists each team once.
+TEAM_ISSUES_CHECKPOINT_PREFIX = "team_issues_v3_"
+# Projects whose records are being written, or whose write failed part way (see ``_write_project_records``).
+PENDING_PROJECTS_KEY = "projects-pending-write"
+
+
+class ProjectRefreshIncompleteError(Exception):
+    """Some projects of a refresh could not be read or stored; the others were. Raised from the first failure."""
+
+    def __init__(self, project_ids: list[str]) -> None:
+        super().__init__(f"{len(project_ids)} project(s) could not be refreshed")
+        self.project_ids = project_ids
+
+
+# The comparator each date filter's bounds send to Linear. ``_dates_in_scope`` reads the same table, so a record
+# whose date equals a bound is kept, or left out, by the listing and the in-process check alike.
+LINEAR_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
+    SyncFilterKey.MODIFIED: ("updatedAt", "gt", "lte"),
+    SyncFilterKey.CREATED: ("createdAt", "gte", "lte"),
+}
+# The cycle listing sends no date filter (it lists every cycle of the team), so the in-process check alone admits a
+# cycle. It keeps both bounds inclusive, as it always has: a stricter bound would withdraw stored cycles on the bound.
+CYCLE_DATE_BOUNDS: dict[SyncFilterKey, tuple[str, str, str]] = {
+    SyncFilterKey.MODIFIED: ("updatedAt", "gte", "lte"),
+    SyncFilterKey.CREATED: ("createdAt", "gte", "lte"),
+}
+
+# Linear's workflow state types (issues) and project status types, which every
+# workspace shares whatever it names its states.
+ISSUE_STATE_CATEGORIES: dict[str, StateCategory] = {
+    "triage": StateCategory.NOT_STARTED,
+    "backlog": StateCategory.NOT_STARTED,
+    "unstarted": StateCategory.NOT_STARTED,
+    "started": StateCategory.IN_PROGRESS,
+    "completed": StateCategory.DONE,
+    "canceled": StateCategory.CANCELLED,
+}
+PROJECT_STATE_CATEGORIES: dict[str, StateCategory] = {
+    "backlog": StateCategory.NOT_STARTED,
+    "planned": StateCategory.NOT_STARTED,
+    "started": StateCategory.IN_PROGRESS,
+    # Work begun and not finished; the status name keeps "Paused" visible.
+    "paused": StateCategory.IN_PROGRESS,
+    "completed": StateCategory.DONE,
+    "canceled": StateCategory.CANCELLED,
+}
+PROJECT_HEALTH: dict[str, DeliveryStatus] = {
+    "onTrack": DeliveryStatus.ON_TRACK,
+    "atRisk": DeliveryStatus.AT_RISK,
+    "offTrack": DeliveryStatus.OFF_TRACK,
+}
+
+
+def linear_calendar_date_ms(value: str | None) -> int | None:
+    """Epoch ms of midnight UTC on a Linear TimelessDate ("2026-03-31").
+
+    Only the date part is read: converting through a local or offset time would
+    move a date entered near midnight to the day before or after.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        day = datetime.strptime(value.strip()[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return int(day.timestamp() * 1000)
+
 
 # Placeholder ancestor sweep (parent sub-issue hierarchy left out of sync filters)
 PLACEHOLDER_SWEEP_BATCH: int = 50
@@ -192,12 +273,10 @@ def _is_transient_linear_failure(response: GraphQLResponse) -> bool:
 
 # Page sizes. Each is chosen so the query stays well under Linear's 10,000 point cap.
 ISSUE_PAGE_SIZE: int = 50
-TEAM_PAGE_SIZE: int = 25
 # Projects carry their teams and issues inline; 25 a page costs about 6,800 of Linear's
 # 10,000 points per query, 50 is refused
 PROJECT_PAGE_SIZE: int = 10
 ACTIVITY_PAGE_SIZE: int = 250
-NESTED_PAGE_SIZE: int = 100
 PROJECT_UPDATE_PAGE_SIZE: int = 50
 ISSUE_REFRESH_BATCH: int = 50
 
@@ -246,6 +325,11 @@ def reads_current_content(record: Record, existing: Record | None) -> bool:
         or getattr(existing, "is_placeholder", False) is True
         or record.version != existing.version
     )
+
+
+def _meets_bound(stamp: int, op: str, bound: int) -> bool:
+    """Whether ``stamp`` passes one of Linear's date comparators against ``bound``."""
+    return {"gt": stamp > bound, "gte": stamp >= bound, "lt": stamp < bound, "lte": stamp <= bound}[op]
 
 
 @ConnectorBuilder("Linear")\
@@ -380,7 +464,7 @@ def reads_current_content(record: Record, existing: Record | None) -> bool:
         ))
     )\
     .build_decorator()
-class LinearConnector(BaseConnector):
+class LinearConnector(LinearPermissionsMixin, BaseConnector):
     """
     Linear connector for syncing issues, comments, and users from Linear
     """
@@ -480,6 +564,7 @@ class LinearConnector(BaseConnector):
         self._user_listing: SourceUserListing | None = None
         self._refreshed_issue_ids: set[str] = set()
         self._refreshed_project_ids: set[str] = set()
+        self._pending_projects: set[str] | None = None
         self._team_visibility: dict[str, str] = {}
         self._team_permissions: dict[str, list[Permission]] = {}
         # False once this run skipped something after an error; see full_sync_coverage
@@ -814,6 +899,7 @@ class LinearConnector(BaseConnector):
             self.logger.info(f"📋 Loaded filters - Sync: {self.sync_filters}, Indexing: {self.indexing_filters}")
             self._refreshed_issue_ids = set()
             self._refreshed_project_ids = set()
+            self._pending_projects = None
             self._read_everything = True
             self._issue_parent_ids = set()
 
@@ -913,6 +999,9 @@ class LinearConnector(BaseConnector):
                 await self._checkpoint(self.documents_sync_point, "documents").reset()
                 await self._checkpoint(self.projects_sync_point, PROJECTS_CHECKPOINT_KEY).reset()
 
+            # Step 7b: Cycles, as the team's iteration records
+            await self._run_step("sync cycles", self._sync_cycles_for_teams(team_record_groups))
+
             # Step 8: Sync attachments separately (Linear doesn't update issue.updatedAt when attachments are added)
             await self._sync_attachments(team_record_groups)
 
@@ -1006,22 +1095,6 @@ class LinearConnector(BaseConnector):
                 message=f"The step '{name}' failed: {str(e)[:200]}. It will run again on the next sync.",
             )
             return None
-
-    def _workspace_members_group(
-        self, user_email_map: dict[str, AppUser]
-    ) -> tuple[AppUserGroup, list[AppUser]]:
-        """The group public teams are granted to: active accounts that are not guests."""
-        group = AppUserGroup(
-            id=str(uuid4()),
-            org_id=self.data_entities_processor.org_id,
-            source_user_group_id=WORKSPACE_MEMBERS_GROUP_ID,
-            connector_id=self.connector_id,
-            app_name=Connectors.LINEAR,
-            name=WORKSPACE_MEMBERS_GROUP_NAME,
-            description="Everyone in the Linear workspace except guests",
-        )
-        members = [user for email, user in user_email_map.items() if email in self._full_member_emails]
-        return group, members
 
     async def _forget_checkpoints_of_rekeyed_teams(
         self, team_record_groups: list[tuple[RecordGroup, list[Permission]]]
@@ -1192,8 +1265,7 @@ class LinearConnector(BaseConnector):
                 for team in teams_list:
                     # A team lists 10 members inline (Linear multiplies nested connection sizes into its
                     # per-query complexity limit); the rest come in further pages.
-                    await self._api.complete(team, "members", "teamMembers", ["team", "members"],
-                                             page_size=NESTED_PAGE_SIZE)
+                    await self._read_team_members(team)
                 all_teams.extend(teams_list)
         except LinearApiError as e:
             if self._stops_the_sync(e):
@@ -1288,7 +1360,7 @@ class LinearConnector(BaseConnector):
             # 3. Permissions: see team_access (team members; workspace members for public
             #    teams; parent team members for restricted teams)
             self._team_visibility[team_id] = visibility(team)
-            self._team_permissions[team_id] = team_permissions(team, teams_by_id)
+            self._team_permissions[team_id] = await self._team_grants(team, teams_by_id)
             record_groups.append((record_group, self._team_permissions[team_id]))
 
         self.logger.info(
@@ -1296,31 +1368,6 @@ class LinearConnector(BaseConnector):
             f"created {len(user_groups)} UserGroups and {len(record_groups)} RecordGroups"
         )
         return user_groups, record_groups
-
-    async def _add_missing_ancestor_teams(self, teams_by_id: dict[str, dict[str, Any]]) -> None:
-        """Fetch the parent teams restricted teams need but the team filter left out."""
-        for _ in range(10):  # parent chains are short; this bounds a malformed one
-            missing = sorted({
-                ancestor
-                for team in list(teams_by_id.values()) if visibility(team) == "restricted"
-                for ancestor in boundary_ancestors(team, teams_by_id)
-                if ancestor not in teams_by_id
-            })
-            if not missing:
-                return
-            found: list[dict[str, Any]] = []
-            async for teams_list, _, _ in self._api.pages(
-                "parent teams", ["teams"], page_size=TEAM_PAGE_SIZE,
-                fetch=lambda ds, first, after, ids=missing: ds.teams(first=first, after=after, filter={"id": {"in": ids}}),
-            ):
-                for team in teams_list:
-                    await self._api.complete(team, "members", "teamMembers", ["team", "members"],
-                                             page_size=NESTED_PAGE_SIZE)
-                found.extend(teams_list)
-            found = [t for t in found if t.get("id") in missing]
-            if not found:
-                return  # gone or invisible to this account: nobody is granted through them
-            teams_by_id.update({t["id"]: t for t in found})
 
     async def _sync_issues_for_teams(
         self,
@@ -1432,6 +1479,42 @@ class LinearConnector(BaseConnector):
 
         return full_sync_team_ids, failed_team_keys
 
+    async def _sync_cycles_for_teams(self, team_record_groups: list[tuple[RecordGroup, list[Permission]]]) -> None:
+        """One cycle listing per synced team. A team whose listing fails keeps its stored
+        cycles and the others still sync; the step then reports the failure."""
+        failed: list[str] = []
+        for team, _ in team_record_groups:
+            if not team.external_group_id:
+                continue
+            try:
+                stats = await sync_team_cycles(
+                    self._api, self.data_entities_processor, self.issues_sync_point, team,
+                    connector_name=self.connector_name, connector_id=self.connector_id,
+                    now_ms=self._now(), in_scope=self._cycle_in_date_scope,
+                    indexing_off=bool(self.indexing_filters)
+                    and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
+                )
+                self.logger.info(
+                    "Cycles of team %s: %d new, %d updated, %d unchanged",
+                    team.short_name or team.name, stats.new, stats.updated, stats.unchanged,
+                )
+            except Exception as e:
+                if self._stops_the_sync(e):
+                    raise
+                failed.append(team.short_name or team.name)
+                self.logger.warning("Could not read the cycles of team %s; they stay as stored: %s", team.name, e)
+                await keep_stored_work_periods(
+                    self.data_entities_processor, self.issues_sync_point,
+                    cycles_sync_point_key(team.external_group_id), connector_id=self.connector_id,
+                    group_external_id=team.external_group_id, record_type=RecordType.ITERATION,
+                )
+        if failed:
+            raise RuntimeError(f"Could not read the cycles of team(s) {', '.join(failed)}")
+
+    def _cycle_in_date_scope(self, period: WorkPeriod) -> bool:
+        """The date filters judge a cycle by when it was created and updated, as they judge an issue."""
+        return self._dates_in_scope(period.source_created_at, period.source_updated_at, CYCLE_DATE_BOUNDS)
+
     async def _team_has_changes(self, team_id: str, since: int | None) -> bool:
         """Whether the team has any issue the incremental listing would return."""
         team_filter: dict[str, Any] = {"team": {"id": {"eq": team_id}}}
@@ -1440,9 +1523,7 @@ class LinearConnector(BaseConnector):
         return bool(((data.get("issues") or {}).get("nodes") or []))
 
     def _team_issue_checkpoint(self, team_id: str) -> ListingCheckpoint:
-        # v2: listings include archived issues. The new key lists each team once in full, so
-        # issues archived before an older checkpoint are picked up.
-        return self._checkpoint(self.issues_sync_point, f"team_issues_v2_{team_id}")
+        return self._checkpoint(self.issues_sync_point, f"{TEAM_ISSUES_CHECKPOINT_PREFIX}{team_id}")
 
     async def _hold_checkpoint(self, checkpoint: ListingCheckpoint, team_key: str, failures: list[str]) -> bool:
         """Some issues of this run could not be stored. Keep the checkpoint so the next
@@ -2378,7 +2459,7 @@ class LinearConnector(BaseConnector):
                     try:
                         records = await self._project_to_records(project_data.get("id", ""), set(scope))
                         if records:
-                            await self.data_entities_processor.on_new_records(records)
+                            await self._write_project_records(project_data["id"], records)
                             total_projects += 1
                     except Exception as e:
                         if self._stops_the_sync(e):
@@ -2652,16 +2733,55 @@ class LinearConnector(BaseConnector):
                     await self.data_entities_processor.on_record_content_update(records[0][0])
 
     async def _refresh_projects(self, project_ids: list[str], scope: set[str]) -> None:
+        """Re-read and store these projects. A project whose read or write fails does not stop the ones after it: a
+        later project may be losing grants, and a project that fails on every sync (a pending one is retried each
+        time) would otherwise hold those grants for good. Every project is tried; then the failures are raised
+        together, with the failed projects still pending."""
+        failed: list[str] = []
+        first: Exception | None = None
         for project_id in project_ids:
-            known = await self.data_entities_processor.get_record_by_external_id(
-                connector_id=self.connector_id, external_record_id=project_id)
-            records = await self._project_to_records(project_id, scope)
-            # The project comes first; its links, documents and files follow it.
-            if not records or not self._in_date_scope(records[0][0]):
-                continue
-            await self.data_entities_processor.on_new_records(records)
-            if known is not None:
-                await self.data_entities_processor.on_record_content_update(records[0][0])
+            try:
+                await self._refresh_project(project_id, scope)
+            except Exception as e:
+                if self._stops_the_sync(e):
+                    raise
+                failed.append(project_id)
+                first = first or e
+        if failed:
+            raise ProjectRefreshIncompleteError(failed) from first
+
+    async def _refresh_project(self, project_id: str, scope: set[str]) -> None:
+        known = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=project_id)
+        records = await self._project_to_records(project_id, scope)
+        # The project comes first; its links, documents and files follow it.
+        if not records or not self._in_date_scope(records[0][0]):
+            await self._save_pending_projects(await self._pending_project_ids() - {project_id})
+            return
+        await self._write_project_records(project_id, records)
+        if known is not None:
+            await self.data_entities_processor.on_record_content_update(records[0][0])
+
+    async def _write_project_records(self, project_id: str, records: list[tuple[Record, list[Permission]]]) -> None:
+        """Store a project with its links, documents and files. The processor commits them in slices, the project
+        first, carrying the revision stamp that says its children are stored; a later slice that fails leaves that
+        stamp in place, and neither the incremental listing nor the stamp check reads the project again. The project
+        stays marked pending until the whole write succeeds, and the deleted-projects step re-reads pending projects."""
+        await self._save_pending_projects(await self._pending_project_ids() | {project_id})
+        await self.data_entities_processor.on_new_records(records)
+        await self._save_pending_projects(await self._pending_project_ids() - {project_id})
+
+    async def _pending_project_ids(self) -> set[str]:
+        if self._pending_projects is None:
+            state = await self.projects_sync_point.read_sync_point(PENDING_PROJECTS_KEY) or {}
+            self._pending_projects = set(state.get("ids") or [])
+        return set(self._pending_projects)
+
+    async def _save_pending_projects(self, ids: set[str]) -> None:
+        if ids == await self._pending_project_ids():
+            return
+        await self.projects_sync_point.update_sync_point(PENDING_PROJECTS_KEY, {"ids": sorted(ids)})
+        self._pending_projects = set(ids)
 
     # ==================== HELPER FUNCTIONS ====================
 
@@ -3613,6 +3733,14 @@ class LinearConnector(BaseConnector):
         # Use updatedAt as external_revision_id so placeholders (None) will trigger update
         external_revision_id = str(updated_at) if updated_at else None
 
+        estimate = issue_data.get("estimate")
+        cycle = issue_data.get("cycle") or {}
+        iteration = cycle_name(cycle)
+        milestone = (issue_data.get("projectMilestone") or {}).get("name") or None
+        # A canceled issue carries canceledAt and no completedAt; either closes it.
+        closed_at = issue_data.get("completedAt") or issue_data.get("canceledAt")
+        resolved_at = self._parse_linear_datetime(closed_at) if closed_at else None
+
         ticket = TicketRecord(
             id=record_id,
             org_id=self.data_entities_processor.org_id,
@@ -3634,9 +3762,18 @@ class LinearConnector(BaseConnector):
             source_created_at=created_at,
             source_updated_at=updated_at,
             status=status,
+            source_status=state_name,
+            state_category=ISSUE_STATE_CATEGORIES.get(state_type or ""),
             priority=priority,
             type=type_value,
             delivery_status=None,
+            labels=[n["name"] for n in label_nodes if n and n.get("name")],
+            milestone=milestone,
+            iterations=[iteration] if iteration else [],
+            iteration_ids=[cycle_external_id(cycle["id"])] if iteration and cycle.get("id") else [],
+            story_points=float(estimate) if estimate is not None else None,
+            due_date=linear_calendar_date_ms(issue_data.get("dueDate")),
+            resolved_at=resolved_at,
             assignee=assignee_name,
             preview_renderable=False,
             assignee_email=assignee_email,
@@ -3673,6 +3810,16 @@ class LinearConnector(BaseConnector):
                     )
                 )
 
+        # The project links to its issues only when the project is re-read; this link is rewritten with the
+        # issue, so it follows the issue from one project to another.
+        project = issue_data.get("project") or {}
+        if project.get("id") and self._project_synced(project):
+            related_external_records.append(RelatedExternalRecord(
+                external_record_id=project["id"],
+                record_type=RecordType.PROJECT,
+                relation_type=RecordRelations.LINKED_TO,
+            ))
+
         # Add all related external records to ticket
         ticket.related_external_records.extend(related_external_records)
 
@@ -3680,13 +3827,19 @@ class LinearConnector(BaseConnector):
 
     @staticmethod
     def _project_children_stamp(project_data: dict[str, Any]) -> str | None:
-        """A fingerprint of a project's teams, external links and milestones.
+        """A fingerprint of a project's teams, external links, milestones, health and progress.
 
-        Adding, editing or removing one does not change the project's ``updatedAt``, so
-        the fingerprint is kept in the record's revision and compared on every sync with
-        what the light project listing reports. None when a list is not fully known.
+        Adding, editing or removing one does not change the project's ``updatedAt`` (health
+        follows the latest project update, progress follows its issues), so the fingerprint
+        is kept in the record's revision and compared on every sync with what the light
+        project listing reports. None when a list is not fully known.
         """
-        parts: list[str] = []
+        progress = project_data.get("progress")
+        # Whole percent: finer moves would refresh the project for no visible change.
+        parts: list[str] = [
+            str(project_data.get("health") or ""),
+            "" if progress is None else str(round(float(progress) * 100)),
+        ]
         for field in ("teams", "externalLinks", "projectMilestones"):
             connection = project_data.get(field) or {}
             if (connection.get("pageInfo") or {}).get("hasNextPage"):
@@ -3731,6 +3884,9 @@ class LinearConnector(BaseConnector):
         # Status information
         status = project_data.get("status", {})
         status_name = status.get("name") if status else None
+        status_type = status.get("type") if status else None
+        progress = project_data.get("progress")
+        completed = project_data.get("completedAt")
 
         # Priority information
         priority_label = project_data.get("priorityLabel", "")
@@ -3789,6 +3945,12 @@ class LinearConnector(BaseConnector):
             source_created_at=created_at,
             source_updated_at=updated_at,
             status=status_name,
+            state_category=PROJECT_STATE_CATEGORIES.get(status_type or ""),
+            health=PROJECT_HEALTH.get(project_data.get("health") or ""),
+            progress=min(max(float(progress), 0.0), 1.0) if progress is not None else None,
+            start_date=linear_calendar_date_ms(project_data.get("startDate")),
+            target_date=linear_calendar_date_ms(project_data.get("targetDate")),
+            completed_at=self._parse_linear_datetime(completed) if completed else None,
             priority=priority_label,
             lead_id=lead_id,
             lead_name=lead_name,
@@ -4098,17 +4260,37 @@ class LinearConnector(BaseConnector):
     def _in_date_scope(self, record: Record) -> bool:
         """Whether the date filters cover an issue or project. One they leave out may still
         be stored (a full sync left it unlinked, readable by nobody); nothing under it is synced."""
+        return self._dates_in_scope(record.source_created_at, record.source_updated_at)
+
+    def _dates_in_scope(
+        self, created: int | None, updated: int | None,
+        bounds: dict[SyncFilterKey, tuple[str, str, str]] = LINEAR_DATE_BOUNDS,
+    ) -> bool:
         if not self.sync_filters:
             return True
-        for key, stamp in ((SyncFilterKey.CREATED, record.source_created_at),
-                           (SyncFilterKey.MODIFIED, record.source_updated_at)):
+        for key, stamp in ((SyncFilterKey.CREATED, created), (SyncFilterKey.MODIFIED, updated)):
             date_filter = self.sync_filters.get(key)
             if not date_filter or stamp is None:
                 continue
             after, before = date_filter.get_value(default=(None, None))
-            if (after and stamp < after) or (before and stamp > before):
+            _, after_op, before_op = bounds[key]
+            if after and not _meets_bound(stamp, after_op, after):
+                return False
+            if before and not _meets_bound(stamp, before_op, before):
                 return False
         return True
+
+    def _project_synced(self, project: dict[str, Any]) -> bool:
+        """Whether the project sync stores this project, as an issue's ``project`` names it. Issues sync before
+        projects, so a link to one it leaves out would leave a placeholder PROJECT for ``_settle_project_stubs`` to
+        remove. The team filter needs no check: an issue's project is open to the issue's team, which is synced."""
+        if project.get("trashed"):
+            return False
+        created, updated = project.get("createdAt"), project.get("updatedAt")
+        return self._dates_in_scope(
+            self._parse_linear_datetime(created) if created else None,
+            self._parse_linear_datetime(updated) if updated else None,
+        )
 
     def _team_in_filter(self, team_id: str) -> bool:
         """Whether the team filter covers a team (every team when it is unset or empty)."""
@@ -4170,32 +4352,15 @@ class LinearConnector(BaseConnector):
             self.logger.info(f"🔄 Incremental sync: Fetching issues updated after {modified_after_ts}")
 
         # Apply modified date filters
-        if modified_after_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(modified_after_ts)
-            if linear_datetime:
-                linear_filter["updatedAt"] = {"gt": linear_datetime}
-
-        if modified_before_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(modified_before_ts)
-            if linear_datetime:
-                if "updatedAt" in linear_filter:
-                    linear_filter["updatedAt"]["lte"] = linear_datetime
-                else:
-                    linear_filter["updatedAt"] = {"lte": linear_datetime}
-
-        # Apply created date filters
-        if created_after_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(created_after_ts)
-            if linear_datetime:
-                linear_filter["createdAt"] = {"gte": linear_datetime}
-
-        if created_before_ts:
-            linear_datetime = self._linear_datetime_from_timestamp(created_before_ts)
-            if linear_datetime:
-                if "createdAt" in linear_filter:
-                    linear_filter["createdAt"]["lte"] = linear_datetime
-                else:
-                    linear_filter["createdAt"] = {"lte": linear_datetime}
+        for key, after_ts, before_ts in (
+            (SyncFilterKey.MODIFIED, modified_after_ts, modified_before_ts),
+            (SyncFilterKey.CREATED, created_after_ts, created_before_ts),
+        ):
+            field, after_op, before_op = LINEAR_DATE_BOUNDS[key]
+            for op, ts in ((after_op, after_ts), (before_op, before_ts)):
+                linear_datetime = self._linear_datetime_from_timestamp(ts) if ts else ""
+                if linear_datetime:
+                    linear_filter.setdefault(field, {})[op] = linear_datetime
 
     # ==================== DELETION SYNC ====================
 
@@ -4296,11 +4461,55 @@ class LinearConnector(BaseConnector):
                 if project_id not in self._refreshed_project_ids and (stamp is None or not (
                         record.external_revision_id or "").endswith(f":{stamp}:{self._project_grants_stamp(project, team_ids)}")):
                     changed.append(project_id)
-            await self._refresh_projects(sorted(changed), team_ids)
+            pending = await self._pending_project_ids()
+            # A pending project Linear no longer lists was removed above, or is not ours to store.
+            await self._save_pending_projects(pending & listed.keys())
+            incomplete: ProjectRefreshIncompleteError | None = None
+            try:
+                await self._refresh_projects(sorted(set(changed) | (pending & listed.keys())), team_ids)
+            except ProjectRefreshIncompleteError as e:
+                incomplete = e
+            await self._settle_project_stubs(listed, team_ids)
+            if incomplete is not None:
+                raise incomplete
+        except ProjectRefreshIncompleteError as e:
+            error_class.log_failure(self.logger, "linear.projects.refresh_incomplete", e, level=logging.WARNING,
+                                    include_error_text=False, connector_id=self.connector_id,
+                                    failed_count=len(e.project_ids))
+            await self.notify(
+                type=NotificationType.CONNECTOR_WARNING,
+                severity=NotificationSeverity.WARNING,
+                title=self._notification_title("couldn't update some projects"),
+                message=(
+                    f"{len(e.project_ids)} Linear project(s) could not be read or stored. Until a later sync stores "
+                    "them, their content and who can see them may be out of date."
+                ),
+            )
         except Exception as e:
             if self._stops_the_sync(e):
                 raise
             self.logger.error(f"❌ Error syncing deleted projects: {e}", exc_info=True)
+
+    async def _settle_project_stubs(self, listed: dict[str, dict[str, Any]], team_ids: set[str]) -> None:
+        """An issue links to its project before the project sync stores it, so the link can leave a PROJECT
+        placeholder: the project write failed, or the project left the listing's scope in between. The project
+        listing's checkpoint can move past such a project, so every sync reads the placeholders here: one Linear
+        still lists is stored, and one it does not, or that the date filters leave out, is removed with its links.
+        A failed write raises before anything is removed, and the next sync tries again."""
+        stubs = [s for s in await self.data_entities_processor.get_placeholder_records(self.connector_id)
+                 if s.record_type == RecordType.PROJECT and s.external_record_id]
+        if not stubs:
+            return
+        await self._refresh_projects(sorted({s.external_record_id for s in stubs} & listed.keys()), team_ids)
+        withdrawn = 0
+        for stub in stubs:
+            current = await self.data_entities_processor.get_record_by_external_id(
+                connector_id=self.connector_id, external_record_id=stub.external_record_id)
+            if current is not None and getattr(current, "is_placeholder", False) is True:
+                await self._remover.remove_record(current)
+                withdrawn += 1
+        log_event(self.logger, "linear.project_stubs.settled",
+                  connector_id=self.connector_id, stub_count=len(stubs), withdrawn_count=withdrawn)
 
     async def _mark_record_and_children_deleted(
         self,
@@ -5304,6 +5513,9 @@ class LinearConnector(BaseConnector):
                     connector=self.display_name,
                 )
 
+            if is_work_period(record):
+                return await stream_work_period(self.data_entities_processor, record)
+
             if record.record_type == RecordType.PROJECT:
                 # Project: Fetch and stream BlocksContainer (create on-demand, serialize to JSON)
                 blocks_json_bytes = await self._process_project_blockgroups_for_streaming(record)
@@ -5576,6 +5788,10 @@ class LinearConnector(BaseConnector):
             Tuple of (Record, List[Permission]) if updated, None if not updated or error
         """
         try:
+            # A cycle is re-read by the next sync's listing, not one call per record.
+            if is_work_period(record):
+                return None
+
             # Handle ProjectRecord
             if record.record_type == RecordType.PROJECT:
                 return await self._check_and_fetch_updated_project(record)

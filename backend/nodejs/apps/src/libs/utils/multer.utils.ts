@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { createReadStream, mkdirSync, rmSync, type ReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import multer from 'multer';
 
@@ -160,7 +160,7 @@ export function createMulter(
 const requestUploadDir = (req: Request, res: Response): string => {
   const holder = req as Request & { uploadDir?: string };
   if (holder.uploadDir === undefined) {
-    const dir = join(tmpdir(), `pipeshub-upload-${randomUUID()}`);
+    const dir = join(tmpdir(), `${UPLOAD_DIR_PREFIX}${randomUUID()}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     holder.uploadDir = dir;
     res.once('close', () => rmSync(dir, { recursive: true, force: true }));
@@ -183,6 +183,24 @@ export function requestDiskStorage(): multer.StorageEngine {
     },
     filename: (_req, _file, cb) => cb(null, randomUUID()),
   });
+}
+
+const UPLOAD_DIR_PREFIX = 'pipeshub-upload-';
+
+/**
+ * A stream of a file `requestDiskStorage` wrote. The path is multer's, never the client's; it is checked to be in one
+ * of the request upload folders all the same, so nothing else on disk can be read through it.
+ */
+export function openUploadedFile(file: Express.Multer.File): ReadStream {
+  const path = resolve(file.path);
+  const tmp = resolve(tmpdir()) + sep;
+  if (
+    !path.startsWith(tmp) ||
+    !path.slice(tmp.length).startsWith(UPLOAD_DIR_PREFIX)
+  ) {
+    throw new Error('An uploaded file is outside the upload folder');
+  }
+  return createReadStream(path);
 }
 
 /** One uploaded file's bytes: from disk when streamed there, else the buffer memory storage kept. */
