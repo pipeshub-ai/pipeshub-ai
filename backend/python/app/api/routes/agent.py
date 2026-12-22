@@ -3006,7 +3006,7 @@ async def get_agent_readiness(request: Request, agent_id: str) -> AgentReadiness
 
             # As in the run: a server this person wasn't given is left out, never reported or waited on.
             unusable_mcp_server_ids = await unusable_agent_mcp_server_ids(
-                mcp_servers, config_service, org_key, user_context["userId"],
+                mcp_servers, config_service, org_key, user_context["userId"], agent=agent,
             )
             mcp_servers = [s for s in mcp_servers if s.get("instanceId") not in unusable_mcp_server_ids]
         return await compute_agent_readiness(
@@ -3940,6 +3940,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     # The chat's files it picked: with every member's, the only ones a turn others read is told of.
                     "pickedFileIds": picked_file_ids(chat_query.filters),
                     "skills": [s["name"] for s in agent.get("skills", []) if isinstance(s, dict) and s.get("name")] or None,
+                    "agentOwnerKey": agent.get("createdBy"),
                     "connector_configs": connector_configs,
                     "toolsetConfigs": toolset_configs,
                     # Attached tools left out of this run (no credentials): the prompt names them.
