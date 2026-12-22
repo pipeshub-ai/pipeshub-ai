@@ -1566,11 +1566,12 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
 
-`GET /api/v1/health/services` (the container's own health check, every 15 seconds) writes one ERROR `health.service.down`
-with `service`, `state` and `down_s` when `query`, `connector`, `indexing` or `docling` has answered unhealthy for 5 minutes,
-the container's start period, so a normal start never alerts. It is the alert for a Python service that is down entirely, whose
-own lines are warnings. One per outage: a healthy answer ends it, as do 5 minutes without a probe. `embedding`, `parsing` and
-`extraction` never alert (embedding may be absent, or download its model for minutes).
+The Node process asks `query`, `connector`, `indexing` and `docling` for their health itself every 30 seconds
+(`watchServiceOutages`; no route has to be called, so it works under Helm with no dashboard open), and writes one ERROR
+`health.service.down` with `service`, `state` and `down_s` when one has answered unhealthy for 5 minutes, the container's
+start period, so a normal start never alerts. It is the alert for a Python service that is down entirely, whose own lines are
+warnings. One per outage: a healthy answer ends it. `embedding`, `parsing` and `extraction` are not watched (embedding may be
+absent, or download its model for minutes).
 
 `GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
 `health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and

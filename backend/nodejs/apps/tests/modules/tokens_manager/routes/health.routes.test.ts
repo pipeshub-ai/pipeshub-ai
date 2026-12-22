@@ -11,6 +11,7 @@ import {
   healthAudience,
   publicHealth,
   publicServicesHealth,
+  watchServiceOutages,
 } from '../../../../src/modules/tokens_manager/routes/health.routes'
 import {
   addServiceHealthCheck,
@@ -1560,32 +1561,40 @@ describe('tokens_manager/routes/health.routes', () => {
       clearServiceHealthChecks()
     })
 
-    it('a required service down for five minutes is one ERROR; an optional one never alerts', async () => {
-      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
+    it('the process watches the alerting services itself: one ERROR at five minutes down, none before, one per outage', async () => {
+      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date', 'setInterval', 'clearInterval'] })
+      const probed: string[] = []
+      let indexingUp = false
+      sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) => {
+        const url = String(args[0])
+        probed.push(url)
+        return url.startsWith('http://indexing') && !indexingUp
+          ? Promise.reject(new Error('connect ECONNREFUSED'))
+          : Promise.resolve({ status: 200, data: { status: 'healthy' } })
+      })
+      const LoggerModule = require('../../../../src/libs/services/logger.service')
+      const errorStub = sinon.stub(LoggerModule.Logger.prototype, 'error')
+      const timer = watchServiceOutages(
+        { aiBackend: 'http://query', connectorBackend: 'http://connector', indexingBackend: 'http://indexing' } as never,
+        15_000,
+      )
       try {
-        let indexingUp = false
-        sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) =>
-          (String(args[0]).includes(':8091') && !indexingUp) || String(args[0]).includes(':8002')
-            ? Promise.reject(new Error('connect ECONNREFUSED'))
-            : Promise.resolve({ status: 200, data: { status: 'healthy' } }),
-        )
-        const LoggerModule = require('../../../../src/libs/services/logger.service')
-        const errorStub = sinon.stub(LoggerModule.Logger.prototype, 'error')
-        const handler = findHandler('/services', 'get')
-        const probe = async (): Promise<string[]> => {
-          await handler({}, mockRes(), sinon.stub())
-          clock.tick(15_000)
+        const alerts = async (): Promise<string[]> => {
+          await clock.tickAsync(15_000)
           return errorStub.getCalls().filter((c: any) => c.args[0] === 'health.service.down').map((c: any) => c.args[1].service)
         }
-        for (let i = 0; i < 20; i += 1) await probe() // 0 to 285 s down
-        expect(await probe()).to.deep.equal(['indexing']) // 300 s
-        for (let i = 0; i < 10; i += 1) expect(await probe()).to.deep.equal(['indexing'])
+        // The first failed probe starts the outage; the probe 300 s after it alerts, and no other probe does.
+        for (let probe = 1; probe <= 20; probe += 1) expect(await alerts(), `probe ${probe}`).to.deep.equal([])
+        expect(await alerts()).to.deep.equal(['indexing'])
+        for (let probe = 22; probe <= 60; probe += 1) expect(await alerts(), `probe ${probe}`).to.deep.equal(['indexing'])
         indexingUp = true
-        await probe()
+        await alerts()
         indexingUp = false
-        for (let i = 0; i < 20; i += 1) await probe()
-        expect(await probe()).to.deep.equal(['indexing', 'indexing']) // a new outage alerts again
+        for (let probe = 1; probe <= 20; probe += 1) expect(await alerts()).to.deep.equal(['indexing'])
+        expect(await alerts()).to.deep.equal(['indexing', 'indexing']) // a new outage alerts again
+        expect(probed.some((url) => url.includes(':8002')), 'the optional embedding service is not watched').to.equal(false)
       } finally {
+        clearInterval(timer)
         clock.restore()
       }
     })

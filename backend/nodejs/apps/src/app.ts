@@ -27,7 +27,10 @@ import {
   erasedByNow,
   startSessionEndReplay,
 } from './libs/utils/session-end-replay';
-import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import {
+  createHealthRouter,
+  watchServiceOutages,
+} from './modules/tokens_manager/routes/health.routes';
 import {
   HEALTH_LIVE_PATH,
   livenessHandler,
@@ -380,6 +383,7 @@ export class Application {
   private outboxDispatcher: OutboxDispatcher | null = null;
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
+  private serviceWatchTimer: NodeJS.Timeout | null = null;
   private scheduleRepairPass: Promise<void> | null = null;
   /** The background rewrite of session-end records, kept so shutdown can wait for its I/O already under way. */
   private sessionEndReplay: Promise<void> | null = null;
@@ -908,6 +912,9 @@ export class Application {
         this.tokenManagerContainer,
         this.configurationManagerContainer,
       ),
+    );
+    this.serviceWatchTimer = watchServiceOutages(
+      this.tokenManagerContainer.get<AppConfig>('AppConfig'),
     );
 
     this.app.use(
@@ -1446,6 +1453,7 @@ export class Application {
       stopSessionEndReplay();
       const drainMs = shutdownDrainMs();
       if (this.scheduleRepairTimer) clearInterval(this.scheduleRepairTimer);
+      if (this.serviceWatchTimer) clearInterval(this.serviceWatchTimer);
       // A pass still running calls the scheduler: let it end before its services are disposed, but
       // never hold the shutdown longer than the request drain does, nor than `SCHEDULE_REPAIR_WAIT_MS`.
       // The schedule-repair pass and the session-end rewrite (stopped above) each get the same bounded wait, side by side.

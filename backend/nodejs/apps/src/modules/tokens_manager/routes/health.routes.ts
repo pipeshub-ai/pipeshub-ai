@@ -150,6 +150,53 @@ const downAlerter = () => {
   };
 };
 
+// How often the Node process asks the alerting services for their health itself: no probe is relied on to call a route
+// (Helm probes other paths, and the dashboard asks only while a tab is open).
+export const SERVICE_WATCH_INTERVAL_MS = 30_000;
+
+/** Probes query, connector, indexing and docling every `intervalMs`, and writes one ERROR per outage that lasts
+ * `SERVICE_DOWN_ALERT_MS`. The timer does not keep the process alive; stop it with `clearInterval`. */
+export function watchServiceOutages(
+  appConfig: AppConfig,
+  intervalMs = SERVICE_WATCH_INTERVAL_MS,
+): NodeJS.Timeout {
+  const note = downAlerter();
+  const urls: Record<string, string> = {
+    query: `${appConfig.aiBackend}/health`,
+    connector: `${appConfig.connectorBackend}/health`,
+    indexing: `${appConfig.indexingBackend}/health`,
+    docling: `${process.env.DOCLING_BACKEND || 'http://localhost:8081'}/health`,
+  };
+  let running = false;
+  const timer = setInterval(() => {
+    if (running) return; // a probe slower than the interval: never two at once
+    running = true;
+    void Promise.all(
+      Object.entries(urls).map(async ([service, url]) => {
+        try {
+          const res = await axios.get(url, {
+            timeout: SERVICE_HEALTH_TIMEOUT_MS,
+          });
+          return [
+            service,
+            res.status === 200 && res.data?.status === 'healthy'
+              ? 'healthy'
+              : 'unhealthy',
+          ] as const;
+        } catch {
+          return [service, 'unhealthy'] as const;
+        }
+      }),
+    )
+      .then((states) => note(Object.fromEntries(states)))
+      .finally(() => {
+        running = false;
+      });
+  }, intervalMs);
+  timer.unref();
+  return timer;
+}
+
 type CheckState = 'healthy' | 'unhealthy' | 'unknown';
 
 /**
@@ -382,7 +429,6 @@ export function createHealthRouter(
   // Resolved here, at startup: from source it shells out to git once.
   const build = getBuildInfo();
   const noteCheck = stateLogger();
-  const noteServices = downAlerter();
   // Warning sources whose last read failed: probes call this route every few seconds, so warn once, then debug.
   const failingWarningSources = new Set<string>();
 
@@ -863,8 +909,6 @@ export function createHealthRouter(
         services.parsing = isServiceHealthy(parsingResp) ? 'healthy' : 'unhealthy';
         services.extraction = isServiceHealthy(extractionResp) ? 'healthy' : 'unhealthy';
       }
-
-      noteServices(services);
 
       const details: Record<string, string> = {};
       for (const { check, view } of extra) {
