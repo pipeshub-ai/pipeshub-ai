@@ -2197,6 +2197,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ["externalParentId", "connectorId"],
         )
 
+        # SINGLE: externalRevisionId and codeFiles.fileHash. The GitLab git cache looks stored records and code files up by
+        # blob id alone (repos._blob_state, repos._holders); unindexed, each batch scans the whole collection. In the
+        # background: an upgraded install builds them over every record while ingestion keeps writing.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, ["externalRevisionId"], in_background=True,
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value, ["fileHash"], in_background=True,
+        )
+
         # SINGLE: orgId (queried independently and with other fields)
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORDS.value,
@@ -28805,7 +28815,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
         self,
         org_id: str,
         connector_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector or KB collection.
@@ -28814,6 +28826,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             org_id (str): Organization ID
             connector_id (str): Connector ID (or KB app ID)
             transaction (Optional[str]): Optional transaction ID
+            include_entities (bool): False skips the stage state read per record; ``entitiesStatus`` is then all zero
 
         Returns:
             Dict: Statistics data with success status
@@ -28845,6 +28858,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FOR doc IN 1..1 INBOUND rg @@belongs_to
                     FILTER IS_SAME_COLLECTION("{records}", doc)"""
             )
+            # Named entities have no record field: their stage state on the record's revision, by key.
+            entities_status = (
+                """vrid == null || rev == null ? null
+                    : DOCUMENT(@@stage_states, CONCAT(vrid, ":", rev, ":entities")).status"""
+                if include_entities
+                else "null"
+            )
+            # ArangoDB refuses a bind variable the query does not use.
+            entities_binds = {"@stage_states": CollectionNames.STAGE_STATES.value} if include_entities else {}
             query = f"""
             {reach}
                 FILTER doc.isInternal != true
@@ -28853,9 +28875,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                 FILTER doc.mimeType NOT IN @folder_mime_types
                 COLLECT key = doc._key, recordType = doc.recordType, indexingStatus = doc.indexingStatus,
                     extractionStatus = doc.extractionStatus, vrid = doc.virtualRecordId, rev = doc.contentRev
-                // Named entities have no record field: their stage state on the record's revision, by key.
-                LET entitiesStatus = vrid == null || rev == null ? null
-                    : DOCUMENT(@@stage_states, CONCAT(vrid, ":", rev, ":entities")).status
+                LET entitiesStatus = {entities_status}
                 COLLECT recordType2 = recordType, indexingStatus2 = indexingStatus,
                     extractionStatus2 = extractionStatus, entitiesStatus2 = entitiesStatus WITH COUNT INTO cnt
                 RETURN {{ recordType: recordType2, indexingStatus: indexingStatus2,
@@ -28868,7 +28888,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     "app_handle": f"{CollectionNames.APPS.value}/{connector_id}",
                     "folder_mime_types": FOLDER_MIME_TYPES,
                     "@belongs_to": CollectionNames.BELONGS_TO.value,
-                    "@stage_states": CollectionNames.STAGE_STATES.value,
+                    **entities_binds,
                 },
                 txn_id=transaction
             )

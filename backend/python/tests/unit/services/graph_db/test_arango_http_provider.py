@@ -5288,6 +5288,7 @@ class TestEnsureIndexes:
             ("orgId", "filePath"),
             ("orgId", "filePath", "connectorId", "recordGroupId"),  # a path within its connector and repo
             ("orgId", "_key"),  # one org's code files by key (the scope backfill's per-org walk)
+            ("fileHash",),  # the GitLab git cache's lookup by blob id alone
         }
 
 
@@ -19343,6 +19344,19 @@ class TestGetConnectorStatsKB:
         assert bind_vars["app_handle"] == f"{CollectionNames.APPS.value}/kb1"
         for name in bind_vars:
             assert "@" + name in query
+
+    @pytest.mark.asyncio
+    async def test_the_stage_state_read_and_its_bind_are_left_out_when_not_asked_for(self, connected_provider) -> None:
+        connected_provider.get_document = AsyncMock(return_value={"type": "SLACK"})
+        connected_provider.http_client.execute_aql.return_value = []
+
+        await connected_provider.get_connector_stats("org1", "conn1", include_entities=False)
+
+        call_args = connected_provider.http_client.execute_aql.call_args
+        query, bind_vars = call_args[0][0], call_args[1]["bind_vars"]
+        assert "DOCUMENT(" not in query and "@@stage_states" not in query
+        assert "LET entitiesStatus = null" in query
+        assert set(bind_vars) == {"app_handle", "folder_mime_types", "@belongs_to"}
 
 
 class TestArangoPersonMigrationAndReaper:

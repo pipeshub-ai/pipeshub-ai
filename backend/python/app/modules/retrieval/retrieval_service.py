@@ -2199,11 +2199,12 @@ class RetrievalService:
             self.logger.debug(f"Fetching {len(record_ids_to_fetch)} records by permission-verified record IDs")
             with span("records"):
                 fetched_records = await self.graph_provider.get_records_by_record_ids(
-                    record_ids_to_fetch, org_id
+                    record_ids_to_fetch, org_id, raise_on_error=True,
                 )
 
             if not fetched_records:
-                self.logger.error("Failed to fetch records by record IDs")
+                # Their records were deleted after the vector store matched them: nothing failed.
+                log_event(self.logger, "search.records_gone", level=logging.WARNING, records=len(record_ids_to_fetch))
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve the viewer's email here, before the maps below start sharing
@@ -2226,15 +2227,7 @@ class RetrievalService:
                 if r:
                     record_id_to_record_map[r["_key"]] = r
 
-            virtual_to_record_map = {}
-            try:
-                self.logger.debug("Creating virtual_to_record_mapping from fetched records")
-                virtual_to_record_map = self._create_virtual_to_record_mapping(
-                    fetched_records, returned_virtual_record_ids
-                )
-            except Exception as e:
-                self.logger.error("Error in _create_virtual_to_record_mapping: %s", e, exc_info=True)
-                raise
+            virtual_to_record_map = self._create_virtual_to_record_mapping(fetched_records, returned_virtual_record_ids)
 
             record_rank: dict[str, int] | None = None
             if plain_points:
@@ -2693,7 +2686,8 @@ class RetrievalService:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except VectorDBEmptyError:
-            self.logger.error("VectorDBEmptyError")
+            # A new org with nothing indexed yet; the answer tells the user.
+            self.logger.info("search.vector_db_empty")
             return self._create_empty_response(
                     "No records indexed yet. Please upload documents or enable connectors to index content",
                     Status.VECTOR_DB_EMPTY,

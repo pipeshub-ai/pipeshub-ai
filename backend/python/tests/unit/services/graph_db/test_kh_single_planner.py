@@ -13,7 +13,11 @@ from types import SimpleNamespace
 import pytest
 
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
+from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils.db_query_log import CALLER_FRAME
+from app.utils.logger import log_record_fields
+from app.utils.request_deadline import deadline_after
 
 
 class FakeClient:
@@ -150,6 +154,35 @@ async def test_a_listing_statement_keeps_its_plan_unless_turned_off(monkeypatch:
     monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", False)
     await p._kh_query("MATCH (a:App) RETURN a")
     assert client.calls[-1]["query"] == "MATCH (a:App) RETURN a"
+
+
+async def _a_listing(p: Neo4jProvider) -> list[dict]:
+    return await p._kh_query("MATCH (a:App) RETURN a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [None, 30.0], ids=["no-deadline", "request-deadline"])
+async def test_a_slow_listing_statement_names_the_method_that_ran_it(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, seconds: float | None,
+) -> None:
+    # The first run is a task of its own, with no caller on its stack; a later one runs under the deadline helpers.
+    async def slow(*_a: object, **_k: object) -> list[dict]:
+        await asyncio.sleep(0.02)
+        return [{"n": 1}]
+
+    logger = logging.getLogger("test_kh_single_planner")
+    client = Neo4jClient(uri="bolt://localhost:7687", username="neo4j", password="pw", database="neo4j", logger=logger)
+    monkeypatch.setattr(client, "_execute_query", slow)
+    monkeypatch.setenv("DB_SLOW_QUERY_MS", "1")
+    p = provider(client)
+    p._KH_SERVER_CHECK_S = 0  # no read of the server's start time: only the listing's own statements are logged
+    with caplog.at_level(logging.WARNING, logger=logger.name), deadline_after(seconds):
+        await _a_listing(p)  # planned
+        await _a_listing(p)  # run
+    records = [r for r in caplog.records if r.getMessage() == "db.query.slow"]
+    assert [log_record_fields(r)["caller"] for r in records] == ["test_kh_single_planner._a_listing"] * 2
+    assert {r.funcName for r in records} == {"_a_listing"}
+    assert CALLER_FRAME.get() is None  # the request's own context is left as it was
 
 
 def _coded(code: str) -> Exception:

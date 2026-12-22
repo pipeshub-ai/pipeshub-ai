@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 import jwt
-from dependency_injector.wiring import inject
 from fastapi import HTTPException, Request, status
 from jwt import PyJWTError
 
@@ -257,7 +256,6 @@ def _normalize_scoped_payload(payload: dict[str, Any], token: str) -> dict[str, 
 
 
 # Authentication logic
-@inject
 async def isJwtTokenValid(request: Request) -> dict:
     """
     Authenticate the bearer token and classify it.

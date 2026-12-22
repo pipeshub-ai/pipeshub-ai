@@ -711,7 +711,7 @@ async def _service_agent_knowledge_user_id(
         )
     )
     if not identity_doc:
-        logger.error("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
+        logger.warning("Agent %s: its %s %s is not found", agent.get("_key"), "binding" if bound else "creator", identity_key)
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["deleted" if bound else "creator"])
     identity_org = str(identity_doc.get("orgId") or "").strip()
     caller_org = str(caller_org_id or "").strip()
@@ -719,12 +719,13 @@ async def _service_agent_knowledge_user_id(
     if not identity_org or not caller_org or identity_org != caller_org:
         raise AgentNotFoundError(str(agent.get("_key") or identity_key))
     if bound and identity_doc.get("kind") != "service":
-        logger.error("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
+        logger.warning("Agent %s is bound to %s, which is no longer a service account", agent.get("_key"), identity_key)
         raise HTTPException(status_code=403, detail=_AGENT_IDENTITY_GONE["not service"])
     if not _is_live_identity(identity_doc):
         # Deleted wins when both are set: soft-delete clears `isActive` and leaves `isDisabled` as it was.
         switched_off = identity_doc.get("isDisabled") is True and identity_doc.get("isActive") is not False
-        logger.error(
+        # The caller is told (403) and only the agent's owner can fix it: not an alert.
+        logger.warning(
             "Agent %s: its %s %s has been %s", agent.get("_key"), "binding" if bound else "creator",
             identity_key, "switched off" if switched_off else "deleted",
         )
@@ -4205,7 +4206,7 @@ async def get_assistant_agent(
         except (SecretUnavailable, ConfigStoreUnavailable):
             raise  # an unreadable or unreachable store must fail the turn, not run it without tools
         except Exception as e:
-            logger.error(f"Error fetching authenticated toolsets: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="toolsets", include_error_text=False)
             authenticated_toolsets_list = []
     else:
         authenticated_toolsets_list = []
@@ -4230,7 +4231,7 @@ async def get_assistant_agent(
             # An unreadable or unreachable store fails the turn: the org's servers are unknown, not absent (FB-3).
             raise
         except Exception as e:
-            logger.error(f"Error fetching authenticated MCP servers: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="mcp_servers", include_error_text=False)
             authenticated_mcp_servers_list = []
     else:
         authenticated_mcp_servers_list = []
@@ -4278,9 +4279,7 @@ async def get_assistant_agent(
                     break
                 skip += page_size
         except Exception as e:
-            logger.error(
-                f"Error listing org knowledge bases for assistant: {e}", exc_info=True
-            )
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge_bases", include_error_text=False)
 
         # The connectors of this org the user passes the gate for, the same list the search's access check uses.
         # Its own try: a failed read lists no connectors and keeps the knowledge bases listed above.
@@ -4305,9 +4304,9 @@ async def get_assistant_agent(
                 }
                 knowledge_sources.append(knowledge_entry)
         except Exception as e:
-            logger.error(f"Error listing connectors for assistant: {e}", exc_info=True)
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="connectors", include_error_text=False)
     except Exception as e:
-        logger.error(f"Error fetching knowledge sources: {e}", exc_info=True)
+        error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge", include_error_text=False)
         knowledge_sources = []
 
     # Return assistant agent configuration

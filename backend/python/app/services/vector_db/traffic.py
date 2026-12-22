@@ -155,6 +155,13 @@ def slow_call_seconds() -> float:
         return _Gates.slow_seconds
 
 
+def lane_waiting(lane: VectorLane) -> int:
+    """Calls of this process that are waiting for a permit of *lane* right now. Work that can wait (a one-time back-fill) reads it
+    to stand aside while the lane is full; ``0`` when the lane has no limit."""
+    with _Gates.lock:
+        return max(0, _Gates.waiting.get(lane, 0))
+
+
 def reset_vector_traffic() -> None:
     """Forget the gates and the thresholds read from the environment (test isolation)."""
     with _Gates.lock:
