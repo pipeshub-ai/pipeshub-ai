@@ -79,6 +79,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('connectors/core/base/token_service/token_refresh_service.py', 'keyword', "'access_token_rejected'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'adopted'"): 1,
     ('connectors/core/base/token_service/toolset_token_refresh_service.py', 'attribute', "'superseded'"): 1,
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'too_large_reason()'): 1,  # a file over the size limit: metadata only, never queued (AUTO_INDEX_OFF)
+    ('connectors/sources/gitlab/repos.py', 'attribute', 'refused'): 1,  # the indexer's own "file type not supported" text, stored at sync: an outcome, not a wait
     ('connectors/services/event_service.py', 'keyword', 'admission.value'): 1,
     ('connectors/services/vector_cleanup_events.py', 'subscript', 'reason'): 1,
     ('connectors/sources/box/connector.py', 'dict', 'e.code'): 1,

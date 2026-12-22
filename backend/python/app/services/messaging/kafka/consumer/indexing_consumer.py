@@ -1915,12 +1915,13 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     self.logger.info("Kafka consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(f"Error in consume_messages loop: {e}")
+                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
+                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(f"Fatal error in consume_messages: {e}")
+            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(f"Consume loop exited. Active tasks remaining: {active_count}")
@@ -4157,6 +4158,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         await give_up(
                             concurrency.backstop_give_up_reason(e, cycles, messaging_env.redis_max_deliveries),
                             cycles,
+                            user_reason=getattr(e, "give_up_user_reason", None),
                         )
                         return False
                 try:

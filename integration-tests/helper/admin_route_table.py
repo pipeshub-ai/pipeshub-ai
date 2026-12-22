@@ -203,6 +203,10 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/services/extra"),
     # Same file (read-only: whether a newer release is out)
     AdminRoute("GET", "/api/v1/health/updates"),
+    # Same file. The admin's request names no offered release, so it is refused before anything is written.
+    AdminRoute("POST", "/api/v1/health/updates/upgrade", admin="invalid", member_body={"version": "0.0.0"}),
+    # tokens_manager/routes/build-info.routes.ts (read-only: the version and commit settings show)
+    AdminRoute("GET", "/api/v1/build-info"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.

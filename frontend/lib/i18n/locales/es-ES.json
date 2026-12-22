@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Únete a tu equipo",
+      "subtitle": "Elige una contraseña para terminar de configurar tu cuenta.",
+      "doneTitle": "Ya estás dentro",
+      "doneBody": "Tu cuenta está lista. Inicia sesión y pregunta lo que quieras: las respuestas incluyen sus fuentes, de lo que ya puedes ver."
+    },
     "failure": {
       "missingTokenMessage": "Esta página solo es accesible desde un enlace de correo electrónico para restablecer la contraseña. Por favor, utilice la opción Olvidé mi contraseña en la página de inicio de sesión.",
       "inviteExpiredMessage": "Este enlace de invitación ha caducado. Por favor, pida a su administrador de la organización que le envíe una nueva invitación.",
@@ -3988,6 +3994,21 @@
         "title": "Plan",
         "description": "Código abierto y autoalojado. Business añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
         "descriptionPro": "Business incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
+      },
+      "version": {
+        "title": "Versión",
+        "description": "Indíquelos al soporte cuando informe de un problema.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Versión",
+        "commit": "Commit",
+        "notSet": "Sin definir",
+        "copy": "Copiar versión y commit",
+        "copied": "Versión y commit copiados",
+        "copyFailed": "No se pudo copiar. Seleccione el texto.",
+        "readFailed": "No se pudo leer la versión que ejecuta ahora el servidor."
       }
     },
     "mcpAccess": {
@@ -12083,6 +12104,173 @@
       "showDetails": "Mostrar detalles"
     }
   },
+  "setupRequired": {
+    "emailOff": {
+      "title": "El correo no está configurado",
+      "body": "Este servidor aún no puede enviar correos, así que no se puede enviar ningún enlace ni código. Pide a tu administrador de PipesHub que active el correo."
+    },
+    "llm": {
+      "title": "Conecta un modelo de IA para continuar",
+      "body": "PipesHub necesita un modelo de IA antes de poder responder o ejecutar un agente.",
+      "action": "Conectar un modelo"
+    },
+    "embedding": {
+      "title": "Confirma el modelo de embeddings para continuar",
+      "body": "Hace que tus archivos se puedan buscar. El modelo integrado no necesita clave y es difícil de cambiar una vez indexados los archivos.",
+      "action": "Revisar embeddings",
+      "lockedTitle": "El modelo de embeddings no está configurado",
+      "lockedBody": "Se configura una sola vez para toda la instalación. Pide al administrador de la instalación que añada uno."
+    },
+    "storage": {
+      "title": "Elige el almacenamiento de archivos para continuar",
+      "body": "Los archivos subidos y sincronizados necesitan un lugar donde guardarse.",
+      "action": "Elegir almacenamiento"
+    },
+    "smtp": {
+      "title": "Activa el correo para continuar",
+      "body": "PipesHub envía sus correos a través de tu propio servidor de correo.",
+      "action": "Activar correo"
+    },
+    "held": "Tu pregunta está guardada: «{{question}}»",
+    "ready": "Listo para preguntar",
+    "managed": {
+      "title": "Esto aún no está configurado",
+      "body": "Lo gestiona otro administrador. Pídale que lo configure."
+    },
+    "member": {
+      "title": "La configuración del espacio de trabajo no está terminada",
+      "body": "Pide al administrador del espacio de trabajo que termine de configurarlo."
+    },
+    "askAgain": "Preguntar ahora",
+    "dismiss": "Descartar"
+  },
+  "storageSettings": {
+    "title": "Almacenamiento",
+    "keysSaved": "Las claves están guardadas pero nunca se muestran. Vuelve a introducirlas para guardar un cambio."
+  },
+  "setupList": {
+    "title": "Configura PipesHub",
+    "subtitle": "{{done}} de {{total}} hechos. La mayoría de los pasos lleva un minuto.",
+    "completeTitle": "Todo listo",
+    "completeSubtitle": "Todo esto se puede cambiar en Ajustes.",
+    "progress": "Progreso de la configuración",
+    "collapse": "Contraer pasos de configuración",
+    "expand": "Mostrar pasos de configuración",
+    "hide": "Ocultar lista de configuración",
+    "doneSuffix": "(hecho)",
+    "needsEmail": "Necesita correo",
+    "steps": {
+      "model": {
+        "label": "Conecta un modelo de IA",
+        "hint": "Nada puede responder hasta que haya uno conectado."
+      },
+      "embeddings": {
+        "label": "Elige embeddings",
+        "hint": "Lo que hace que tus registros se puedan buscar."
+      },
+      "storage": {
+        "label": "Elige el almacenamiento de archivos",
+        "hint": "Dónde se guardan los archivos subidos."
+      },
+      "app": {
+        "label": "Conecta tu primera app",
+        "hint": "Para que las respuestas salgan del trabajo de tu empresa."
+      },
+      "mail": {
+        "label": "Activa el correo",
+        "hint": "Las invitaciones y los restablecimientos de contraseña se envían por correo."
+      },
+      "invite": {
+        "label": "Invita a tu equipo",
+        "hint": "PipesHub mejora cuanto más lo usa tu equipo."
+      }
+    },
+    "spotlight": {
+      "title": "Termina la configuración primero",
+      "body": "Unos pocos pasos y PipesHub podrá responder con el conocimiento de tu equipo. Esta lista guarda tu progreso.",
+      "start": "Empezar",
+      "later": "Echar un vistazo primero"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Pregunta por los documentos, tickets y conversaciones de tu equipo. Las respuestas incluyen sus fuentes y solo ves lo que ya tienes permiso para ver.",
+    "title": "Configura PipesHub",
+    "close": "Cerrar configuración",
+    "closeFailed": "No se pudo cerrar el chat de configuración",
+    "notNow": "Ahora no",
+    "modelSaved": "{{name}} está conectado",
+    "lines": {
+      "hello": "Te damos la bienvenida a PipesHub. Configuraré el resto contigo aquí, paso a paso. Lleva unos cinco minutos, y la lista de la izquierda guarda tu progreso si te vas.",
+      "model": {
+        "ask": "Primero, el modelo de IA que responde. PipesHub se ejecuta en tu propio servidor, así que usa un proveedor y una clave que aportes tú, o un modelo que alojes. Nada puede responder hasta que haya uno conectado.",
+        "done": "Tu modelo de IA está conectado y responderá a partir de ahora."
+      },
+      "embeddings": {
+        "ask": "Después, el modelo de embeddings. Me permite buscar en tus documentos por significado, no solo por palabras que coinciden. El que proporciona el sistema se ejecuta en este servidor y no necesita clave.",
+        "done": "Hecho. La búsqueda está configurada.",
+        "skip": "De acuerdo. Seguirá en la lista hasta que se añada un modelo de embeddings."
+      },
+      "storage": {
+        "ask": "Luego el almacenamiento: dónde se guardan los archivos que indexo. El disco de este servidor funciona sin más, o indícame tu bucket de S3.",
+        "done": "El almacenamiento está configurado."
+      },
+      "app": {
+        "ask": "Ahora tu primera app. De ahí salen las respuestas, así que elige el lugar donde tu equipo trabaja de verdad.",
+        "done": "Tu app está conectada y la estoy leyendo. Todo lo indexado aparecerá en las respuestas según llegue.",
+        "skip": "De acuerdo. Hasta que conectes una app solo puedo responder con los archivos que subas. Sigue en la lista para cuando quieras."
+      },
+      "mail": {
+        "ask": "Después, el correo. Las invitaciones y los restablecimientos de contraseña salen por tu propio servidor de correo, así que hace falta uno antes de que nadie más se una.",
+        "done": "El correo está activado.",
+        "skip": "El correo puede esperar, pero sin él no se pueden enviar invitaciones."
+      },
+      "invite": {
+        "ask": "Por último, tu equipo. Invítalos y recibirán un correo para unirse.",
+        "askNoMail": "Por último, tu equipo. El correo aún no está activado: actívalo primero y después podrás invitar a personas.",
+        "done": "Tu equipo está invitado. Aparecerán como pendientes en Ajustes, Usuarios hasta que se unan.",
+        "skip": "Sin problema. Puedes invitar a personas cuando quieras desde Ajustes, Usuarios."
+      },
+      "end": "Ya está la configuración. Lo que hayas dejado para después sigue en la lista de la izquierda. Pregúntame lo que quieras abajo y responderé con lo que conectaste, citando cada fuente."
+    },
+    "card": {
+      "eyebrow": "Configuración",
+      "model": {
+        "question": "¿Qué modelo de IA debe responder?",
+        "hint": "Después pegarás una clave, o la dirección de un modelo que alojes."
+      },
+      "embeddings": {
+        "question": "¿Qué modelo de embeddings debe usar la búsqueda?",
+        "hint": "El predeterminado no necesita clave. El de un proveedor sí.",
+        "default": "Predeterminado (del sistema)"
+      },
+      "storage": {
+        "question": "¿Dónde se guardan los archivos?",
+        "hint": "No se puede cambiar después de configurarlo.",
+        "local": "Este servidor (local)",
+        "s3": "Amazon S3",
+        "localNote": "En este servidor. Nada que configurar",
+        "s3Note": "Un bucket en tu cuenta de AWS",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Un contenedor en tu cuenta de Azure"
+      },
+      "app": {
+        "question": "¿Qué app leo primero?",
+        "hint": "Puedes conectar más cuando quieras desde Conectores.",
+        "action": "Elegir una app"
+      },
+      "mail": {
+        "question": "¿Configuramos tu servidor de correo?",
+        "hint": "Necesitarás el servidor SMTP, su puerto y una dirección de remitente.",
+        "action": "Configurar correo"
+      },
+      "invite": {
+        "question": "¿Traemos a tu equipo?",
+        "hint": "Recibirán un correo con un enlace para unirse.",
+        "hintNoMail": "El correo aún no está activado, así que no se pueden enviar invitaciones hasta que lo esté.",
+        "action": "Invitar personas"
+      }
+    }
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} está disponible. Usas la versión {{current}}.",
     "whatsNew": "Novedades",
@@ -12093,6 +12281,15 @@
     "copy": "Copiar",
     "copied": "Copiado",
     "otherInstalls": "¿Lo instalaste de otra forma, por ejemplo con Helm? Sigue los pasos de actualización de las notas de la versión.",
-    "dismiss": "Descartar"
+    "dismiss": "Descartar",
+    "upgradeNow": "Actualizar ahora",
+    "confirmUpgrade": "PipesHub se reinicia durante la actualización y no estará disponible durante unos minutos.",
+    "confirm": "Actualizar a {{latest}}",
+    "cancel": "Cancelar",
+    "requested": "Actualización a {{latest}} solicitada. Esperando al asistente de actualización del servidor…",
+    "upgrading": "Actualizando a {{latest}}. PipesHub se reiniciará en unos minutos y esta página se volverá a conectar sola.",
+    "upgradeFailed": "La actualización a {{latest}} ha fallado y no se ha revertido nada. Lee .pipeshub-upgrade.log en la carpeta de instalación antes de volver atrás: indica la versión que estaba en marcha y qué ha fallado.",
+    "upgradeRefused": "El asistente de actualización del servidor ha rechazado la actualización a {{latest}}.",
+    "requestFailed": "No se ha podido solicitar la actualización. Inténtalo de nuevo o ejecuta el comando de actualización."
   }
 }

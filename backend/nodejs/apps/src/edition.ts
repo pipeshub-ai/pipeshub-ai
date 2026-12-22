@@ -214,3 +214,11 @@ export const aiModeWriteGuards: import('express').RequestHandler[] = [];
 export function aiModeCardBlockers(_orgId: string): Promise<string[]> {
   return Promise.resolve([]);
 }
+
+/** The edition the Version settings name (`GET /api/v1/build-info`). */
+export const BUILD_EDITION: 'community' | 'enterprise' = 'community';
+
+/** Whether admins of this install see its version and commit. Every install of this build does. */
+export function buildInfoOffered(): boolean {
+  return true;
+}

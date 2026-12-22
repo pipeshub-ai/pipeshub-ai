@@ -13,8 +13,12 @@ vi.mock('@/config', async (importOriginal) => ({
 }));
 
 const reindexConnector = vi.fn();
+const getUserAccessRoster = vi.fn();
 vi.mock('../../../api', () => ({
-  ConnectorsApi: { reindexConnector: (...args: unknown[]) => reindexConnector(...args) },
+  ConnectorsApi: {
+    reindexConnector: (...args: unknown[]) => reindexConnector(...args),
+    getUserAccessRoster: (...args: unknown[]) => getUserAccessRoster(...args),
+  },
 }));
 const fetchInstanceStats = vi.fn();
 vi.mock('../../../utils/fetch-instance-stats', () => ({
@@ -30,7 +34,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 
 import { OverviewTab } from '../overview-tab';
 import { useConnectorsStore } from '../../../store';
-import type { ConnectorStatsResponse } from '../../../types';
+import type { ConnectorConfig, ConnectorStatsResponse } from '../../../types';
 import {
   installDomShims,
   renderInTheme,
@@ -65,6 +69,7 @@ beforeEach(() => {
   useConnectorsStore.getState().reset();
   clearToasts();
   reindexConnector.mockReset().mockResolvedValue({});
+  getUserAccessRoster.mockReset().mockResolvedValue({ people: [], total: 0, counts: {}, membersUpdatedAt: null });
   fetchInstanceStats.mockReset().mockResolvedValue(undefined);
   runConnectorResync.mockReset().mockResolvedValue({ kind: 'backend' });
   routerPush.mockReset();
@@ -387,5 +392,48 @@ describe('OverviewTab: actions', () => {
     renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
     expect(screen.getByRole('button', { name: "Check someone's access" })).toBeTruthy();
     signOut();
+  });
+});
+
+describe('OverviewTab: connected users', () => {
+  const withSync = (sync: Record<string, unknown>): ConnectorConfig =>
+    ({ config: { auth: {}, sync, filters: {} } }) as unknown as ConnectorConfig;
+
+  afterEach(() => signOut());
+
+  it('does not ask for the roster of a team connector in workspace mode, or before its settings are read', async () => {
+    signInAs('admin');
+    const { unmount } = renderInTheme(
+      <OverviewTab instance={makeInstance({ isActive: true, type: 'SMB' })} stats={stats({ COMPLETED: 1 })} connectorConfig={withSync({})} />
+    );
+    unmount();
+    renderInTheme(<OverviewTab instance={makeInstance({ isActive: true })} stats={stats({ COMPLETED: 1 })} />);
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('does not ask for the roster of a personal connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, scope: 'personal' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await screen.findByRole('button', { name: "Check someone's access" });
+    expect(getUserAccessRoster).not.toHaveBeenCalled();
+  });
+
+  it('reads the roster of a team connector in per-user mode', async () => {
+    signInAs('admin');
+    renderInTheme(
+      <OverviewTab
+        instance={makeInstance({ isActive: true, type: 'Notion' })}
+        stats={stats({ COMPLETED: 1 })}
+        connectorConfig={withSync({ customValues: { accessMode: 'per_user' } })}
+      />
+    );
+    await waitFor(() => expect(getUserAccessRoster).toHaveBeenCalledWith('conn-1', { limit: 1 }));
   });
 });
