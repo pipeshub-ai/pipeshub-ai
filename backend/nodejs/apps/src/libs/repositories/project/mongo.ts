@@ -3,7 +3,7 @@ import {
   IProjectDocument,
   Project,
 } from '../../../modules/projects/schema/project.schema';
-import { sessionOf } from '../mongo';
+import { ambientOrgId, sessionOf } from '../mongo';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
 import type {
@@ -46,12 +46,20 @@ function memberClauses(
 
 export class MongoProjectRepository implements ProjectRepository {
   async getLive(id: string): Promise<ProjectDto | null> {
-    const row = await Project.findOne({ _id: id, isDeleted: false });
+    const row = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     return row ? dto(row) : null;
   }
 
   async getDeleted(id: string): Promise<ProjectDto | null> {
-    const row = await Project.findOne({ _id: id, isDeleted: true });
+    const row = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: true,
+    });
     return row ? dto(row) : null;
   }
 
@@ -143,7 +151,11 @@ export class MongoProjectRepository implements ProjectRepository {
   }
 
   async update(id: string, patch: ProjectPatch): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     Object.assign(project, patch);
     return dto(await project.save());
@@ -163,7 +175,7 @@ export class MongoProjectRepository implements ProjectRepository {
           ...(clearLegacyPin ? { $set: { isPinned: false } } : {}),
         };
     const row = await Project.findOneAndUpdate(
-      { _id: id, isDeleted: false },
+      { _id: id, orgId: ambientOrgId(), isDeleted: false },
       update,
       { returnDocument: 'after' },
     );
@@ -175,7 +187,11 @@ export class MongoProjectRepository implements ProjectRepository {
     deletedBy: string,
     tx?: Tx,
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     const session = sessionOf(tx);
     project.isDeleted = true;
@@ -239,7 +255,11 @@ export class MongoProjectRepository implements ProjectRepository {
     members: ProjectMemberInput[],
     addedBy: string,
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     const existingByPrincipal = new Map(
       project.members.map((m) => [
@@ -279,7 +299,11 @@ export class MongoProjectRepository implements ProjectRepository {
     principalId: string,
     principalType: 'user' | 'team',
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({ _id: id, isDeleted: false });
+    const project = await Project.findOne({
+      _id: id,
+      orgId: ambientOrgId(),
+      isDeleted: false,
+    });
     if (!project) return null;
     project.members = project.members.filter(
       (m) =>
@@ -350,6 +374,7 @@ export class MongoProjectRepository implements ProjectRepository {
     fromUserId: string,
     toUserId: string,
     onlyIds?: string[],
+    signal?: AbortSignal,
   ): Promise<string[]> {
     const filter = {
       orgId: new Types.ObjectId(orgId),
@@ -371,6 +396,7 @@ export class MongoProjectRepository implements ProjectRepository {
     const moved: string[] = [];
     // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
     for (const { _id } of owned) {
+      signal?.throwIfAborted();
       const r = await Project.updateOne(
         { ...filter, _id },
         {
@@ -418,6 +444,7 @@ export class MongoProjectRepository implements ProjectRepository {
   async isLiveWithoutTeamMembers(id: string): Promise<boolean> {
     const found = await Project.exists({
       _id: new Types.ObjectId(id),
+      orgId: ambientOrgId(),
       isDeleted: false,
       'members.principalType': { $ne: 'team' },
     });
@@ -426,7 +453,7 @@ export class MongoProjectRepository implements ProjectRepository {
 
   async touchActivity(id: string): Promise<void> {
     await Project.updateOne(
-      { _id: new Types.ObjectId(id) },
+      { _id: new Types.ObjectId(id), orgId: ambientOrgId() },
       { $set: { lastActivityAt: Date.now() } },
     );
   }
@@ -437,7 +464,11 @@ export class MongoProjectRepository implements ProjectRepository {
     kbId: string,
   ): Promise<ProjectDto | null> {
     const row = await Project.findOneAndUpdate(
-      { _id: id, linkedKnowledgeBaseId: previousKbId },
+      {
+        _id: id,
+        orgId: ambientOrgId(),
+        linkedKnowledgeBaseId: previousKbId,
+      },
       { $set: { linkedKnowledgeBaseId: kbId } },
       { returnDocument: 'after' },
     );

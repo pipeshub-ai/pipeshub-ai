@@ -45,6 +45,7 @@ import type { HarnessRolloutSettings } from '../../../src/modules/agent-harness/
 import type { ControlPlanePin, ResolvedTurn } from '../../../src/modules/control-plane';
 import { UserActivities } from '../../../src/modules/auth/schema/userActivities.schema';
 import * as cmController from '../../../src/modules/configuration_manager/controller/cm_controller';
+import * as cmUtil from '../../../src/modules/configuration_manager/utils/util';
 import {
   createAgentConversationalRouter,
   createConversationalRouter,
@@ -218,6 +219,8 @@ async function startRig(mode: ControlPlanePin, options: RigOptions = {}): Promis
   sinon.stub(Org, 'find').callsFake((() => query([{ _id: new Types.ObjectId(ORG) }])) as never);
   sinon.stub(Org, 'findOne').callsFake((() => query({ _id: new Types.ObjectId(ORG), accountType: 'business' })) as never);
   sinon.stub(cmController, 'getSlackBotStore').resolves({ configs: [{ agentId: AGENT }] } as never);
+  // The org has a chat model; with none, every send is refused as setup required.
+  sinon.stub(cmUtil, 'readStoredAiModelsConfig').resolves({ llm: [{ modelKey: 'm1', configuration: { model: 'gpt-test' } }] });
   // Sam linked their Slack account to their PipesHub account; the bot's other member linked none.
   const slackLinks = new InMemorySlackUserLinks();
   await slackLinks.upsert({ orgId: ORG, workspaceId: SLACK_TEAM, slackUserId: 'U0SAM', teamId: SLACK_TEAM, userId: USER, email: SLACK_EMAIL, slackName: 'Sam' });

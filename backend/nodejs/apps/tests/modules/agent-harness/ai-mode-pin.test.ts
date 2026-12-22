@@ -7,7 +7,7 @@
  */
 import { expect } from 'chai';
 import sinon from 'sinon';
-import { EncryptionService } from '../../../src/libs/encryptor/encryptor';
+import { configCipher } from '../../../src/libs/secrets/configCipher';
 import * as cmConfig from '../../../src/modules/configuration_manager/config/config';
 import { StoredAiModePolicy } from '../../../src/modules/agent-harness/adapters/configuration/platform-pin-sources';
 import { singleStoreOrgSettings } from '../../../src/modules/agent-harness/adapters/configuration/single-store-org-settings';
@@ -58,13 +58,13 @@ describe('AI mode in the pin and the live layer', () => {
     it("a stored mode is the profile's locality and built agents", () => {
       expect(aiModeSection({ aiMode: { mode: 'cloud' } }, null)).to.deep.equal(CLOUD);
       expect(aiModeSection({ aiMode: { mode: 'cpu' } }, null)).to.deep.equal(LOCAL);
-      expect(aiModeSection({ aiMode: { mode: 'gpu_small' } }, null)).to.deep.equal(LOCAL_AGENTS);
+      expect(aiModeSection({ aiMode: { mode: 'gpu_small' } }, null)).to.deep.equal(LOCAL);
       expect(aiModeSection({ aiMode: { mode: 'gpu_large' } }, null)).to.deep.equal(LOCAL_AGENTS);
     });
 
     it('a floor beats a stored cloud mode and applies where nothing is stored; a stored Private mode is kept', () => {
       expect(aiModeSection({ aiMode: { mode: 'cloud' } }, 'cpu')).to.deep.equal(LOCAL);
-      expect(aiModeSection(null, 'gpu_small')).to.deep.equal(LOCAL_AGENTS);
+      expect(aiModeSection(null, 'gpu_small')).to.deep.equal(LOCAL);
       expect(aiModeSection({ aiMode: { mode: 'gpu_large' } }, 'cpu')).to.deep.equal(LOCAL_AGENTS);
     });
 
@@ -131,12 +131,17 @@ describe('AI mode in the pin and the live layer', () => {
   describe('StoredAiModePolicy: the AI models document as stored', () => {
     beforeEach(() => {
       sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as never);
-      sinon.stub(EncryptionService, 'getInstance').returns({ decrypt: (value: string) => value } as never);
     });
     afterEach(() => sinon.restore());
 
+    // Stored as the settings page writes it: encrypted. Plain JSON under this key reads as unreadable, never as settings.
     const source = (stored: unknown, floor: 'cpu' | null = null) =>
-      new StoredAiModePolicy(singleStoreOrgSettings({ get: async () => (stored === null ? null : JSON.stringify(stored)) } as never), () => floor);
+      new StoredAiModePolicy(
+        singleStoreOrgSettings({
+          get: async () => (stored === null ? null : configCipher().encrypt(JSON.stringify(stored))),
+        } as never),
+        () => floor,
+      );
 
     it('reads the stored mode, the floor, or nothing', async () => {
       expect(await source({ llm: [], aiMode: { mode: 'cpu' } }).read(ORG)).to.deep.equal(LOCAL);

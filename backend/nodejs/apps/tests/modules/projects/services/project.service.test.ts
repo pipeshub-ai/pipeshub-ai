@@ -11,12 +11,14 @@ import { matchesFilter } from '../../enterprise_search/controller/chat-test-harn
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { useConversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { testAcl } from '../../enterprise_search/helpers/test-extensions';
+import { makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext';
 import {
   BadRequestError,
   ConflictError,
   ForbiddenError,
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors';
+import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
  * (optionally matching `messagePattern`), and fails the test otherwise. */
@@ -37,6 +39,8 @@ async function expectRejection(
 }
 
 const ORG_ID = new mongoose.Types.ObjectId().toString();
+// The services act for the org the request runs as.
+const it = itAsOrg(ORG_ID);
 const OTHER_ORG_ID = new mongoose.Types.ObjectId().toString();
 const OWNER_ID = new mongoose.Types.ObjectId().toString();
 const MEMBER_ID = new mongoose.Types.ObjectId().toString();
@@ -886,6 +890,8 @@ describe('ProjectService', () => {
         new mongoose.Types.ObjectId().toString(),
       ];
       stubFind(ids);
+      // the chats a project's deletion marks deleted, read for their change rows
+      sinon.stub(ChatSession, 'find').returns({ lean: () => Promise.resolve([{ _id: new mongoose.Types.ObjectId() }]) } as never);
       const chats = sinon
         .stub(ChatSession, 'updateMany')
         .resolves({ modifiedCount: 1 } as any);
@@ -1015,6 +1021,8 @@ describe('ProjectService', () => {
         orgId: new mongoose.Types.ObjectId(ORG_ID),
         projectId: new mongoose.Types.ObjectId(project._id),
         isDeleted: { $ne: true },
+        // only the chats it read
+        _id: { $in: [new mongoose.Types.ObjectId(String(chatId))] },
       });
       const update = softDelete?.args[1] as { $set: Record<string, unknown> };
       expect(update.$set).to.include({ isDeleted: true });
@@ -1038,7 +1046,10 @@ describe('ProjectService', () => {
       sinon.stub(ChatSession, 'updateOne').callsFake(((filter: { _id: unknown }) =>
         Promise.resolve({ modifiedCount: String(filter._id) === String(unlinked) ? 1 : 0 })) as never);
       sinon.stub(ChatSession, 'updateMany').resolves({ modifiedCount: 1 } as never);
-      const ids = await new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString());
+      const ids = await runWithOrgContext(
+        makeOrgContext({ orgId: ORG_ID, userId: OWNER_ID, kind: 'user', source: 'jwt' }),
+        () => new MongoConversationRepository().unlinkProject(new mongoose.Types.ObjectId().toString()),
+      );
       expect(ids).to.deep.equal([String(unlinked)]);
     });
   });

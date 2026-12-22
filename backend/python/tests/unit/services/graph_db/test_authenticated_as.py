@@ -56,8 +56,11 @@ class TestRetrievalCountsTheLinkedAccount:
         provider.execute_query.assert_awaited_once()
         query = provider.execute_query.await_args.args[0]
         assert "linked._from == userDoc._id AND linked.connectorId == @connectorId" in query
+        # own grants, group membership, group grants and the organisation's grants: each walks every principal
         assert query.count("FOR principal_id IN principal_ids") == 4
         assert " ANY userDoc._id " not in query
+        # the caller's organisation only: a linked account's, User or SourceAccount, counts for nothing
+        assert 'FILTER principal_id == userDoc._id\n                FOR org IN 1..1 ANY principal_id' in query
         # the only userId lookup is the caller's own
         assert query.count("user.userId == @userId") == 1
         assert provider.execute_query.await_args.kwargs["bind_vars"]["userId"] == CREATOR_ID
@@ -71,7 +74,7 @@ class TestRetrievalCountsTheLinkedAccount:
 
         assert result == {"v1": "r1"}
         query = walk.queries[0]  # the statement that finds the seeds reads the principals
-        assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User)" in query
+        assert "(caller)-[:AUTHENTICATED_AS {connectorId: $connectorId}]->(source_account:User|SourceAccount)" in query
         assert "UNWIND [caller] + source_accounts AS userDoc" in query
         assert query.count("{userId: $userId}") == 1 and f"WHERE {cypher_user_in_org('u', '$orgId')} WITH u LIMIT 1" in query
 
@@ -121,9 +124,20 @@ class TestRoleBuildersCountTheLinkedAccount:
     def test_every_arango_permission_path_checks_all_principals(self) -> None:
         for name in ("arango record", "arango recordGroup"):
             query = _role_queries()[name]
-            assert query.count("._from IN principal_ids") == 5, name
-            # the only single-user anchor left is the link lookup itself
-            assert query.count("._from == u._id") == 1, name
+            # a linked account counts only on a target of the link's connector (elsewhere the path reads the user alone), in the four
+            # paths of its own and its groups', roles' and teams' grants (the target is the grant's own, so no loop over the targets
+            # sits beside the grants loop)
+            # The record role reads group and role grants in one loop (path 3 and 5 as one), so three loops hold the link test there, four
+            # in the record group's; the one loop must take the principals and both kinds of member (test_record_role_principals
+            # reads every principal against a real store).
+            assert query.count(" IN kh_in_connector ? principal_ids : [u._id])") == (3 if name == "arango record" else 4), name
+            if name == "arango record":
+                assert "user_member_perm._from IN APPEND(principal_ids, [u._id], true)" in query
+                assert 'STARTS_WITH(user_member_perm._to, "groups/") OR STARTS_WITH(user_member_perm._to, "roles/")' in query
+            assert "PARSE_IDENTIFIER(kh_t).key : DOCUMENT(kh_t).connectorId) == " in query, name
+            # the single-user anchors: the link lookup, and the organisation step, which reads the viewer's organisation only
+            assert query.count("._from == u._id") == 2, name
+            assert "FILTER belongs_edge._from == u._id" in query, name
 
     def test_every_neo4j_permission_path_checks_all_principals(self) -> None:
         for name in ("neo4j record", "neo4j recordGroup"):
@@ -133,8 +147,12 @@ class TestRoleBuildersCountTheLinkedAccount:
             assert query.count("WITH principal, target") == 5, name
             assert query.count("MATCH (principal)-") == 3, name
             assert query.count("EXISTS { (principal)-[:PERMISSION {type: 'USER'}]->(") == 2, name
-            assert "UNWIND principals AS principal" in query, name
+            # a linked account counts only on a target of the link's connector
+            assert "UNWIND [p IN principals WHERE p = u\n" in query, name
+            assert "OR CASE WHEN target:App THEN target.id ELSE target.connectorId END = " in query, name
             assert query.count("OPTIONAL MATCH (u)-") == 1, name
+            # the organisation path reads the viewer's organisation only, never a linked account's
+            assert query.count("WHERE principal = u AND p9.role IS NOT NULL") == 1, name
             # a user who is not of the node's organisation reaches nothing through any grant: no principal at all
             assert "THEN [u] + collect(DISTINCT source_account) ELSE [] END AS principals" in query
             assert "u.orgId = " in query, name
@@ -142,7 +160,7 @@ class TestRoleBuildersCountTheLinkedAccount:
     def test_a_linked_connector_counts_as_the_users_own_app(self) -> None:
         """Without this the creator lists the connector but cannot open its app node."""
         neo4j_query = _neo4j()._get_permission_role_cypher("app", "app", "u")
-        assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(:User)" in neo4j_query
+        assert "(u)-[linked_app:AUTHENTICATED_AS {connectorId: app.id}]->(linked_src:User|SourceAccount) WHERE coalesce(linked_src.state, '') <> 'withdrawn'" in neo4j_query
         assert "(count(own_app_rel) > 0 OR count(linked_app) > 0) AS has_user_app_rel" in neo4j_query
 
         arango_query = _arango()._get_permission_role_aql("app", "app", "u")
@@ -197,7 +215,7 @@ class TestBuilderBackedMethodsRunOnceAsTheCaller:
 class TestAccessContextCountsTheLink:
     def test_the_gate_opens_the_linked_connector(self) -> None:
         cypher = Neo4jProvider._kh_gate_cypher()
-        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)" in cypher
+        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'" in cypher
         assert cypher_app_in_org("kh_linkedApp", "$org_id") in cypher
         aql = ArangoHTTPProvider._kh_gate_aql()
         assert "FOR kh_link IN authenticatedAs" in aql
@@ -208,7 +226,7 @@ class TestAccessContextCountsTheLink:
         provider.client.execute_query = AsyncMock(return_value=[])
         await provider.get_knowledge_hub_access_v3(CREATOR_KEY, ORG)
         query = provider.client.execute_query.await_args.args[0]
-        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User)" in query
+        assert "OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_src:User|SourceAccount)" in query
         assert "kh_lg.connectorId = kh_link.connectorId" in query
 
     async def test_arango_grants_of_the_linked_account_stay_in_its_connector(self) -> None:
@@ -218,3 +236,23 @@ class TestAccessContextCountsTheLink:
         query = provider.http_client.execute_aql.await_args.args[0]
         assert "LET linked_grants" in query
         assert "granted.connectorId == kh_link.connectorId" in query
+
+
+class TestArangoAuthenticatorLinkWrite:
+    async def test_the_activity_check_and_the_link_write_are_one_statement(self) -> None:
+        """Two statements leave a gap after the user's write: a delete there (user switched off, link removed) is missed and the link
+        written again. One statement keeps the user written until the link write commits, with or without a caller's transaction."""
+        provider = _arango()
+        provider.execute_query = AsyncMock(return_value=[True])
+        await provider.upsert_authenticated_as("u1", "acct1", "conn-1", "org-1", target_collection="sourceAccounts")
+        # First the stale authenticator copies of the connector go (a directory link is not one), then the check and the write, as one statement.
+        drop, write = (c.args[0] for c in provider.execute_query.await_args_list)
+        assert "REMOVE link" in drop and 'link.via == "authenticator"' in drop
+        assert write.index("UPDATE x WITH {}") < write.index("UPSERT") and "isActive != false" in write
+
+    async def test_a_switched_off_user_gets_no_link_and_loses_its_own(self) -> None:
+        provider = _arango()
+        provider.execute_query = AsyncMock(side_effect=[[], [], ["conn-1"]])      # the stale-copy drop, the write, the removal
+        await provider.upsert_authenticated_as("u1", "acct1", "conn-1", "org-1", target_collection="sourceAccounts")
+        assert provider.execute_query.await_count == 3
+        assert "REMOVE link" in provider.execute_query.await_args_list[2].args[0]

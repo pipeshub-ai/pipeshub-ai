@@ -50,6 +50,10 @@ def _make_indexing_pipeline():
         # no other org holds points unless a test says so (the shared-VRID release check reads this)
         pipeline.vector_db_service.scroll = AsyncMock(return_value=MagicMock(points=[]))
         pipeline.vector_db_service.other_orgs_hold_virtual_record = AsyncMock(return_value=None)  # answered by the scroll
+        # a release removes the stored content and then the mapping row through the cleanup, as the container wires it
+        from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+
+        pipeline.stored_content = StoredContentCleanup(pipeline.logger, pipeline.graph_provider, AsyncMock())
         return pipeline
 
 

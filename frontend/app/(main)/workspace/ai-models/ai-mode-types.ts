@@ -20,6 +20,7 @@ export const AI_MODE_REASONS = [
   'CAPS_TOO_LOW',
   'SETTINGS_LOCKED',
   'PRIVATE_ENDPOINTS_BLOCKED',
+  'BELOW_DEPLOYMENT_FLOOR',
 ] as const;
 export type KnownAiModeReason = (typeof AI_MODE_REASONS)[number];
 

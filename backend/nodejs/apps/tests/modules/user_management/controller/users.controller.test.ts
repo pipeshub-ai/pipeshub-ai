@@ -27,6 +27,7 @@ import * as oauthTokenServiceProvider from '../../../../src/libs/services/oauth-
 import * as XLSX from 'xlsx';
 import { UniqueConstraintError } from '../../../../src/libs/repositories/errors';
 import { getUserRepository, setUserRepository } from '../../../../src/libs/repositories/user';
+import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import type { UserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
 import * as auditService from '../../../../src/libs/services/audit';
@@ -3945,6 +3946,43 @@ describe('UserController', () => {
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.include('User ID');
     });
+
+    describe('HIDE_EMAIL', () => {
+      const saved = process.env.HIDE_EMAIL;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = saved;
+      });
+
+      async function listed(hide: string | undefined) {
+        if (hide === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = hide;
+        req.user = { userId: 'u1', orgId: 'o1' };
+        req.query = {};
+        const { AIServiceCommand } = require('../../../../src/libs/commands/ai_service/ai.service.command');
+        sinon.stub(AIServiceCommand.prototype, 'execute').resolves({
+          statusCode: 200,
+          data: {
+            users: [{ name: 'Alice', email: 'alice@test.com' }],
+            pagination: { page: 1, limit: 20, total: 1 },
+          },
+        });
+        await controller.listUsers(req, res, next);
+        expect(next.called).to.equal(false);
+        return res.json.firstCall.args[0].users[0];
+      }
+
+      it('leaves the email out of every row when it is true', async () => {
+        const row = await listed('true');
+        expect(row.name).to.equal('Alice');
+        expect(row).to.not.have.property('email');
+      });
+
+      it('keeps the email when it is not set', async () => {
+        const row = await listed(undefined);
+        expect(row.email).to.equal('alice@test.com');
+      });
+    });
   });
 
   describe('resendInvite - password method not enabled', () => {
@@ -7567,6 +7605,109 @@ describe('UserController', () => {
 
       expect(next.calledOnce).to.be.true;
       expect(next.firstCall.args[0].message).to.equal('Invalid emails are found');
+    });
+  });
+
+  describe('platform events: invites, deactivation, removal (ids only)', () => {
+    const seen: Array<[string, unknown]> = [];
+    let stops: Array<() => void> = [];
+    beforeEach(() => {
+      seen.length = 0;
+      stops = (['user.invited', 'user.deactivated', 'user.removed'] as const).map((name) =>
+        onPlatformEvent(name, (payload) => {
+          seen.push([name, payload]);
+        }),
+      );
+    });
+    afterEach(() => stops.forEach((stop) => stop()));
+
+    it('a resent invitation announces user.invited for that account', async () => {
+      req.params.id = '507f1f77bcf86cd799439011';
+      sinon.stub(Org, 'findOne').resolves({ _id: req.user.orgId, registeredName: 'Test Org' } as any);
+      sinon.stub(Users, 'findOne').resolves({
+        _id: '507f1f77bcf86cd799439011',
+        email: 'newuser@test.com',
+        hasLoggedIn: false,
+      } as any);
+      mockAuthService.passwordMethodEnabled.resolves({ statusCode: 200, data: { isPasswordAuthEnabled: true } });
+      mockMailService.sendMail.resolves({ statusCode: 200 });
+
+      await controller.resendInvite(req, res, next);
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(seen).to.deep.equal([
+        ['user.invited', { orgId: String(req.user.orgId), userId: '507f1f77bcf86cd799439011' }],
+      ]);
+    });
+
+    it('a bulk invite announces user.invited for each mail sent, and none for a mail that failed', async () => {
+      req.body = { emails: ['bounce@test.com', 'new@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      sinon.stub(Users, 'find').resolves([] as any);
+      sinon.stub(Users, 'create').resolves([
+        { _id: 'bu1', email: 'bounce@test.com' },
+        { _id: 'nu1', email: 'new@test.com' },
+      ] as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockAuthService.passwordMethodEnabled.resolves({ statusCode: 200, data: { isPasswordAuthEnabled: false } });
+      mockMailService.sendMail.callsFake(async (mail: { usersMails: string[] }) =>
+        mail.usersMails[0] === 'bounce@test.com' ? { statusCode: 500 } : { statusCode: 200 },
+      );
+
+      await controller.addManyUsers(req, res, next);
+
+      // The failed mail is reported to the admin; the one that went out is still announced.
+      expect(seen).to.deep.equal([['user.invited', { orgId: String(req.user.orgId), userId: 'nu1' }]]);
+      expect(JSON.stringify(seen)).not.to.include('@');
+    });
+
+    it('a deactivation announces user.deactivated once; a retry of it announces nothing', async () => {
+      setActivityRepository({ record: sinon.stub().resolves() } as unknown as ActivityRepository);
+      sinon.stub(Users, 'updateOne').resolves({ modifiedCount: 1 } as any);
+      const memberId = '507f1f77bcf86cd799439099';
+      const orgId = '507f1f77bcf86cd799439012';
+      req.params.id = memberId;
+      const getLive = sinon.stub(getUserRepository(), 'getLive');
+      getLive.resolves({ _id: memberId, orgId, email: 'dee@acme.test', role: 'member', isDisabled: false } as any);
+      try {
+        await controller.deactivateUser(req, res, next);
+        getLive.resolves({ _id: memberId, orgId, email: 'dee@acme.test', role: 'member', isDisabled: true } as any);
+        await controller.deactivateUser(req, res, next);
+      } finally {
+        setActivityRepository();
+      }
+
+      expect(seen).to.deep.equal([['user.deactivated', { orgId, userId: memberId }]]);
+    });
+
+    it('a removal announces user.removed', async () => {
+      stubHeir();
+      req.params.id = '507f1f77bcf86cd799439011';
+      const mockUser = {
+        _id: new mongoose.Types.ObjectId('507f1f77bcf86cd799439011'),
+        orgId: new mongoose.Types.ObjectId(req.user.orgId),
+        email: 'test@test.com',
+        isDeleted: false,
+        hasLoggedIn: true,
+        role: 'member',
+      };
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      stubOAuthAppsForDeletedUser([]);
+      sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
+      sinon.stub(UserActivities, 'create').resolves({} as any);
+      stubRemoval({ ...mockUser, isDeleted: true, hasLoggedIn: false });
+
+      // As the signed-in admin's org, as a request runs it.
+      const { asRequestUser: asAdmin } = await import('../../../helpers/request-org-context');
+      await asAdmin(req.user, () => controller.deleteUser(req, res, next));
+
+      expect(next.called, String(next.firstCall?.args[0])).to.be.false;
+      expect(seen).to.deep.equal([
+        ['user.removed', { orgId: String(mockUser.orgId), userId: String(mockUser._id) }],
+      ]);
     });
   });
 });

@@ -7,6 +7,7 @@ import type { AddressInfo } from 'net'
 import type { NextFunction, Request, RequestHandler, Response } from 'express'
 import { Container } from 'inversify'
 import { createConfigurationManagerRouter } from '../../../src/modules/configuration_manager/routes/cm_routes'
+import { createDataCollectionRouter } from '../../../src/plugins/telemetry/settings/data-collection.routes'
 import { auditedConfigStore, configSection } from '../../../src/modules/configuration_manager/utils/config-audit'
 import { configPaths } from '../../../src/modules/configuration_manager/paths/paths'
 import { loadConfigurationManagerConfig } from '../../../src/modules/configuration_manager/config/config'
@@ -31,6 +32,7 @@ import { CONTROL_PLANE_DEPLOYMENT_REVISION, CONTROL_PLANE_TRANSACTION } from '..
 import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
 import { computeDiff, diffHash, docDigest } from '../../../src/modules/ai_mode/preview'
+import * as seam from '../../../src/edition'
 
 // Every admin config write is one INFO `config.<section>.update|delete` line on the `audit` logger, with the admin as
 // `actor`, written after the store accepted it. Service-token (`/internal/`) writes, refused writes and failed writes
@@ -96,6 +98,8 @@ async function serve(kv: unknown, backendUrl: string): Promise<Served> {
   app.use(requestContextMiddleware)
   app.use(accessLog())
   app.use(express.json())
+  // As the app mounts them: the usage telemetry plug-in's Data Collection routes in front of the configuration routes.
+  app.use('/api/v1/configurationManager', createDataCollectionRouter(container))
   app.use('/api/v1/configurationManager', createConfigurationManagerRouter(container))
   app.use(ErrorMiddleware.handleError())
   const server = await new Promise<http.Server>((resolve) => {
@@ -272,7 +276,9 @@ describe('Configuration audit events', function () {
       expect(real.isConnected()).to.equal(false)
       expect(await wrapped.get('k')).to.equal('from-second')
       expect(real.isConnected()).to.equal(true)
-      expect((real as any).store).to.equal(second)
+      // The service wraps the store it connected to in the outage guard, so the second store is seen through its reads.
+      sinon.assert.notCalled(first.getKey)
+      sinon.assert.calledOnceWithExactly(second.getKey, 'k')
       expect(await real.get('k')).to.equal('from-second')
     })
   })
@@ -331,6 +337,10 @@ describe('Configuration audit events', function () {
       backend.on('GET', '/api/v1/agent/web-search-usage/exa', noAgents)
       sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true)
       sinon.stub(orgUtils, 'findActiveOrgById').resolves({ accountType: 'business' } as never)
+      // The mode-card check can read a store that another build's configuration router registered process-wide: an app
+      // built by an earlier test file in this worker leaves its stub store there. This router registers none, and its
+      // in-memory store holds no inheritance, so the check answers what it would here: none.
+      sinon.stub(seam, 'aiModeCardBlockers').resolves([])
       sinon.stub(smtpTransport, 'smtpSettingsProblem').resolves(null)
       mcpStore = new MemoryKvStore()
       sinon.stub(McpAccessPolicyStore, 'store').returns(mcpStore as never)
@@ -493,14 +503,14 @@ describe('Configuration audit events', function () {
     it('a refused write (400) and a failed write (500) write no audit line', async () => {
       const refused = await send('POST', '/authConfig/google', {})
       expect(refused.status).to.equal(400)
-      sinon.stub(kv, 'set').rejects(new Error('etcd down'))
+      sinon.stub(kv, 'compareAndSet').rejects(new Error('etcd down'))
       const failed = await send('POST', '/authConfig/google', { clientId: 'google-client' })
       expect(failed.status).to.equal(500)
       expect(audits([...refused.lines, ...failed.lines])).to.deep.equal([])
     })
 
     it('an MCP access policy the store did not save writes no audit line', async () => {
-      sinon.stub(mcpStore, 'set').rejects(new Error('etcd down'))
+      sinon.stub(mcpStore, 'compareAndSet').rejects(new Error('etcd down'))
       const r = await send('PUT', '/mcp/access', { enabled: true, allowWriteTools: false, disabledTools: [] })
       expect(r.status).to.equal(500)
       expect(audits(r.lines)).to.deep.equal([])

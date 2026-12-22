@@ -968,6 +968,32 @@ export class PgUserRepository implements UserRepository, Importable {
     return updated;
   }
 
+  async listRemovedSincePage(
+    orgId: string,
+    since: Date,
+    after: string | null,
+    limit: number,
+  ): Promise<{
+    rows: Array<{ id: string; removedAt: Date }>;
+    next: string | null;
+  }> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      // users_removed_by_time: this organisation's removed rows, by change time.
+      const { rows } = await k.query<{ id: string; updated_at: Date }>(
+        `/* pipeshub:identity.user_removed_since_page */ SELECT u.id, u.updated_at FROM identity.users u
+          WHERE u.org_id = $1 AND u.is_deleted AND u.updated_at >= $2 AND ($3::text IS NULL OR u.id > $3::text)
+          ORDER BY u.id LIMIT $4`,
+        [k.orgId, since, after, limit],
+      );
+      return {
+        rows: rows.map((r) => ({ id: r.id, removedAt: r.updated_at })),
+        next:
+          rows.length === limit ? (rows[rows.length - 1]?.id ?? null) : null,
+      };
+    });
+  }
+
   async markDeleted(
     orgId: string,
     id: string,
@@ -1094,18 +1120,21 @@ export class PgUserRepository implements UserRepository, Importable {
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        '/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric)",
         [
           k.orgId,
           oid,
           deletedAt,
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+          opts?.whileRequestedAt ?? null,
         ],
       );
       return (rowCount ?? 0) > 0;

@@ -69,8 +69,14 @@ class JiraRecordsDb(FakeRecordsDb):
         self.cached_app_users: list[AppUser] = []
         self.app_roles: dict[str, list[Any]] = {}
         self.groups_saved: dict[str, list[Any]] = {}
+        self.fail_active_users = False
 
-    async def get_all_active_users(self) -> list[Any]:
+    async def get_all_active_users(self, *, raise_on_error: bool = False) -> list[Any]:
+        """As the stores answer: a failed read raises with ``raise_on_error``, else reads as no users."""
+        if self.fail_active_users:
+            if raise_on_error:
+                raise RuntimeError("database unavailable")
+            return []
         return self.platform_users
 
     async def get_all_app_users(self, connector_id: str, *, raise_on_error: bool = False) -> list[AppUser]:
@@ -2881,7 +2887,8 @@ class TestAttachmentMetByTwoWritersAtOnce:
 SCHEME_PATH = f"{API}/permissionscheme/7/permission"
 FIELD_USERS, FIELD_GROUP = "customfield_20000", "customfield_20001"
 REPORTER, ASSIGNEE = {"type": "reporter"}, {"type": "assignee"}
-CAROL = ("EntityType.USER", None, "carol@example.com")
+# A holder grant names the account beside the address the directory resolved.
+CAROL = ("EntityType.USER", "carol-key", "carol@example.com")
 
 
 def scheme_with(jira: AtlassianApiStub, *holders: dict[str, Any], permission: str = "BROWSE_PROJECTS") -> None:
@@ -2931,7 +2938,7 @@ class TestBrowseHolders:
     ) -> None:
         mine = story("1001", "ENG-1", assignee={"key": "bob-key", "name": "bob", "displayName": "Bob"})
         await self.sync(jira, db, store, search, [mine], REPORTER, ASSIGNEE)
-        assert grants(db, "1001") == [("EntityType.USER", None, "bob@example.com"), CAROL]
+        assert grants(db, "1001") == [("EntityType.USER", "bob-key", "bob@example.com"), CAROL]
         assert db.records["1001"].access_rule.value == "OPEN" and db.records["1001"].rewrite_permissions is True
 
         other_db, other_store = JiraRecordsDb(), FakeCheckpointStore()
@@ -2956,7 +2963,7 @@ class TestBrowseHolders:
             {"key": "ghost-key", "name": "ghost"},  # not in the directory and no email
         ]
         await self.sync(jira, db, store, search, [story("1001", "ENG-1", **{FIELD_USERS: users, FIELD_GROUP: {"name": "ops"}})], *holders)
-        assert grants(db, "1001") == [("EntityType.GROUP", "ops", None), ("EntityType.USER", None, "bob@example.com")]
+        assert grants(db, "1001") == [("EntityType.GROUP", "ops", None), ("EntityType.USER", "bob-key", "bob@example.com")]
         assert {FIELD_USERS, FIELD_GROUP} <= set(search.fields_asked[-1]), "the issue read asks for the holder fields"
 
     async def test_a_deactivated_reporter_gets_no_grant(self, jira, db, store, search) -> None:
@@ -3504,10 +3511,44 @@ class TestBrowseHolders:
             "admitted_without_email", {"accounts": '["dave-key"]', "key_only": "[]"})
         searched = len(search.jql)
         await connector.run_sync()
-        assert ("EntityType.USER", None, "bob@example.com") in grants(db, "1001")
+        assert ("EntityType.USER", "bob-key", "bob@example.com") in grants(db, "1001")
         project_searches = [jql for jql in search.jql[searched:] if 'project = "ENG"' in jql]
         assert project_searches and all("updated >=" in jql for jql in project_searches), (
             "the incremental pass alone (its date predicate), no project re-read")
+
+
+class TestFailedUserRead:
+    """A failed read of PipesHub's users is not "no users": the step fails, and nothing is linked or written."""
+
+    async def test_a_failed_read_fails_the_sync_instead_of_ending_it_as_if_there_were_no_users(
+        self, jira, db, store, search,
+    ) -> None:
+        stub_site(jira, search)
+        first_page_eng(search)
+        connector, notes = await make_connector(db, store)
+        db.fail_active_users = True
+
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await connector.run_sync()
+
+        assert db.app_users == [] and db.records == {} and store.sync_points == {}
+        assert notes.titles(), "the failed sync is reported"
+
+    async def test_a_failed_read_links_no_one_rather_than_leave_hidden_email_accounts_unlinked(
+        self, jira, db, store, search,
+    ) -> None:
+        """dave's Jira email is hidden: he is linked by looking up PipesHub's emails, which a failed read must not empty."""
+        stub_site(jira, search)
+        connector, _ = await make_connector(db, store)
+        db.fail_active_users = True
+
+        with pytest.raises(RuntimeError, match="database unavailable"):
+            await connector._link_users_and_groups()
+
+        assert db.app_users == []
+        db.fail_active_users = False
+        await connector._link_users_and_groups()
+        assert "dave@example.com" in {u.email for u in db.app_users}
 
 
 

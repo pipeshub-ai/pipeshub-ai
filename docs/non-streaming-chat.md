@@ -262,11 +262,26 @@ sequenceDiagram
         N-->>C: 424 {error.message = Python's user-facing message} + X-Conversation-Id
     else Python returns 5xx
         P-->>N: 500 {...}
-        N->>DB: Failed with the generic reason ("Something went wrong"; "couldn't answer right now" when Python sent 502/503/504)
+        N->>DB: Failed with the generic reason ("Something went wrong"; "a service is briefly unavailable" when Python sent 502/503, "the answer took too long" when it sent 504)
         N-->>C: 502 generic message (upstream text never shown); 501, 503 and 504 kept
-    else unreachable (ECONNREFUSED) or timed out
-        N->>DB: Failed ("couldn't answer right now" / "interrupted"), errorType internal_error
-        N-->>C: 503 "trouble reaching one of its services" (504 on a timeout; no retry)
+    else unreachable (ECONNREFUSED)
+        N->>DB: Failed ("a service couldn't be reached"), errorType internal_error
+        N-->>C: 503 "trouble reaching one of its services"
+    else Node's call to Python times out
+        N->>DB: Failed ("the answer took too long"), errorType timeout
+        N-->>C: 504 timedOut
+    else the connection to Python times out while opening (UND_ERR_CONNECT_TIMEOUT)
+        N->>DB: Failed ("a service couldn't be reached"), errorType internal_error
+        N-->>C: 503 "trouble reaching one of its services"
+    else the connection stalls (ETIMEDOUT in the cause)
+        N->>DB: Failed ("interrupted"), errorType internal_error
+        N-->>C: 503 "trouble reaching one of its services"
+    else the connection drops (ECONNRESET, EPIPE, UND_ERR_SOCKET)
+        N->>DB: Failed ("interrupted"), errorType internal_error
+        N-->>C: 503 "trouble reaching one of its services"
+    else the connection drops with no network code ("socket hang up")
+        N->>DB: Failed ("interrupted"), errorType internal_error
+        N-->>C: 500 with the interrupted reason
     else 200 without an answer
         N->>DB: Failed, errorType no_response
         N-->>C: 500
@@ -317,7 +332,7 @@ run the same handler, so this contract holds for them too.
 | --- | --- | --- | --- |
 | `RUN_FINISHED` | 200 | 201 / 200 with the conversation | — |
 | `RUN_FINISHED` with an empty answer (and not `stopped`) | 200 | 500, `failed` | `no_response` |
-| `RUN_FINISHED` with an error answer (`answerMatchType: "Error"`, `errorCode`) | the code's status below (`budget_exceeded` / `budget_exhausted` / `budget_insufficient` 429, `model_access_denied` 403, `needs_reconciliation` 409, unmapped 500), body = the whole answer + `code`, `message` | saved as the streaming route saves it, then that status (a 500 becomes 502): a 4xx with the answer's words, a 5xx with the generic message for Python's status (`unavailable` for 502 / 503 / 504, else `failed`, so an unmapped 500 answers 502 with `failed`) unless the words pass `isReaderWritten` (then the words) | the answer's `errorCode` |
+| `RUN_FINISHED` with an error answer (`answerMatchType: "Error"`, `errorCode`) | the code's status below (`budget_exceeded` / `budget_exhausted` / `budget_insufficient` 429, `model_access_denied` 403, `needs_reconciliation` 409, `model_timeout` / `answer_cut_off` and their `_cpu` forms 504, `model_busy` / `model_busy_cpu` 503, `model_unreachable` 502, unmapped 500), body = the whole answer + `code`, `message` | saved as the streaming route saves it, then that status (a 500 becomes 502): a 4xx with the answer's words, a 5xx with the generic message for Python's status (`brieflyUnavailable` for 502 / 503, `timedOut` for 504, else `failed`, so an unmapped 500 answers 502 with `failed`) unless the words pass `isReaderWritten` (then the words) | the answer's `errorCode` |
 | `RUN_ERROR` `invalid_request` / `request_failed` | 400 | 400, message kept | same code |
 | `model_access_denied` | 403 | 403, message kept | same |
 | `needs_reconciliation` | 409 | 409, message kept | same |
@@ -327,23 +342,28 @@ run the same handler, so this contract holds for them too.
 | `toolset_config_missing` / `mcp_server_config_missing` (service-account agents only; `details.items` names the tools) | 424 | 424, message kept ("ask an admin to connect them in Agent Builder") | same |
 | `rate_limit` / `quota_exceeded` / `budget_exceeded` / `budget_exhausted` / `budget_insufficient` | 429 | 429, message kept | same |
 | `auth_error` (provider) | 424 | 424, message kept | same |
-| `server_error` (provider) | 502 | 502, `unavailable` | same |
-| `timeout` | 504 | 504, `unavailable` | same |
+| `server_error` (provider) | 502 | 502, `brieflyUnavailable` | same |
+| `timeout` | 504 | 504, `timedOut` | same |
 | unknown code / no terminal frame | 500, body `code` = that code / `no_response` | 502, `failed` (Python's 500 picks the message) | the body's `code`: that code / `no_response` |
 | agent not found / no access (raised before the stream) | 404 / 403, body `{detail}` with no `code` | 404 / 403, message kept | `ai_service_error` |
 | a coded refusal (raised before the stream: `detail.code` in upper case) | 400 | 502 with that code, `failed` (as the streaming route) | that code |
-| any other non-200 whose body has no `code` (for example a proxy's error page) | 4xx / 5xx | a 4xx kept with the body's message; a 5xx is 502 (501, 503, 504 kept), `unavailable` when Python's status is 502 / 503 / 504, else `failed` | `ai_service_error` |
+| any other non-200 whose body has no `code` (for example a proxy's error page) | 4xx / 5xx | a 4xx kept with the body's message; a 5xx is 502 (501, 503, 504 kept), `brieflyUnavailable` when Python's status is 502 / 503, `timedOut` when it is 504, else `failed` | `ai_service_error` |
 | Node cannot reach Python (refused, DNS failure, no response) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE` | `internal_error` |
-| Node's call to Python times out | — | 504 "This took longer than expected to respond." plus a retry hint | `internal_error` |
-| any other error thrown by the call | — | 500 with the user-facing reason (`userFacingChatError`) | `internal_error` |
+| the connection drops with a network code (`ECONNRESET`, `EPIPE`, `UND_ERR_SOCKET`) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `interrupted` | `internal_error` |
+| the connection to Python times out while opening (`UND_ERR_CONNECT_TIMEOUT`) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `unavailable` | `internal_error` |
+| the connection stalls (`ETIMEDOUT` in the cause) | — | 503 `SERVICE_UNAVAILABLE_MESSAGE`; the saved reason is `interrupted` | `internal_error` |
+| Node's call to Python times out | — | 504, `timedOut` | `timeout` |
+| any other error thrown by the call, including a drop named only in the text ("socket hang up") | — | 500 with the user-facing reason (`userFacingChatError`) | `internal_error` |
 | the answer cannot be saved | 200 (or an error answer's status) | 500, `saveFailed` | `save_error` |
 
-`failed`, `unavailable` and `saveFailed` are the `CHAT_ERROR_MESSAGES` texts (`chat-error-messages.ts`). The generic
+`failed`, `unavailable`, `brieflyUnavailable`, `timedOut` and `saveFailed` are the `CHAT_ERROR_MESSAGES` texts (`chat-error-messages.ts`). The generic
 5xx message follows Python's status, not the one Node answers (`userFacingStatusError` runs before `rejectionFor`): a
-Python 500 becomes a 502 that says `failed`, and only a Python 502, 503 or 504 says `unavailable`. A non-200 saves the body's `code` (`errorCodeOf` in `non-streaming-chat.ts`), or `ai_service_error` when the body has
+Python 500 becomes a 502 that says `failed`, a Python 502 or 503 says `brieflyUnavailable`, and a Python 504 says `timedOut`. A non-200 saves the body's `code` (`errorCodeOf` in `non-streaming-chat.ts`), or `ai_service_error` when the body has
 none. Every row after the first marks the conversation `Failed` with the client's message as its `failReason`, except
-two: a saved error answer keeps its own words, and a thrown call saves the reason `userFacingChatError` gives
-("couldn't answer right now" / "interrupted").
+four: a saved error answer keeps its own words, a timeout saves `timedOut`, a dropped connection with a
+network code, or a stall whose cause is `ETIMEDOUT`, saves `interrupted` while the client gets
+`SERVICE_UNAVAILABLE_MESSAGE`, and any other thrown call saves the reason `userFacingChatError` gives
+("a service couldn't be reached" / "interrupted").
 
 Node surfaces the text of a sub-500 reply (`userFacingStatusError`), including the
 words of a 4xx error answer, which Python wrote for the reader (`classify_error`). Of a

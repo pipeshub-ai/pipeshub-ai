@@ -46,6 +46,7 @@ def make_mock_connector() -> MagicMock:
     c.created_by = "test-user-1"
 
     c.logger = MagicMock()
+    c.repos.ref_of = AsyncMock(return_value="main")  # the ref the backfill reads dates at: the branch, or a pinned commit
     c.data_source = MagicMock()
     c.display_name = "GitHub"
     c.run_state = SyncRunState()
@@ -75,6 +76,7 @@ def make_mock_connector() -> MagicMock:
     dep.migrate_group_to_user_by_external_id = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.ensure_team_app_edge = AsyncMock()
+    dep.withdraw_team_app_edge = AsyncMock()
     dep.get_user_by_source_id = AsyncMock(return_value=None)
     dep.get_records_in_record_group = AsyncMock(return_value=[])
     dep.get_nodes_by_filters = AsyncMock(return_value=[])

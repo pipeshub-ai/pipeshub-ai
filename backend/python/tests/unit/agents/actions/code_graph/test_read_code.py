@@ -4,9 +4,13 @@ A miss and a denial share one payload. The blob is keyed by the stored
 qualified name, so a name `resolve_symbol` matched case-insensitively still
 has to reach the right blob block.
 """
+import json
+
 import pytest
 
-from app.agents.actions.code_graph.read import read_code_impl
+from app.agents.actions.code_graph import code_graph as cg
+from app.agents.actions.code_graph.query import TEST_ROLE
+from app.agents.actions.code_graph.read import outline_impl, read_code_impl
 
 from .conftest import CONN, ORG, USER, FakeBlobStore, FakeGraphProvider
 
@@ -109,3 +113,19 @@ class TestCheckoutPaths:
 
     async def test_a_bare_file_name_is_not_guessed(self) -> None:
         assert "error" in await _read(FakeGraphProvider(), file_path="b.py", qualified_name="function:target")
+
+
+class TestTestFiles:
+    async def test_read_code_reads_a_test_file_the_caller_names(self) -> None:
+        tool = cg.CodeGraph({"org_id": ORG, "user_id": USER, "blob_store": _blob(),
+                             "graph_provider": FakeGraphProvider(file_roles={"rec-b": TEST_ROLE})})
+        ok, out = await tool.read_code(connector_id=CONN, file_path="src/b.py", qualified_name="function:target")
+        assert ok, out
+        assert json.loads(out)["code"] == TARGET_SRC
+
+    async def test_tools_that_pick_files_still_refuse_a_test_file_by_default(self) -> None:
+        graph = FakeGraphProvider(file_roles={"rec-b": TEST_ROLE})
+        outline = await outline_impl(graph_provider=graph, connector_id=CONN, blob_store=_blob(),
+                                     org_id=ORG, user_id=USER, file_path="src/b.py")
+        assert "is a test file" in outline["error"]
+        assert "is a test file" in (await _read(graph))["error"]

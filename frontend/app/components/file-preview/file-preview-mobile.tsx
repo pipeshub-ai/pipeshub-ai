@@ -254,7 +254,7 @@ export function FilePreviewMobile({
           <Flex
             direction="column"
             style={{ height: '100%', overflow: 'auto' }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {/* Back button header */}
             <Flex
@@ -298,7 +298,7 @@ export function FilePreviewMobile({
               transition: 'height 0.2s ease',
               boxSizing: 'border-box',
             }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {isLoading ? (
               <Flex
@@ -342,6 +342,7 @@ export function FilePreviewMobile({
                   fileName={file.name}
                   fileType={file.type}
                   fileBlob={file.blob}
+                  rangeSource={file.rangeSource}
                   webUrl={linkedWebUrl}
                   previewRenderable={file.previewRenderable}
                   pagination={paginationControls}
@@ -546,7 +547,7 @@ export function FilePreviewMobile({
             <Flex
               direction="column"
               gap="2"
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
               style={{ flex: 1, overflow: 'auto'}}
             >
               {citations!.map((citation, index) => (

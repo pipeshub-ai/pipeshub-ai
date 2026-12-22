@@ -48,7 +48,8 @@ from app.services.base_client import (
     ServiceUnavailableError,
 )
 from app.services.extraction.client import ExtractionClientError
-from app.services.llm_gateway.gateway import current_pause_fields
+from app.services.llm_gateway.gateway import current_job_trace, current_pause_fields
+from app.services.llm_gateway.wire import refused_by_allowance
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 
@@ -56,6 +57,42 @@ from app.utils.llm import LLMNotConfiguredError, LLMUnavailableError
 # with the record's name and type, natural languages only, and entity resolution.
 # 3: at most 2 departments (main first), reusable topics that are never names.
 CLASSIFY_PROMPT_VERSION = 3
+
+
+#: The extra top-level key a classification output carries (additive: an older release parses the
+#: same JSON with ``SemanticMetadata`` and ignores it).
+RESOLUTION_SNAPSHOT_KEY = "resolutionSnapshot"
+
+
+def classification_output(metadata: SemanticMetadata, snapshot: dict[str, Any] | None) -> str:
+    """The kept output: the ``SemanticMetadata`` dump at the top level (as before), plus the resolution snapshot.
+    A save that resolved nothing (resolution off, or shadow) carries ``null`` under the key: the output says that no
+    resolution applies, which a copy settles from without a resolver, unlike an output of an earlier release that has
+    no key at all. Old readers must see a superset of what they read today."""
+    return json.dumps({**json.loads(metadata.model_dump_json()), RESOLUTION_SNAPSHOT_KEY: snapshot})
+
+
+def resolution_is_absent(output: str | None) -> bool:
+    """Whether a kept output says its save resolved nothing (the key is there and null), as opposed to a v1 output with no key."""
+    if not output:
+        return False
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and RESOLUTION_SNAPSHOT_KEY in data and data[RESOLUTION_SNAPSHOT_KEY] is None
+
+
+def read_resolution_snapshot(output: str | None) -> dict[str, Any] | None:
+    """The snapshot in a kept classification output, or None (a v1 output, or no output)."""
+    if not output:
+        return None
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return None
+    snapshot = data.get(RESOLUTION_SNAPSHOT_KEY) if isinstance(data, dict) else None
+    return snapshot if isinstance(snapshot, dict) else None
 
 
 class ClassifyIO(StageIO, Protocol):
@@ -151,6 +188,8 @@ class ClassifyStage:
             )
         except (RevisionSuperseded, RecordBusy, StoredRecordMissing, ValueError):
             return False
+        # An IndexingError (the summary point was not stored, even after its re-send) is left to reach the consumer, which retries the delivery:
+        # the kept output is still in the state, so the retry restores again. Returning False instead would run the stage and call the model.
         return True
 
     async def run(self, job: StageJob, io: ClassifyIO) -> StageResult:
@@ -237,11 +276,29 @@ class ClassifyStage:
                 waited_for="vector or graph database", output=classified,
             )
         except EntityLookupUnavailableError as exc:
+            if is_budget_refusal(exc):
+                # The lookup embeds the names first, and the gateway refused that call for budget (``run_lookup`` raises
+                # this error from the refusal). A retry is refused the same way and spends an attempt: wait for the budget
+                # as below, keeping the classification already paid for.
+                return StageResult.paused_for_budget(output=classified)
             # Nothing is written yet; resolution runs again on the retry.
             return StageResult(outcome=StageOutcome.RETRY, reason=f"Entity resolution could not run: {exc}")
         except StoredRecordMissing:
             return StageResult(outcome=StageOutcome.RETRY, reason="the stored record is not readable yet")
         except Exception as exc:
+            if refused_by_allowance(exc):
+                # A request of the save (the summary's embedding) was refused before it left: the run has used the failed
+                # sends its pause budget allows, so nothing more of it can be sent. The job waits for its next run like one
+                # whose model call was refused the same way, with the run's own counts, and keeps the classification already
+                # paid for so that run only saves it. Raised instead, the delivery was retried from the model call.
+                trace = current_job_trace()
+                if trace is not None:
+                    trace.note_unavailable(None, None, None)  # the sends were used: the pause carries the run's counts
+                paused = StageResult.paused_for(
+                    None, "Classification save deferred: this job has used the sends its pause budget allows",
+                    traced=current_pause_fields(),
+                )
+                return paused.model_copy(update={"output": classified})
             if not is_budget_refusal(exc):
                 raise
             # Entity resolution called the model during the save and the gateway refused: wait for the budget, keeping the
@@ -251,6 +308,6 @@ class ClassifyStage:
             outcome=StageOutcome.COMPLETED,
             items=len(record_ids),
             record_view=job.view,
-            output=metadata.model_dump_json(),
+            output=classification_output(metadata, getattr(io, "resolution_snapshot", lambda: None)()),
         )
 

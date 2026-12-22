@@ -41,7 +41,7 @@ import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 from neo4j.exceptions import TransientError
@@ -76,6 +76,8 @@ from app.services.graph_db.common.utils import TRASH_STATE_FIELDS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.test_soft_delete_e2e import _connect_arango, _connect_neo4j
+from tests.support.config_double import bridge_cas_class
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -111,6 +113,13 @@ class _KV:
         self.values[key] = json.loads(json.dumps(value))
         return True
 
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
+        return True
+
     async def delete_config(self, key: str) -> bool:
         return self.values.pop(key, None) is not None
 
@@ -119,6 +128,8 @@ class _KV:
 
     def outbox(self) -> dict[str, Any]:
         return {k: v for k, v in self.values.items() if k.startswith(OUTBOX_DIRECTORY)}
+
+bridge_cas_class(_KV)
 
 
 class _Lease:
@@ -380,7 +391,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         monkeypatch.setattr(processor_module, "is_soft_delete_enabled", flag)
         monkeypatch.setattr(processor_module, "notify_kb_records_changed", AsyncMock())
         suffix = uuid.uuid4().hex[:10]
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.messaging_producer = _Broker()
         w = _World(
             graph=graph, processor=processor,

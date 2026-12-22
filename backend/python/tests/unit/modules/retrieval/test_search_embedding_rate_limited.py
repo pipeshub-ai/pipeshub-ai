@@ -1,5 +1,6 @@
-"""A query embedding the provider keeps rate limiting, end to end: a local server answers every call with a 429, the real
-OpenAI client and the real retry run against it, and search answers a 503 that says to try again, not an unexplained 500."""
+"""A query embedding the provider keeps rate limiting, or refuses, end to end: a local server answers every call with a 429
+(or another 4xx), the real OpenAI client and the real retry run against it, and search answers a 503 that says what to do,
+not an unexplained 500."""
 
 from __future__ import annotations
 
@@ -25,7 +26,9 @@ from app.api.routes.search import (
 from app.core.org_context import OrgContext, bind
 from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import retrieval_service as retrieval
+from app.services.llm_gateway.embedding_gateway import EmbeddingGateway
 from app.utils.aimodels import get_embedding_model
+from app.utils.custom_embeddings import VoyageAPIError
 from tests.unit.modules.retrieval import test_source_diversity as search_world
 
 if TYPE_CHECKING:
@@ -104,10 +107,13 @@ async def test_a_rate_limited_query_embedding_answers_503_try_again(
     provider: _Provider, caplog: pytest.LogCaptureFixture,
 ) -> None:
     provider.headers = {"Retry-After": "12"}
+    sleep = AsyncMock()
     with caplog.at_level(logging.INFO):
-        result = await _search(provider)
+        result = await _search(provider, sleep)
 
-    assert provider.calls == retrieval._RETRIEVAL_EMBED_MAX_RETRIES
+    # A throttle is retried past the usual attempts, until the window has been slept.
+    assert provider.calls > retrieval._RETRIEVAL_EMBED_MAX_RETRIES
+    assert sum(c.args[0] for c in sleep.await_args_list) == retrieval.QUERY_EMBEDDING_THROTTLE_WINDOW_SECONDS
     assert result["status"] == Status.EMBEDDING_RATE_LIMITED.value
     assert result["status_code"] == 503
     assert result["message"] == retrieval.EMBEDDING_RATE_LIMITED_MESSAGE
@@ -215,20 +221,80 @@ async def test_a_limit_that_lifts_during_the_retries_is_not_an_error(provider: _
     assert (await _search(provider))["status_code"] == 200
 
 
+async def test_a_limit_that_outlasts_three_attempts_still_answers(provider: _Provider) -> None:
+    """An indexing run holding the key at its quota: the query's 429s outlast the old three quick attempts."""
+    provider.refusals = retrieval._RETRIEVAL_EMBED_MAX_RETRIES + 1
+
+    assert (await _search(provider))["status_code"] == 200
+    assert provider.calls == retrieval._RETRIEVAL_EMBED_MAX_RETRIES + 2
+
+
 async def test_out_of_credit_is_still_its_own_answer(provider: _Provider) -> None:
     provider.error = {"message": "x", "type": "insufficient_quota", "code": "insufficient_quota"}
 
     assert (await _search(provider))["status"] == Status.EMBEDDING_OUT_OF_CREDIT.value
 
 
-@pytest.mark.parametrize("status", [400, 401, 500])
-async def test_a_failure_that_is_not_a_rate_limit_is_still_an_error(provider: _Provider, status: int) -> None:
-    provider.status = status
+async def test_a_provider_failure_that_is_neither_a_limit_nor_a_refusal_is_still_an_error(provider: _Provider) -> None:
+    provider.status = 500
     provider.error = {"message": "x", "type": "server_error", "code": None}
 
     result = await _search(provider)
 
     assert (result["status"], result["status_code"]) == (Status.ERROR.value, 500)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 422])
+async def test_a_refused_query_embedding_names_the_embedding_model(
+    provider: _Provider, caplog: pytest.LogCaptureFixture, status: int,
+) -> None:
+    provider.status = status
+    provider.error = {"message": "gateway-key-team-7 may not do this", "type": "invalid_request_error", "code": None}
+
+    with caplog.at_level(logging.INFO):
+        result = await _search(provider)
+
+    assert provider.calls == 1  # a refusal comes back unchanged, so it is not sent again
+    assert (result["status"], result["status_code"]) == (Status.EMBEDDING_REFUSED.value, 503)
+    assert result["message"] == retrieval.EMBEDDING_REFUSED_MESSAGE
+    assert result["searchResults"] == []
+    assert "gateway-key" not in json.dumps(result)
+    assert "search.failed" in caplog.text
+    assert "gateway-key" not in caplog.text
+
+
+async def test_the_routes_send_the_refusal_sentence_and_no_wait(provider: _Provider) -> None:
+    provider.status = 400
+    provider.error = {"message": "x", "type": "invalid_request_error", "code": None}
+    refused = await _search(provider)
+
+    searched = await search(
+        request=_route_request(), body=SearchQuery(query="q", rewriteQuery=False),
+        retrieval_service=_retrieval_answering(refused), graph_provider=MagicMock(),
+    )
+    with patch("app.api.routes.search.setup_query_transformation"), bind(
+        OrgContext("org1", "user1", "user", "jwt", "req-1"),
+    ):
+        retrieved = await retrieve(
+            request=_route_request(), body=RetrieveQuery(query="q"),
+            retrieval_service=_retrieval_answering(refused), graph_provider=MagicMock(),
+        )
+
+    for response in (searched, retrieved):
+        assert response.status_code == 503
+        assert json.loads(response.body)["message"] == retrieval.EMBEDDING_REFUSED_MESSAGE
+        assert response.headers.get("retry-after") is None
+
+
+@pytest.mark.parametrize(("error", "refused"), [
+    (VoyageAPIError("x", status_code=400), True),
+    (VoyageAPIError("x", status_code=408), False),
+    (VoyageAPIError("x", status_code=429), False),
+    (VoyageAPIError("x", status_code=503), False),
+    (RuntimeError("no status"), False),
+])
+def test_what_counts_as_a_refusal(error: Exception, refused: bool) -> None:
+    assert EmbeddingGateway.is_refusal(error) is refused
 
 
 async def test_a_429_that_is_not_the_embedding_is_not_blamed_on_it() -> None:
@@ -244,12 +310,14 @@ async def test_a_429_that_is_not_the_embedding_is_not_blamed_on_it() -> None:
     assert result["status"] == Status.ERROR.value
 
 
-def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing() -> None:
-    assert Status.EMBEDDING_RATE_LIMITED.value in prefetch._SEARCH_FAILED_STATUSES
+@pytest.mark.parametrize("status", [Status.EMBEDDING_RATE_LIMITED, Status.EMBEDDING_REFUSED])
+def test_chat_treats_it_as_a_search_that_failed_not_one_that_found_nothing(status: Status) -> None:
+    assert status.value in prefetch._SEARCH_FAILED_STATUSES
 
 
-def test_the_gateway_repeats_the_message_word_for_word() -> None:
+@pytest.mark.parametrize("message", [retrieval.EMBEDDING_RATE_LIMITED_MESSAGE, retrieval.EMBEDDING_REFUSED_MESSAGE])
+def test_the_gateway_repeats_the_message_word_for_word(message: str) -> None:
     gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
     if not gateway.exists():
         pytest.skip("the Node sources are not in this checkout")
-    assert retrieval.EMBEDDING_RATE_LIMITED_MESSAGE in gateway.read_text(encoding="utf-8")
+    assert message in gateway.read_text(encoding="utf-8")

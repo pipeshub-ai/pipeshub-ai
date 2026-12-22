@@ -10,7 +10,7 @@
  * never visually changes when the live stream hands off to the persisted
  * transcript.
  */
-import React, { useState, useRef, useMemo, useCallback, useEffect, useLayoutEffect } from 'react';
+import React, { useState, useRef, useMemo, useCallback, useContext, useEffect, useLayoutEffect } from 'react';
 import NextLink from 'next/link';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -34,7 +34,9 @@ import { jobClock } from '@/lib/harness-jobs/jobs';
 import { processMarkdownContent } from '../../utils/process-markdown-content';
 import {
   extractToolsetLabel,
+  askedQuestionOf,
   isAskUserQuestionTool,
+  isRefusedQuestion,
   describeTool,
   isSkillTool,
   skillReadLabel,
@@ -53,7 +55,7 @@ import { connectReceipt } from './connect-card';
 import { ToolUnavailableRows, uniqueUnavailable, unavailableFromSearch } from './tool-unavailable-rows';
 import { JobCard, type JobCardVariant } from './job-card/job-card';
 import { isJobPart, useIsJobPart } from './job-card/job-parts';
-import { withEngineSteps, withoutHelpers, type ChangedFile } from '../../engine-steps';
+import { withEngineSteps, withHeldAsks, withoutHelpers, type ChangedFile, type HeldAsk } from '../../engine-steps';
 import { partAnchors } from '../../interactions';
 import { waitingSinceTime } from '../../interaction-wording';
 import { ToolCallDetails, toolStatus, type ToolStatus } from './tool-result';
@@ -104,6 +106,8 @@ interface AgentActivityTimelineProps {
   unanchored?: React.ReactNode;
   /** The anchors (`run:<childRunId>`, a tool call's id) with a card open: those rows wait on the person, not work. */
   waiting?: ReadonlySet<string>;
+  /** The reply's asks as last told: an engine's call one holds reads as waiting on it, not running (`withHeldAsks`). */
+  heldAsks?: ReadonlyArray<HeldAsk>;
   /** What a question closed by someone else's message in the chat says (`ChatResponseExtension.repliedByOther`). */
   repliedByOther?: string;
 }
@@ -184,6 +188,8 @@ function filterRootParts(parts: MessagePart[], isStreaming: boolean): MessagePar
     if (part.type === 'mcp_sign_in') return false;
     // Someone else's approval card, drawn as its line (`ToolApprovalCard`, `ToolApprovalStubNotice`).
     if (part.stub) return false;
+    // A question the run's own rule refused never reached the person: no row (the legacy loop's TOOL_BLOCKED).
+    if (isRefusedQuestion(part)) return false;
     // A question call stays a row: its card, or once answered its receipt, is the interaction anchored on it.
     if (part.type !== 'text') return true;
     if (!part.content?.trim()) return false;
@@ -462,16 +468,23 @@ const estimateTimelineRow = (item: RenderItem): number => (item.kind === 'part' 
 const groupPartKey = (part: MessagePart, index: number): string => part.toolCallId ?? `call-${index}`;
 const estimateToolCard = (): number => 40;
 
-export function AgentActivityTimeline({ parts, liftJobs = false, isNested = false, isStreaming = false, currentStatus = null, citationMaps, citationCallbacks, plan = null, anchored, unanchored = null, waiting, repliedByOther }: AgentActivityTimelineProps) {
+const NO_ASKS: ReadonlyArray<HeldAsk> = [];
+
+export function AgentActivityTimeline({ parts, liftJobs = false, isNested = false, isStreaming = false, currentStatus = null, citationMaps, citationCallbacks, plan = null, anchored, unanchored = null, waiting, heldAsks = NO_ASKS, repliedByOther }: AgentActivityTimelineProps) {
   const checklist = !isNested ? shownPlan(plan) : null;
   const isJob = useIsJobPart();
   const visible = useMemo(() => {
     // The hand-off's own call goes with its job, so it is left out before the job is (one card hides one call).
-    const handedOff = withoutHandedOffCalls(isNested ? withEngineSteps(parts, !isStreaming) : getVisibleRootParts(parts, isStreaming));
+    const handedOff = withoutHandedOffCalls(
+      withHeldAsks(
+        isNested ? withEngineSteps(parts, !isStreaming).filter((part) => !isRefusedQuestion(part)) : getVisibleRootParts(parts, isStreaming),
+        heldAsks,
+      ),
+    );
     const shown = liftJobs && !isNested ? handedOff.filter((part) => !isJob(part)) : handedOff;
     // UXINT-1: a saved approval is drawn at its tool row by the caller, as the live card is.
     return anchored ? shown.filter((part) => part.type !== 'approval') : shown;
-  }, [parts, isNested, isStreaming, anchored, liftJobs, isJob]);
+  }, [parts, isNested, isStreaming, anchored, liftJobs, isJob, heldAsks]);
   // Don't show status alongside live text with content (the text itself
   // signals progress), or when the last visible entry already covers the
   // status visually (a reasoning block = "Thinking", a running tool call
@@ -1095,11 +1108,6 @@ function StatusTimelineEntry({ status }: { status: StatusMessage }) {
 
 /** A card the run asked, where it asked it: its explanation, then each question with what the person answered. */
 function QuestionRow({ question, repliedByOther }: { question: NonNullable<MessagePart['question']>; repliedByOther?: string }) {
-  const { t } = useTranslation();
-  const { payload } = question;
-  const skipped = t('askUserQuestion.skipped');
-  const rows = answeredQuestions(payload, question.answers ?? {}, skipped);
-  const muted: React.CSSProperties = { margin: 0, color: 'var(--slate-11)' };
   return (
     <Box
       data-testid="trail-question"
@@ -1111,6 +1119,20 @@ function QuestionRow({ question, repliedByOther }: { question: NonNullable<Messa
         padding: 'var(--space-2) var(--space-3)',
       }}
     >
+      <QuestionBody question={question} repliedByOther={repliedByOther} />
+    </Box>
+  );
+}
+
+/** A question as its row reads it: its heading, why it was asked, each question and, once given, its answer. */
+function QuestionBody({ question, repliedByOther }: { question: NonNullable<MessagePart['question']>; repliedByOther?: string }) {
+  const { t } = useTranslation();
+  const { payload } = question;
+  const skipped = t('askUserQuestion.skipped');
+  const rows = answeredQuestions(payload, question.answers ?? {}, skipped);
+  const muted: React.CSSProperties = { margin: 0, color: 'var(--slate-11)' };
+  return (
+    <>
       <Text as="p" size="1" weight="medium" style={muted}>
         {rows.length === 1 ? t('askUserQuestion.questionsHeadingSingular') : t('askUserQuestion.questionsHeadingPlural')}
       </Text>
@@ -1141,7 +1163,7 @@ function QuestionRow({ question, repliedByOther }: { question: NonNullable<Messa
           {repliedByOther ?? t('askUserQuestion.repliedInChat')}
         </Text>
       ) : null}
-    </Box>
+    </>
   );
 }
 
@@ -1224,11 +1246,16 @@ const TOOL_STATUS_COLOR: Record<ToolStatus, string> = {
 };
 
 
-export function toolActivityLabel(part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'>): string {
+export function toolActivityLabel(
+  part: Pick<MessagePart, 'toolName' | 'displayName' | 'step' | 'skills'> & Partial<Pick<MessagePart, 'status'>>,
+): string {
   if (part.skills) return skillReadLabel(part.skills);
-  // A step with typed facts names its action, whatever the engine called the tool (WP-112).
-  if (part.step) return i18n.t(`toolNames.${part.step.action}.past`);
-  return toolActivityLabelUtil(part.toolName, part.displayName);
+  // A step with typed facts names its action, whatever the engine called the tool (WP-112); held for approval, it
+  // has not run yet.
+  if (part.step) {
+    return i18n.t(`toolNames.${part.step.action}.${part.status === 'awaiting_approval' ? 'present' : 'past'}`);
+  }
+  return toolActivityLabelUtil(part.toolName, part.displayName, part.status);
 }
 
 function extractSourcesFromSummary(summary: string | undefined): string | undefined {
@@ -1241,6 +1268,16 @@ function isSearchLike(toolName: string | undefined): boolean {
   return !!toolName && /search/i.test(toolName);
 }
 
+
+/**
+ * Whom the run's questions were put to, by name, when that is not the reader: its steps say "Asked Maya a question".
+ * Null: the reader, "Asked you a question".
+ */
+export const AskedPerson = React.createContext<string | null>(null);
+
+function askedLabel(t: TFunction, asked: string | null): string {
+  return asked === null ? t('agentActivity.summary.askedYou') : t('agentActivity.summary.askedName', { name: asked });
+}
 
 /** One tool call: activity label, status icon, and (when expanded) the
  * server summary plus the raw args / bounded result preview — never the full
@@ -1269,10 +1306,20 @@ export function ToolCallCard({
   const status = toolStatus(part.status, 'running');
   const toolsetLabel = extractToolsetLabel(part.toolName, part.displayName);
   const sourceInfo = extractSourcesFromSummary(part.argsSummary);
+  // An ask row reads as the question it asked (its answered row's words), never the call's raw arguments; with no
+  // question it can read, it is a plain line.
+  const ask = isAskUserQuestionTool(part.toolName);
+  const asked = useMemo(() => (ask ? askedQuestionOf(part) : null), [ask, part]);
+  const whom = useContext(AskedPerson);
+  const { t } = useTranslation();
+  const expandable = !ask || asked !== null;
+  const open = expanded && expandable;
+  const toggle = () => setExpanded((prev) => !prev);
 
   return (
     <Box
       className="agent-activity-enter"
+      data-testid={ask ? 'ask-row' : undefined}
       style={{
         border: '1px solid var(--slate-4)',
         borderRadius: 'var(--radius-3)',
@@ -1283,14 +1330,18 @@ export function ToolCallCard({
       <Flex
         align="center"
         gap="2"
-        role="button"
-        tabIndex={0}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
-        onKeyDown={(e) => handleToggleKeyDown(e, () => setExpanded((prev) => !prev))}
+        {...(expandable
+          ? {
+              role: 'button',
+              tabIndex: 0,
+              'aria-expanded': open,
+              onClick: toggle,
+              onKeyDown: (e: React.KeyboardEvent) => handleToggleKeyDown(e, toggle),
+            }
+          : {})}
         style={{
           padding: 'var(--space-2) var(--space-3)',
-          cursor: 'pointer',
+          cursor: expandable ? 'pointer' : 'default',
           userSelect: 'none',
         }}
       >
@@ -1330,7 +1381,7 @@ export function ToolCallCard({
             whiteSpace: 'nowrap',
           }}
         >
-          {toolActivityLabel(part)}
+          {ask && whom !== null ? askedLabel(t, whom) : toolActivityLabel(part)}
           {part.step && <StepTarget step={part.step} citationMaps={citationMaps} />}
           {!part.step && sourceInfo && (
             <span style={{ color: 'var(--slate-11)', fontWeight: 400 }}>
@@ -1340,11 +1391,9 @@ export function ToolCallCard({
         </Text>
         <StepDuration ms={part.durationMs} />
         <ApprovalChip part={part} />
-        <MaterialIcon
-          name={expanded ? 'expand_less' : 'expand_more'}
-          size={ICON_SIZES.PRIMARY}
-          color="var(--slate-11)"
-        />
+        {expandable ? (
+          <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={ICON_SIZES.PRIMARY} color="var(--slate-11)" />
+        ) : null}
       </Flex>
       {status === 'failed' && (
         <Text
@@ -1361,7 +1410,7 @@ export function ToolCallCard({
           <ToolUnavailableRows tools={unavailable} />
         </Box>
       )}
-      {expanded && (
+      {open && (
         <Box
           style={{
             padding: '0 var(--space-3) var(--space-3)',
@@ -1370,7 +1419,13 @@ export function ToolCallCard({
             gap: 'var(--space-2)',
           }}
         >
-          <ToolCallDetails part={part} status={status} />
+          {asked ? (
+            <Box data-testid="ask-row-question">
+              <QuestionBody question={{ payload: asked, ...(part.question?.answers ? { answers: part.question.answers } : {}) }} />
+            </Box>
+          ) : (
+            <ToolCallDetails part={part} status={status} />
+          )}
         </Box>
       )}
     </Box>
@@ -1675,8 +1730,8 @@ const NAMED_STEPS = 3;
  * app it used and the tool ("Used Jira: Create issue"), in TOOLNAMES' words; null for a tool with neither, which the
  * summary only counts (CTL-3b).
  */
-function stepLabel(part: MessagePart, t: TFunction): string | null {
-  if (isAskUserQuestionTool(part.toolName)) return t('agentActivity.summary.askedYou');
+function stepLabel(part: MessagePart, t: TFunction, asked: string | null = null): string | null {
+  if (isAskUserQuestionTool(part.toolName)) return askedLabel(t, asked);
   if (!part.toolName) return null;
   if (part.skills) return toolActivityLabel(part);
   const tool = describeTool(part.toolName, part.displayName);
@@ -1697,14 +1752,16 @@ export function buildActivitySummary(
   elapsedMs?: number,
   files: ChangedFile[] = [],
   cost?: string | null,
+  asked: string | null = null,
 ): string {
-  const nested = withEngineSteps(rawParts, true);
+  // A question the run's own rule refused was never asked: it is not one of the run's steps.
+  const nested = withEngineSteps(rawParts, true).filter((part) => !isRefusedQuestion(part));
   // An engine helper's steps count as the run's; the helper itself counts as work it delegated.
   const parts = withoutHelpers(nested);
   const labelled = new Map<string, number>();
   for (const part of parts) {
     if (part.type !== 'tool_call') continue;
-    const label = stepLabel(part, t);
+    const label = stepLabel(part, t, asked);
     if (label !== null) labelled.set(label, (labelled.get(label) ?? 0) + 1);
   }
   const calls = countToolCalls(parts);
@@ -1872,6 +1929,7 @@ export function CollapsibleActivitySection({
   children: React.ReactNode;
 }) {
   const { t, i18n } = useTranslation();
+  const whom = useContext(AskedPerson);
   // A run waiting on an answer has not ended: mounted then (the saved row taking over from the streamed one, a reload),
   // the box opens with the steps that led to the question, as it was while the run streamed.
   const [collapsed, setCollapsed] = useState(!isStreaming && waiting === 0 && !defaultOpen && !waitingSummary);
@@ -1927,10 +1985,15 @@ export function CollapsibleActivitySection({
   }, [endFolds]);
 
   const counted = useMemo(
-    () => buildActivitySummary(parts, t, plan, liveMs, files, isStreaming ? cost : null),
-    [parts, t, plan, liveMs, files, isStreaming, cost],
+    () => buildActivitySummary(parts, t, plan, liveMs, files, isStreaming ? cost : null, whom),
+    [parts, t, plan, liveMs, files, isStreaming, cost, whom],
   );
   const summary = waitingSummary ?? counted;
+  const waitingWords =
+    waitingLine ??
+    (since !== undefined
+      ? t('interaction.waitingCountSince', { count: waiting, time: since })
+      : t('interaction.waitingCount', { count: waiting }));
 
   const handleToggle = useCallback(() => {
     setTouched(true);
@@ -1941,11 +2004,13 @@ export function CollapsibleActivitySection({
 
   return (
     <Box ref={rootRef} data-testid="chat-activity-card" style={{ marginBottom: 'var(--space-3)' }}>
+      {/* One row: the summary gives way (an ellipsis) before "View activity" or the waiting count leaves its line. */}
       <Flex
         align="center"
         gap="2"
-        wrap="wrap"
-        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom 200ms ease-out' }}
+        wrap="nowrap"
+        data-testid="activity-summary-row"
+        style={{ marginBottom: collapsed ? 0 : 'var(--space-2)', transition: 'margin-bottom 200ms ease-out', minWidth: 0 }}
       >
         <Flex
           align="center"
@@ -1956,31 +2021,49 @@ export function CollapsibleActivitySection({
           aria-expanded={!collapsed}
           onClick={handleToggle}
           onKeyDown={(e) => handleToggleKeyDown(e, handleToggle)}
-          style={{ cursor: 'pointer', userSelect: 'none', width: 'fit-content' }}
+          style={{ cursor: 'pointer', userSelect: 'none', width: 'fit-content', minWidth: 0, flexShrink: 1 }}
         >
           <MaterialIcon
             name={collapsed ? 'expand_more' : 'expand_less'}
             size={ICON_SIZES.PRIMARY}
             color="var(--slate-11)"
           />
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          <Text
+            size="1"
+            truncate
+            data-testid="activity-summary-text"
+            title={paused ? undefined : summary}
+            style={{ color: 'var(--slate-11)', minWidth: 0 }}
+          >
             {paused ? t('interaction.paused') : summary}
           </Text>
         </Flex>
         {waiting > 0 ? (
+          // A long line ("Waiting for you to reconnect GitHub") gives way with an ellipsis, its words in a tooltip,
+          // so "View activity" stays inside the row at 375 px.
           <Text
             size="1"
             weight="medium"
+            truncate
             data-testid="interaction-waiting-count"
-            style={{ color: 'var(--amber-11)', backgroundColor: 'var(--amber-a3)', borderRadius: 999, padding: '1px 8px' }}
+            title={waitingWords}
+            style={{
+              color: 'var(--amber-11)',
+              backgroundColor: 'var(--amber-a3)',
+              borderRadius: 999,
+              padding: '1px 8px',
+              minWidth: 0,
+              flexShrink: 1,
+            }}
           >
-            {waitingLine ??
-              (since !== undefined
-                ? t('interaction.waitingCountSince', { count: waiting, time: since })
-                : t('interaction.waitingCount', { count: waiting }))}
+            {waitingWords}
           </Text>
         ) : null}
-        {trailing}
+        {trailing ? (
+          <Flex align="center" flexShrink="0" data-testid="activity-summary-trailing">
+            {trailing}
+          </Flex>
+        ) : null}
       </Flex>
       {/* 0fr/1fr grid animates to the content's intrinsic height — no fixed
           maxHeight cap that would clip long transcripts. `.trail-body` takes the

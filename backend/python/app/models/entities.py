@@ -421,6 +421,9 @@ class Record(StampedOnce):
     # store inserts first. ``_promotes_stub``: the stored row is a placeholder this record replaces, so its date is the earlier.
     _known_new: bool = PrivateAttr(default=False)
     _promotes_stub: bool = PrivateAttr(default=False)
+    # Set after the write's commit when a record change listener asked that the indexing outcome of this write be
+    # reported: its indexing request then carries ``recordEvents``. Never stored.
+    _record_events: bool = PrivateAttr(default=False)
 
     # Source information
     weburl: str | None = None
@@ -551,6 +554,15 @@ class Record(StampedOnce):
             weburl = resolve_weburl(self.weburl, frontend_url)
             if weburl:
                 lines.append(f"Web URL: {weburl}")
+
+        if self.edition_fields:
+            # Imported here: that module imports this one.
+            from app.connectors.core.base.source_metadata import source_metadata
+
+            # Each on one line here too: the values are the source's words, and a line break in one would start a header line.
+            # NEL as well, which ``str.splitlines`` breaks a line on.
+            reader_lines = source_metadata().context_lines(self.edition_fields)
+            lines.extend(one_line(line).replace("\x85", "\\x85") for line in reader_lines)
 
         if self.semantic_metadata:
             if include_full_semantic:
@@ -1593,6 +1605,7 @@ class TicketRecord(Record):
         frontend_url: str | None = None,
         config_service: Any = None,
         readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
@@ -1608,7 +1621,9 @@ class TicketRecord(Record):
             )
             if not is_jira_connector(self.connector_name):
                 return base
-            return await enrich_ticket_llm_context(base, self, config_service, readable_issue_ids)
+            return await enrich_ticket_llm_context(
+                base, self, config_service, readable_issue_ids, public_only_for
+            )
         except Exception:
             return base
 
@@ -3025,6 +3040,8 @@ class LifecycleStatus(str, Enum):
     ARCHIVED = "ARCHIVED"
     REJECTED = "REJECTED"
     UNKNOWN = "UNKNOWN"
+    # Made from a record since deleted: its content is gone, the artifact stays as a tombstone.
+    SOURCE_REMOVED = "SOURCE_REMOVED"
 
 
 class ArtifactVisibility(str, Enum):
@@ -3380,6 +3397,9 @@ class CodeFileRecord(Record):
     file_role: str | None = None
     # The commit this version of the file was synced at (P-8).
     commit_sha: str | None = None
+    # The connector found the file larger than it will download (its size was never read: the host left it out of a
+    # size-filtered fetch). Kept on the code-file document, not on the record, and cleared by every write of the file.
+    source_over_size_limit: bool | None = None
 
     def to_llm_context(self, frontend_url: str | None = None, *, include_full_semantic: bool = True) -> str:
         """Adds the repo-relative path the code-graph tools address files by.
@@ -3434,6 +3454,8 @@ class CodeFileRecord(Record):
             # The record's scope, so a path is looked up within a connector and a repo, not across the organisation.
             "connectorId": self.connector_id,
             "recordGroupId": self.record_group_id,
+            # Always written (null when unknown): the stores merge a code-file write, so a missing key would keep an earlier marker.
+            "sourceOverSizeLimit": self.source_over_size_limit,
         }
 
     @staticmethod
@@ -3499,6 +3521,7 @@ class CodeFileRecord(Record):
             language=arango_base_code_file_record.get("language"),
             file_role=arango_base_code_file_record.get("fileRole"),
             commit_sha=arango_base_code_file_record.get("commitSha"),
+            source_over_size_limit=arango_base_code_file_record.get("sourceOverSizeLimit"),
             access_rule=read_access_rule(arango_base_record),
             **Record.delete_state_from_arango(arango_base_record),
         )
@@ -4254,6 +4277,18 @@ class EntityRecord(BaseModel):
     ) -> "EntityRecord":
         """A member's point (KG-13)."""
         return cls.for_linked(EntityType.PERSON, user_id, name, org_id, connector_id, record_group_id)
+
+    @classmethod
+    def for_named_entity(
+        cls, entity_id: str, name: str, org_id: str, kind: str,
+        connector_id: str | None, record_group_id: str | None,
+    ) -> "EntityRecord":
+        """A named entity's point, from one record that mentions it. Like a
+        linked entity it spans records, so it is written with
+        ``merge_membership=True``."""
+        return cls.for_linked(
+            EntityType.NAMED_ENTITY, entity_id, name, org_id, connector_id, record_group_id,
+        ).model_copy(update={"kind": kind})
 
     def to_vector_payload(self) -> dict:
         """Serialise to the flat metadata dict stored on each vector point.

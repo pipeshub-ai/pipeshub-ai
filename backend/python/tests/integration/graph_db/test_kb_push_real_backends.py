@@ -40,6 +40,8 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -121,11 +123,20 @@ class FakeConfig:
         self.data[key] = value
         return True
 
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
+        return True
+
     async def delete_config(self, key) -> bool:
         return self.data.pop(key, None) is not None
 
     async def list_keys_in_directory(self, directory) -> list[str]:
         return [k for k in self.data if k.startswith(directory)]
+
+bridge_cas_class(FakeConfig)
 
 
 @dataclass
@@ -205,7 +216,7 @@ async def env(request, monkeypatch, tmp_path) -> AsyncIterator[Env]:
         assert await graph.batch_upsert_nodes(
             [{"_key": user_key, "userId": user_id, "orgId": org_id, "email": f"{user_id}@example.com", "isActive": True}],
             CollectionNames.USERS.value)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
         processor.messaging_producer = MagicMock()
         events: list = []

@@ -201,10 +201,41 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     AdminRoute("GET", "/api/v1/health/vector-db/memory"),
     # Same file (read-only: status of the health checks that are not critical)
     AdminRoute("GET", "/api/v1/health/services/extra"),
+    # Same file (read-only: whether a newer release is out)
+    AdminRoute("GET", "/api/v1/health/updates"),
+    # Same file. The admin's request names no offered release, so it is refused before anything is written.
+    AdminRoute("POST", "/api/v1/health/updates/upgrade", admin="invalid", member_body={"version": "0.0.0"}),
+    # tokens_manager/routes/build-info.routes.ts (read-only: the version and commit settings show)
+    AdminRoute("GET", "/api/v1/build-info"),
     # ee/modules/license/license-boot.ts (ORG_ADMIN scope, then userAdminCheck)
     AdminRoute("GET", "/api/v1/license"),
     # The admin's body is not a licence file, so the licence check refuses it (400) before anything is stored.
     AdminRoute("POST", "/api/v1/license", admin="admin_body"),
+    # Trial, development key, purchase and subscription: an admin's request goes on to the billing service.
+    AdminRoute("POST", "/api/v1/license/trial/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a trial code"),
+    AdminRoute("POST", "/api/v1/license/trial/verify",
+        admin=None, why_no_admin="asks the billing service for the trial key and installs it"),
+    AdminRoute("POST", "/api/v1/license/email/start",
+        admin=None, why_no_admin="registers with the billing service and asks it to email a code"),
+    AdminRoute("POST", "/api/v1/license/email/verify",
+        admin=None, why_no_admin="asks the billing service to check the emailed code"),
+    AdminRoute("POST", "/api/v1/license/development",
+        admin=None, why_no_admin="asks the billing service for a development key and installs it"),
+    AdminRoute("GET", "/api/v1/license/plans",
+        admin=None, why_no_admin="asks the billing service for its prices and launch offer"),
+    AdminRoute("POST", "/api/v1/license/checkout",
+        admin=None, why_no_admin="opens a checkout on the billing service and stores its poll token"),
+    AdminRoute("POST", "/api/v1/license/checkout/poll",
+        admin=None, why_no_admin="asks the billing service for a checkout's status and installs a paid key"),
+    AdminRoute("POST", "/api/v1/license/checkout/returned",
+        admin=None, why_no_admin="tells the billing service a checkout was left unpaid"),
+    AdminRoute("GET", "/api/v1/license/subscription",
+        admin=None, why_no_admin="asks the billing service for the subscription and installs a newer key"),
+    AdminRoute("POST", "/api/v1/license/subscription/seats",
+        admin=None, why_no_admin="changes the seats on the billing service, which charges the card on file"),
+    AdminRoute("POST", "/api/v1/license/subscription/portal",
+        admin=None, why_no_admin="asks the billing service for a billing portal link"),
     # No row for GET /api/v1/license/notice: any signed-in user reads it (ORG_READ, no admin check).
     # No row for GET /api/v1/license/grace: public on purpose, no sign-in; it answers only when the upgrade grace ends.
     # user_management/routes/org.routes.ts
@@ -322,8 +353,10 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         "connectors/api/user_access_router.py::list_connected_users", refusal_status=404, refusal_words="not found"),
     _py("DELETE", "/api/v1/connectors/:connectorId/user-access/users/:userId",
         "connectors/api/user_access_router.py::remove_connected_user", refusal_status=404, refusal_words="not found"),
-    # Lists every skill of the org (metadata only); an admin's request only reads.
-    _py("GET", "/api/v1/skills/admin/skills", "api/routes/skills.py::list_org_skills"),
+    # Moves every skill of one user to another. The admin's request names users that do not exist, so it is
+    # answered 404 and nothing moves.
+    _py("POST", "/api/v1/skills/_transfer", "api/routes/skills.py::transfer_skills",
+        member_body={"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID}, admin="admin_body"),
 )
 
 # The admin body for rows marked ``admin="admin_body"``: past the admin check,
@@ -333,6 +366,7 @@ ADMIN_BODIES: dict[tuple[str, str], Any] = {
         "oauthInstanceName": "it-admin-probe", "config": {}, "baseUrl": "http://localhost",
     },
     ("POST", f"{_API_TOOLSETS}/validate"): {"spec": "not a spec"},
+    ("POST", "/api/v1/skills/_transfer"): {"fromUserId": ABSENT_ID, "toUserId": ABSENT_ID},
     ("POST", "/api/v1/license"): {"license": "not a licence file"},
     ("POST", f"{_API_TOOLSETS}/instances"): _API_TOOLSET_BODY,
 }
@@ -411,19 +445,9 @@ PYTHON_CONDITIONAL_ADMIN = {
     # skill is theirs alone.
     "api/routes/skills.py::disable_skill": "built-in skills need admin",
     "api/routes/skills.py::enable_skill": "built-in skills need admin",
-    # A team or org /command is changed by those who govern it: an org command by an admin,
-    # a team command by its team's owners or an admin. A personal skill is its author's.
-    "api/routes/skills.py::update_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::patch_skill_body": "a shared command is an admin's to change",
-    "api/routes/skills.py::rename_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::deprecate_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::delete_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::rollback_skill": "a shared command is an admin's to change",
-    "api/routes/skills.py::write_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::remove_resource": "a shared command is an admin's to change",
-    "api/routes/skills.py::publish_command": "only an admin shares with the org",
-    "api/routes/skills.py::command_share_targets": "the org is offered to admins only",
-    "api/routes/skills.py::list_skills": "the editor lists what the caller may change",
+    # A custom skill is deleted by its owner alone, whoever it is shared with; a built-in skill by nobody,
+    # though only an admin gets past the availability check to be told so.
+    "api/routes/skills.py::delete_skill": "its owner deletes a skill; built-in skills need admin",
     # A learned proposal is decided by the person it was learned for, or an admin.
     "api/routes/skills.py::approve_candidate": "the learner or an admin decides",
     "api/routes/skills.py::reject_candidate": "the learner or an admin decides",
@@ -486,6 +510,14 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/knowledge_publications.py::create_publication": "container owner or admin",
     "api/routes/knowledge_publications.py::list_publications": "container owner or admin",
     "api/routes/knowledge_publications.py::revoke_publication": "container owner or admin",
+    # The knowledge graph shows an org admin every team in the org, a member only their own.
+    "api/routes/graph_view.py::expand": "admin may open any team",
+    "api/routes/graph_view.py::revalidate": "admin may open any team",
+    "api/routes/graph_view.py::access_path": "admin may open any team",
+    "api/routes/graph_view.py::search": "admin finds any team",
+    # These share the service the four above build, and admin changes nothing in their answers.
+    "api/routes/graph_view.py::resolve": "same answer for every caller",
+    "api/routes/graph_view.py::path": "same answer for every caller",
 }
 
 # Routes with no admin check whose live cases sit in admin_route_conditional_table.py all the same: the

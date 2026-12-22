@@ -120,7 +120,7 @@ describe('closures give the verdicts of the walk they replace', function () {
     let judged = 0
     let pageDecided = 0
     // What the worlds reach, so no rule is compared only where it never applies.
-    const met = { on: 0, limited: 0, agent: 0, signIn: 0, plain: 0, covered: 0, askedMore: 0, unsaidOpen: 0, unsaidClosed: 0 }
+    const met = { on: 0, limited: 0, agent: 0, signIn: 0, plain: 0, covered: 0, askedMore: 0, unsaidOpen: 0, unsaidClosed: 0, waiting: 0, nestedWaiting: 0, answeredCard: 0, runlessAfterReply: 0 }
     for (let seed = FIRST_SEED; seed < FIRST_SEED + WORLDS && differences.length < 5; seed += 1) {
       const world = makeWorld(seed)
       const deps = depsOf(world)
@@ -134,6 +134,8 @@ describe('closures give the verdicts of the walk they replace', function () {
       const rng = new Rng(seed * 7919)
       // Drawn apart, so the readers and pages of each seed stay what they were.
       const asChat = new Rng(seed * 104729)
+      // Drawn apart too: the row each history replies to, so the reply rules (`askerOnly`, `askerLost`) are compared.
+      const replies = new Rng(seed * 15485863)
       for (const { reader, session, member } of readersOf(world, rng)) {
         const sessionId = session?._id as string | undefined
         // Some reads happen as another chat's (`chatsRead`): a fork deciding what to copy, or a read of the other chat.
@@ -145,6 +147,16 @@ describe('closures give the verdicts of the walk they replace', function () {
           const mine = shape(await closures.visibleRows(reader, session, page, opts))
           const theirs = shape(await walk.visibleRows(reader, session, page, opts))
           judged += page.length
+          // The cards the history rules turn on: a call waiting on its asker (its own or a sub-agent's), one answered,
+          // and a card that names no run after an answer to a card in its turn.
+          for (const [i, row] of page.entries()) {
+            if (closures.waitsForApproval(row)) met.waiting += 1
+            const parts = Array.isArray(row.parts) ? (row.parts as Array<Record<string, unknown>>) : []
+            if (closures.waitsForApproval(row) && parts.some((part) => Array.isArray(part.parts))) met.nestedWaiting += 1
+            if (row.approvalAnswered !== undefined) met.answeredCard += 1
+            const before = page[i - 1]
+            if (row.messageType === 'tool_call' && row.runId === undefined && before !== undefined && closures.answersACard(before)) met.runlessAfterReply += 1
+          }
           const skip = decidedByPage(world, page)
           pageDecided += skip.size
           for (const row of page) {
@@ -155,7 +167,8 @@ describe('closures give the verdicts of the walk they replace', function () {
             if (a !== b) differences.push(`seed ${String(seed)} reader ${reader.userId} chat ${String(sessionId)}${as} row ${id} (${String(row.messageType)}): closures ${a}, walk ${b}`)
           }
           const sender = { ...reader }
-          const sendOpts = { deps, ...(chatsRead && { chatsRead }) }
+          const target = replies.chance(0.5) ? replies.pick(page) : undefined
+          const sendOpts = { deps, ...(chatsRead && { chatsRead }), ...(target && { replyTargetId: String(target._id) }) }
           const mineSent = (await closures.includableRows(sender, session, page, sendOpts)).map(sent).filter((r) => !skip.has(r.id as string))
           const theirsSent = (await walk.includableRows(sender, session, page, sendOpts)).map(sent).filter((r) => !skip.has(r.id as string))
           if (JSON.stringify(mineSent) !== JSON.stringify(theirsSent)) {

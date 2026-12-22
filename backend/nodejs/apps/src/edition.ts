@@ -1,13 +1,13 @@
 /**
- * Edition constants that must stay import-free.
- *
- * This is the only edition switch that `libs/services/telemetry` may import:
- * the metrics backend is chosen at module load, and `config.ts` re-exports
- * routes that import telemetry, so importing from there would cycle.
+ * Edition constants that must stay import-free: some are read while modules
+ * load, and `config.ts` re-exports routes, so importing from there would cycle.
  */
 
-// Used when TELEMETRY_COLLECTION_FLAG is unset.
-export const TELEMETRY_DEFAULT_ENABLED = true;
+/** Whether usage data collection is on when the deployment's flag is unset. */
+export const USAGE_DATA_DEFAULT_ENABLED = true;
+
+/** Whether usage data is always collected, whatever the deployment's flag says. */
+export const USAGE_DATA_ALWAYS_ON: boolean = false;
 
 /**
  * Whether the admin routes that drop and rebuild the shared records vector
@@ -130,6 +130,12 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
 };
 
 /**
+ * Mounts this build adds whose `/internal` sub-path is service-only, beyond INTERNAL_ROUTE_NAMESPACES
+ * (libs/middlewares/internal-route-guard.middleware.ts). `:id` stands for one path segment.
+ */
+export const EDITION_INTERNAL_ROUTE_NAMESPACES: readonly string[] = [];
+
+/**
  * Throws to refuse, at start-up, a combination of settings this build does not
  * run. Each Node entry point calls it right after `applyStoreUmbrella()`, before
  * it opens a store or listens; it lives here, import-free, so the Slack bot can
@@ -138,6 +144,17 @@ export const EDITION_DOCSTORE_COVERAGE: EditionDocstoreCoverage = {
 export function checkStartup(): void {
   return;
 }
+
+/**
+ * Platform feature flags this build defines beyond the shared registry's
+ * `featureFlags`, each with its safe value (what enforcement uses while the
+ * stored platform settings cannot be read). Merged by `flagSafeValue` in
+ * `libs/secrets/secretKeys`; a flag the shared registry lists is refused there.
+ * Here there are none.
+ */
+export const EXTRA_FEATURE_FLAG_SAFE_VALUES: Readonly<
+  Record<string, { safe: boolean | 'refuse' }>
+> = {};
 
 /**
  * The edition this build stamps on an empty store at start-up (`enforceDataEdition`, libs/config/data-edition.ts).
@@ -174,6 +191,27 @@ export const METRICS_CONSENT_DEFAULT = true;
 /** Whether recording waits for the admin's Data Collection switch as well as the flag. */
 export const COLLECTION_NEEDS_CONSENT: boolean = false;
 
+/** Where usage data is pushed when neither the stored settings nor the environment name another place. */
+export const DEFAULT_METRICS_PUSH_URL: string =
+  'https://metrics-collector.intellysense.com/collect-metrics';
+
+/**
+ * Runs on each request's MCP server after its tools are registered and before the ones an admin turned off are removed:
+ * a build may change those tools there (add arguments, wrap a handler), and add hooks to the HTTP client the
+ * @pipeshub-ai/mcp tools call the API with (the code-graph and entity tools do not use it). It cannot add a tool: the controller removes any tool that was not served before the hook ran, since the write
+ * switch, the scope step-up and the admin's tool list know only the catalog's tools. Those checks have already judged the
+ * tool by its name, so a change must keep what the tool does within its class: a read tool stays read-only and needs no
+ * scope its name does not map to. The admin's tool list shows the package's own arguments, not added ones. Typed
+ * `unknown` so this file stays import-free; the MCP controller passes the server, the client and the request. This build changes nothing.
+ */
+export function extendMcpServer(
+  _server: unknown,
+  _httpClient: unknown,
+  _req: unknown,
+): Promise<void> {
+  return Promise.resolve();
+}
+
 /**
  * Guards that run on `POST /ai-mode/preview` and `PUT /ai-mode` after the admin check, before the body is read. This
  * build adds none.
@@ -186,4 +224,12 @@ export const aiModeWriteGuards: import('express').RequestHandler[] = [];
  */
 export function aiModeCardBlockers(_orgId: string): Promise<string[]> {
   return Promise.resolve([]);
+}
+
+/** The edition the Version settings name (`GET /api/v1/build-info`). */
+export const BUILD_EDITION: 'community' | 'enterprise' = 'community';
+
+/** Whether admins of this install see its version and commit. Every install of this build does. */
+export function buildInfoOffered(): boolean {
+  return true;
 }

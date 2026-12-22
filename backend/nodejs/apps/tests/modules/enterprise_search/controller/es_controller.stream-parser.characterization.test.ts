@@ -8,7 +8,7 @@ import sinon from 'sinon'
 import { CHAT_ERROR_MESSAGES } from '../../../../src/modules/enterprise_search/utils/chat-error-messages'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import { settle } from './chat-test-harness'
-import { RUN, appConfig, delta, finalAnswer, flows, startStream } from './streaming-flows'
+import { RUN, appConfig, delta, finalAnswer, flows, startStream, asOwnerRequest } from './streaming-flows'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -167,7 +167,7 @@ describe('chat stream parser behaviour baseline', () => {
         await settle()
         run.res.disconnect()
         await settle(10)
-        clock.tick(DETACHED_RUN_MAX_MS + 1)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
         await settle(20)
 
         expect(run.conversation().status).to.equal('Stopped')

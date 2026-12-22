@@ -1,5 +1,12 @@
+import { randomUUID } from 'node:crypto';
 import { historyLabel } from '../../../libs/repositories/agent-harness/history-source/mongo';
-import { withServedAssistantMode } from '../validators/es_validators';
+import { outsideUnit } from '../../../libs/db/uow';
+import {
+  CITED_RECORDS_MAX,
+  UNFINISHED_RECORDS_MAX,
+  READ_RECORD_ROWS_MAX,
+  withServedAssistantMode,
+} from '../validators/es_validators';
 import {
   asTurnSession,
   buildMessageSortOptions,
@@ -125,9 +132,12 @@ import {
   newReadable,
   messageActor,
   redactMessagesFor,
+  withoutProvenance,
+  connectionLimitOf,
   redactSearchesFor,
   redactWithTurns,
   viewerOf,
+  withShownProvenance,
   startsTurn,
   type Readable,
   type ViewerMessage,
@@ -189,6 +199,14 @@ import {
 } from '../../agent-harness/transport/scheduled-turn-mark';
 import { shapedForViewer } from '../../agent-harness/domain/token-redaction';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
+import {
+  INDEX_STREAMS_MAX,
+  type JournalRecordRedaction,
+} from '../../agent-harness/application/journal-record-redaction';
+import type {
+  RecordApprovalExpiry,
+  RunHistoryRecordRedaction,
+} from '../../agent-harness/application/run-history-record-redaction';
 import type { Tx } from '../../../libs/repositories/uow';
 import {
   harnessSessionView,
@@ -205,6 +223,9 @@ import { validateNoFormatSpecifiers } from '../../../utils/xss-sanitization';
 import {
   applyProjectScope,
   loadProjectForSession,
+  projectCallerFromRequest,
+  projectSearchFilters,
+  resolveProjectLink,
 } from '../utils/project-context';
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
@@ -215,6 +236,7 @@ import {
 import {
   copyArtifactsForFork,
   copySessionUpToMessage,
+  redactMarkedCitationRows,
   ForkChatSessionResult,
   ForkSessionFields,
   resolveForkOrigin,
@@ -224,12 +246,16 @@ import {
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
 import { withForeignRunsDetached } from '../utils/copied-runs';
 import { executeConnectorCommand } from '../../tokens_manager/utils/connector.utils';
-import { resolveCallerTeamIds } from '../../projects/utils/team-membership';
+import {
+  resolveCallerTeamIds,
+  resolveTeamUserIds,
+} from '../../projects/utils/team-membership';
 import { ProjectsFeature } from '../../projects/utils/projects-feature';
 import { ProjectService } from '../../projects/services/project.service';
 import {
   assignAgentCapabilitiesToPayload,
   assignToolsToPayload,
+  assignTurnDatesToPayload,
   parseChatMode,
 } from '../utils/ai-chat-payload';
 import { hydrateScopedRequestAsUser } from '../utils/scoped-request';
@@ -250,6 +276,7 @@ import {
 } from '../services/conversation/turn/turn-lifecycle';
 import {
   inShortTransaction,
+  sentRunId,
   TurnRun,
 } from '../services/conversation/turn/turn-run';
 import type { TurnAnswerHooks } from '../services/conversation/turn/turn-extension';
@@ -680,6 +707,13 @@ export {
   createAgentConversation,
   createConversation,
 } from './non-streaming-chat.controller';
+import {
+  AGENT_DELETED,
+  SEARCH_SHARED,
+  SEARCH_UNSHARED,
+  notifyAccess,
+} from '../../notification/registry/access-events';
+import { tellSharedUsersOfArchive } from '../services/conversation/sharing/shared-chat-archive-notice';
 
 export { startAIStream };
 
@@ -797,7 +831,12 @@ const readerOfRequest = (req: AuthenticatedUserRequest): Reader => ({
 /** The chat a guarded request reads, as the reader check needs it: who owns it and who it is shared with (`readSessionOf`). */
 const readerSessionOf = (
   req: AuthenticatedUserRequest,
-  fallback: { _id: string; orgId: string; userId?: string },
+  fallback: {
+    _id: string;
+    orgId: string;
+    userId?: string;
+    sharedWith?: unknown;
+  },
 ): ReaderSession => {
   // A route with no conversation guard (a list) has no grant: the chat as the handler read it.
   const granted = readSessionOf(req);
@@ -824,6 +863,8 @@ const redactForViewer = async <M extends object>(
     string,
     { userId?: string; initiator?: string }
   > = new Map(),
+  /** Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut). */
+  sharedWithOf: (sessionId: string) => unknown = () => undefined,
 ): Promise<M[]> => {
   const bySession = new Map<string, number[]>();
   messages.forEach((m, i) => {
@@ -844,6 +885,9 @@ const redactForViewer = async <M extends object>(
         _id: sid,
         orgId: String(req.user?.orgId),
         ...(chat?.userId !== undefined && { userId: chat.userId }),
+        ...(sharedWithOf(sid) !== undefined && {
+          sharedWith: sharedWithOf(sid),
+        }),
       }),
       rows,
       {
@@ -852,15 +896,24 @@ const redactForViewer = async <M extends object>(
         known,
         ...(chat?.initiator !== undefined && { ownerId: chat.initiator }),
         perRecordFor: unlabelledAnswers,
-        perRecordView: async <R extends object>(list: R[], settled: Readable) =>
+        perRecordView: async <R extends object>(
+          list: R[],
+          settled: Readable,
+          _appConfig: AppConfig | undefined,
+          chat: { agentChat: boolean },
+        ) =>
           redactWithTurns(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             list,
             ownerOf as unknown as (
               message: ViewerMessage,
             ) => string | undefined,
-            { known: settled, run: rows, sessionId: sid },
+            { known: settled, run: rows, sessionId: sid, ...chat },
           ),
       },
     );
@@ -934,6 +987,8 @@ const redactPageForViewer = async <M extends object>(
   const lead = edges.lead as unknown as M[];
   const all = [...lead, ...messages, ...(edges.trail as unknown as M[])];
   const page = new Set<object>(messages);
+  // One settled read for the check and the provenance pass after it.
+  const settled = newReadable();
   const { rows } = await readerView(
     readerOfRequest(req),
     readerSessionOf(req, conversation),
@@ -941,19 +996,29 @@ const redactPageForViewer = async <M extends object>(
     {
       member: true,
       appConfig,
+      known: settled,
       ...(conversation.initiator !== undefined && {
         ownerId: conversation.initiator,
       }),
       // The per-record view for the answers no label decided alone, each with its turn; the rest as their label and
       // the reader check have them.
       perRecordFor: unlabelledAnswers,
-      perRecordView: async <R extends object>(list: R[], known: Readable) =>
+      perRecordView: async <R extends object>(
+        list: R[],
+        known: Readable,
+        _appConfig: AppConfig | undefined,
+        chat: { agentChat: boolean },
+      ) =>
         pickFrom(
           list,
           all,
           await redactMessagesFor(
             appConfig,
-            viewerOf(req.user?.userId, req.user?.orgId),
+            viewerOf(
+              req.user?.userId,
+              req.user?.orgId,
+              connectionLimitOf(req.user),
+            ),
             all as unknown as ViewerMessage[],
             ownerOf as unknown as (
               message: ViewerMessage,
@@ -963,6 +1028,8 @@ const redactPageForViewer = async <M extends object>(
               leadUnknown: edges.leadUnknown,
               trailUnknown: edges.trailUnknown,
               checkFailed,
+              provenance: true,
+              ...chat,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
@@ -972,9 +1039,15 @@ const redactPageForViewer = async <M extends object>(
         ),
     },
   );
-  return withAuthorsOf(
-    messages,
-    rows.slice(lead.length, lead.length + messages.length),
+  // Provenance on what the page shows, an answer its label decided included.
+  return withShownProvenance(
+    appConfig,
+    viewerOf(req.user?.userId, req.user?.orgId, connectionLimitOf(req.user)),
+    withAuthorsOf(
+      messages,
+      rows.slice(lead.length, lead.length + messages.length),
+    ),
+    settled,
   );
 };
 
@@ -1317,8 +1390,10 @@ export const uploadChatAttachments =
  * Fire-and-forget endpoint called by the frontend when the user removes an
  * attachment chip after its upload has completed. The Node.js layer simply
  * proxies to the Python Query service which handles graph cleanup.
- * Errors are NOT surfaced to the client — the chip is already gone from the
- * UI and a failed delete would only create a confusing error toast.
+ * A failure is answered with the query service's status, as it always was.
+ * A 4xx also carries the service's reason, so an API caller can tell a missing
+ * attachment from a refused delete; the web app asks for no error toast, since
+ * the chip is already gone from the UI.
  */
 export const deleteChatAttachment =
   (appConfig: AppConfig) =>
@@ -1347,6 +1422,22 @@ export const deleteChatAttachment =
         method: 'DELETE',
         headers: injectRequestHeaders(forwardHeaders),
       });
+      if (!aiRes.ok) {
+        // A bare status left API callers without a reason. A 5xx is answered as every relay answers a failing
+        // service (a 500 is a 502, a 503 stays a 503), with a body; a 4xx carries its reason when the mapping keeps
+        // its status, and is answered bare otherwise.
+        const data: unknown = await aiRes.json().catch(() => undefined);
+        const mapped = handleBackendError(
+          { statusCode: aiRes.status, data },
+          'Delete Chat Attachment',
+        );
+        if (
+          aiRes.status >= 500 ||
+          (mapped as { statusCode?: number }).statusCode === aiRes.status
+        ) {
+          throw mapped;
+        }
+      }
       res.status(aiRes.status || 204).end();
     } catch (error: any) {
       next(handleBackendError(error, 'Delete Chat Attachment'));
@@ -1583,13 +1674,6 @@ export const getAllConversations = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error fetching conversations', {
-      requestId,
-      message: 'Error fetching conversations',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -1815,7 +1899,7 @@ export const getConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,
@@ -1859,7 +1943,6 @@ export const purgeTemporaryConversation =
     res: Response,
     next?: NextFunction,
   ): Promise<void> => {
-    const requestId = req.context?.requestId;
     const conversationId = req.params.conversationId ?? '';
     try {
       const userId = req.user?.userId as string | undefined;
@@ -1895,11 +1978,6 @@ export const purgeTemporaryConversation =
       }
       res.status(HTTP_STATUS.NO_CONTENT).end();
     } catch (error: unknown) {
-      logger.error('Error purging temporary conversation', {
-        requestId,
-        conversationId,
-        error: error instanceof Error ? error.message : String(error),
-      });
       if (next) next(error);
       else throw error;
     }
@@ -2011,15 +2089,6 @@ const deleteConversation = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error deleting conversation', {
-      requestId,
-      message: 'Error deleting conversation',
-      conversationId,
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
-
     next(error);
   }
 };
@@ -2111,14 +2180,6 @@ export const shareConversationById =
         },
       });
     } catch (error: any) {
-      logger.error('Error sharing conversation', {
-        requestId,
-        message: 'Error sharing conversation',
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -2175,13 +2236,6 @@ export const unshareConversationById =
         },
       });
     } catch (error: any) {
-      logger.error('Error un-sharing conversation', {
-        requestId,
-        conversationId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -2207,7 +2261,6 @@ export const setConversationProject = async (
   // Passed by the router so a team member can move a chat into the project.
   appConfig?: AppConfig,
 ) => {
-  const requestId = req.context?.requestId;
   try {
     const userId = req.user?.userId;
     const orgId = req.user?.orgId;
@@ -2297,11 +2350,6 @@ export const setConversationProject = async (
       projectVisibility: updated.projectVisibility ?? null,
     });
   } catch (error: any) {
-    logger.error('Error linking conversation to project', {
-      requestId,
-      error: error.message,
-      stack: error.stack,
-    });
     next(error);
   }
 };
@@ -2623,8 +2671,13 @@ async function regenerateAnswersInternal(
     abort?: () => void;
     /** Finishes the run as the stream's end would, once its answer (or error) has arrived. */
     finalizeAnswered?: () => boolean;
-    /** Set once streaming: a shutdown stops waiting for the run, and its time limits stop counting. */
+    /** Set once streaming: the run's time limits stop counting. */
     stopWatching?: () => void;
+    /**
+     * Set once streaming: the run has ended, its last frame written (or, the browser gone, its save done). Until then a
+     * shutdown waits for it, so it never cuts an answer being saved.
+     */
+    ended?: () => void;
     /** Set once streaming: what a stopped answer is saved through. */
     answer?: TurnAnswerHooks;
     /** Set once the request is accepted: saves an edited question with the answer shown for it. */
@@ -2634,6 +2687,10 @@ async function regenerateAnswersInternal(
     /** Puts back the question an edit rewrote, when the answer for it could not be saved. */
     restoreOriginalQuestion?: () => Promise<void>;
   } = {};
+  const endResponse = (): void => {
+    res.end();
+    live.ended?.();
+  };
 
   /** The end line of a run stopped before its answer: what streamed is its stopped answer. */
   const stoppedEnding = (): StreamEnd => {
@@ -2650,7 +2707,7 @@ async function regenerateAnswersInternal(
     live.abort?.();
     await gate.settle('stopped');
     res.write(STOPPED_FRAME);
-    res.end();
+    endResponse();
   };
   let gate: TurnGate;
   try {
@@ -2699,7 +2756,7 @@ async function regenerateAnswersInternal(
   const upstreamAbort = attachUpstreamAbort(res, () => {
     if (live.finalizeAnswered?.()) return;
     if (!claim()) return;
-    void saveStopped();
+    void saveStopped().finally(() => live.ended?.());
   });
   live.abort = () => {
     upstreamAbort.abort();
@@ -2747,7 +2804,7 @@ async function regenerateAnswersInternal(
       await saveStopped(ending);
     }
     res.write(frame);
-    res.end();
+    endResponse();
   };
 
   // Helper function to validate and get conversation
@@ -2900,7 +2957,7 @@ async function regenerateAnswersInternal(
         if (plainConversation) {
           plainConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             plainConversation as { messages?: unknown },
             {
               ...(messageId !== undefined && { freshIds: [messageId] }),
@@ -3026,6 +3083,7 @@ async function regenerateAnswersInternal(
       lease: gate.lease,
       requestedBy: String(userId),
       inReplyTo: userQuery._id,
+      ...sentRunId(req.body),
       ...(regenGuest !== undefined && { respondingAgentKey: regenGuest }),
       replaces: messageId,
       ...(editedQuery !== null && { editedQuestion: editedQuery }),
@@ -3279,6 +3337,7 @@ async function regenerateAnswersInternal(
       ...regenContext.aiPayload,
       ...(isAGUI(protocol) ? { protocol: AGUI_PROTOCOL } : {}),
     };
+    assignTurnDatesToPayload(aiPayload, req.body as Record<string, unknown>);
     if (regenGuest === undefined && (agentKey || regenIsAgentMode)) {
       assignToolsToPayload(aiPayload, req.body.tools);
       assignAgentCapabilitiesToPayload(
@@ -3295,7 +3354,11 @@ async function regenerateAnswersInternal(
           existingConversation.projectId,
           ownerProjectOptions(req, deps, existingConversation._id),
         );
-    applyProjectScope(aiPayload, regenProject);
+    applyProjectScope(
+      aiPayload,
+      regenProject,
+      (req.body as { noSources?: unknown }).noSources === true,
+    );
     if (existingConversation.projectId) {
       void ProjectService.touchActivity(
         existingConversation.projectId.toString(),
@@ -3382,10 +3445,8 @@ async function regenerateAnswersInternal(
       }
       return finalizeRun();
     }, gate.lease?.runId);
-    live.stopWatching = () => {
-      untrack();
-      watchdog.stop();
-    };
+    live.stopWatching = () => watchdog.stop();
+    live.ended = untrack;
 
     // Process SSE events, capture complete event, and forward non-complete events
     stream.on('data', (chunk: Buffer) => {
@@ -3424,8 +3485,7 @@ async function regenerateAnswersInternal(
       }
     });
 
-    const finalizeRun = async (): Promise<void> => {
-      if (!claim()) return;
+    const writeAnswered = async (): Promise<void> => {
       let outcome: TurnOutcome = 'failed';
       let lastFrame = (): Promise<void> => Promise.resolve();
       try {
@@ -3486,7 +3546,7 @@ async function regenerateAnswersInternal(
           );
           const shownConversation = await conversationForViewer(
             appConfig,
-            viewerOf(userId, orgId),
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
             responseConversation as { messages?: unknown },
             {
               known: accessMemo,
@@ -3611,7 +3671,12 @@ async function regenerateAnswersInternal(
       // Release before the last frame: a browser that sends again on seeing it must not meet our lease.
       await gate.settle(outcome);
       await lastFrame();
-      res.end();
+      endResponse();
+    };
+    const finalizeRun = async (): Promise<void> => {
+      if (!claim()) return;
+      // However it goes, the run ends here: a shutdown waiting on it is not held to its stop time.
+      await writeAnswered().finally(() => live.ended?.());
     };
     live.finalizeAnswered = () => {
       if (!completeData && !upstreamAiErrorEventForwarded) return false;
@@ -3670,7 +3735,7 @@ async function regenerateAnswersInternal(
         }
       }
       await gate.settle('failed');
-      res.end();
+      endResponse();
     });
   } catch (error: unknown) {
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -3734,7 +3799,7 @@ async function regenerateAnswersInternal(
       }
     }
     await gate.settle(outcome);
-    res.end();
+    endResponse();
   }
 }
 
@@ -3805,15 +3870,18 @@ export const cancelConversationStream =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error cancelling conversation stream', {
-        requestId,
-        conversationId,
-        runId,
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'Cancel Conversation Stream',
+      );
+      logger[logLevelFor(backendError)](
+        'Error cancelling conversation stream',
+        {
+          requestId,
+          conversationId,
+          runId,
+          error: error.message,
+        },
       );
       next(backendError);
     }
@@ -3850,6 +3918,7 @@ export const updateTitle = async (
     if (!conversation) {
       throw new NotFoundError('Conversation not found');
     }
+    await conversationExtensions().events.conversationRenamed(req);
 
     const response = {
       conversation: {
@@ -3875,13 +3944,6 @@ export const updateTitle = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error updating conversation title', {
-      requestId,
-      message: 'Error updating conversation title',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -4055,8 +4117,17 @@ const runFork = async (
         tx,
         artifacts,
         rowFilter,
+        callerIdentityOf(req),
       ),
     );
+    // After the commit: a redaction that cleared the source after the copy read it. A fork whose repair failed is
+    // removed (its artifacts with it, below), never kept with what the copy read.
+    try {
+      await redactMarkedCitationRows(String(result.conversation._id), orgId);
+    } catch (error) {
+      await convRepo().discardSession(String(result.conversation._id), orgId);
+      throw error;
+    }
     const fork = {
       orgId,
       userId,
@@ -4089,15 +4160,6 @@ const runFork = async (
         ),
       );
   } catch (error) {
-    const failure = error instanceof Error ? error : new Error(String(error));
-    logger.error(`Error forking ${target.label}`, {
-      requestId,
-      conversationId,
-      messageId,
-      error: failure.message,
-      stack: failure.stack,
-      duration: Date.now() - startTime,
-    });
     if (copy.started) {
       // The artifacts live outside MongoDB, so no rollback reaches them.
       try {
@@ -4377,7 +4439,7 @@ export const updateFeedbackWith =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error updating conversation feedback', {
+      logger[logLevelFor(error)]('Error updating conversation feedback', {
         requestId,
         message: 'Error updating conversation feedback',
         error: error.message,
@@ -4491,6 +4553,8 @@ export const archiveConversation = async (
       await discardCompareBranches(orgId, conversationId);
     }
 
+    tellSharedUsersOfArchive(req, updatedConversation, 'archive');
+
     // Prepare response
     const response = {
       id: updatedConversation?._id,
@@ -4512,11 +4576,6 @@ export const archiveConversation = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error archiving conversation', {
-      requestId,
-      message: 'Error archiving conversation',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -4550,6 +4609,8 @@ export const unarchiveConversation = async (
       },
     );
 
+    tellSharedUsersOfArchive(req, updatedConversation, 'unarchive');
+
     // Prepare response
     const response = {
       id: updatedConversation?._id,
@@ -4571,11 +4632,6 @@ export const unarchiveConversation = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error un-archiving conversation', {
-      requestId,
-      message: 'Error un-archiving conversation',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -4636,11 +4692,6 @@ const setConversationPinned =
         },
       });
     } catch (error: unknown) {
-      logger.error(`Error ${pinned ? 'pinning' : 'unpinning'} conversation`, {
-        requestId,
-        message: `Error ${pinned ? 'pinning' : 'unpinning'} conversation`,
-        error: error instanceof Error ? error.message : String(error),
-      });
       next(error);
     }
   };
@@ -4711,6 +4762,13 @@ export const listAllArchivesConversation =
       const chatOwnerBySession = new Map(
         conversations.map((c) => [c._id, c.userId]),
       );
+      // Who each chat is shared with and since when: a member added "from now on" reads its rows from then (the join cut).
+      const sharedWithBySession = new Map(
+        conversations.map((c) => [
+          c._id,
+          (c as { sharedWith?: unknown }).sharedWith,
+        ]),
+      );
       // Each archived chat's rows as its detail shows them to the caller, sources included; none they are given none of.
       const allMessages = await conversationExtensions().views.viewSources(
         withoutAbsent(
@@ -4725,6 +4783,7 @@ export const listAllArchivesConversation =
                 { userId: c.userId, initiator: c.initiator },
               ]),
             ),
+            (sid) => sharedWithBySession.get(sid),
           ),
         ),
         viewerOf(userId, orgId),
@@ -4798,11 +4857,6 @@ export const listAllArchivesConversation =
 
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error fetching archived conversations', {
-        requestId,
-        message: 'Error fetching archived conversations',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -4947,11 +5001,6 @@ export const searchArchivedConversations =
 
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error searching archived conversations', {
-        requestId,
-        message: 'Error searching archived conversations',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -4972,8 +5021,9 @@ export const search =
     const orgId = req.user?.orgId;
     const userId = req.user?.userId;
     try {
-      const { query, limit, filters, rewriteQuery, timeline, codeVectorScope } =
+      const { query, limit, rewriteQuery, timeline, codeVectorScope } =
         req.body;
+      let filters: unknown = (req.body as Record<string, unknown>).filters;
       // Only the bounds the caller set, so a search without dates sends what it always did.
       const body = req.body as Record<string, unknown>;
       const dateBounds: Record<string, string> = {};
@@ -4988,6 +5038,26 @@ export const search =
       // libs/middlewares/xss-sanitization.middleware.ts.
       if (query && typeof query === 'string') {
         validateNoFormatSpecifiers(query, 'search query');
+      }
+
+      // A search run inside a project reaches only the project's sources, as a
+      // chat in the project does: the same access check (and the same errors)
+      // as starting a chat there, then the project's scope, which the request's
+      // filters can only narrow. Without a projectId the search is unchanged.
+      if (typeof body.projectId === 'string') {
+        const { project } = await resolveProjectLink(
+          String(orgId),
+          String(userId),
+          { projectId: body.projectId },
+          projectCallerFromRequest(req, appConfig),
+        );
+        // Only an empty id resolves to no project, and the validator refuses one; never search unscoped.
+        if (!project) throw new BadRequestError('Invalid project ID format');
+        filters = projectSearchFilters(
+          filters,
+          project,
+          body.noSources === true,
+        );
       }
 
       logger.debug('Attempting to search', {
@@ -5067,7 +5137,10 @@ export const search =
             content: result.content,
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
-            metadata: result.metadata as unknown as Record<string, unknown>,
+            // Provenance is worked out per viewer when read; a saved search never stores it.
+            metadata: withoutProvenance(
+              result.metadata as unknown as Record<string, unknown>,
+            ),
           }))
         : undefined;
 
@@ -5286,7 +5359,7 @@ export const searchHistory =
       const response = {
         searchHistory: await redactSearchesFor(
           appConfig,
-          viewerOf(userId, orgId),
+          viewerOf(userId, orgId, connectionLimitOf(req.user)),
           plain,
         ),
         pagination: buildPaginationMetadata(totalCount, page, limit),
@@ -5299,11 +5372,6 @@ export const searchHistory =
       };
       res.status(HTTP_STATUS.OK).json(response);
     } catch (error: any) {
-      logger.error('Error searching history', {
-        requestId,
-        message: 'Error searching history',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5356,14 +5424,13 @@ export const getSearchById =
       res
         .status(HTTP_STATUS.OK)
         .json(
-          await redactSearchesFor(appConfig, viewerOf(userId, orgId), search),
+          await redactSearchesFor(
+            appConfig,
+            viewerOf(userId, orgId, connectionLimitOf(req.user)),
+            search,
+          ),
         );
     } catch (error: any) {
-      logger.error('Error getting search by ID', {
-        requestId,
-        message: 'Error getting search by ID',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5399,11 +5466,6 @@ export const deleteSearchById = async (
 
     res.status(HTTP_STATUS.OK).json({ message: 'Search deleted successfully' });
   } catch (error: any) {
-    logger.error('Error deleting search by ID', {
-      requestId,
-      message: 'Error deleting search by ID',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5513,6 +5575,16 @@ export const shareSearch =
         );
       }
 
+      notifyAccess(
+        SEARCH_SHARED,
+        orgId,
+        validUsers
+          .map((u: { userId: string }) => u.userId)
+          .filter((id) => !existingUserMap.has(id)),
+        userId,
+        { subjectId: String(searchId) },
+      );
+
       const shared = updatedSearch as unknown as Record<string, unknown> & {
         toJSON?: () => Record<string, unknown>;
       };
@@ -5522,11 +5594,6 @@ export const shareSearch =
         records: apiStoredRecords(sharedView.records),
       });
     } catch (error: any) {
-      logger.error('Error sharing search', {
-        requestId,
-        message: 'Error sharing search',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5611,6 +5678,15 @@ export const unshareSearch =
           'Failed to update search sharing settings',
         );
       }
+      notifyAccess(
+        SEARCH_UNSHARED,
+        orgId,
+        userIds.filter((id: string) =>
+          existingSharedWith.some((share) => idOf(share.userId) === id),
+        ),
+        userId,
+        { subjectId: String(searchId) },
+      );
 
       // Prepare response
       const response = {
@@ -5628,11 +5704,6 @@ export const unshareSearch =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error un-sharing search', {
-        requestId,
-        message: 'Error un-sharing search',
-        error: error.message,
-      });
       next(error);
     }
   };
@@ -5705,11 +5776,6 @@ export const archiveSearch = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error archiving search', {
-      requestId,
-      message: 'Error archiving search',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5783,11 +5849,6 @@ export const unarchiveSearch = async (
 
     res.status(HTTP_STATUS.OK).json(response);
   } catch (error: any) {
-    logger.error('Error unarchiving search', {
-      requestId,
-      message: 'Error unarchiving search',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5832,11 +5893,6 @@ export const deleteSearchHistory = async (
       message: 'Search history deleted successfully',
     });
   } catch (error: any) {
-    logger.error('Error deleting search history', {
-      requestId,
-      message: 'Error deleting search history',
-      error: error.message,
-    });
     next(error);
   }
 };
@@ -5847,7 +5903,6 @@ export const deleteSearchHistory = async (
 export const createAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -5886,11 +5941,6 @@ export const createAgent =
       );
       res.status(HTTP_STATUS.CREATED).json(agent);
     } catch (error: any) {
-      logger.error('Error creating agent', {
-        requestId,
-        message: 'Error creating agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Create Agent');
       next(backendError);
     }
@@ -5899,7 +5949,6 @@ export const createAgent =
 export const getAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -5946,11 +5995,6 @@ export const getAgent =
       }
       res.status(HTTP_STATUS.OK).json(responsePayload);
     } catch (error: any) {
-      logger.error('Error getting agent', {
-        requestId,
-        message: 'Error getting agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Get Agent');
       next(backendError);
     }
@@ -5959,7 +6003,6 @@ export const getAgent =
 export const getWebSearchProviderUsage =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       if (!orgId) {
@@ -5988,11 +6031,6 @@ export const getWebSearchProviderUsage =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error checking web search provider usage', {
-        requestId,
-        message: 'Error checking web search provider usage',
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'check which agents use this web search provider',
@@ -6004,7 +6042,6 @@ export const getWebSearchProviderUsage =
 export const getModelUsage =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       if (!orgId) {
@@ -6032,11 +6069,6 @@ export const getModelUsage =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error checking AI model usage', {
-        requestId,
-        message: 'Error checking AI model usage',
-        error: error.message,
-      });
       if (error instanceof BadRequestError) {
         next(error);
         return;
@@ -6126,7 +6158,6 @@ export const listAgents =
 export const updateAgent =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
     try {
       const orgId = req.user?.orgId;
       const userId = req.user?.userId;
@@ -6161,11 +6192,6 @@ export const updateAgent =
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
       res.status(HTTP_STATUS.OK).json(agent);
     } catch (error: any) {
-      logger.error('Error updating agent', {
-        requestId,
-        message: 'Error updating agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Update Agent');
       next(backendError);
     }
@@ -6233,10 +6259,6 @@ export const agentVersions =
       }
       res.status(aiResponse.statusCode).json(aiResponse.data);
     } catch (error: unknown) {
-      logger.error(`Error: ${route.label}`, {
-        requestId: req.context?.requestId,
-        error: error instanceof Error ? error.message : undefined,
-      });
       next(handleBackendError(error, route.label));
     }
   };
@@ -6289,6 +6311,10 @@ export const deleteAgent =
           );
         }
       }
+      // Asked while the agent can still say who may use it; a build that keeps none of its chats gets ready nothing.
+      const keeping = agentKey
+        ? await chatsToKeep(req, agentKey, requestId)
+        : undefined;
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
       if (!aiResponse) {
@@ -6297,15 +6323,33 @@ export const deleteAgent =
       if (aiResponse.statusCode !== 200) {
         throw handleBackendError(aiResponse, 'Delete Agent');
       }
-      const agent = aiResponse.data;
+      const { notifyUsers, notifyTeams, name, ...agent } = (aiResponse.data ??
+        {}) as Record<string, unknown>;
+      const told = {
+        subjectId: agentKey,
+        name: typeof name === 'string' ? name : undefined,
+      };
+      notifyAccess(AGENT_DELETED, getCurrentOrgId(), notifyUsers, userId, told);
+      void resolveTeamUserIds(req, appConfig, notifyTeams).then((members) => {
+        notifyAccess(AGENT_DELETED, getCurrentOrgId(), members, userId, told);
+      });
       conversationExtensions().agents.changed(callerIdentityOf(req), agentKey);
-      // Every member's chats go with the agent; the agent purge task repeats this before it removes the agent for good.
+      // Every member's chats go with the agent, but those the build keeps; the agent purge task repeats this before it
+      // removes the agent for good.
       if (agentKey) {
         try {
+          const kept = await keptAfterDelete(
+            keeping,
+            orgId,
+            agentKey,
+            requestId,
+          );
           const chats = await convRepo().softDeleteByAgent(
             orgId,
             agentKey,
             userId,
+            undefined,
+            kept,
           );
           logger.info('agent.chats_deleted', {
             requestId,
@@ -6358,15 +6402,63 @@ export const deleteAgent =
       }
       res.status(HTTP_STATUS.OK).json(agent);
     } catch (error: any) {
-      logger.error('Error deleting agent', {
-        requestId,
-        message: 'Error deleting agent',
-        error: error.message,
-      });
       const backendError = handleBackendError(error, 'Delete Agent');
       next(backendError);
     }
   };
+
+/**
+ * What the build gets ready to keep of an agent's chats before the agent is deleted. A failure keeps none: the chats go
+ * with the agent, as they always did.
+ */
+const chatsToKeep = async (
+  req: AuthenticatedUserRequest,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<(() => Promise<readonly string[]>) | undefined> => {
+  try {
+    return await conversationExtensions().agents.deleting(
+      callerIdentityOf(req),
+      agentKey,
+    );
+  } catch (error) {
+    logger.warn('agent.chats_keep_unready', {
+      requestId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return undefined;
+  }
+};
+
+/** The ids of the agent's chats to keep, once it is deleted; none when they can't be told. */
+const keptAfterDelete = async (
+  keeping: (() => Promise<readonly string[]>) | undefined,
+  orgId: string,
+  agentKey: string,
+  requestId: string | undefined,
+): Promise<readonly string[]> => {
+  if (!keeping) return [];
+  try {
+    const kept = await keeping();
+    if (kept.length > 0)
+      logger.info('agent.chats_kept', {
+        requestId,
+        orgId,
+        agentKey,
+        chats: kept.length,
+      });
+    return kept;
+  } catch (error) {
+    logger.warn('agent.chats_keep_failed', {
+      requestId,
+      orgId,
+      agentKey,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return [];
+  }
+};
 
 /** The agent purge, before it removes a deleted agent for good: every chat of that agent in the token's org. */
 export const deleteAgentChatsInternal =
@@ -6381,7 +6473,18 @@ export const deleteAgentChatsInternal =
       const agentKey = req.params.agentKey;
       if (!orgId) throw new BadRequestError('Organization ID is required');
       if (!agentKey) throw new BadRequestError('Agent key is required');
-      const deleted = await convRepo().softDeleteByAgent(orgId, agentKey, null);
+      // A chat the delete kept stays: an unreadable list fails the purge, which runs again, rather than delete it.
+      const kept = await conversationExtensions().agents.keptChats(
+        orgId,
+        agentKey,
+      );
+      const deleted = await convRepo().softDeleteByAgent(
+        orgId,
+        agentKey,
+        null,
+        undefined,
+        kept,
+      );
       // Only the agent purge calls this: the schedules the delete disabled go with the agent.
       const schedules = await createScheduleStore().purgeAgent(orgId, agentKey);
       let slackBots = 0;
@@ -6423,6 +6526,312 @@ export const conversationsExistInternal = async (
     next(error);
   }
 };
+
+/** The journal side of a record delete (`JournalRecordRedaction`); absent where no harness is composed. */
+export type JournalRecords = Pick<
+  JournalRecordRedaction<unknown>,
+  'redact' | 'recordIds' | 'indexOlderStreams'
+>;
+
+/** The run histories and memories side of a record delete (`RunHistoryRecordRedaction`); absent where no harness is composed. */
+export type RunHistoryRecords = Pick<
+  RunHistoryRecordRedaction<unknown>,
+  'redact'
+>;
+
+/** The pending approvals side of a record delete (`RecordApprovalExpiry`); absent where no harness is composed. */
+export type RecordApprovals = Pick<RecordApprovalExpiry, 'expire'>;
+
+/** The artifacts side of a record delete (the query service's artifacts a run that read the record published). */
+export interface RecordArtifacts {
+  redactRecords(
+    orgId: string,
+    recordIds: readonly string[],
+    runIds: readonly string[],
+  ): Promise<{ artifacts: number }>;
+}
+
+/** The steps of a record delete beside the conversations' own; the harness's are absent where none is composed. */
+export interface RecordDeleteSteps {
+  journal?: JournalRecords;
+  runHistory?: RunHistoryRecords;
+  approvals?: RecordApprovals;
+  artifacts?: RecordArtifacts;
+}
+
+/**
+ * Every step of a record delete, for the redact route and for a run admitted while one was unfinished: the records'
+ * text leaves the journal, the saved searches, the conversations, the run histories and memories, and the pending
+ * approvals of the runs that read them. Marked finished (`finishRedaction`) only once every step ran: a failure raises
+ * and leaves the records unfinished, so the deleted-record sweep runs them again. What changed.
+ */
+export async function redactRecordsEverywhere(
+  orgId: string,
+  recordIds: string[],
+  steps: RecordDeleteSteps,
+): Promise<Record<string, unknown>> {
+  const { journal, runHistory, approvals, artifacts } = steps;
+  // The journal and the saved searches first: the citations are redacted last, as an unredacted one is how the
+  // sweep finds what a failed call left (the journal's own index rows go last within its step too). The saved
+  // searches again just before the citations are marked: a search saved while the rows were cleared has its hits
+  // among the citations about to be marked, which the sweep then no longer lists.
+  // One request of this call: `finishRedaction` marks the records finished only while no later request replaced it.
+  const request = randomUUID();
+  // Requested before any step reads a store: a delete of another source of the same answer counts this one as gone
+  // in its journal pass, and a run admitted meanwhile finds the records requested (`admittedHistoryCheck`).
+  await convRepo().requestRedaction(orgId, recordIds, request);
+  // The journal's refs stay until the steps below have used the runs they name (memories, approvals): a failure leaves
+  // them, so a retry finds those runs again.
+  const journalChanged: { events: number; forget?: () => Promise<void> } =
+    journal
+      ? await journal.redact(orgId, recordIds, { keepRefs: true })
+      : { events: 0 };
+  let searchesChanged = await searches().dropRecords(orgId, recordIds);
+  const changed = await convRepo().redactRecordText(orgId, recordIds, {
+    request,
+    beforeMarking: async () => {
+      // The histories runs of these conversations were admitted with, and the memories their turns proposed: a
+      // failure leaves the citations unmarked, so the sweep runs the redaction again. Outside the redaction's own unit
+      // (PostgreSQL): these steps run their own transactions, which cannot start inside it, and are idempotent.
+      const runIds = runHistory
+        ? (await outsideUnit(() => runHistory.redact(orgId, recordIds))).runIds
+        : [];
+      // A pending approval of such a run may quote the record: nobody can decide it any more.
+      if (approvals) await outsideUnit(() => approvals.expire(orgId, runIds));
+      // The artifacts such a run published, or whose label names the record: their content goes, a tombstone stays.
+      if (artifacts) await artifacts.redactRecords(orgId, recordIds, runIds);
+      searchesChanged += await searches().dropRecords(orgId, recordIds);
+    },
+  });
+  await journalChanged.forget?.();
+  // A saved call of a card this redaction expired is settled by the caller (it keeps those calls), which then finishes
+  // the records (`/internal/records/finish`): until then they stay unfinished, so the sweep runs them again.
+  const claims = (changed.approvals ?? []).some(
+    (a) => typeof a.approvalId === 'string',
+  );
+  if (!claims) await convRepo().finishRedaction(orgId, recordIds, request);
+  return {
+    ...changed,
+    searches: searchesChanged,
+    journalEvents: journalChanged.events,
+    ...(claims ? { finish: request } : {}),
+  };
+}
+
+/** Clock skew between this process and the stores' stamps a run's admission start is compared with. */
+const ADMISSION_CLOCK_MARGIN_MS = 60_000;
+
+/**
+ * The check of a newly admitted run (`AdmittedHistoryCheck`): when a redaction of the org is unfinished, or finished
+ * since the admission started, the records the conversation's rows name that a redaction was requested for are
+ * redacted again everywhere (`redactRecordsEverywhere`), which rewrites the history the run was just given. Any other
+ * time it reads one flag. Raises when a store cannot answer; the harness then cancels the run.
+ */
+export const admittedHistoryCheck =
+  (steps: RecordDeleteSteps) =>
+  async (admitted: {
+    orgId: string;
+    sessionId: string;
+    runId: string;
+    sinceMs: number;
+  }): Promise<void> => {
+    if (
+      !(await convRepo().redactionsSince(
+        admitted.orgId,
+        admitted.sinceMs - ADMISSION_CLOCK_MARGIN_MS,
+      ))
+    )
+      return;
+    await redactMarkedCitationRows(
+      admitted.sessionId,
+      admitted.orgId,
+      convRepo(),
+      (orgId, recordIds) => redactRecordsEverywhere(orgId, recordIds, steps),
+    );
+  };
+
+/**
+ * A record delete: the records' text leaves the journal and the conversations of the token's org; what changed.
+ */
+export const redactRecordsInternal =
+  (
+    journal?: JournalRecords,
+    runHistory?: RunHistoryRecords,
+    approvals?: RecordApprovals,
+    artifacts?: RecordArtifacts,
+  ) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { recordIds } = req.body as { recordIds: string[] };
+      res.status(HTTP_STATUS.OK).json(
+        await redactRecordsEverywhere(orgId, recordIds, {
+          journal,
+          runHistory,
+          approvals,
+          artifacts,
+        }),
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/**
+ * A record delete whose redaction expired approval cards (`finish` in its answer): once the caller settled their saved
+ * calls, the records are marked finished for that request, in the token's org.
+ */
+export const finishRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds, request } = req.body as {
+      recordIds: string[];
+      request: string;
+    };
+    await convRepo().finishRedaction(orgId, recordIds, request);
+    res.status(HTTP_STATUS.OK).json({ finished: recordIds.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records whose redaction a request left unfinished, or an older release
+ * finished, in the token's org; it runs them again (`redactRecordsEverywhere`).
+ */
+export const unfinishedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listUnfinishedRedactions(
+          orgId,
+          after ?? null,
+          limit ?? UNFINISHED_RECORDS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep, in an org whose graph holds no record: which of these records a redaction was already asked
+ * for (cited or only read), so their text is cleared again and no other record's is.
+ */
+export const redactedRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { recordIds } = req.body as { recordIds: string[] };
+    res.status(HTTP_STATUS.OK).json({
+      redacted: await convRepo().listRedactedRecordIds(orgId, recordIds),
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** The deleted-record sweep: a page of the records the token's org's answers say their tools read. */
+export const readRecordsInternal = async (
+  req: AuthenticatedServiceRequest,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const orgId = req.tokenPayload?.orgId as string | undefined;
+    if (!orgId) throw new BadRequestError('Organization ID is required');
+    const { after, limit } = req.body as {
+      after?: string | null;
+      limit?: number;
+    };
+    res
+      .status(HTTP_STATUS.OK)
+      .json(
+        await convRepo().listReadRecordIds(
+          orgId,
+          after ?? null,
+          limit ?? READ_RECORD_ROWS_MAX,
+        ),
+      );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The deleted-record sweep: a page of the records the token's org still holds text of. `citations` (the default):
+ * those its unredacted citations name. `journal`: those its journal's record index names. `journalIndex`: indexes
+ * the org's journal streams begun before the index and answers the records they name; `next` is non-null while such
+ * streams remain (`after` is not read).
+ */
+export const citedRecordsInternal =
+  (journal?: JournalRecords) =>
+  async (
+    req: AuthenticatedServiceRequest,
+    res: Response,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const orgId = req.tokenPayload?.orgId as string | undefined;
+      if (!orgId) throw new BadRequestError('Organization ID is required');
+      const { after, limit, source } = req.body as {
+        after?: string | null;
+        limit?: number;
+        source?: 'citations' | 'journal' | 'journalIndex';
+      };
+      const max = limit ?? CITED_RECORDS_MAX;
+      let page: { recordIds: string[]; next: string | null };
+      if (source === 'journal') {
+        page = journal
+          ? await journal.recordIds(orgId, after ?? null, max)
+          : { recordIds: [], next: null };
+      } else if (source === 'journalIndex') {
+        const indexed = journal
+          ? await journal.indexOlderStreams(
+              orgId,
+              Math.min(max, INDEX_STREAMS_MAX),
+            )
+          : { recordIds: [], more: false };
+        page = {
+          recordIds: indexed.recordIds,
+          next: indexed.more ? JOURNAL_INDEX_MORE : null,
+        };
+      } else {
+        page = await convRepo().listCitedRecordIds(orgId, after ?? null, max);
+      }
+      res.status(HTTP_STATUS.OK).json(page);
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/** `next` of a `journalIndex` page while older journal streams remain: any non-null value asks again. */
+export const JOURNAL_INDEX_MORE = 'more';
 
 export const streamAgentConversation = (
   appConfig: AppConfig,
@@ -6483,8 +6892,6 @@ export const regenerateAgentAnswers = (
 export const cancelAgentConversationStream =
   (appConfig: AppConfig) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
-    const requestId = req.context?.requestId;
-    const { conversationId, agentKey } = req.params;
     const { runId } = req.body;
     try {
       const grantedId = conversationGrantOf(req).session._id;
@@ -6509,13 +6916,6 @@ export const cancelAgentConversationStream =
       }
       res.status(HTTP_STATUS.OK).json(aiResponse.data);
     } catch (error: any) {
-      logger.error('Error cancelling agent conversation stream', {
-        requestId,
-        conversationId,
-        agentKey,
-        runId,
-        error: error.message,
-      });
       const backendError = handleBackendError(
         error,
         'Cancel Agent Conversation Stream',
@@ -6649,13 +7049,6 @@ export const getAllAgentConversations = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-    logger.error('Error fetching conversations', {
-      requestId,
-      message: 'Error fetching conversations',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -6884,7 +7277,7 @@ export const getAgentConversationById =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error fetching conversation', {
+      logger[logLevelFor(error)]('Error fetching conversation', {
         requestId,
         conversationId,
         error: error.message,
@@ -6905,7 +7298,6 @@ const deleteAgentConversationOf = async (
   stopper?: SessionRunStopperPort,
 ) => {
   const requestId = req.context?.requestId;
-  const startTime = Date.now();
   const { conversationId, agentKey } = req.params;
   try {
     const userId = req.user?.userId;
@@ -6957,13 +7349,6 @@ const deleteAgentConversationOf = async (
         ),
     });
   } catch (error: any) {
-    logger.error('Error deleting conversation', {
-      requestId,
-      conversationId,
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -7036,12 +7421,6 @@ export const archiveAgentConversation = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error archiving agent conversation', {
-      requestId,
-      message: 'Error archiving agent conversation',
-      error: error.message,
-      stack: error.stack,
-    });
     next(error);
   }
 };
@@ -7095,12 +7474,6 @@ export const unarchiveAgentConversation = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error unarchiving agent conversation', {
-      requestId,
-      message: 'Error unarchiving agent conversation',
-      error: error.message,
-      stack: error.stack,
-    });
     next(error);
   }
 };
@@ -7184,13 +7557,6 @@ export const listAllArchivesAgentConversation =
         },
       });
     } catch (error: any) {
-      logger.error('Error fetching archived agent conversations', {
-        requestId,
-        message: 'Error fetching archived agent conversations',
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -7256,13 +7622,6 @@ export const updateAgentConversationTitle = async (
       },
     });
   } catch (error: any) {
-    logger.error('Error updating agent conversation title', {
-      requestId,
-      message: 'Error updating agent conversation title',
-      error: error.message,
-      stack: error.stack,
-      duration: Date.now() - startTime,
-    });
     next(error);
   }
 };
@@ -7328,13 +7687,6 @@ export const updateAgentFeedbackWith =
 
       res.status(200).json(response);
     } catch (error: any) {
-      logger.error('Error updating agent conversation feedback', {
-        requestId,
-        message: 'Error updating agent conversation feedback',
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };
@@ -7454,12 +7806,6 @@ export const listAllAgentsArchivedConversationsGrouped =
         },
       });
     } catch (error: any) {
-      logger.error('Error fetching grouped archived agent conversations', {
-        requestId,
-        error: error.message,
-        stack: error.stack,
-        duration: Date.now() - startTime,
-      });
       next(error);
     }
   };

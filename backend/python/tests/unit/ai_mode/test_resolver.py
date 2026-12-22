@@ -151,7 +151,7 @@ async def test_stored_overrides_apply_and_unknown_ones_are_dropped(clock: Clock)
     ).resolve(ORG)
     assert resolved.policy.web_search_default is True
     assert resolved.policy.retrieval.keep_max == 5
-    assert resolved.policy.retrieval.rerank_top_n == 24  # out of range: the mode's own value stays
+    assert resolved.policy.retrieval.rerank_top_n == 16  # out of range: the mode's own value stays
 
 
 @pytest.mark.asyncio
@@ -565,3 +565,67 @@ async def test_a_heartbeat_that_hangs_or_fails_never_fails_the_resolve(clock: Cl
     config.publish_change_heartbeat = fails  # type: ignore[method-assign]
     clock.now += 11
     assert (await modes.resolve(ORG)).mode == "cpu"
+
+
+class CachingConfig(FakeConfig):
+    """``FakeConfig`` with the configuration service's cache: a read within its max age answers the copy fetched
+    earlier, and ``cached_at`` says when that copy was fetched."""
+
+    def __init__(self, clock: Clock, document: dict[str, Any] | None = None, **kwargs: Any) -> None:  # noqa: ANN401
+        super().__init__(clock, document, **kwargs)
+        self.fetched: tuple[float, dict[str, Any] | None] | None = None
+
+    async def get_config(self, key: str, **kwargs: object) -> object:
+        max_age = kwargs.get("max_age_seconds")
+        if self.fetched is not None and isinstance(max_age, float) and self.clock.now - self.fetched[0] <= max_age:
+            return self.fetched[1]
+        document = await super().get_config(key, **kwargs)
+        self.fetched = (self.clock.now, document)  # type: ignore[assignment]
+        return document
+
+    def cached_at(self, key: str) -> float | None:
+        # The one document under whatever prefix the build reads it; nothing else is cached.
+        return self.fetched[0] if key.endswith(AI_MODELS) and self.fetched is not None else None
+
+
+async def test_a_cloud_reading_expires_with_the_document_it_came_from(clock: Clock) -> None:
+    """No live change feed (documents kept 5 s). A cloud document fetched at 0 s is a cache hit at 4 s; the admin
+    switches at 5 s without an announcement. At 6 s the blocking path must not still read cloud."""
+    config = CachingConfig(clock, doc("cloud"), feed_live=False)
+    modes = resolver(config, clock)
+    start = clock.now
+    assert not (await modes.resolve(ORG)).private
+    clock.now = start + 4
+    assert not (await modes.resolve(ORG)).private  # the copy fetched at 0 s
+    config.document = doc("cpu")
+    clock.now = start + 6
+    assert modes.last_private(ORG) is None
+    assert (await modes.resolve(ORG)).private
+    assert modes.last_private(ORG) is True
+
+
+async def test_the_age_kept_is_the_one_the_edition_reports_for_the_org_resolved(
+    clock: Clock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A build that keeps a document per org knows the age of the one it read for this org, not of another's."""
+    from app import edition_services
+
+    config = CachingConfig(clock, doc("cloud"), feed_live=False)
+    modes = resolver(config, clock)
+    start = clock.now
+    ages = AsyncMock(return_value=start - 4)
+    monkeypatch.setattr(edition_services, "effective_ai_models_cached_at", ages)
+
+    assert not (await modes.resolve("org-2")).private
+
+    ages.assert_awaited_once_with(config, "org-2")
+    clock.now = start + 1.5
+    assert modes.last_private("org-2") is None
+
+
+async def test_a_reading_of_unknown_age_is_read_again_before_a_blocking_send(clock: Clock) -> None:
+    """A configuration service that does not say when it fetched the document: its copy may be as old as allowed."""
+    modes = resolver(FakeConfig(clock, doc("cloud"), feed_live=False), clock)
+    assert not (await modes.resolve(ORG)).private
+    clock.now += 0.5
+    assert modes.last_private(ORG) is None

@@ -19,8 +19,23 @@ import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { isUserOrgAdmin } from '../services/user-admin.service';
 import { audit } from '../../../libs/services/audit';
 import { auditMemberships, foundGroupIds } from '../utils/user-audit';
+import { withoutHiddenEmail } from '../utils/hide-email';
+import {
+  GROUP_DELETED,
+  GROUP_MEMBER_ADDED,
+  GROUP_MEMBER_REMOVED,
+  notifyGroupMembership,
+  groupsBeforeChange,
+  notifyGroupUsers,
+} from '../../notification/registry/group-events';
 
 const RESERVED_GROUP_NAMES = ['admin', 'everyone', 'standard'];
+// Case-blind so 'Admin' cannot pass for the admin group. A standard group
+// may take back its own name, or a rename of it could never be undone.
+const isReservedGroupName = (name: string, ownType?: string): boolean => {
+  const key = name.trim().toLowerCase();
+  return key !== ownType && RESERVED_GROUP_NAMES.includes(key);
+};
 const GROUP_EXISTS_MESSAGE = 'Group already exists';
 // Names the input the sentence belongs to, so the form marks it instead of toasting.
 const GROUP_EXISTS_FIELD_ERRORS = {
@@ -105,10 +120,7 @@ export class UserGroupController {
     if (typeof type !== 'string') {
       throw new BadRequestError('type must be a string');
     }
-    if (
-      RESERVED_GROUP_NAMES.includes(name) ||
-      RESERVED_GROUP_NAMES.includes(type)
-    ) {
+    if (isReservedGroupName(name) || RESERVED_GROUP_NAMES.includes(type)) {
       throw new BadRequestError(
         'Group name or type "admin", "everyone", or "standard" cannot be created',
       );
@@ -260,11 +272,13 @@ export class UserGroupController {
         outcome: 'failure',
         reason: 'protected_group',
       });
-      throw new ForbiddenError('Not Allowed');
+      throw new ForbiddenError(
+        "The admin and everyone groups can't be renamed",
+      );
     }
 
     if (normalizedName !== group.name) {
-      if (RESERVED_GROUP_NAMES.includes(normalizedName)) {
+      if (isReservedGroupName(normalizedName, group.type)) {
         throw new BadRequestError(
           'Group name "admin", "everyone", or "standard" cannot be used',
         );
@@ -314,6 +328,13 @@ export class UserGroupController {
 
     const deleted = await groups.softDelete(orgId, groupId, userId as string);
     audit('group.delete', { target: groupId, outcome: 'success' });
+    void notifyGroupUsers(
+      GROUP_DELETED,
+      orgId,
+      group.users,
+      { id: group._id, name: group.name },
+      userId as string | undefined,
+    );
 
     res.status(200).json(deleted);
   }
@@ -337,6 +358,7 @@ export class UserGroupController {
     const found = await foundGroupIds(groupIds as string[], (id) =>
       groups.getLive(orgId, id),
     );
+    const before = await groupsBeforeChange(orgId, groupIds as string[]);
     const modified = await groups.addMembers(
       orgId,
       groupIds as string[],
@@ -353,6 +375,14 @@ export class UserGroupController {
     if (modified === 0) {
       throw new BadRequestError('No groups found or updated');
     }
+
+    void notifyGroupMembership(
+      GROUP_MEMBER_ADDED,
+      orgId,
+      before,
+      userIds as string[],
+      req.user?.userId as string | undefined,
+    );
 
     res.status(200).json({ message: 'Users added to groups successfully' });
   }
@@ -376,6 +406,7 @@ export class UserGroupController {
     const found = await foundGroupIds(groupIds as string[], (id) =>
       groups.getLive(orgId, id),
     );
+    const before = await groupsBeforeChange(orgId, groupIds as string[]);
     const modified = await groups.removeMembers(
       orgId,
       groupIds as string[],
@@ -392,6 +423,14 @@ export class UserGroupController {
     if (modified === 0) {
       throw new BadRequestError('No groups found or updated');
     }
+
+    void notifyGroupMembership(
+      GROUP_MEMBER_REMOVED,
+      orgId,
+      before,
+      userIds as string[],
+      req.user?.userId as string | undefined,
+    );
 
     res.status(200).json({ message: 'Users removed from groups successfully' });
   }
@@ -442,12 +481,14 @@ export class UserGroupController {
       }
     }
 
-    const users = userDocs.map((u) => ({
-      _id: u._id,
-      fullName: u.fullName ?? null,
-      email: u.email ?? null,
-      profilePicture: dpMap.get(u._id) ?? null,
-    }));
+    const users = userDocs.map((u) =>
+      withoutHiddenEmail({
+        _id: u._id,
+        fullName: u.fullName ?? null,
+        email: u.email ?? null,
+        profilePicture: dpMap.get(u._id) ?? null,
+      }),
+    );
 
     res.status(200).json({
       users,

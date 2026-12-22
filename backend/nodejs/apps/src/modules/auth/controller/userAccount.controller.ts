@@ -10,7 +10,11 @@ import {
   mailJwtGenerator,
   passwordResetLinkLifetime,
 } from '../../../libs/utils/createJwt';
-import { asAccount, forOrg } from '../../../libs/context/orgContext';
+import {
+  asAccount,
+  forOrg,
+  inAccountOrg,
+} from '../../../libs/context/orgContext';
 import { generateOtp } from '../utils/generateOtp';
 
 import { passwordValidator } from '../utils/passwordValidator';
@@ -108,10 +112,7 @@ import {
   type SessionReplayAudit,
 } from '../session-replay-audit';
 import { orgLifecycle } from '../../../libs/org-lifecycle';
-import {
-  domainFromEmail,
-  recordEvent,
-} from '../../../libs/services/telemetry/telemetry-impl';
+import { emitPlatformEvent } from '../../../libs/platform-events';
 import {
   ConfigurationManagerService,
   GOOGLE_AUTH_CONFIG_PATH,
@@ -122,6 +123,8 @@ import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
+import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
   Event,
@@ -136,14 +139,23 @@ import {
 } from '../utils/authMethodGuard';
 import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
-  recordAuthAttempt,
   refusalOutcome,
   signInMethod,
-} from '../../../libs/services/telemetry/telemetry-impl';
+} from '../../../libs/utils/auth-attempt.utils';
 import {
   executeConnectorCommand,
   handleBackendError,
 } from '../../tokens_manager/utils/connector.utils';
+import {
+  CONFIG_AUTH_METHOD_CHANGED,
+  notifyConfigChanged,
+} from '../../notification/registry/config-events';
+import { signInStepsDiffer } from '../../notification/registry/settings-change';
+import {
+  AUTH_PASSWORD_CHANGED,
+  AUTH_PASSWORD_RESET,
+  notifyEachMembership,
+} from '../../notification/registry/security-events';
 
 const {
   LOGIN,
@@ -290,9 +302,16 @@ export class UserAccountController {
     }
     if (target._id) {
       try {
-        await getUserRepository().correctEmail(
+        // as the account's org: the sign-in that verified the token may have none bound yet
+        await inAccountOrg(
+          target.orgId ? String(target.orgId) : '',
           String(target._id),
-          tokenEmail.toLowerCase(),
+          'sign-in',
+          () =>
+            getUserRepository().correctEmail(
+              String(target._id),
+              tokenEmail.toLowerCase(),
+            ),
         );
         audit('auth.email.change', {
           actor: String(target._id),
@@ -930,6 +949,8 @@ export class UserAccountController {
         }
       }
 
+      // Before any lookup, so every address gets the same answer.
+      await this.assertSignInEmailReady();
       res.status(200).send(PASSWORD_RESET_REQUESTED);
       // Lookup and mail run after the reply so latency does not reveal whether the account exists.
       void this.sendResetIfAccountExists(email);
@@ -939,6 +960,23 @@ export class UserAccountController {
       next(error);
     }
   };
+
+  /**
+   * A reset link or sign-in code goes out by email: with email not set up or turned off, say so
+   * (400, `smtp_not_configured` or `email_turned_off`) rather than answer "sent" for a mail that
+   * never comes. It is a fact about the install, not about any account. A failed read raises.
+   */
+  protected async assertSignInEmailReady(): Promise<void> {
+    const org = await getOrgRepository().getFirstLive();
+    if (!org) return;
+    const response = await this.configurationManagerService.getConfig(
+      this.config.cmBackend,
+      mailConfigInternalUrl,
+      { orgId: org._id, email: '', _id: '' },
+      this.config.scopedJwtSecret,
+    );
+    assertSmtpReady(response.data as Record<string, unknown> | null);
+  }
 
   private async sendResetIfAccountExists(email: string): Promise<void> {
     try {
@@ -1103,6 +1141,7 @@ export class UserAccountController {
       }
 
       // Fetch organization's authentication config
+      const before = await getOrgAuthConfigRepository().get(orgId);
       const updated = await getOrgAuthConfigRepository().replaceSteps(
         orgId,
         authMethod as AuthStepDto[],
@@ -1113,6 +1152,9 @@ export class UserAccountController {
       }
 
       audit('auth.policy.update', { outcome: 'success' });
+      if (signInStepsDiffer(before?.authSteps, updated.authSteps)) {
+        void notifyConfigChanged(CONFIG_AUTH_METHOD_CHANGED, orgId, userId);
+      }
       res.status(200).json({ message: 'Auth method updated', authMethod });
     } catch (error) {
       auditAuthRefusal('auth.policy.update', error);
@@ -1148,6 +1190,16 @@ export class UserAccountController {
         }
         await this.updatePassword(userId, orgId, password, req.ip!, () => {
           passwordSaved = true;
+          // Once saved, the reset happened, even if recording it fails next.
+          emitPlatformEvent('user.password_reset.completed', {
+            orgId: String(orgId),
+            userId: String(userId),
+          });
+          notifyEachMembership(
+            (userFindResult.data as { email: string }).email,
+            AUTH_PASSWORD_RESET,
+            { orgId: orgId as string, userId: userId as string },
+          );
         });
         audit('auth.password_reset.complete', { outcome: 'success' });
       } catch (error) {
@@ -1301,7 +1353,16 @@ export class UserAccountController {
         req.user?.orgId,
         newPassword,
         req.ip || ' ',
-        undefined,
+        // Told as soon as the password is saved: what runs after the save can still fail the request.
+        () =>
+          notifyEachMembership(
+            String(req.user?.email ?? ''),
+            AUTH_PASSWORD_CHANGED,
+            {
+              orgId: String(sessionBefore?.orgId),
+              userId: String(sessionBefore?.userId),
+            },
+          ),
         // Looked at again once the new password is hashed (the slow part), so a sign-out that lands meanwhile still stops the save.
         () =>
           this.refuseIfSessionEnded(
@@ -1312,7 +1373,6 @@ export class UserAccountController {
       );
       // The password is changed now, whatever happens to the new token below.
       audit('auth.password.change', { outcome: 'success' });
-
       const userFindResult = await this.iamService.getUserById(
         req.user?.userId,
         iamUserLookupJwtGenerator(
@@ -1459,6 +1519,7 @@ export class UserAccountController {
         throw new BadRequestError('Email is required');
       }
 
+      await this.assertSignInEmailReady();
       await getActivityRepository().record({
         email: email,
         activityType: OTP_GENERATE,
@@ -2183,13 +2244,12 @@ export class UserAccountController {
       });
 
       const isFirstLogin = !user.hasLoggedIn;
-      recordEvent('login', {
+      emitPlatformEvent('user.signed_in', {
         orgId: user.orgId?.toString(),
         userId: user._id?.toString(),
         email: user.email,
-        domain: domainFromEmail(user.email),
-        first_login: isFirstLogin,
-        auth_method: method,
+        firstSignIn: isFirstLogin,
+        authMethod: method,
       });
 
       if (isFirstLogin) {
@@ -2198,6 +2258,10 @@ export class UserAccountController {
           { hasLoggedIn: true, email: user.email },
           accessToken,
         );
+        emitPlatformEvent('user.account_setup.completed', {
+          orgId: user.orgId?.toString(),
+          userId: user._id?.toString(),
+        });
       }
 
       const { refreshToken } = await this.sessions.start(
@@ -2463,9 +2527,15 @@ export class UserAccountController {
             sessionInfo,
           ),
       );
-      recordAuthAttempt(attempted, 'success');
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: 'success',
+      });
     } catch (error) {
-      recordAuthAttempt(attempted, refusalOutcome(error));
+      emitPlatformEvent('auth.attempted', {
+        method: attempted,
+        outcome: refusalOutcome(error),
+      });
       const method: unknown = (req.body as { method?: unknown } | undefined)
         ?.method;
       auditAuthRefusal('auth.sign_in', error, {
@@ -2528,13 +2598,6 @@ export class UserAccountController {
         authMethod: AuthMethodType.PASSWORD,
       });
 
-      recordEvent('signup', {
-        orgId: orgId?.toString(),
-        userId: userId?.toString(),
-        email,
-        domain: domainFromEmail(email),
-      });
-
       res.status(200).json(updatedUser);
       return;
     } catch (error) {
@@ -2551,6 +2614,13 @@ export class UserAccountController {
       const userId = req?.tokenPayload?.userId as string;
       const newEmail = req?.tokenPayload?.newEmail;
       const orgId = req?.tokenPayload?.orgId;
+      // The link is minted for an account of an org; one naming none cannot be read as any org's.
+      if (typeof orgId !== 'string' || orgId === '') {
+        throw authRefusal(
+          new UnauthorizedError('Invalid token'),
+          'token_invalid',
+        );
+      }
 
       const email = String(newEmail).toLowerCase().trim();
       // This account excluded: opening the link again repeats the write and
@@ -2582,7 +2652,7 @@ export class UserAccountController {
       let graphFailure: Error | undefined;
       if (userId && orgId) {
         try {
-          await this.syncVerifiedEmailToGraph(userId, String(orgId), email);
+          await this.syncVerifiedEmailToGraph(userId, orgId, email);
         } catch (syncError) {
           if (syncError instanceof ConflictError) {
             throw syncError;

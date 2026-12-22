@@ -71,7 +71,7 @@ describe('AI model locality on every route that writes a model', function () {
     it('refuses the mark on a provider it does not know', () =>
       refused('POST', '/ai-models/providers', { modelType: 'llm', provider: 'brandNewProvider', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
     it('refuses the mark on a known provider for a model type its address does not serve', () =>
-      refused('POST', '/ai-models/providers', { modelType: 'ocr', provider: 'openAICompatible', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
+      refused('POST', '/ai-models/providers', { modelType: 'llm', provider: 'fireworks', configuration: { model: 'm', endpoint: LOCAL }, locality: 'local' }))
     for (const [provider, modelType] of [['ollama', 'llm'], ['openAICompatible', 'llm'], ['lmStudio', 'llm'], ['litellmProxy', 'llm'], ['openAICompatible', 'embedding'], ['fireworks', 'embedding']]) {
       it(`keeps the mark on ${provider} ${modelType} at a private address`, async () => {
         const r = await call(s, 'POST', '/ai-models/providers', { modelType, provider, configuration: { model: `m-${provider}-${modelType}`, apiKey: 'k', endpoint: 'http://10.0.0.5:8000/v1' }, locality: 'local' })
@@ -158,6 +158,44 @@ describe('AI model locality on every route that writes a model', function () {
     })
     it('refuses the mark on a public endpoint before it streams', () =>
       refused('POST', '/ai-models/providers/batch', { modelType: 'llm', provider: 'ollama', configuration: { endpoint: PUBLIC }, models: [{ model: 'phi4' }], locality: 'local' }))
+  })
+
+  // The AI service's health check decides locality from the entry it is sent: in a Private mode a model sent without
+  // its mark is refused as not local, so every route that checks a model it is saving sends the mark.
+  describe('the health check is sent the mark', () => {
+    const checked = (path: string) =>
+      backend.calls.filter((c) => c.path === path).map((c) => c.body as Record<string, unknown>)
+
+    it('when a model is added', async () => {
+      const r = await call(s, 'POST', '/ai-models/providers', { modelType: 'llm', provider: 'ollama', configuration: { model: 'llama3', endpoint: LOCAL }, locality: 'local' })
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => b.locality)).to.deep.equal(['local'])
+    })
+    it('when a model is updated and keeps its mark', async () => {
+      const r = await call(s, 'PUT', '/ai-models/providers/llm/mk-local', { provider: 'ollama', configuration: { model: 'qwen3:8b', endpoint: LOCAL } })
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => b.locality)).to.deep.equal(['local'])
+    })
+    it('when a model is updated and the mark is removed', async () => {
+      const r = await call(s, 'PUT', '/ai-models/providers/llm/mk-local', { provider: 'ollama', configuration: { model: 'qwen3:8b', endpoint: LOCAL }, locality: null })
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => b.locality)).to.deep.equal([undefined])
+    })
+    it('when a model becomes the default', async () => {
+      const r = await call(s, 'PUT', '/ai-models/default/llm/mk-local', {})
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => b.locality)).to.deep.equal(['local'])
+    })
+    it('when models are added in a batch', async () => {
+      const r = await call(s, 'POST', '/ai-models/providers/batch', { modelType: 'llm', provider: 'ollama', configuration: { endpoint: LOCAL }, models: [{ model: 'phi4' }], locality: 'local' })
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => b.locality)).to.deep.equal(['local'])
+    })
+    it('but never for a model without the mark', async () => {
+      const r = await call(s, 'POST', '/ai-models/providers', { modelType: 'llm', provider: 'openAI', configuration: { model: 'gpt-4o', apiKey: 'sk-x' } })
+      expect(r.status, r.text).to.equal(200)
+      expect(checked('/api/v1/health-check/llm').map((b) => 'locality' in b)).to.deep.equal([false])
+    })
   })
 
   describe('POST /aiModelsConfig', () => {

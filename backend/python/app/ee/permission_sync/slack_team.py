@@ -47,10 +47,8 @@ class SlackWorkspacePermissionsMixin:
             # not yet read, and with it their access to every public channel.
             self.logger.warning("User list was not read in full; workspace role left as it is")
             return
+        # Written also when empty: after a complete listing, a role nobody holds any more grants nobody.
         non_guests = getattr(self, "_non_guest_app_users", [])
-        if not non_guests:
-            self.logger.info("No non-guest users to sync workspace role for")
-            return
 
         role = AppRole(
             app_name=Connectors.SLACK_WORKSPACE,

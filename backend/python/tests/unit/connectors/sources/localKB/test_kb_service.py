@@ -48,6 +48,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     MoveDestinationMissing,
 )
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
+from tests.support.config_double import bridge_cas
 
 
 @pytest.fixture(autouse=True)
@@ -149,6 +150,8 @@ def _upload_analysis(*, parent_folder_id=None):
 
 
 from app.connectors.sources.localKB.upload_grant import GrantedDocument  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 
 class _AnyGrant(dict):
@@ -896,6 +899,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         mock_config_service.set_config = AsyncMock(side_effect=record)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is True
@@ -937,6 +941,7 @@ class TestDeleteKnowledgeBase:
         service.graph_provider.get_user_kb_permission = AsyncMock(return_value="OWNER")
         service.graph_provider.delete_connector_instance = AsyncMock()
         mock_config_service.set_config = AsyncMock(return_value=False)
+        bridge_cas(mock_config_service)
 
         result = await service.delete_knowledge_base("kb1", "user1", "org1")
         assert result["success"] is False and result["code"] == 500
@@ -1079,6 +1084,7 @@ class TestDeleteKBStorageCleanup:
         _setup_kb_owner_resolve(service)
         calls = []
         mock_config_service.set_config = AsyncMock(side_effect=lambda key, _v: calls.append(key) or True)
+        bridge_cas(mock_config_service)
         service.graph_provider.delete_connector_instance = AsyncMock(
             side_effect=lambda **kw: calls.append("delete") or {"success": True}
         )
@@ -1936,6 +1942,34 @@ class TestCreateKbPermissions:
         assert result["success"] is True
 
     @pytest.mark.asyncio
+    async def test_names_only_who_gains_access_or_a_new_role(self, service) -> None:
+        """The share notices go to these lists, so a repeat share tells no one."""
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u3": "WRITER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 2})
+        service.update_kb_permission = AsyncMock(return_value={"success": True})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1", "u2", "u3"], ["t1", "t2"], "READER")
+
+        assert result["addedUsers"] == ["u2"]
+        assert result["addedTeams"] == ["t2"]
+        assert result["updatedUsers"] == ["u3"]
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_share_names_no_one(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 0})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1"], ["t1"], "READER")
+
+        assert (result["addedUsers"], result["addedTeams"], result["updatedUsers"]) == ([], [], [])
+
+    @pytest.mark.asyncio
     async def test_an_existing_members_role_changes_only_through_the_guarded_update(self, service) -> None:
         """The write overwrites an existing grant's role, so re-sharing would
         let an owner demote the creator past update_kb_permission's guards."""
@@ -2152,6 +2186,20 @@ class TestUpdateKbPermission:
 
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER")
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_names_only_users_whose_role_changed(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u2": "WRITER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.update_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.update_kb_permission("kb1", "req1", ["u1", "u2"], [], "WRITER")
+
+        assert result["success"] is True
+        assert result["changedUsers"] == ["u1"]
 
     @pytest.mark.asyncio
     async def test_all_targets_skipped(self, service):
@@ -2385,6 +2433,20 @@ class TestRemoveKbPermission:
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_names_only_users_who_had_access(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.remove_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.remove_kb_permission("kb1", "req1", ["u1", "u2"], [])
+
+        assert result["success"] is True
+        assert result["removedUsers"] == ["u1"]
 
     @pytest.mark.asyncio
     async def test_reader_may_remove_only_their_own_permission(self, service: KnowledgeBaseService) -> None:
@@ -3564,7 +3626,7 @@ class TestUploadRecordsPipeline:
     @pytest.mark.asyncio
     async def test_build_upload_file_records_skips_duplicate(self, service):
         service.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(
-            return_value={("report.pdf", "application/pdf")}
+            return_value={("report.pdf", "application/pdf", "")}
         )
         service.graph_provider._normalize_name = lambda n: n
         service.graph_provider._normalized_name_variants_lower = lambda n: [n.lower()]
@@ -3646,7 +3708,7 @@ class TestUploadRecordsPipeline:
 
         stored: set = set()
 
-        async def existing_names(kb_id: str, parent_folder_id: str | None) -> set[tuple[str, str]]:
+        async def existing_names(kb_id: str, parent_folder_id: str | None) -> set[tuple[str, str, str]]:
             await asyncio.sleep(0)
             return set(stored)
 
@@ -3654,7 +3716,7 @@ class TestUploadRecordsPipeline:
             # The commit lands after the other upload has had a chance to read.
             await asyncio.sleep(0.01)
             for record, _ in entities:
-                stored.add((record.record_name.lower(), record.mime_type))
+                stored.add((record.record_name.lower(), record.mime_type, record.extension or ""))
 
         service.graph_provider._fetch_existing_file_names_in_parent = AsyncMock(side_effect=existing_names)
         service.processor_for_kb.return_value.on_new_records = AsyncMock(side_effect=write)
@@ -4021,3 +4083,58 @@ class TestKeepCreator:
         await service._keep_creator(record)
 
         assert record.created_by is None
+
+
+class TestTrashedItemsAnswerLikeMissingOnes:
+    """A folder or record in the trash is opened, renamed, replaced and moved only after a restore."""
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_folders_children_answer_like_an_unknown_folder(self, service) -> None:
+        _setup_writer(service)
+        service.graph_provider.validate_folder_in_kb = _folder_in_trash()
+
+        result = await service.get_folder_children("kb1", "f1", "user1")
+
+        assert result == {"success": False, "code": 404, "reason": "Folder not found in knowledge base"}
+        service.graph_provider.get_folder_children.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_trashed_folder_is_not_renamed(self, service) -> None:
+        _setup_writer(service)
+        service.graph_provider.validate_folder_in_kb = _folder_in_trash()
+
+        result = await service.updateFolder("f1", "kb1", "user1", "New Name")
+
+        assert result == {"success": False, "code": 404, "reason": "Folder not found in knowledge base"}
+        service.processor_for_kb.return_value.on_record_metadata_update.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("file_metadata", [None, {"size": 3}])
+    @pytest.mark.parametrize("stored", [None, {"recordName": "old", "isDeleted": True}])
+    async def test_a_trashed_record_is_not_updated(self, service, file_metadata, stored) -> None:
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_document = AsyncMock(side_effect=[{}, stored])  # the KB, then the record
+
+        result = await service.update_record("user1", "rec1", {"recordName": "new"}, file_metadata)
+
+        assert result == {"success": False, "code": 404, "reason": "Record not found"}
+        service.graph_provider.get_file_record_by_id.assert_not_awaited()
+        service.processor_for_kb.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("current_parent", ["old-parent", "new-folder"])
+    async def test_a_trashed_record_is_not_moved(self, service, current_parent) -> None:
+        """Also not answered as already in place when it is."""
+        _setup_writer(service)
+        service.graph_provider._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1"})
+        service.graph_provider.get_record_parent_info = AsyncMock(return_value={"id": current_parent})
+        service.graph_provider.validate_folder_in_kb = AsyncMock(return_value=True)
+        service.graph_provider.get_document = AsyncMock(
+            side_effect=[{}, {"recordName": "a.pdf", "isDeleted": True}]  # the KB, then the record
+        )
+
+        result = await service.move_record("kb1", "rec1", "new-folder", "user1")
+
+        assert result == {"success": False, "code": 404, "reason": "Record rec1 not found"}
+        service.processor_for_kb.return_value.on_records_moved.assert_not_awaited()

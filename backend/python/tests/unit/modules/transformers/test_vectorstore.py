@@ -9,6 +9,7 @@ from harness_core.testing.virtual_time import on_virtual_time
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
+from tests.support.write_batch import with_write_path_defaults
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -23,7 +24,7 @@ def _make_vectorstore():
     from app.modules.transformers.vectorstore import VectorStore
     from app.services.vector_db.models import VectorDBCapabilities
 
-    mock_vdb = AsyncMock()
+    mock_vdb = with_write_path_defaults(AsyncMock())
     mock_vdb.get_capabilities = MagicMock(return_value=VectorDBCapabilities())
     mock_vdb.get_service_name = MagicMock(return_value="mock")
 
@@ -267,6 +268,22 @@ class TestRecreateRecordsCollection:
 # index_record_summary
 # ===================================================================
 
+def _store_everything_written(vs) -> None:
+    """The writer is the real ``_write_and_verify``: only the chunk writer and the store's answer to "which points exist" are stubbed,
+    so a summary document dropped on the way to the writer fails the test."""
+    vs._process_document_chunks = AsyncMock()
+    vs._existing_ids = AsyncMock(side_effect=lambda _collection, ids: set(ids))
+    vs._still_present = AsyncMock(return_value=True)
+    vs._precision_guard = MagicMock(return_value=MagicMock(capture=AsyncMock(return_value=MagicMock())))
+    vs._ensure_collection = AsyncMock(return_value="coll")
+
+
+def _assert_one_summary_written(vs, summary: str) -> None:
+    vs._process_document_chunks.assert_awaited_once()
+    (documents, *_), _ = vs._process_document_chunks.await_args
+    assert [d.page_content for d in documents] == [summary]
+
+
 class TestIndexRecordSummary:
     """Tests for VectorStore.index_record_summary."""
 
@@ -280,14 +297,14 @@ class TestIndexRecordSummary:
 
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._process_document_chunks = AsyncMock()
+        _store_everything_written(vs)
 
         metadata = SemanticMetadata(summary="A short document summary.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_awaited_once()
         vs.delete_blocks_by_ids.assert_awaited_once()
-        vs._process_document_chunks.assert_awaited_once()
+        _assert_one_summary_written(vs, "A short document summary.")
 
     @pytest.mark.asyncio
     async def test_skips_init_when_embeddings_already_set(self):
@@ -297,13 +314,80 @@ class TestIndexRecordSummary:
         vs.dense_embeddings = MagicMock()
         vs.get_embedding_model_instance = AsyncMock(return_value=False)
         vs.delete_blocks_by_ids = AsyncMock()
-        vs._process_document_chunks = AsyncMock()
+        _store_everything_written(vs)
 
         metadata = SemanticMetadata(summary="Already embedded path.")
         await vs.index_record_summary("rec-1", "vrid-1", "org-1", metadata)
 
         vs.get_embedding_model_instance.assert_not_awaited()
-        vs._process_document_chunks.assert_awaited_once()
+        _assert_one_summary_written(vs, "Already embedded path.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", ["\u200b", "\u2060\ufeff \u200d", " \u200b\n"])
+    async def test_a_summary_with_nothing_to_embed_leaves_the_old_summary_point_alone(self, summary) -> None:
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
+
+        await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary=summary))
+
+        vs.delete_blocks_by_ids.assert_not_awaited()
+        vs._write_and_verify.assert_not_awaited()
+
+    @staticmethod
+    def _lagging_store(vs, *, polls: list[set[str]]) -> None:
+        """The store reports each poll's missing ids in turn (the last one for every later poll), as a replica that catches up or a lost write."""
+        _store_everything_written(vs)
+        vs._poll_until_stored = AsyncMock(side_effect=polls + [polls[-1]] * 5)
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+
+    @pytest.mark.asyncio
+    async def test_a_summary_point_missing_once_is_sent_again_and_the_record_is_indexed(self) -> None:
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        self._lagging_store(vs, polls=[{"point-1"}, set()])
+
+        await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        assert vs._process_document_chunks.await_count == 2
+        first, second = (c.args[0] for c in vs._process_document_chunks.await_args_list)
+        assert [d.page_content for d in first] == [d.page_content for d in second] == ["A real summary."]
+        vs.delete_blocks_by_ids.assert_awaited_once()  # the old point went once: the re-send is a write, not a second replace
+
+    @pytest.mark.asyncio
+    async def test_a_summary_point_still_missing_after_the_re_send_is_an_error_not_an_indexed_record(self) -> None:
+        from app.exceptions.indexing_exceptions import IndexingError
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        self._lagging_store(vs, polls=[{"point-1"}])
+
+        with pytest.raises(IndexingError):
+            await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        assert vs._process_document_chunks.await_count == 2  # one send and one re-send, not a loop
+
+    @pytest.mark.asyncio
+    async def test_the_error_is_raised_after_the_membership_resync_and_the_leak_check(self) -> None:
+        """What changed in the membership while the summary was embedded is applied, and a leak is looked for, even when the point is missing."""
+        from app.exceptions.indexing_exceptions import IndexingError
+        from app.models.blocks import SemanticMetadata
+
+        vs = _make_vectorstore()
+        self._lagging_store(vs, polls=[{"point-1"}])
+        vs._resync_membership_after_write = AsyncMock()
+        vs._check_for_leaks = AsyncMock()
+
+        with pytest.raises(IndexingError):
+            await vs.index_record_summary("rec-1", "vrid-1", "org-1", SemanticMetadata(summary="A real summary."))
+
+        vs._resync_membership_after_write.assert_awaited_once()
+        vs._check_for_leaks.assert_awaited_once()
 
 
 # ===================================================================
@@ -384,6 +468,35 @@ class TestGetEmbeddingModelInstanceConfig:
             await vs.get_embedding_model_instance()
 
         assert vs.base_url == "http://localhost:11434"
+
+    @pytest.mark.asyncio
+    async def test_captures_bedrock_private_runtime_endpoint(self) -> None:
+        """Bedrock image embeddings go to the model's ``endpoint_url`` (an interface VPC endpoint), not the regional
+        host: a deployment that can reach only the private endpoint would otherwise lose every image."""
+        vs = _make_vectorstore()
+        vpce = "https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+        vs.config_service.get_config = AsyncMock(return_value={"embedding": [{
+            "provider": "bedrock",
+            "configuration": {
+                "endpoint_url": vpce,
+                "region": "eu-west-1",
+                "awsAccessKeyId": "AK",
+                "awsAccessSecretKey": "SK",
+                "model": "amazon.titan-embed-image-v1",
+            },
+            "isDefault": True,
+            "isMultimodal": True,
+        }]})
+        vs._initialize_collection = AsyncMock()
+        mock_embed = MagicMock()
+        mock_embed.aembed_query = AsyncMock(return_value=[0.1] * 1024)
+        mock_embed.model_name = "amazon.titan-embed-image-v1"
+
+        with patch("app.utils.llm.get_embedding_model", return_value=mock_embed):
+            await vs.get_embedding_model_instance()
+
+        assert vs.base_url == vpce
+        assert vs._multimodal_provider_config().base_url == vpce
 
     @pytest.mark.asyncio
     async def test_embed_query_failure_raises(self):
@@ -521,9 +634,8 @@ class TestCleanupOrphanedEmbeddings:
             return_value=[{"id": "rec-dup", "md5Checksum": "abc123"}]
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", MagicMock(md5_hash="abc123")
@@ -531,7 +643,7 @@ class TestCleanupOrphanedEmbeddings:
 
         vs.graph_provider.find_duplicate_records.assert_not_called()
         release.assert_awaited_once()
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_duplicates_deletes_embeddings(self):
@@ -557,9 +669,8 @@ class TestCleanupOrphanedEmbeddings:
             md5_hash="abc123",
         )
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1", record
@@ -568,10 +679,7 @@ class TestCleanupOrphanedEmbeddings:
         # Never a raw delete: the graph decides whether any record still names the VRID.
         vs.delete_embeddings.assert_not_awaited()
         release.assert_awaited_once()
-        # Second arg is the locator, not a fixed collection name: the VRID's
-        # collections are derived from its graph records.
-        assert release.await_args.args[1] is vs.collection_locator
-        assert release.await_args.args[3] == "vr-1"
+        assert release.await_args.args == ("org-1", "vr-1")
 
     @pytest.mark.asyncio
     async def test_missing_record_without_md5_releases_virtual_record(self):
@@ -580,9 +688,8 @@ class TestCleanupOrphanedEmbeddings:
         vs.graph_provider.get_document = AsyncMock(return_value=None)
         vs.delete_embeddings = AsyncMock()
 
-        with patch(
-            "app.modules.transformers.vectorstore.rewrite_or_delete_virtual_record",
-            new_callable=AsyncMock,
+        with patch.object(
+            vs, "release_abandoned_virtual_record", new_callable=AsyncMock, create=True,
         ) as release:
             await vs._cleanup_orphaned_embeddings_if_needed(
                 "rec-1", "vr-1", "org-1"
@@ -733,7 +840,7 @@ class TestProcessDocumentChunksBatching:
         vs.embedding_provider = "openai"
         batches = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: batches.append(batch)
+            side_effect=lambda batch, *_, **__: batches.append(batch)
         )
 
         chunks = [
@@ -788,7 +895,7 @@ class TestProcessDocumentChunksBatching:
         vs.embedding_provider = provider
         embedded: list[str] = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: embedded.extend(d.page_content for d in batch)
+            side_effect=lambda batch, *_, **__: embedded.extend(d.page_content for d in batch)
         )
 
         def sentence(block: str, text: str) -> Document:
@@ -1368,6 +1475,20 @@ class TestBuildTextDocuments:
         sentence_points = [d for d in docs if not d.metadata["isBlock"]]
         assert [d.page_content.strip() for d in sentence_points] == sentences
         assert [d.page_content for d in docs if d.metadata["isBlock"]] == [blocks[0].data]
+
+    def test_english_block_in_a_hindi_record_gets_a_point_per_sentence(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One Hindi sentence makes lingua call the record hi; Hindi rules would not end the English sentences."""
+        from app.modules.parsers.text.plain_text_parser import plain_text_to_blocks
+        from app.modules.transformers.vectorstore import _build_text_documents
+        monkeypatch.setenv("EMBED_POINT_POLICY", "A")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_WORDS", "100")
+        monkeypatch.setenv("EMBED_SENTENCE_MIN_ALNUM", "5")
+        sentences = [f"Step {n} checks that the sync agent has finished reading every folder it was given." for n in range(10)]
+        sentences.append("फिर सेवा को दोबारा शुरू करें और लॉग देखें।")
+        blocks = plain_text_to_blocks(" ".join(sentences)).blocks
+        assert len(blocks) == 1 and len(blocks[0].data.split()) > 100
+        docs = _build_text_documents(blocks, "vr-1", "org-1", "hi")
+        assert [d.page_content.strip() for d in docs if not d.metadata["isBlock"]] == sentences
 
     def test_zero_min_words_splits_every_multi_sentence_block(self, monkeypatch):
         from app.models.blocks import Block
@@ -2690,7 +2811,7 @@ class TestRecordSummaryEmbeddingInit:
         vs.dense_embeddings = None
         vs._build_record_summary_document = MagicMock(return_value={"doc": 1})
         vs._bind_membership = AsyncMock(return_value=None)
-        vs._process_document_chunks = AsyncMock()
+        vs._write_and_verify = AsyncMock(return_value=set())
 
         order = []
 
@@ -2729,6 +2850,42 @@ class TestRecordSummaryEmbeddingInit:
             await vs.index_record_summary("rec-1", "vr-1", "org-1", MagicMock())
 
         vs.delete_blocks_by_ids.assert_not_awaited()
+
+
+class TestRecordSummaryMembershipFallback:
+    """The summary point is bound with the record in hand, as the chunk points are in ``apply``."""
+
+    @pytest.mark.asyncio
+    async def test_the_summary_point_carries_the_records_connector_when_the_graph_finds_no_record(self) -> None:
+        from types import SimpleNamespace
+
+        from app.models.blocks import SemanticMetadata
+        from app.services.vector_db.const.const import CONNECTOR_IDS_FIELD
+        from app.services.vector_db.membership import vector_point_payload
+
+        vs = _make_vectorstore()
+        vs.dense_embeddings = MagicMock()
+        vs.delete_blocks_by_ids = AsyncMock()
+        vs._ensure_collection = AsyncMock(return_value="coll")
+        vs._resync_membership_after_write = AsyncMock()
+        vs._check_for_leaks = AsyncMock()
+        # A lagging read or a replayed job: the graph has no record for this virtual record id.
+        vs.graph_provider.get_records_by_virtual_record_id = AsyncMock(return_value=[])
+        record = SimpleNamespace(
+            id="rec-1", org_id="org-1", connector_id="conn-1", connector_name=None,
+            record_group_id=None, root_record_group_id=None,
+        )
+        written: list[dict] = []
+
+        async def _write(_documents, _record_id, _collection) -> set:
+            written.append(vector_point_payload({"orgId": "org-1"}, "summary"))
+            return set()
+
+        vs._write_and_verify = AsyncMock(side_effect=_write)
+
+        await vs.index_record_summary("rec-1", "vr-1", "org-1", SemanticMetadata(summary="A real summary."), record)
+
+        assert [p[CONNECTOR_IDS_FIELD] for p in written] == [["conn-1"]]
 
 
 # ===================================================================
@@ -2770,7 +2927,9 @@ class TestRecordPresenceAcrossBatches:
                 self._docs(10 * _DEFAULT_DOCUMENT_BATCH_SIZE), "rec-1", "test_collection"
             )
 
-        assert vs.vector_db_service.upsert_points.await_count == 10
+        # Ten batches of fifty leave in one flush of 500 points.
+        assert vs.vector_db_service.upsert_points.await_count == 1
+        assert len(vs.vector_db_service.upsert_points.await_args.kwargs["points"]) == 10 * _DEFAULT_DOCUMENT_BATCH_SIZE
         vs.graph_provider.get_document.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -2887,7 +3046,7 @@ class TestTokenBudgetBatches:
         vs.embedding_endpoint = endpoint
         batches: list = []
         vs._embed_and_upsert_documents = AsyncMock(
-            side_effect=lambda batch, *_: batches.append(batch)
+            side_effect=lambda batch, *_, **__: batches.append(batch)
         )
         await vs._process_document_chunks(docs, "rec-1", "test_collection")
         return batches

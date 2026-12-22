@@ -121,6 +121,12 @@ class IssueSecurityContext:
     # Level id -> the people its same-on-every-issue holders name (``level_readers``), None for a level whose members
     # were not read. None when not tracked: then a person is matched to the level by a user holder only.
     level_readers: dict[str, frozenset[tuple[str, str]] | None] | None = None
+    # Data Center lists no level's members, so each leveled issue is granted to the users Jira lists as able to browse
+    # it (``GET /user/permission/search``), read per issue.
+    viewers: bool = False
+    # The emails more than one account of the directory the issues resolve against holds (``shared_emails``), set once per
+    # directory by the connector. None: ``_reads_alone`` reads them from the directory it is given.
+    shared_emails: frozenset[str] | None = None
     # Not read because the install has no licence key: the stored levels and their digests stay as they are.
     unlicensed: bool = False
 
@@ -159,6 +165,9 @@ class IssueSecurityContext:
             if self.level_readers is not None and self.browse_holders:
                 # An OPEN issue grants a member Browse names on it (``_reads_alone``): one leaving the level re-reads it.
                 readers = self.level_readers.get(level_id)
+                if self.shared_emails:
+                    # A grant to an email two accounts hold is withheld: accounts that stop or start sharing one re-read it.
+                    dynamic += ":e" + hashlib.sha256(",".join(sorted(self.shared_emails)).encode()).hexdigest()[:16]
                 dynamic += ":" + ("?" if readers is None else hashlib.sha256(
                     ",".join(sorted(f"{k}={v}" for k, v in readers)).encode()).hexdigest()[:16])
             out[level_id] = f"{digest(static)}.{dynamic}"
@@ -283,6 +292,8 @@ UNREADABLE_ROLES = "roles"
 UNREADABLE_NOT_LISTED = "not_listed"
 UNREADABLE_MEMBERS_UNREAD = "members_unread"
 UNREADABLE_UNCLEAR_404 = "unclear_404"
+UNREADABLE_VIEWERS_PERMISSION = "viewers_permission"
+UNREADABLE_VIEWERS_VERSION = "viewers_version"
 UNREADABLE_TRANSIENT = "transient"
 UNREADABLE_OTHER = "other"
 
@@ -301,6 +312,13 @@ UNREADABLE_REASONS = {
     UNREADABLE_MEMBERS_UNREAD: (
         "Jira does not list who holds each issue security level (Jira Data Center documents no route for it, "
         "and the one read answered with an error)"
+    ),
+    UNREADABLE_VIEWERS_PERMISSION: (
+        "Jira refused to list who may browse each issue (HTTP 403): the connector's account needs the Administer "
+        "Projects permission on the project, or Jira administrator rights"
+    ),
+    UNREADABLE_VIEWERS_VERSION: (
+        "the Jira Data Center version is not one the connector supports, so who may browse each issue is not read"
     ),
     UNREADABLE_TRANSIENT: "Jira did not answer this sync (rate limit, server or network error)",
     UNREADABLE_UNCLEAR_404: (
@@ -559,13 +577,16 @@ def _permissions_for_holder(
     def add_user(email: str | None, account: str | None = None) -> None:
         if not email and not account:
             return
-        key = f"user:{email.lower()}" if email else f"account:{account}"
+        # By account: two accounts sharing an address (Data Center allows it) each keep their grant, and an account the directory
+        # holds no address for still gets one. An address-only grant to an address a grant also names by account is dropped
+        # (``_prefer_named``).
+        key = f"user:{account or email.lower()}"
         if key in seen:
             return
         seen.add(key)
-        # By email, or by the account's source id when the directory holds no email for it (resolved by that id).
-        grants.append(Permission(entity_type=EntityType.USER, email=email or None,
-                                 external_id=None if email else account, type=PermissionType.READ))
+        # The account id lets the processor tell a re-used address's new holder from the deleted account, and resolves an
+        # account without an address.
+        grants.append(Permission(entity_type=EntityType.USER, email=email or None, external_id=account, type=PermissionType.READ))
 
     def add_group(external_id: str | None) -> None:
         if not external_id:
@@ -595,7 +616,8 @@ def _permissions_for_holder(
         email, inactive, account = _holder_user_email(holder, user_by_id)
         if inactive:
             return grants, False, None
-        add_user(email, account)
+        # The account is named only beside an address the directory resolved: outside it, a person gets no grant at all.
+        add_user(email, account or (_account_of(holder.get("user")) or parameter if email else None))
         # A person who resolves to no e-mail is unread, not outside the level.
         return grants, False, None if email or account else HOLDER_USER
 
@@ -610,12 +632,12 @@ def _permissions_for_holder(
 
     if holder_type == HOLDER_REPORTER:
         if not _deactivated(fields.get("reporter")):
-            add_user(reporter_email, reporter_account)
+            add_user(reporter_email, reporter_account or (_account_of(fields.get("reporter")) if reporter_email else None))
         return grants, False, None
 
     if holder_type == HOLDER_ASSIGNEE:
         if not _deactivated(fields.get("assignee")):
-            add_user(assignee_email, assignee_account)
+            add_user(assignee_email, assignee_account or (_account_of(fields.get("assignee")) if assignee_email else None))
         return grants, False, None
 
     if holder_type == HOLDER_PROJECT_LEAD:
@@ -662,11 +684,26 @@ def _permissions_for_holder(
             else:
                 email, inactive, account = _holder_user_email({"user": entry, "parameter": entry.get("accountId")}, user_by_id)
                 if not inactive:
-                    add_user(email, account)
+                    add_user(email, account or (_account_of(entry) if email else None))
                     unresolved = unresolved or not (email or account)
         return grants, False, holder_type if unresolved else None
 
     return grants, False, str(holder_type) if holder_type else "unknown"
+
+
+def _account_of(person: object) -> str | None:
+    """The id a user field names its person by, as the user holder reads it (Cloud ``accountId``, Data Center ``key``)."""
+    if not isinstance(person, dict):
+        return None
+    account = person.get("accountId") or person.get("key")
+    return str(account) if account else None
+
+
+def _prefer_named(grants: list[Permission]) -> list[Permission]:
+    """Without the address-only user grants of an address another grant names by account: one grant per person."""
+    named = {p.email.lower() for p in grants if p.entity_type == EntityType.USER and p.email and p.external_id}
+    return [p for p in grants
+            if not (p.entity_type == EntityType.USER and p.email and not p.external_id and p.email.lower() in named)]
 
 
 def _field_entries(value: object) -> list[dict[str, Any]]:
@@ -712,7 +749,7 @@ def browse_holder_grants(
             reporter_account=reporter_account, assignee_account=assignee_account,
         )
         grants.extend(portion)
-    return grants
+    return _prefer_named(grants)
 
 
 def level_grants(
@@ -750,7 +787,7 @@ def level_grants(
         grants.extend(portion)
         if skipped_type and skipped_type not in skipped:
             skipped.append(skipped_type)
-    return grants, False, skipped
+    return _prefer_named(grants), False, skipped
 
 
 def user_grant_key(email: str | None, account: str | None) -> tuple[str, str]:
@@ -759,17 +796,27 @@ def user_grant_key(email: str | None, account: str | None) -> tuple[str, str]:
                                  external_id=None if email else account, type=PermissionType.READ))
 
 
+def shared_emails(users: dict[str, Any]) -> frozenset[str]:
+    """The emails more than one account of ``users`` holds (an account listed under two keys counts once)."""
+    held_by: dict[str, set[int]] = {}
+    for u in users.values():
+        if email := (getattr(u, "email", None) or "").lower():
+            held_by.setdefault(email, set()).add(id(u))
+    return frozenset(e for e, accounts in held_by.items() if len(accounts) > 1)
+
+
 def level_readers(
     grants: list[Permission], group_members: dict[str, Any], role_members: dict[str, Any],
 ) -> frozenset[tuple[str, str]] | None:
     """The people a level's record group grants (``level_group_grants``), with each group and role expanded to the
-    members the sync read. None when a group or role among them was not read: no one is matched through it."""
+    members the sync read. None when a group or role among them was not read: no one is matched through it. A level that
+    holds ``anyone`` names every reader, whatever its other members are."""
+    if any(grant.entity_type == EntityType.ORG for grant in grants):
+        return frozenset({_ANY_READER})
     keys: set[tuple[str, str]] = set()
     for grant in grants:
         if grant.entity_type == EntityType.USER:
             keys.add(_grant_key(grant))
-        elif grant.entity_type == EntityType.ORG:
-            keys.add(_ANY_READER)
         else:
             members = (group_members if grant.entity_type == EntityType.GROUP else role_members).get(str(grant.external_id))
             if not isinstance(members, list):
@@ -994,7 +1041,11 @@ def _reads_alone(
     readers = context.level_readers.get(level_id) if tracked else None
     if readers is not None:
         named |= readers
-    alone = [g for g in browse if _grant_key(g) in named or (readers is not None and _ANY_READER in readers)]
+    anyone = readers is not None and _ANY_READER in readers
+    # A grant goes to an email, so an email two synced accounts share cannot tell the account Browse names from the one the
+    # level names, nor (with ``anyone``) from an account Browse does not name: that person needs the project.
+    shared = context.shared_emails if context.shared_emails is not None else shared_emails(users)
+    alone = [g for g in browse if (anyone or _grant_key(g) in named) and (g.email or "").lower() not in shared]
     # Not read: someone Browse names may be a member, unless the level has no holder beyond its users.
     unread = tracked and readers is None and len(alone) < len(browse) and any(g.entity_type != EntityType.USER for g in static)
     return alone, unread

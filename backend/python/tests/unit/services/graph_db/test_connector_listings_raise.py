@@ -55,7 +55,7 @@ def _postgres(mode: str) -> PostgresGraphProvider:
     class _Tx:
         async def fetchrow(self, sql: str, *_a: object) -> tuple | None:
             # a server always answers the planner settings read (kg.reader.seeks); every other row is absent
-            return ("on", "on", "on", "on", "off") if "pipeshub:kg.seek_read" in sql else None
+            return ("on", "on", "on", "on", "off", "off", "off", "off", "off", "off") if "pipeshub:kg.seek_on" in sql else None
 
         async def fetch(self, *_a: object) -> list:
             return []

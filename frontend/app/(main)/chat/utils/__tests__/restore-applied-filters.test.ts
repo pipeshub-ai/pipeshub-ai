@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useChatStore } from '@/chat/store';
 import type { AppliedFilterNode, AppliedFilters } from '@/chat/types';
-import { appliedFiltersFromNodes, filtersFromAppliedFilters, restoreAppliedFilters } from '../restore-applied-filters';
+import { appliedFiltersFromNodes, filtersFromAppliedFilters, replayComposerFilters, resendScope, restoreAppliedFilters } from '../restore-applied-filters';
+import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
 
 const node = (id: string, name: string, nodeType: string, connector: string) => ({ id, name, nodeType, connector });
 
@@ -148,5 +149,206 @@ describe('appliedFiltersFromNodes', () => {
       recordGroups: ['group-1'],
       records: ['folder-1', 'file-1'],
     });
+  });
+});
+
+describe('restoreAppliedFilters: an agent chat with no scope of its own', () => {
+  it('opens on the agent\'s own sources when the question carried no scope (an API caller sent no filters)', () => {
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters(undefined, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters(null, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('opens on the agent\'s own sources when every list is empty, as older API questions were stored', () => {
+    useChatStore.getState().setAgentKnowledgeScope({ apps: ['stale'], kb: [] });
+    restoreAppliedFilters({ apps: [], kb: [], recordGroups: [], records: [], recordsExact: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('opens on the agent\'s own sources when the only sources were named with @ in that question', () => {
+    const named = { ...node('eng', 'Engineering Handbook', 'app', 'KB'), mentioned: true };
+    restoreAppliedFilters({ apps: [named], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('keeps a narrowed scope, also one an API caller sent as ids without names', () => {
+    restoreAppliedFilters({ apps: [], kb: [{ id: 'kb-1' } as AppliedFilterNode] }, true);
+    const store = useChatStore.getState();
+    expect(store.agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+    expect(store.collectionNamesCache).not.toHaveProperty('kb-1');
+  });
+
+  it("restores a list the question left out as the agent's own sources of that kind, and an empty one as none", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'] } });
+    try {
+      restoreAppliedFilters({ kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: ['kb-1'] });
+      restoreAppliedFilters({ kb: [] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: [] });
+      restoreAppliedFilters({ apps: [], kb: [{ id: 'kb-1' } as AppliedFilterNode] }, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['kb-1'] });
+      // A selection below app level is the whole scope: a list left out is none, as the server reads it.
+      restoreAppliedFilters({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [], records: ['r-1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
+  it("resends a list an agent question left out as the agent's own (Regenerate, Try again, Ask again), not as none", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'] } });
+    try {
+      const partial = { kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters;
+      expect(resendScope(partial, true)).toEqual({ apps: ['jira-1'], kb: ['kb-1'] });
+      expect(resendScope({ apps: [], kb: [] }, true)).toEqual({ apps: [], kb: [] });
+      expect(resendScope(partial, false)).toEqual({ apps: [], kb: ['kb-1'] });
+      expect(resendScope({ records: [{ id: 'r-1' }] } as unknown as AppliedFilters, true)).toEqual({ apps: [], kb: [], records: ['r-1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
+  it("inherits a left-out list with the nodes its limited sources are searched as, and only those of that kind", () => {
+    useChatStore.setState({
+      agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['kb-9'], recordGroups: ['kb-folder'], records: ['drive-r1'] },
+      agentChatConnectors: [{ id: 'drive-r1', label: 'Plan.docx', connectorKind: 'DRIVE', source: { id: 'drive-1', label: 'Drive', kind: 'DRIVE' } }],
+      agentKnowledgeCollectionRows: [{ id: 'kb-folder', name: 'Specs', nodeType: 'folder', source: { id: 'kb-7', label: 'Wiki', kind: 'KB' } }],
+    });
+    try {
+      restoreAppliedFilters({ kb: [{ id: 'kb-1' }] } as unknown as AppliedFilters, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: ['jira-1'], kb: ['kb-1'], records: ['drive-r1'] });
+      expect(resendScope({ apps: [{ id: 'jira-1' }] } as unknown as AppliedFilters, true)).toEqual({
+        apps: ['jira-1'],
+        kb: ['kb-9'],
+        recordGroups: ['kb-folder'],
+      });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] }, agentChatConnectors: [], agentKnowledgeCollectionRows: [] });
+    }
+  });
+
+  it("reads the agent's collections sent under apps as its kb, so no other collection is added", () => {
+    useChatStore.setState({ agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['K1', 'K2'] } });
+    try {
+      const sent = { apps: [{ id: 'K1' }] } as unknown as AppliedFilters;
+      restoreAppliedFilters(sent, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['K1'] });
+      expect(resendScope(sent, true)).toEqual({ apps: [], kb: ['K1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] } });
+    }
+  });
+
+  it('reads a limited collection sent under apps as kb too, adding no other collection or folder', () => {
+    useChatStore.setState({
+      agentKnowledgeDefaults: { apps: ['jira-1'], kb: ['K2'], records: ['F'] },
+      agentKnowledgeCollectionRows: [
+        { id: 'F', name: 'Specs', nodeType: 'folder', source: { id: 'K1', label: 'Wiki', kind: 'KB' } },
+        { id: 'K2', name: 'Handbook' },
+      ],
+    });
+    try {
+      const sent = { apps: [{ id: 'K1' }] } as unknown as AppliedFilters;
+      restoreAppliedFilters(sent, true);
+      expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: ['K1'] });
+      expect(resendScope(sent, true)).toEqual({ apps: [], kb: ['K1'] });
+    } finally {
+      useChatStore.setState({ agentKnowledgeDefaults: { apps: [], kb: [] }, agentKnowledgeCollectionRows: [] });
+    }
+  });
+
+  it('keeps a newer question sent with every source off as none; only an older row reopens on the agent\'s', () => {
+    restoreAppliedFilters({ apps: [], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });
+    restoreAppliedFilters({ apps: [], kb: [], recordGroups: [], records: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toBeNull();
+  });
+
+  it('keeps a shared chat narrowed to sources the viewer cannot read narrowed, not widened to the agent\'s', () => {
+    const restricted = { redacted: true, reason: 'no_access', name: 'Restricted source' } as unknown as AppliedFilterNode;
+    restoreAppliedFilters({ apps: [restricted], kb: [] }, true);
+    expect(useChatStore.getState().agentKnowledgeScope).toEqual({ apps: [], kb: [] });
+  });
+
+  it('leaves the composer filters of a chat without an agent alone when the question carried no scope', () => {
+    useChatStore.getState().setFilters({ apps: ['jira-1'], kb: [] });
+    restoreAppliedFilters(undefined, false);
+    expect(useChatStore.getState().settings.filters.apps).toEqual(['jira-1']);
+  });
+});
+
+describe('replayComposerFilters (TS-UIC-05)', () => {
+  const composer = () => useComposerFiltersStore.getState();
+  const everyone = () => true;
+  beforeEach(() => useComposerFiltersStore.setState({ bySlot: {} }));
+
+  it('replays the latest question as chips', () => {
+    replayComposerFilters('s1', [
+      { messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } },
+      { messageType: 'bot_response' },
+      {
+        messageType: 'user_query',
+        appliedFilters: {
+          apps: [],
+          kb: [],
+          people: [{ roles: ['author'], ids: ['u-priya'], labels: ['Priya Shah'] }],
+        },
+      },
+      { messageType: 'bot_response' },
+    ], everyone);
+    expect(composer().get('s1').people).toEqual([{ id: 'u-priya', name: 'Priya Shah' }]);
+  });
+
+  it("a card's reply does not replace the filters of the question it answers", () => {
+    replayComposerFilters('s1', [
+      { messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } },
+      { messageType: 'bot_response' },
+      { messageType: 'user_query', content: 'User selections: Q3' },
+      { messageType: 'user_query', content: 'Tool approval: approve' },
+    ], everyone);
+    expect(composer().get('s1').people).toEqual([{ id: 'u-arjun', name: 'Arjun Rao' }]);
+  });
+
+  it('a latest question without filters replays none, even if an earlier one had them', () => {
+    replayComposerFilters('s1', [
+      { messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } },
+      { messageType: 'user_query' },
+    ], everyone);
+    expect(composer().get('s1').people).toEqual([]);
+  });
+
+  it("another person's shared turn (people removed by the server) replays no filter", () => {
+    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [] } }], everyone);
+    expect(composer().get('s1').people).toEqual([]);
+  });
+
+  it('replays into the slot it was given only', () => {
+    replayComposerFilters('s1', [{ messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['u-arjun'], labels: ['Arjun Rao'] }] } }], everyone);
+    expect(composer().get('s2').people).toEqual([]);
+  });
+
+  it("replays the viewer's own latest question, not a newer one another person asked", () => {
+    const people = (id: string) => [{ roles: ['author'], ids: [id], labels: [id] }];
+    replayComposerFilters(
+      's1',
+      [
+        { _id: 'q1', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: people('mine') } },
+        { _id: 'q2', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: people('theirs') } },
+      ],
+      (msg) => msg._id === 'q1',
+    );
+    expect(composer().get('s1').people).toEqual([{ id: 'mine', name: 'mine' }]);
+  });
+
+  it('replays nothing when none of the questions is the viewer\'s own', () => {
+    replayComposerFilters(
+      's1',
+      [{ _id: 'q2', messageType: 'user_query', appliedFilters: { apps: [], kb: [], people: [{ roles: ['author'], ids: ['theirs'], labels: ['theirs'] }] } }],
+      () => false,
+    );
+    expect(composer().get('s1').people).toEqual([]);
   });
 });

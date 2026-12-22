@@ -19,7 +19,7 @@ Section 3 is the contract every change must keep; the tests in §7 enforce it.
 ```mermaid
 flowchart LR
   UI[Web UI / API] --> Node[Node API<br/>formatPreviousConversations]
-  Node -->|previousConversations<br/>failed / stopped turns marked| Route[Python route<br/>/chat/stream, agent routes]
+  Node -->|previousConversations<br/>failed / stopped / removed turns marked| Route[Python route<br/>/chat/stream, agent routes]
   Route --> Factory[PipesHubAgentFactory.create]
   Factory -->|mode != quick| Intent[intent: interpretation only]
   Factory --> Window[HistoryWindow<br/>bounded replay, ≤30% of budget]
@@ -83,24 +83,40 @@ At 8K with 4K-char results the summariser ran 26 times before and 16 after.
 | I5 | Shaping is deterministic, and a sent prefix stays stable unless budget pressure forces a change; that change comes in batches (§2). |
 | I6 | A request fits the window, or the call stops with `ContextBudgetExceeded`. `Agent.step` ends the run without a model call, and the user sees `request_too_large` ("This conversation is too long…"). |
 | I7 | Protected content is never summarised or shortened. That covers the current request, `pinned` messages, system messages, and tool groups of the profile's `protected_tools` (`fetch_record`, web search/fetch, plans). Citations resolve only to content shown in the current request. |
-| I8 | Replayed history is bounded and faithful: failed and stopped turns are marked, and attachments are budgeted. |
+| I8 | Replayed history is bounded and faithful: failed, stopped and removed turns are marked, and attachments are budgeted. |
 | I9 | Every layer that acts logs one INFO line: layer, action, tokens before→after, low-water mark, run_id, turn, budget. Repairs log at ERROR (`context_invariant_repaired`). Logs never carry content. |
+
+**Durable notes** (`harness_core/context/notes.py`, context compiler only). A host's `HostBands.notes` are journaled once as text, where they first apply. `HostBands.resolved_notes` are journaled as `context.noted` with a key, references and a hash, never text; every request asks the kernel's `NoteResolver` for the references' text, so a reference it no longer answers for renders as a marker at the next request. A key is journaled again only when its hash changes or a compaction covered it; the earlier note of that key then renders as replaced, and a summary never reads a resolved note's text. A run takes the per-request tail instead (journaling nothing) when it is pinned below fold version 9 or its claim does not name `resolved_notes`, which Node names only while every live worker advertises the feature: one worker that cannot fold the event would strand every run of the session. Only the notes a run renders are resolved (never another participant's, never an earlier run's in answers-only or pinned history). A resolver error renders every item as unavailable and the run goes on; a malformed note is dropped with a marker before any model call. A note's message carries its references (`UserMessage.note_refs`, never serialised). Every trace sink that receives that in-process message (Opik, and the Model Gateway's GenAI content for in-process callers) and the run's final transcript keep the references, never the text. The tag does not survive a wire hop: a request that reaches the Model Gateway as HTTP JSON (an engine's) carries plain text, so before engines are given resolved notes the references must travel beside it, or content capture must stay off for those calls.
 
 **Protection** (`context/protection.py`) goes by role, not position.
 - The current request is the last user message the loop did not inject.
 - History is seeded oldest-first ahead of it. Protecting "the first message" therefore protected the conversation's *first* question, and let the current one be summarised away (the 2026-10 multi-turn drift incident, §8).
 - `compactable_runs` splits the list around protected messages, and layers compact each run in place.
 
+### Private AI modes
+
+In a Private mode (`app/agents/chat_modes/private_mode.py::ChatProfile`, read once per turn from the mode resolver) a chat turn keeps I1–I9 and changes its layout so a local server can reuse its prompt cache:
+
+- **System prompt.** The `compact` profile (CPU) sends `compact_prompt.COMPACT_SYSTEM_PROMPT`: fixed text, the same bytes for every org, user, conversation and turn. Nothing about the person, the time or the request goes in it. The org's custom instructions follow it as a `## Workspace instructions` block, cut to 300 estimated tokens (`compact_prompt.custom_instructions_cut` logs the counts). Other profiles keep `PipesHubPromptBuilder`.
+- **Agents.** Where the mode turns agents off, a built agent's turn is refused (403 `AI_MODE_AGENTS_OFF`); the assistant's agent mode on the agent route (the web chat, the OpenAI-compatible API) is served as the quick search above. A durable run in any Private mode is refused (`AI_MODE_DURABLE_RUNS_OFF`).
+- **Tools.** The profile's allowlist (`PROFILE_TOOLS`): `compact` grants the knowledge search and `fetch_record` only, with short schemas (`CompactSchemaTool`); the tools validate and run as themselves.
+- **Earlier turns** (`chat_modes/private_history.py`, replacing `history_window.plan_history`): only questions and answers, exactly as Node's per-viewer history gives them. No earlier evidence, tool calls or results, attachment text or notes is replayed, and no reduced or omitted-turn note is written. When the kept turns pass `budget.history_tokens`, whole oldest turns are dropped down to `budget.history_low_tokens`; between those cuts the prompt only grows. The rule follows from the conversation alone, so every request sees the same cut. No model is called.
+- **This turn.** Evidence is retrieved for the person asking now, also on a follow-up (the retrieval query is the previous question plus this one, with no rewrite). It goes into the current request as `<doc id="refN" title="…">` elements after the person's words (`goal.attachment_text`), within `budget.evidence_tokens`; the system prompt gains nothing per turn.
+- **Citations.** Only ids of this turn's evidence are kept (`evidence.accept_turn_citations`, run before `normalize_citations_and_chunks`): any other link keeps its words and loses its target, and a bare id or URL outside the set is removed.
+- **Side calls** the mode turns off (grep generation, the `/search` rewrite and expansion, the LLM summariser of L7) do not run; their deterministic fallbacks do.
+- A tool call a local model writes as text is read as a call only when it is the whole reply, offered, valid, names only records shown, and does not occur in the model's input (`text_tool_calls.py`).
+- **Thinking** is off unless the asker picked a reasoning effort (a local model's factory sends `none` otherwise). With one, the local model wire turns it on for that request only, capped on the server (`thinking_budget_tokens` from `budget.thinking_tokens`), with the answer's own `max_tokens` on top (`ai_mode/local_wire.py::_apply_thinking`). It streams as reasoning, is stored as the answer's `reasoning`, and is never replayed: earlier turns are questions and answers only. A thinking request renders a different system turn on Gemma (its thinking switch), so it reuses no cached prefix and is never the prefix slots are warmed with.
+
 ## 4. One turn, end to end
 
-1. **Node** (`formatPreviousConversations`) sends the saved rows. A failed turn becomes `{role: bot_response, content: "", status: failed}`, and a stopped answer carries `status: stopped`.
+1. **Node** (`formatPreviousConversations`) sends the saved rows. A failed turn becomes `{role: bot_response, content: "", status: failed}`, and a stopped answer carries `status: stopped`. An answer removed because a file it used was deleted (`sourceRemoved` on the row) goes as `{role: bot_response, content: "", status: source_removed}`, and `turn_outcome.replayed_answer` gives the model only its marker (the answer is gone; do not rely on it or reconstruct it), never an empty answer or any text that reached it.
 2. **Factory.**
    - In non-`quick` modes the intent step produces an **interpretation**. It goes into the system prompt as "How the request was interpreted" and never replaces the person's words.
    - The goal carries `user_message` (verbatim), `interpretation` and `attachment_text`.
 3. **HistoryWindow** (`agents/agent_loop/history_window.py`).
    - Replays at most `HISTORY_SHARE = 0.30` of the message budget.
    - The newest exchanges stay whole; older ones are reduced to the question, the opening of the answer and the tools used. The rest are dropped behind one note.
-   - Placeholders close failed, stopped or unanswered turns, so two human turns are never adjacent.
+   - Placeholders close failed, stopped, removed or unanswered turns, so two human turns are never adjacent.
    - Earlier attachments render within half the history share; cut records name `knowledgegraph__fetch_record`.
 4. **Current-turn attachments** render within `CURRENT_ATTACHMENT_SHARE = 0.40` of the budget, minus the person's words. Their images go through the request's `ImageAdmission` and are tagged `user_attached`, so the transport image cap keeps them before fetched figures.
 5. **`Agent.run`** adds `goal.request_text()` as the current `UserMessage`.
@@ -135,6 +151,7 @@ At 8K with 4K-char results the summariser ran 26 times before and 16 after.
 | Wire format | `tests/unit/agents/agent_loop/transports/test_provider_payloads.py` (every provider) |
 | Route end-to-end (scripted model) | `tests/integration/test_multi_turn_context_e2e.py` |
 | Live | `integration-tests/ai_agents/integration_test_multi_turn_context_live.py` (40K window, long manuals, Agent Builder and universal assistant) |
+| Private modes | `tests/integration/test_private_chat_turn_e2e.py` (layout, size, history, citations, conversation binding), `tests/integration/test_chat_turn_layout_golden.py` (no mode: byte-identical), `tests/unit/agents/chat_modes/test_private_history.py`, `test_evidence.py` |
 
 A change to a layer must keep `test_protected_messages.py` and the scenario properties green. A new layer must be added in `build_context_pipeline` and in `OPTIONAL_LAYERS`, not wired by hand.
 

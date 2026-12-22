@@ -113,6 +113,7 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'PATCH /api/v1/configurationManager/metricsCollection/pushInterval': PLATFORM,
   'PATCH /api/v1/configurationManager/metricsCollection/serverUrl': PLATFORM,
   'POST /api/v1/mcp-servers/instances': CPD7,
+  'POST /api/v1/mcp-servers/instances/delete-unreadable': CPD7,
   'PUT /api/v1/mcp-servers/instances/:instanceId': CPD7,
   'DELETE /api/v1/mcp-servers/instances/:instanceId': CPD7,
   'PUT /api/v1/mcp-servers/instances/:instanceId/logo': CPD7,
@@ -151,7 +152,11 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'POST /api/v1/skills/candidates/:candidateId/approve': CPD9,
   'POST /api/v1/skills/candidates/:candidateId/reject': CPD9,
   'POST /api/v1/skills/import/finalize': SKILLS,
+  'POST /api/v1/skills/import/npm/save': SKILLS,
+  'POST /api/v1/skills/import/url/save': SKILLS,
+  'POST /api/v1/skills/import/upload/save': SKILLS,
   'POST /api/v1/skills': SKILLS,
+  'POST /api/v1/skills/with-files': SKILLS,
   'PUT /api/v1/skills/:name': SKILLS,
   'PATCH /api/v1/skills/:name/body': SKILLS,
   'POST /api/v1/skills/:name/rename': SKILLS,
@@ -162,7 +167,9 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'POST /api/v1/skills/:name/rollback': SKILLS,
   'POST /api/v1/skills/:name/publish': SKILLS,
   'PUT /api/v1/skills/:name/resource': SKILLS,
+  'PUT /api/v1/skills/:name/resource/file': SKILLS,
   'DELETE /api/v1/skills/:name/resource': SKILLS,
+  'POST /api/v1/skills/_transfer': SKILLS,
 };
 
 interface RouteLayer {

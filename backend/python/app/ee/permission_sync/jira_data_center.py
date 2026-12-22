@@ -5,13 +5,15 @@
 
 """Jira Data Center: reading who may see what from Jira.
 
-Project permission schemes, groups with their members, project roles and leads, and issue security levels.
+Project permission schemes, groups with their members, project roles and leads, issue security levels and comment
+restrictions.
 The free connector keeps listing and syncing projects and issues and calls these methods; without a licence
 key a company-wide connector reads none of this (the processor's licence gate).
 """
 
 import json
 from collections.abc import Awaitable, Callable
+from itertools import groupby
 from typing import Any, NamedTuple, Optional
 
 import httpx  # type: ignore
@@ -24,17 +26,21 @@ from app.connectors.core.base.connector.failure_notices import ReconnectRequired
 from app.connectors.sources.atlassian.core.read_outcome import (
     StoredAccessReadError,
 )
+from app.connectors.utils.record_ids import new_record_id
+from app.ee.permission_sync.jira_comment_access import (
+    COMMENT_RECORD_PREFIX,
+    is_restricted_comment,
+)
 from app.ee.permission_sync.jira_issue_security import (
     BROWSE_ISSUE_HOLDER_TYPES,
     UNREADABLE_REASONS,
+    UNREADABLE_VIEWERS_PERMISSION,
     IssueSecurityContext,
     SchemeKnowledge,
     browse_issue_holders,
     classify_scheme_response,
-    collect_paged_values,
     custom_field_ids_from_members,
     http_status_is_transient,
-    index_members,
     pre_walk_marker,
     refuses_a_scope,
     roles_for_levels,
@@ -45,7 +51,12 @@ from app.models.entities import (
     AppRole,
     AppUser,
     AppUserGroup,
+    CommentRecord,
+    MimeTypes,
+    OriginTypes,
     Record,
+    RecordGroupType,
+    RecordType,
     TicketRecord,
     get_epoch_timestamp_in_ms,
 )
@@ -69,6 +80,11 @@ def _browse_holders_of(answer: object) -> list[dict[str, Any]] | None:
 
 
 GROUPS_PICKER_MAX: int = 1000  # maxResults for GET /rest/api/2/groups/picker
+# GET /user/permission/search: "The maximum allowed value is 100 (The combination of maxResults and startAt is limited to
+# the first 100 results)" from 10.6 (10.3 allows 1000; 10.2, 10.4 and 10.5 say nothing), so 100 on every version, and a full
+# page is split along the synced usernames (``_issue_viewers``). BROWSE_PROJECTS is the built-in key of Browse Projects.
+VIEWER_PAGE: int = 100
+BROWSE_PERMISSION: str = "BROWSE_PROJECTS"
 
 
 class GroupPickerPage(NamedTuple):
@@ -275,7 +291,9 @@ class JiraDataCenterPermissionsMixin:
                         status=scheme_response.status,
                         stage="permission scheme",
                     )
-                self.logger.warning(f"Failed to fetch permission scheme for {project_key}: {scheme_response.text()}")
+                self.logger.warning(
+                    "Failed to fetch permission scheme for %s: HTTP %s", project_key, scheme_response.status,
+                )
                 return None
 
             scheme_id = scheme_response.json().get("id")
@@ -306,9 +324,9 @@ class JiraDataCenterPermissionsMixin:
                         stage=f"permission grants (scheme {scheme_id})",
                     )
                 self.logger.warning(
-                    "Failed to fetch permission grants for scheme %s: %s",
+                    "Failed to fetch permission grants for scheme %s: HTTP %s",
                     scheme_id,
-                    grants_response.text(),
+                    grants_response.status,
                 )
                 return None
 
@@ -412,15 +430,16 @@ class JiraDataCenterPermissionsMixin:
 
                 elif holder_type == "user" and holder_param:
                     # Only an account in the synced directory is granted, never one an inline holder email names: that
-                    # may be an account withdrawn this sync. The holder's "user" bean is an expandable element
-                    # (https://docs.atlassian.com/software/jira/docs/api/REST/9.12.0/#api/2/permissionscheme-getPermissionSchemeGrants,
-                    # "expand":"user,group,projectRole,field,all"), and this read does not expand. The parameter is the
-                    # user key on every supported release, never a username (which another account may hold once
-                    # renamed): Jira stores "the userkey, not the username"
-                    # (https://developer.atlassian.com/server/jira/platform/renamable-users-in-jira-6-0/), and the
-                    # single-user grant reads its argument as a "user key string" in the Java API of 8.5.0, 9.12.0,
-                    # 10.3.0 and 11.0.0 (e.g. https://docs.atlassian.com/software/jira/docs/api/11.0.0/com/atlassian/jira/security/type/SingleUser.html).
-                    listed = (user_by_key or {}).get(holder_param)
+                    # may be an account withdrawn this sync. Data Center names the user by username here (a live 10.3
+                    # server answers {"type": "user", "parameter": "outsider"} for the account keyed JIRAUSER10106, and
+                    # PermissionHolderBean's example is "parameter": "admin" in the 10.2 to 11.3 specifications), and the
+                    # read does not expand the holder's "user" bean. A username is read first; a key only when the list,
+                    # read in full, has no account of that username, since a legacy key can be another account's
+                    # current username (https://developer.atlassian.com/server/jira/platform/renamable-users-in-jira-6-0/).
+                    key = self._dc_name_to_source_id.get(holder_param.lower())
+                    if key is None and self._directory_read_complete():
+                        key = holder_param
+                    listed = (user_by_key or {}).get(key) if key else None
                     resolved_email = listed.email if listed else None
                     if resolved_email:
                         permissions.append(Permission(
@@ -429,7 +448,7 @@ class JiraDataCenterPermissionsMixin:
                             type=PermissionType.READ
                         ))
                     else:
-                        self.logger.debug(f"  {project_key}: User permission skipped - cannot resolve a user key")
+                        self.logger.debug(f"  {project_key}: User permission skipped - cannot resolve a user holder")
 
                 elif holder_type == "anyone":
                     # All authenticated users have access handle public condition
@@ -598,6 +617,7 @@ class JiraDataCenterPermissionsMixin:
             if user_groups_batch:
                 for entry in user_groups_batch:
                     await self.data_entities_processor.on_new_user_groups([entry])
+                    self._principals_stored[("user_group", entry[0].source_user_group_id)] = True
             else:
                 self.logger.info("No groups with valid members to sync")
 
@@ -630,11 +650,7 @@ class JiraDataCenterPermissionsMixin:
             )
 
             if response.status != HttpStatusCode.OK.value:
-                self.logger.warning(
-                    "DC /groups/picker failed (%s): %s",
-                    response.status,
-                    response.text()[:300],
-                )
+                self.logger.warning("DC /groups/picker failed (HTTP %s)", response.status)
                 if response.status == HttpStatusCode.FORBIDDEN.value:
                     await self._notify_group_sync_failed()
                 # The groups are unknown, so on a refusal every project's stored grants, and the
@@ -809,10 +825,22 @@ class JiraDataCenterPermissionsMixin:
                             continue
 
                         role_data = role_response.json()
-                        actors = role_data.get("actors", [])
+                        actors = role_data.get("actors") if isinstance(role_data, dict) else None
+                        if not isinstance(actors, list):
+                            # ProjectRoleBean lists ``actors``: without the list the members are unread, not none, so the
+                            # stored ones stay.
+                            self.logger.warning(f"  {project_key}: role {role_name} answered without its actors")
+                            self._note_unread(None)
+                            role_detail_failed = True
+                            continue
 
                         # Extract available fields from role_data
                         role_name_display = role_data.get("name", role_name)
+                        if isinstance(role_data.get("name"), str):
+                            # A restricted comment names its role by name (ProjectRoleBean ``name``, 10.2 to 11.3
+                            # specs). Roles are defined for the whole site, so one project's read names it for all; the
+                            # id is the one the role is synced under.
+                            self._role_ids[role_data["name"]] = role_id
 
                         # Build AppRole with external_id matching Permission format
                         app_role = AppRole(
@@ -943,6 +971,7 @@ class JiraDataCenterPermissionsMixin:
         # Step 4: Sync all roles in batch
         if roles_to_sync:
             await self.data_entities_processor.on_new_app_roles(roles_to_sync)
+            self._principals_stored.update({("role", role.source_role_id): True for role, _ in roles_to_sync})
             self.logger.info(
                 f"Synced {total_roles} project roles with {total_members} direct user members"
             )
@@ -1060,14 +1089,10 @@ class JiraDataCenterPermissionsMixin:
             body = None
         return response.status, body if isinstance(body, dict) else None
 
-    async def _load_issue_security(self, project_key: str, *, cached: bool = True) -> IssueSecurityContext:
-        """Read the project's issue security scheme and its level members.
-
-        Two calls per project, and one members read per distinct scheme per sync. A read that
-        fails leaves ``knowledge`` UNKNOWN (``defer_checkpoint`` when it may succeed on retry),
-        so a leveled issue is closed rather than opened to the project. ``cached=False`` reads
-        the members afresh and leaves the sync's cache alone (a reindex runs between syncs).
-        """
+    async def _load_issue_security(self, project_key: str) -> IssueSecurityContext:
+        """Read the project's issue security scheme and its levels. A read that fails leaves ``knowledge`` UNKNOWN
+        (``defer_checkpoint`` when it may succeed on retry), so a leveled issue is closed rather than opened to the
+        project. Who reads a leveled issue is read per issue (``viewers``)."""
         if not self._enforces_issue_security:
             return IssueSecurityContext(knowledge=SchemeKnowledge.NONE, enforce=False)
         if await self._copies_no_source_access():
@@ -1096,42 +1121,17 @@ class JiraDataCenterPermissionsMixin:
         if scheme_has_no_levels(body):
             context.members_readable = True
             return context
-        members = self._scheme_members.get(scheme_id) if cached else None
-        if members is None:
-            async def fetch_page(start_at: int) -> tuple[int, dict[str, Any] | None]:
-                return await self._security_read(
-                    lambda ds: ds.get_issue_security_level_members_v2(
-                        issueSecuritySchemeId=scheme_id, startAt=start_at, maxResults=100,
-                        expand="user,group,projectRole",
-                    ),
-                    f"the issue security level members of scheme {scheme_id}",
-                )
-
-            members_status, values = await collect_paged_values(fetch_page)
-            if values is None:
-                # This route is not in Data Center's documented REST API (10.3 and 11.2 document only
-                # /issuesecurityschemes, /issuesecurityschemes/{id}, /project/{key}/issuesecuritylevelscheme,
-                # /project/{key}/securitylevel and /securitylevel/{id}; https://developer.atlassian.com/server/jira/platform/rest/v11002/),
-                # so no answer of it is lasting: stored grants are kept and the read is retried.
-                context.defer_checkpoint = True
-                context.read_status = members_status
-                return context  # members_readable stays False: leveled issues are closed
-            members = (True, index_members(self._groups_by_name(values)))
-            if cached:
-                self._scheme_members[scheme_id] = members
-        context.members_readable, context.members_by_level = members
-        context.custom_field_ids = custom_field_ids_from_members(context.members_by_level)
-        return context
-
-    @staticmethod
-    def _groups_by_name(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Data Center stores a group under its name, which a group holder carries in ``parameter``."""
-        return [
-            {**row, "holder": {**row["holder"], "value": row["holder"]["parameter"]}}
-            if isinstance(row.get("holder"), dict) and row["holder"].get("type") == "group"
-            and row["holder"].get("parameter") else row
-            for row in rows
-        ]
+        # No route lists a level's members on Data Center: 10.2 to 11.3 document only /issuesecurityschemes,
+        # /issuesecurityschemes/{id}, /project/{key}/issuesecuritylevelscheme, /project/{key}/securitylevel and
+        # /securitylevel/{id}, none of which names them, and a live 10.3 answers 404 for /issuesecurityschemes/{id}/members
+        # (https://dac-static.atlassian.com/server/jira/platform/jira_software_dc_11003_swagger.v3.json). So on a supported
+        # version each leveled issue is granted to the users Jira lists as able to browse it (``_issue_viewers``).
+        context.level_names = {
+            str(level["id"]): str(level.get("name") or level["id"])
+            for level in (body or {}).get("levels") or [] if isinstance(level, dict) and level.get("id") is not None
+        }
+        context.viewers = self._dc_profile.supported
+        return context  # members_readable stays False: a leveled issue its viewers do not grant is closed
 
     async def _read_level_roles(self) -> None:
         """The role list security levels apply this sync (``roles_for_levels``): the one read, or the last one kept."""
@@ -1220,6 +1220,121 @@ class JiraDataCenterPermissionsMixin:
                 message=" ".join(lines),
             )
 
+    async def _viewers_page(self, issue_key: str, username: str | None) -> tuple[int, list[dict[str, Any]] | None]:
+        """One page of the active users with Browse Projects on the issue whose username, name or email matches
+        ``username`` (all of them when None): ``(status, users)``, users None when the page is not a list of users."""
+        async def op() -> HTTPResponse:
+            return await (await self._get_fresh_datasource()).find_users_with_permissions_v2(
+                permissions=BROWSE_PERMISSION, issueKey=issue_key, username=username, startAt=0, maxResults=VIEWER_PAGE)
+
+        try:
+            response = await call_with_retry(op, logger=self.logger, label=f"who may browse {issue_key}")
+        except httpx.HTTPStatusError as e:
+            return e.response.status_code, None
+        except httpx.HTTPError as e:
+            self.logger.warning("Could not read who may browse %s: %s", issue_key, e)
+            return 0, None
+        if response.status != HttpStatusCode.OK.value:
+            return response.status, None
+        try:
+            body = response.json()
+        except Exception:
+            body = None
+        ok = isinstance(body, list) and all(isinstance(u, dict) and isinstance(u.get("name") or "", str) for u in body)
+        return response.status, body if ok else None
+
+    async def _issue_viewers(self, issue_key: str, usernames: list[str]) -> tuple[int, list[dict[str, Any]] | None]:
+        """The users Jira lists as able to browse the issue (Browse Projects there, its security level applied):
+        ``(status, users)``, users None when a read failed. Every user a page lists has the permission, so a page is never
+        read as wider than it is. A full page is split along ``usernames`` (the synced accounts, the only ones a grant can
+        name): the filter is asked for each prefix they share until a page is not full. An account whose own username
+        still fills a page and is not on it is not granted (fewer readers, never more); so is a synced account whose
+        username is not known, unless a page read lists it. A full page with no username at all to split on is unread: the first
+        page alone would leave out viewers past it. Any split page that cannot be read makes the whole read unread."""
+        status, first = await self._viewers_page(issue_key, None)
+        if first is None or len(first) < VIEWER_PAGE:
+            return status, first
+        if not usernames:
+            self.logger.warning(f"Issue {issue_key}: {VIEWER_PAGE} or more users may browse it and no synced username is "
+                                "known to split them by, so who may is not read")
+            return status, None
+        found = {str(u.get("name") or "").lower(): u for u in first}
+        missed: list[str] = []
+
+        async def split(prefix: str, names: list[str]) -> int:
+            status, rows = await self._viewers_page(issue_key, prefix)
+            if rows is None:
+                return status if status != HttpStatusCode.OK.value else 0  # a 200 that is not a page of users is no answer
+            # Everyone a page lists may browse it, those this split does not ask about too (an account with no known name).
+            found.update((str(u.get("name") or "").lower(), u) for u in rows)
+            rest = [n for n in names if n not in found]
+            if len(rows) < VIEWER_PAGE:
+                return HttpStatusCode.OK.value
+            if prefix in rest:
+                missed.append(prefix)
+            for _, group in groupby((n for n in rest if n != prefix), key=lambda n: n[len(prefix)]):
+                names = list(group)
+                if (status := await split(names[0][:len(prefix) + 1], names)) != HttpStatusCode.OK.value:
+                    return status
+            return HttpStatusCode.OK.value
+
+        for _, group in groupby(sorted(n for n in set(usernames) if n and n not in found), key=lambda n: n[0]):
+            names = list(group)
+            if (status := await split(names[0][0], names)) != HttpStatusCode.OK.value:
+                return status, None
+        if missed:
+            self.logger.warning(
+                f"Issue {issue_key}: more than {VIEWER_PAGE} users match the usernames {missed}; those not listed are not granted")
+        return HttpStatusCode.OK.value, list(found.values())
+
+    async def _viewer_grants(
+        self, record: Record, issue_key: str, project_key: str, users: dict[str, AppUser],
+        *, stored: Record | None = None,
+    ) -> list[Permission]:
+        """Grant a leveled issue to exactly the synced users Jira lists as able to browse it: their own grants, inheriting
+        nothing, since a reader need not read its project or its parent (a Browse holder such as its reporter). OPEN, as
+        a grant alone admits there. A read that fails for now (5xx, 429, no answer, a 401 with the sign-in not confirmed)
+        keeps the rule and grants of ``stored``, the stored issue when Jira did not change it; a 401 with the sign-in dead
+        stops the run. Any other failed read leaves it RESTRICTED with no grant (no one) until the next sync."""
+        record.inherit_permissions, record.rewrite_permissions, record.inherit_permissions_from_group = False, True, False
+        record.access_rule = AccessRule.RESTRICTED
+        directory = self._grant_directory(users)
+        accounts = {u.source_user_id for u in directory.values() if u.source_user_id}
+        # A reindex in a process that has not read the user list knows no username: it can only read a page that is not full.
+        # An account whose username is not known (a list cut short, the search fallback) is granted only if a page lists it.
+        status, viewers = await self._issue_viewers(
+            issue_key, [name for name, key in self._dc_name_to_source_id.items() if key in accounts])
+        try:
+            listed = [a for viewer in viewers or [] if (a := self._synced_account(viewer, directory)) is not None]
+        except TypeError:
+            viewers = None
+        if viewers is None:
+            refused = status == HttpStatusCode.FORBIDDEN.value
+            if status == HttpStatusCode.UNAUTHORIZED.value:
+                # A 401 is a dead sign-in (the check raises and the run stops) or, with the sign-in confirmed, a missing
+                # permission, refused as a 403 is. Only a confirmed sign-in is kept: an answer that could not tell is
+                # asked again. A close on the kept answer has the sign-in asked again before its batch is written.
+                cached = bool(self._viewers_sign_in)
+                if not cached:
+                    self._viewers_sign_in = await self._stop_if_signed_out() or None
+                refused = bool(self._viewers_sign_in)
+                self._closed_on_kept_sign_in |= refused and cached
+            if refused:
+                self._unreadable_security[project_key] = UNREADABLE_VIEWERS_PERMISSION
+            elif stored is not None and (http_status_is_transient(status) or status == HttpStatusCode.UNAUTHORIZED.value):
+                # Unchanged, so its level is too: the grants stored from the last read stand until a read passes.
+                self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); "
+                                    "it keeps what is stored")
+                record.access_rule, record.rewrite_permissions = stored.access_rule, False
+                self._viewers_kept.add(record.external_record_id)
+                return []
+            self.logger.warning(f"Issue {issue_key}: who may browse it could not be read (HTTP {status}); it stays closed")
+            return []
+        record.access_rule = AccessRule.OPEN
+        return self._directory_grants([
+            Permission(entity_type=EntityType.USER, email=a.email or None, external_id=None if a.email else a.source_user_id,
+                       type=PermissionType.READ) for a in listed], users)
+
     async def _mark_levels_to_retry(self, project_key: str) -> None:
         """``_save_levels_retry``, logging a failure instead of raising it."""
         try:
@@ -1266,14 +1381,24 @@ class JiraDataCenterPermissionsMixin:
         else:
             record.access_rule, record.rewrite_permissions = AccessRule.OPEN, False
 
+    async def _confirm_sign_in_before_write(self) -> None:
+        """Ask Jira for the sign-in again when an issue about to be written closed on a 401 read with the kept answer: the
+        token may have been revoked since. A dead sign-in raises before the write; an answer that cannot tell is not kept."""
+        if self._closed_on_kept_sign_in:
+            self._viewers_sign_in, self._closed_on_kept_sign_in = None, False
+            self._viewers_sign_in = await self._stop_if_signed_out() or None
+
     async def _keeps_stored_grants(self, record: Record) -> bool:
         """An issue already stored whose access rule was set without its grants (a level or the
         Browse holders not read, which may pass on a retry), so the grants it has stay."""
         context = self._issue_security.get(record.external_record_group_id)
         browse_unread = context is not None and context.browse_holders is None
+        viewers_kept = record.external_record_id in self._viewers_kept
+        self._viewers_kept.discard(record.external_record_id)
         if (
             not isinstance(record, TicketRecord) or record.rewrite_permissions or record.is_placeholder
-            or not (record.access_rule == AccessRule.RESTRICTED or (record.access_rule == AccessRule.OPEN and browse_unread))
+            or not (viewers_kept or record.access_rule == AccessRule.RESTRICTED
+                    or (record.access_rule == AccessRule.OPEN and browse_unread))
         ):
             return False
         stored = await self.data_entities_processor.get_record_by_external_id(
@@ -1284,3 +1409,134 @@ class JiraDataCenterPermissionsMixin:
     def _synced_account(self, ref: dict[str, Any], user_by_key: dict[str, AppUser]) -> AppUser | None:
         key = self._account_key(ref)
         return user_by_key.get(key) if key else None
+
+    def _comment_grants(self, comment: dict[str, Any], project_key: str) -> list[Permission]:
+        """Who Jira shows a restricted comment to, among the readers of its issue: the members of the group, or of the
+        project role in the issue's project, that its ``visibility`` names. Data Center names both by name
+        (VisibilityJsonBean: ``type`` group|role and ``value``, in the 10.2, 10.7, 11.0 and 11.3 specifications); a group's
+        name is its id here, and a role's name resolves through the roles this sync read. Anything else grants nobody."""
+        visibility = comment.get("visibility")
+        kind, value = (visibility.get("type"), str(visibility.get("value") or "")) if isinstance(visibility, dict) else (None, "")
+        if kind == "group" and value:
+            return [Permission(entity_type=EntityType.GROUP, external_id=value, type=PermissionType.READ)]
+        if kind == "role" and (role_id := self._role_ids.get(value)):
+            return [Permission(entity_type=EntityType.ROLE, external_id=f"{project_key}_{role_id}", type=PermissionType.READ)]
+        return []
+
+    async def _grants_stored(self, grants: list[Permission]) -> bool:
+        """Whether every group or role these grants name is stored. The write drops a grant to one that is not (a role
+        whose group actor could not be read, a group past the picker limit, on a first sync), which would leave the
+        comment readable by no one. A principal not written this sync counts when it is kept from an earlier one."""
+        for grant in grants:
+            key = ("role" if grant.entity_type == EntityType.ROLE else "user_group", str(grant.external_id))
+            if key not in self._principals_stored:
+                self._principals_stored[key] = await self._has_stored_access(*key)
+            if not self._principals_stored[key]:
+                return False
+        return True
+
+    async def _restricted_comment_records(
+        self, issue: dict[str, Any], issue_record: TicketRecord, stored: Record | None,
+    ) -> list[tuple[Record, list[Permission]]]:
+        """A record under the issue for each comment restricted to a group or a project role. The issue's content holds
+        only the comments everyone who opens it may read; each of these is PARENT_AND_GRANT: read by whoever reads the
+        issue, by any path, and is in the group or role it names, as Jira shows it.
+
+        The stored ones that are gone or now public are deleted. When the comments cannot be read in full, every stored
+        one is deleted; then, and when a role cannot be resolved (that comment is written with no grant), the issue goes
+        on the project's comment retry list, which every sync reads again until it is written in full. An issue with
+        comment records is stored as changed until they are written (``_process_new_records`` settles it).
+        """
+        issue_id = issue_record.external_record_id
+        fields = issue.get("fields") or {}
+        project_key = (fields.get("project") or {}).get("key") or str(issue.get("key") or "").rsplit("-", 1)[0]
+        stored_by_id = {r.external_record_id: r for r in await self._stored_comment_records(issue_id)} if stored else {}
+        failure: Exception | None = None
+        comment_field = fields.get("comment")
+        comments: Any = comment_field.get("comments") if isinstance(comment_field, dict) else comment_field
+        if comments is None and isinstance(comment_field, dict) and comment_field.get("total") == 0:
+            comments = []  # a page of none
+        if comment_field is not None and not (isinstance(comments, list) and all(isinstance(c, dict) for c in comments)):
+            # Not a list of comments: none is taken for public, or kept with an old audience.
+            comments, failure = [], ValueError(f"the comment field of issue {issue_id} is not a list of comments")
+        comments = list(comments or [])
+        if isinstance(comment_field, dict) and failure is None:
+            total = comment_field.get("total")
+            try:
+                if isinstance(total, int) and not isinstance(total, bool) and total > len(comments):
+                    comments = await self._fetch_all_issue_comments(issue_id, comments, total, raise_on_error=True)
+            except Exception as e:
+                comments, failure = [], e  # unknown, so none is taken for public or kept with an old audience
+        out: list[tuple[Record, list[Permission]]] = []
+        gated: bool | None = None  # read at the first restricted comment (``_copies_no_source_access``)
+        for comment in comments:
+            if not isinstance(comment, dict) or not comment.get("id") or not is_restricted_comment(comment):
+                continue
+            external_id = f"{COMMENT_RECORD_PREFIX}{comment['id']}"
+            existing = stored_by_id.pop(external_id, None)
+            created = self._parse_jira_timestamp(comment.get("created") or "")
+            updated = self._parse_jira_timestamp(comment.get("updated") or "") or created
+            author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
+            record = CommentRecord(
+                id=existing.id if existing else new_record_id(self.connector_id, external_id),
+                org_id=self.data_entities_processor.org_id,
+                record_name=f"Comment by {author.get('displayName') or 'Unknown'} on {issue.get('key') or issue_id}",
+                record_type=RecordType.COMMENT,
+                external_record_id=external_id,
+                external_revision_id=str(updated) if updated else None,
+                version=0 if existing is None else existing.version + int(existing.source_updated_at != updated),
+                origin=OriginTypes.CONNECTOR,
+                connector_name=self.connector_name,
+                connector_id=self.connector_id,
+                mime_type=MimeTypes.BLOCKS.value,
+                parent_external_record_id=issue_id,
+                parent_record_type=RecordType.TICKET,
+                external_record_group_id=issue_record.external_record_group_id,
+                record_group_type=RecordGroupType.PROJECT,
+                source_created_at=created,
+                source_updated_at=updated,
+                created_at=created,
+                updated_at=updated,
+                weburl=f"{issue_record.weburl}?focusedCommentId={comment['id']}" if issue_record.weburl else None,
+                author_source_id=str(author.get("key") or author.get("name") or ""),
+                preview_renderable=False,
+                is_dependent_node=True,
+                parent_node_id=issue_record.id,
+                inherit_permissions=True,
+                rewrite_permissions=True,
+                access_rule=AccessRule.PARENT_AND_GRANT,
+            )
+            record.indexing_status = issue_record.indexing_status
+            if gated is None:
+                gated = await self._copies_no_source_access()
+            # Unlicensed, groups and roles are not read: the comment is written with no grant, so no one reads it, and it
+            # is not held for a retry that no read could resolve.
+            grants = [] if gated else self._comment_grants(comment, project_key)
+            if failure is None and not gated and (not grants or not await self._grants_stored(grants)):
+                failure = ValueError(f"comment {comment['id']} names a group or role that could not be resolved or is not stored")
+            out.append((record, grants))
+        if failure is not None:
+            # Not the failed-issue budget: an issue given up on is skipped until it changes, and its comment would stay
+            # closed after its role or comments can be read again. Saved before its comment records are deleted and the
+            # issue is written with this read's time: a pass past the cursor that stops later must not lose it.
+            self.logger.warning("Issue %s is read again by the next sync: %s", issue.get("key") or issue_id, failure)
+            self._comment_retry.add(issue_id)
+            self._comment_retry_written.discard(issue_id)
+            await self._update_project_sync_checkpoint(project_key, comment_retry=json.dumps(sorted(self._comment_retry)))
+        else:
+            # Read in full: it leaves the list once its comment records are written (``_process_new_records``).
+            self._comment_retry_written.add(issue_id)
+        if stored_by_id:
+            result = await self.data_entities_processor.on_records_deleted_cascade(
+                [r.id for r in stored_by_id.values()], self.connector_id, cascade_children=False,
+            )
+            if not isinstance(result, dict) or not result.get("success", False):
+                # Left behind, a comment made public or moved to another role or group keeps its old audience.
+                raise RuntimeError(f"could not delete the stale comment records of issue {issue_id}: {result}")
+        if out:
+            # Stored as changed until its comment records are written: a comment batch that fails leaves it to be read
+            # again, not skipped as unchanged.
+            self._settle_after_comments[issue_id] = issue_record.source_updated_at
+            kept = stored.source_updated_at if stored is not None else None
+            issue_record.source_updated_at = kept if kept and kept != issue_record.source_updated_at else 0
+        return out

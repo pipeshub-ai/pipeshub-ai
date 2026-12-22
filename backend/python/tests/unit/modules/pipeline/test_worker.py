@@ -1599,6 +1599,154 @@ class TestStageOutcomeOnEndLine:
         timing.end_record(timeline, token, outcome="failed", logger=logging.getLogger("t.consumer"))
 
 
+# --- the follower hook ---------------------------------------------------------------
+
+
+class _FollowerHarness(_Harness):
+    """The worker with the follower publisher on a fake broker, and the coordinator's sweep wired to it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        from app.modules.pipeline.followers import FollowerPublisher
+
+        self.publisher = FollowerPublisher(self.producer, self.states, logger=logging.getLogger("t"), clock_ms=self.clock)  # type: ignore[arg-type]
+        self.handler = StageJobHandler(
+            self.registry, self.states, self.headlines, self.coordinator, StubIO,
+            logger=logging.getLogger("t"), worker_id="w1", clock_ms=self.clock, followers=self.publisher,
+        )
+        self.coordinator._followers = self.publisher
+
+    def follower_jobs(self) -> list[dict[str, object]]:
+        return self.producer.jobs("pipeline-followers")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "result, status, superseded",
+    [
+        (StageResult(outcome=StageOutcome.COMPLETED), ProgressStatus.COMPLETED, False),
+        (StageResult(outcome=StageOutcome.SKIPPED, reason="nothing"), ProgressStatus.SKIPPED, False),
+        (StageResult(outcome=StageOutcome.STALE), ProgressStatus.SKIPPED, True),
+    ],
+    ids=["completed", "skipped", "stale"],
+)
+async def test_the_terminal_cas_writes_followers_due_and_one_follower_job_is_published(
+    result: StageResult, status: ProgressStatus, superseded: bool
+) -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.stage.result = result
+    await h.deliver(job)
+    state = h.state(job)
+    assert state.status is status and state.superseded is superseded
+    assert state.followers_due is True and state.followers_after_key is None
+    jobs = h.follower_jobs()
+    assert len(jobs) == 1  # one job, and the worker did nothing else in the stage slot
+    assert (jobs[0]["stage"], jobs[0]["rev"], jobs[0]["row"], jobs[0]["attempt"], jobs[0]["afterKey"]) == (
+        "classify", "rev-a", True, state.attempt, ""
+    )
+
+
+@pytest.mark.asyncio
+async def test_publishing_does_not_clear_followers_due() -> None:  # M31
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    await h.deliver(job)
+    assert len(h.follower_jobs()) == 1 and h.state(job).followers_due is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_run_publishes_a_follower_job() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.stage.result = StageResult(outcome=StageOutcome.FAILED, reason="rejected")
+    with contextlib.suppress(StageFailed):
+        await h.deliver(job)
+    assert h.state(job).status is ProgressStatus.FAILED and h.state(job).followers_due is True
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_redelivery_publishes_again() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, fingerprint=h.expected_fingerprint(job), followers_due=False)
+    await h.deliver(job)
+    assert h.stage.runs == 0 and h.state(job).followers_due is True and len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_dead_lettered_job_publishes_a_follower_job() -> None:  # M22
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.IN_PROGRESS, attempt=1)
+    from app.services.messaging.config import StreamMessage as _SM
+
+    await h.handler.on_message_abandoned(
+        _SM(eventType="stageJob", payload=job.model_dump(mode="json", by_alias=True)), reason="poison", attempts=5
+    )
+    assert h.state(job).status is ProgressStatus.FAILED and h.state(job).followers_due is True
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_hook_runs_when_no_bound_record_is_left() -> None:  # M11
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.headlines.moved_on = True
+    await h.deliver(job)
+    assert len(h.follower_jobs()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_publish_error_does_not_fail_the_delivery_and_the_flag_stands() -> None:
+    h, job = _FollowerHarness(), _job()
+    h.seed(job)
+    h.producer.reject_next = 1
+    await h.deliver(job)
+    assert h.follower_jobs() == [] and h.state(job).followers_due is True
+
+
+@pytest.mark.asyncio
+async def test_other_stages_get_no_follower_job() -> None:
+    h = _FollowerHarness()
+    job = _job(stage="summary-embed")
+    h.seed(job)
+    await h.deliver(job)
+    assert h.follower_jobs() == [] and h.state(job).followers_due is False
+
+
+def test_the_follower_is_not_a_registered_stage() -> None:  # M29
+    h = _FollowerHarness()
+    assert h.registry.names() == ("classify", "summary-embed")
+    assert not h.registry.has("pipeline-followers") and not h.registry.has("followers")
+
+
+@pytest.mark.asyncio
+async def test_the_coordinator_sweep_republishes_a_standing_followers_due_with_its_key() -> None:  # M28
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, followers_due=True, followers_after_key="copy-007", attempt=3, published_at_ms=None)
+    h.clock.advance(11 * 60 * 1000)
+    report = await h.coordinator.sweep(queued_older_than_ms=10 * 60 * 1000, limit=10)
+    assert report.followers_republished == 1
+    (sent,) = h.follower_jobs()
+    assert (sent["afterKey"], sent["attempt"], sent["row"]) == ("copy-007", 3, True)
+    # Published and marked: not republished again before the backstop.
+    h.clock.advance(11 * 60 * 1000)
+    assert (await h.coordinator.sweep(queued_older_than_ms=10 * 60 * 1000, limit=10)).followers_republished == 0
+
+
+@pytest.mark.asyncio
+async def test_the_chain_end_clear_is_fenced_on_the_attempt_and_the_key_it_read() -> None:  # M32
+    h, job = _FollowerHarness(), _job()
+    h.seed(job, ProgressStatus.COMPLETED, followers_due=True, attempt=2, followers_after_key="k1")
+    key = job.state_key
+    # A chain of attempt 1 (or one that read another key) cannot clear attempt 2's flag.
+    assert not await h.states.followers_cas(key, expected_attempt=1, expected_after_key="k1", after_key=None, clear_due=True)
+    assert not await h.states.followers_cas(key, expected_attempt=2, expected_after_key=None, after_key=None, clear_due=True)
+    assert h.states.states[key].followers_due is True
+    assert await h.states.followers_cas(key, expected_attempt=2, expected_after_key="k1", after_key=None, clear_due=True)
+    assert h.states.states[key].followers_due is False
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", [None, "", "   \n"], ids=["none", "empty", "blank"])
 async def test_a_failed_stage_always_records_a_reason(fleet: FleetRedis, reason: str | None) -> None:
@@ -2014,3 +2162,169 @@ async def test_the_stage_worker_still_lets_an_ordinary_store_failure_reach_the_c
     h.stage.result = VectorStoreError("Failed to store documents in vector store", details={"error": "boom"})
     with pytest.raises(VectorStoreError):
         await h.deliver(job)
+
+
+# --- a pause whose budget store cannot be written: the paid output is kept on the stage state ----------------------------
+
+
+def _save_refusals() -> dict[str, BaseException]:
+    """What each pause path of a classify save meets after the model call was paid for."""
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import (
+        EntityLookupStoreUnavailableError,
+        EntityLookupUnavailableError,
+    )
+    from app.services.llm_gateway.wire import SendAllowanceSpent
+
+    request = httpx.Request("POST", "http://gateway/v1/embeddings")
+    body = {"type": "budget_exceeded", "message": "budget exceeded: 1 >= 1 dollars"}
+    budget = openai.APIStatusError("Error code: 402", response=httpx.Response(402, json=body, request=request), body=body)
+    lookup = EntityLookupUnavailableError("Entity lookup 'candidates' could not run")
+    lookup.__cause__ = budget
+    allowance = openai.APIConnectionError(request=request)
+    allowance.__cause__ = SendAllowanceSpent("the sends are used")
+    return {
+        "store outage": EntityLookupStoreUnavailableError("Entity lookup 'candidates' could not run"),
+        "budget refusal of the lookup": lookup,
+        "budget refusal of the save": budget,
+        "send allowance used": allowance,
+    }
+
+
+def _break_pause_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def down(self, *args, **kwargs):  # noqa: ANN202
+        raise PauseStoreUnavailable("redis blinked")
+
+    monkeypatch.setattr(PauseStore, "apply", down)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", sorted(_save_refusals()))
+async def test_a_paid_classification_survives_a_pause_the_budget_store_could_not_save(
+    path: str, fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.modules.pipeline.stages.classify import ClassifyStage as RealClassifyStage
+    from tests.unit.modules.pipeline.test_classify_stage import _IO
+
+    h, job, real, io = _BudgetHarness(fleet), _job(), RealClassifyStage(), _IO()
+    h.seed(job)
+    h.stage.run = lambda job, _io: real.run(job, io)  # type: ignore[method-assign,assignment,return-value]
+    h.stage.resume_paused = lambda job, _io, output: real.resume_paused(job, io, output)  # type: ignore[attr-defined]
+    io.save_error = _save_refusals()[path]
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    paused = h.state(job)
+    assert paused.status is ProgressStatus.PAUSED
+    assert paused.output is None, "a paused output is never the revision's finished output"
+
+    io.save_error = None
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert io.classified == 1, "the classification already paid for is saved, not bought again"
+    assert len(io.saved) == 1
+    assert paused.paused_output
+    done = h.state(job)
+    assert done.status is ProgressStatus.COMPLETED and done.output
+    assert (done.paused_output, done.paused_fingerprint) == (None, None), "dropped once the run completes"
+
+
+async def _paused_on_the_state(h: _BudgetHarness, job: StageJob, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    h.seed(job)
+    h.stage.result = _store_pause()
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"
+    resume = AsyncMock(return_value=StageResult(outcome=StageOutcome.COMPLETED, output="done"))
+    h.stage.resume_paused = resume  # type: ignore[attr-defined]
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    return resume
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_once_the_fingerprint_changed(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.config = "model-b"
+    await h.deliver(job)
+    assert h.stage.runs == 2 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_forced_run_drops_the_output_kept_on_the_state(fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    h.stage.result = StageResult(outcome=StageOutcome.RETRY, reason="busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job.model_copy(update={"force": True}))
+    assert h.stage.runs == 2 and h.state(job).paused_output is None, "a later unforced run must not pick it up"
+    h.stage.result = StageResult(outcome=StageOutcome.COMPLETED)
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 3 and resume.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_an_output_kept_on_the_state_is_not_used_for_another_record(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Identical content shares a pause budget; the state is one record revision's own."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    twin = _job(virtual_record_id="vr-twin", text_digest=job.text_digest, blocks_digest=job.blocks_digest)
+    h.seed(twin)
+    await h.deliver(twin)
+    assert h.stage.runs == 2 and resume.await_count == 0
+    assert h.state(job).paused_output == "kept-classification"
+
+
+@pytest.mark.asyncio
+async def test_a_pause_the_budget_store_saves_keeps_nothing_on_the_state(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is the usual place: once it can be written again, the copy an earlier pause left on the state goes."""
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause()
+    with pytest.raises(StagePaused):
+        await h.deliver(job)
+    budget = await h.pause_state(job)
+    assert budget is not None and budget.kept_output == "kept-classification"
+    assert (h.state(job).paused_output, h.state(job).paused_fingerprint) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_leaves_the_output_kept_on_the_state_for_the_next_run(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = StageResult(outcome=StageOutcome.RETRY, reason="the record is busy")
+    with pytest.raises(StageRetry):
+        await h.deliver(job)
+    resume.return_value = StageResult(outcome=StageOutcome.COMPLETED, output="done")
+    h.clock.advance(3_600_000)
+    await h.deliver(job)
+    assert h.stage.runs == 1 and resume.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pause_with_no_output_leaves_the_one_on_the_state_while_the_store_is_down(
+    fleet: FleetRedis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, job = _BudgetHarness(fleet), _job()
+    resume = await _paused_on_the_state(h, job, monkeypatch)
+    resume.return_value = _store_pause(output=None)
+    with monkeypatch.context() as broken:
+        _break_pause_writes(broken)
+        with pytest.raises(StagePaused):
+            await h.deliver(job)
+    assert h.state(job).paused_output == "kept-classification"

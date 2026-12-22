@@ -31,6 +31,7 @@ from app.connectors.core.registry.filters import (
 from app.connectors.sources.cloudflare_r2.common.apps import CloudflareR2App
 from app.connectors.sources.s3.base_connector import (
     S3CompatibleBaseConnector,
+    _AccessProblem,
     parse_parent_external_id,
 )
 from app.sources.client.cloudflare_r2.cloudflare_r2 import R2_REGION, CloudflareR2Client
@@ -42,15 +43,21 @@ _TOKEN_HINT = "Check that the R2 API token can list buckets and read objects. An
 _AWS_POLICY_HINT = " The key needs "
 
 
-def _reworded_for_r2(problem: str | None) -> str | None:
-    """One access problem with the base class's hint, an AWS IAM policy an R2 token does not have, replaced."""
-    if not problem or _AWS_POLICY_HINT not in problem:
-        return problem
+def _reworded_for_r2(problem: str | None) -> _AccessProblem | None:
+    """One access problem with the base class's hint, an AWS IAM policy an R2 token does not have, replaced.
+
+    The store's error code stays with the words, for the logs and the warning that name it.
+    """
+    if not problem:
+        return None
+    code = getattr(problem, "code", "Error")
+    if _AWS_POLICY_HINT not in problem:
+        return _AccessProblem(problem, code)
     reason = problem.split(_AWS_POLICY_HINT, 1)[0]
     # R2 answers 403 to a wrong key too, and that reason already says which field to fix.
     if "SignatureDoesNotMatch" in reason or "InvalidAccessKeyId" in reason:
-        return reason
-    return f"{reason} {_TOKEN_HINT}"
+        return _AccessProblem(reason, code)
+    return _AccessProblem(f"{reason} {_TOKEN_HINT}", code)
 
 
 @ConnectorBuilder("Cloudflare R2")\
@@ -195,18 +202,23 @@ class CloudflareR2Connector(S3CompatibleBaseConnector):
         url = f"{self.base_console_url}/{quote(bucket_name, safe='')}"
         return f"{url}?prefix={quote(path, safe='/')}" if path else url
 
+    # The partial-access warning's fix: an R2 API token has no IAM policy to grant.
+    access_grant_hint = _TOKEN_HINT
+    # The sync's "Failed to list buckets" notice: the token, not an IAM action.
+    list_grant_hint = _TOKEN_HINT
+
     async def _get_bucket_region(self, bucket_name: str) -> str:
         # R2 signs for "auto" whatever location a bucket reports, so asking would only spend a request.
         return R2_REGION
 
-    async def _bucket_access_problem(self, bucket_name: str, prefix: str = "") -> str | None:
+    async def _bucket_access_problem(self, bucket_name: str, prefix: str = "") -> _AccessProblem | None:
         return _reworded_for_r2(await super()._bucket_access_problem(bucket_name, prefix))
 
-    async def _access_problem(self) -> str | None:
+    async def _access_problem(self) -> _AccessProblem | None:
         problem = _reworded_for_r2(await super()._access_problem())
         # Every unreadable bucket brings the hint; say it once, after all of them.
         if problem and _TOKEN_HINT in problem:
-            return f"{problem.replace(f' {_TOKEN_HINT}', '')} {_TOKEN_HINT}"
+            return _AccessProblem(f"{problem.replace(f' {_TOKEN_HINT}', '')} {_TOKEN_HINT}", problem.code)
         return problem
 
     @classmethod

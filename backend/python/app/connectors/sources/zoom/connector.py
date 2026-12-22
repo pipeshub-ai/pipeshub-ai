@@ -97,6 +97,7 @@ from app.models.entities import (
     RecordGroup,
     RecordGroupType,
     RecordType,
+    SourcePerson,
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.sources.client.zoom.zoom import ZoomClient, ZoomResponse
@@ -1156,6 +1157,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             start_time=start_time,
             end_time=end_time,
             recording_url=recording_url or None,
+            owners=[SourcePerson(source_id=host_id or None, email=host_email or None)],
             preview_renderable=False,
             is_dependent_node=False,
             parent_node_id=None,
