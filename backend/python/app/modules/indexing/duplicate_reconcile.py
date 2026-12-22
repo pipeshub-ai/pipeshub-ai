@@ -348,7 +348,7 @@ async def _record_failure(
         if await graph_provider.update_node_fields_if_match(
             record_id, _RECORDS, _cleared(attempts), fence,
         ):
-            logger.error(
+            logger.warning(
                 "duplicate_reconcile: giving up on record %s after %d attempts; its duplicates "
                 "may lack taxonomy or entity points until reindexed",
                 record_id, attempts,

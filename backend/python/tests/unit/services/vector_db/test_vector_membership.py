@@ -25,6 +25,7 @@ from app.services.vector_db.membership import (
     rewrite_or_delete_virtual_record as _membership_rewrite,
 )
 from app.services.vector_db.models import ScrollResult
+from tests.support.log_capture import failure_line
 from tests.support.vector_db import (
     make_collection_registry as _make_collection_registry,
 )
@@ -1654,7 +1655,8 @@ class TestPostIndexResyncFailure:
         with caplog.at_level(logging.DEBUG, logger="test.resync"):
             await vs._resync_membership_after_write("vr-1", "rec-1")
 
-        assert any(r.getMessage() == "membership.repair_request_failed" for r in caplog.records)
+        # A graph outage: the stale marker is redone anyway, so not an alert.
+        failure_line(caplog.records, "membership.repair_request_failed", "unavailable", logging.WARNING, "graph down")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
