@@ -86,6 +86,7 @@ import {
   bindPathLogFields,
   guardPathParams,
 } from '../../../libs/middlewares/safe-path-params.middleware';
+import { allowLongRequest } from '../../agent-harness/transport/read-limits';
 
 export function createKnowledgeBaseRouter(
   container: Container,
@@ -167,6 +168,8 @@ export function createKnowledgeBaseRouter(
       res: Response,
       next: NextFunction,
     ) => {
+      // Signed in by now: an upload on a slow link may take longer than an ordinary request (C24).
+      allowLongRequest(req);
       try {
         const maxFileSize = await resolveMaxUploadSize();
         const service = new FileProcessorService({

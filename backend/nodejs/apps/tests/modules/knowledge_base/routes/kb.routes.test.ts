@@ -11,6 +11,7 @@ import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStor
 import { KB_UPLOAD_LIMITS } from '../../../../src/modules/knowledge_base/constants/kb.constants';
 import * as configurationUtil from '../../../../src/modules/configuration_manager/utils/util';
 import { FileProcessorService } from '../../../../src/libs/middlewares/file_processor/fp.service';
+import * as readLimits from '../../../../src/modules/agent-harness/transport/read-limits';
 
 describe('Knowledge Base Routes', () => {
   let container: Container;
@@ -341,6 +342,21 @@ describe('Knowledge Base Routes', () => {
   });
 
   describe('dynamic upload middleware', () => {
+    // C24: an upload past the ordinary 5-minute request bound ended with an empty 408.
+    for (const [path, method] of [['/:kbId/upload', 'post'], ['/record/:recordId', 'put']] as const) {
+      it(`gives ${method.toUpperCase()} ${path} the long request bound, after authentication`, async () => {
+        const allow = sinon.stub(readLimits, 'allowLongRequest');
+        sinon.stub(FileProcessorService.prototype, 'upload').throws(new Error('stop here'));
+        const handlers = findRouteStack(path, method);
+        expect(handlers[0]).to.equal(mockAuthMiddleware.authenticate);
+        const req = { headers: {} };
+
+        await handlers[2](req, mockRes(), sinon.stub());
+
+        expect(allow.calledOnceWithExactly(req as any)).to.be.true;
+      });
+    }
+
     it('should process files after successful upload setup', async () => {
       sinon.stub(configurationUtil, 'getPlatformSettingsFromStore').resolves({
         fileUploadMaxSizeBytes: 2048,
