@@ -517,6 +517,55 @@ def discover_admin_routes(inventory: list[dict] | None = None) -> list[Discovere
     return list(found.values())
 
 
+def validated_after_admin(method: str, path: str, inventory: list[dict] | None = None) -> bool:
+    """Whether every chain the inventory lists for exactly ``method path`` runs ``validateRequest`` after its admin check, or
+    anywhere in a chain with no admin check. Every chain counts, the ones without an admin check too: Express hands a
+    request to whichever registration answers it, so an admin's malformed request may reach any of them. False when
+    the inventory lists none."""
+    chains = [
+        route["middleware"] for route in (node_routes() if inventory is None else inventory)
+        if route["method"] == method and route["path"] == path
+    ]
+
+    def validated(chain: list[str]) -> bool:
+        at = next((i for i, name in enumerate(chain) if name in ADMIN_MIDDLEWARES), -1)
+        return "validateRequest" in chain[at + 1:]
+
+    return bool(chains) and all(validated(chain) for chain in chains)
+
+
+def reader_differences(
+    inventory: list[DiscoveredRoute], source: list[DiscoveredRoute], unserved: set[tuple[str, str]],
+    differs: dict[tuple[str, str], str] | None = None,
+) -> list[str]:
+    """Where the source reader and the inventory disagree on admin routes, beyond the listed differences (``differs``,
+    by default ``SOURCE_READER_DIFFERS``) and the ``NOT_SERVED`` keys (``unserved``): a route only one finds, a
+    validator after the admin check one reads and the other does not (on every chain of a route), and a listed
+    difference that is gone. A listed difference whose route is ``NOT_SERVED`` is not one that is gone: a build that
+    no longer serves it cannot take the shared entry out (``suite_extensions.add_items`` only adds)."""
+    differs = SOURCE_READER_DIFFERS if differs is None else differs
+    by_reader = []
+    for routes, validator in ((inventory, "validateRequest"), (source, "ValidationMiddleware.validate")):
+        flags: dict[tuple[str, str], set[bool]] = {}
+        for route in routes:
+            flags.setdefault((route.method, route.path), set()).add(validator in route.after_admin)
+        by_reader.append(flags)
+    found, read = by_reader
+    problems = [
+        f"admin route only the {'inventory' if key in found else 'source'} finds: {key[0]} {key[1]}"
+        for key in sorted(set(found) ^ set(read)) if key not in differs and key not in unserved
+    ]
+    problems += [
+        f"the readers disagree on a validator after the admin check: {key[0]} {key[1]}"
+        for key in sorted(set(found) & set(read)) if found[key] != read[key]
+    ]
+    problems += [
+        f"this listed difference is gone; remove it: {key[0]} {key[1]}"
+        for key in sorted(set(differs) - (set(found) ^ set(read)) - unserved)
+    ]
+    return problems
+
+
 def routes_serving(method: str, path: str, inventory: list[dict] | None = None) -> list[str]:
     """The inventory's routes (``"METHOD path"``) that answer ``method path``, admin-gated or not.
 

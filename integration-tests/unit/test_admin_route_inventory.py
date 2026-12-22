@@ -52,11 +52,12 @@ from helper.admin_routes import (
     NODE_SRC,
     DiscoveredRoute,
     PYTHON_APP,
-    SOURCE_READER_DIFFERS,
     admin_routes_in_file,
     discover_admin_routes,
     discover_admin_routes_in_source,
     node_routes,
+    reader_differences,
+    validated_after_admin,
     discover_python_admin_handlers,
     discover_python_routes,
     router_mounts,
@@ -161,8 +162,7 @@ def test_a_malformed_admin_request_only_goes_where_a_validator_stops_it() -> Non
     assert not unserved, f"These rows name routes the source does not serve: {unserved}"
     unguarded = [
         row.id for row in NODE_ADMIN_ROUTES
-        if row.admin == "invalid"
-        and any("validateRequest" not in chain.after_admin for chain in chains.get(row.key, ()))
+        if row.admin == "invalid" and row.key in chains and not validated_after_admin(row.method, row.path)
     ]
     assert not unguarded, (
         f"These rows send a malformed admin request, but nothing after the admin "
@@ -265,19 +265,49 @@ def test_the_inventory_lists_the_routes_the_admin_table_needs() -> None:
 
 
 def test_the_source_reader_and_the_inventory_agree_on_admin_routes() -> None:
-    inventory = {(r.method, r.path): r for r in discover_admin_routes()}
-    source = {(r.method, r.path): r for r in discover_admin_routes_in_source()}
-    unserved = {entry.key for entry in NOT_SERVED}
-    differ = {key for key in set(inventory) ^ set(source) if key not in SOURCE_READER_DIFFERS and key not in unserved}
-    assert not differ, "admin routes only one reader finds: " + "; ".join(
-        f"{m} {p} ({'inventory' if (m, p) in inventory else 'source'})" for m, p in sorted(differ))
-    validated = {
-        key for key in set(inventory) & set(source)
-        if ("validateRequest" in inventory[key].after_admin) != ("ValidationMiddleware.validate" in source[key].after_admin)
-    }
-    assert not validated, f"the readers disagree on a validator after the admin check: {sorted(validated)}"
-    stale = sorted(set(SOURCE_READER_DIFFERS) - (set(inventory) ^ set(source)))
-    assert not stale, f"these listed differences are gone; remove them: {stale}"
+    problems = reader_differences(
+        discover_admin_routes(), discover_admin_routes_in_source(), {entry.key for entry in NOT_SERVED})
+    assert not problems, "\n".join(problems)
+
+
+def _found(method: str, path: str, *after_admin: str, source: str = "node_routes.json") -> DiscoveredRoute:
+    return DiscoveredRoute(method=method, path=path, source=source, before_admin=("authenticate",), after_admin=after_admin)
+
+
+def test_a_listed_difference_whose_route_is_not_served_is_not_stale() -> None:
+    """A build that drops a router lists its routes NOT_SERVED; the shared difference for one of them, which it cannot
+    take out, must not then fail as gone."""
+    differs = {("POST", "/api/v1/gone"): "variable path", ("POST", "/api/v1/kept"): "variable path"}
+    kept = [_found("POST", "/api/v1/kept", "validateRequest")]
+
+    assert reader_differences(kept, [], {("POST", "/api/v1/gone")}, differs) == []
+    assert reader_differences(kept, [], set(), differs) == ["this listed difference is gone; remove it: POST /api/v1/gone"]
+
+
+def test_the_readers_are_compared_on_every_chain_of_a_route() -> None:
+    """The inventory keeps one entry per chain: a chain with no validator after the admin check is a disagreement even
+    when the route's last chain has one."""
+    inventory = [_found("PUT", "/api/v1/x"), _found("PUT", "/api/v1/x", "validateRequest")]
+    source = [_found("PUT", "/api/v1/x", "ValidationMiddleware.validate", source="x.ts")]
+
+    assert reader_differences(inventory, source, set(), {}) == [
+        "the readers disagree on a validator after the admin check: PUT /api/v1/x"]
+    assert reader_differences(inventory[1:], source, set(), {}) == []
+
+
+def test_a_malformed_admin_request_must_be_validated_on_every_registration_of_its_route() -> None:
+    """A route registered once with an admin check and a validator and once without either may hand an admin's
+    malformed request to the second, which nothing validates."""
+    guarded = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate", "userAdminCheck", "validateRequest"]}
+    bare = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate"]}
+    validated_bare = {"method": "PUT", "path": "/api/v1/x", "middleware": ["authenticate", "validateRequest"]}
+    before_admin_only = {"method": "PUT", "path": "/api/v1/x", "middleware": ["validateRequest", "userAdminCheck"]}
+
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded]) is True
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded, bare]) is False
+    assert validated_after_admin("PUT", "/api/v1/x", [guarded, validated_bare]) is True
+    assert validated_after_admin("PUT", "/api/v1/x", [before_admin_only]) is False
+    assert validated_after_admin("PUT", "/api/v1/x", []) is False
 
 
 # Each tree serves the route it is checked for, in a way the reader cannot pin to one mount; what it cannot read
