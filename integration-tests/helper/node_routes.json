@@ -594,6 +594,7 @@
     "requireScopes",
     "rejectClientConversationHistory",
     "validateRequest",
+    "<anonymous>",
     "caller"
    ]
   },
@@ -675,6 +676,7 @@
     "handler",
     "requireScopes",
     "validateRequest",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "<anonymous>",
@@ -690,6 +692,7 @@
     "handler",
     "requireScopes",
     "validateRequest",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "authorize",
     "runLease"
@@ -703,6 +706,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "refuseNonOwnerTurn",
     "<anonymous>",
     "<anonymous>",
@@ -877,6 +881,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -1184,6 +1189,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "uploadBody"
    ]
   },
@@ -1225,6 +1231,7 @@
     "handler",
     "requireScopes",
     "<anonymous>",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -1237,6 +1244,7 @@
     "validateRequest",
     "<anonymous>",
     "<anonymous>",
+    "<anonymous>",
     "authorize",
     "runLease"
    ]
@@ -1246,6 +1254,7 @@
    "path": "/api/v1/agents/:agentKey/conversations/internal/attachments/upload",
    "middleware": [
     "handler",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -1266,6 +1275,7 @@
     "rejectClientConversationHistory",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -1290,6 +1300,7 @@
     "rejectClientConversationHistory",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "caller",
     "<anonymous>",
     "<anonymous>"
@@ -1314,6 +1325,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -1590,6 +1602,15 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/build-info",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "userAdminCheck"
+   ]
+  },
+  {
    "method": "POST",
    "path": "/api/v1/chat/speak",
    "middleware": [
@@ -1852,6 +1873,7 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
+    "allowReplaceUnreadable",
     "validateRequest"
    ]
   },
@@ -1888,6 +1910,7 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
+    "allowReplaceUnreadable",
     "validateRequest"
    ]
   },
@@ -2483,6 +2506,7 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
+    "allowReplaceUnreadable",
     "validateRequest"
    ]
   },
@@ -2640,6 +2664,7 @@
     "requireSessionAuth",
     "requireScopes",
     "userAdminCheck",
+    "allowReplaceUnreadable",
     "validateRequest"
    ]
   },
@@ -2778,6 +2803,7 @@
     "authenticate",
     "guard",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -2926,6 +2952,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -2935,6 +2962,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -2962,6 +2990,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -3256,7 +3285,8 @@
     "authenticate",
     "vectorStoreRebuildGuard",
     "userAdminCheck",
-    "requireScopes"
+    "requireScopes",
+    "<anonymous>"
    ]
   },
   {
@@ -3733,6 +3763,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -4040,6 +4071,7 @@
     "requireScopes",
     "<anonymous>",
     "validateRequest",
+    "<anonymous>",
     "uploadBody"
    ]
   },
@@ -4080,6 +4112,7 @@
    "middleware": [
     "handler",
     "requireScopes",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4135,6 +4168,7 @@
    "path": "/api/v1/conversations/internal/attachments/upload",
    "middleware": [
     "handler",
+    "<anonymous>",
     "<anonymous>",
     "validateRequest"
    ]
@@ -4214,6 +4248,7 @@
     "handler",
     "requireScopes",
     "requireIdentifiedCaller",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -4859,6 +4894,17 @@
    ]
   },
   {
+   "method": "POST",
+   "path": "/api/v1/health/updates/upgrade",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
+    "requireScopes",
+    "userAdminCheck",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "GET",
    "path": "/api/v1/health/vector-db/memory",
    "middleware": [
@@ -5008,9 +5054,11 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "handler",
     "validateMultipartFormData",
-    "validateRequest"
+    "validateRequest",
+    "<anonymous>"
    ]
   },
   {
@@ -5091,6 +5139,24 @@
     "requireScopes",
     "handler",
     "validateMultipartFormData",
+    "validateRequest",
+    "<anonymous>",
+    "<anonymous>"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/record/:recordId/download",
+   "middleware": [
+    "validateRequest"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/knowledgeBase/record/:recordId/download-link",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
     "validateRequest"
    ]
   },
@@ -5118,6 +5184,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -5127,6 +5194,7 @@
    "middleware": [
     "authenticate",
     "requireScopes",
+    "<anonymous>",
     "validateRequest"
    ]
   },
@@ -5308,7 +5376,8 @@
    "path": "/api/v1/local-repos/:repoKey",
    "middleware": [
     "authenticate",
-    "requireScopes"
+    "requireScopes",
+    "<anonymous>"
    ]
   },
   {
@@ -5316,7 +5385,8 @@
    "path": "/api/v1/local-repos/:repoKey/commit",
    "middleware": [
     "authenticate",
-    "requireScopes"
+    "requireScopes",
+    "<anonymous>"
    ]
   },
   {
@@ -5324,7 +5394,8 @@
    "path": "/api/v1/local-repos/:repoKey/files",
    "middleware": [
     "authenticate",
-    "requireScopes"
+    "requireScopes",
+    "<anonymous>"
    ]
   },
   {
@@ -5568,6 +5639,15 @@
    "path": "/api/v1/mcp-servers/instances/:instanceId/tools",
    "middleware": [
     "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/mcp-servers/instances/delete-unreadable",
+   "middleware": [
+    "authenticate",
+    "requireSessionAuth",
     "requireScopes"
    ]
   },
@@ -6988,6 +7068,31 @@
    ]
   },
   {
+   "method": "GET",
+   "path": "/api/v1/skills/_categories",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "GET",
+   "path": "/api/v1/skills/_search",
+   "middleware": [
+    "authenticate",
+    "requireScopes"
+   ]
+  },
+  {
+   "method": "POST",
+   "path": "/api/v1/skills/_transfer",
+   "middleware": [
+    "authenticate",
+    "requireScopes",
+    "validateRequest"
+   ]
+  },
+  {
    "method": "DELETE",
    "path": "/api/v1/skills/:name",
    "middleware": [
@@ -7135,14 +7240,6 @@
    ]
   },
   {
-   "method": "GET",
-   "path": "/api/v1/skills/admin/skills",
-   "middleware": [
-    "authenticate",
-    "requireScopes"
-   ]
-  },
-  {
    "method": "POST",
    "path": "/api/v1/skills/candidates/:candidateId/approve",
    "middleware": [
@@ -7168,23 +7265,7 @@
   },
   {
    "method": "GET",
-   "path": "/api/v1/skills/categories",
-   "middleware": [
-    "authenticate",
-    "requireScopes"
-   ]
-  },
-  {
-   "method": "GET",
    "path": "/api/v1/skills/commands/provenance",
-   "middleware": [
-    "authenticate",
-    "requireScopes"
-   ]
-  },
-  {
-   "method": "GET",
-   "path": "/api/v1/skills/commands/share-targets",
    "middleware": [
     "authenticate",
     "requireScopes"
@@ -7253,14 +7334,6 @@
     "authenticate",
     "requireScopes",
     "<anonymous>"
-   ]
-  },
-  {
-   "method": "GET",
-   "path": "/api/v1/skills/search",
-   "middleware": [
-    "authenticate",
-    "requireScopes"
    ]
   },
   {
@@ -7995,7 +8068,8 @@
     "requireScopes",
     "validateRequest",
     "userAdminOrSelfCheck",
-    "userExists"
+    "userExists",
+    "<anonymous>"
    ]
   },
   {
