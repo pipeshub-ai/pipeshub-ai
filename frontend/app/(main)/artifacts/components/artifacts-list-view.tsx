@@ -131,6 +131,11 @@ function ListRow({
                 v{item.version}
               </Badge>
             )}
+            {item.sourceRemoved && (
+              <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
+                {t('artifacts.sourceRemoved.label')}
+              </Badge>
+            )}
           </Flex>
           {isMobile ? (
             <Text size="1" style={muted}>

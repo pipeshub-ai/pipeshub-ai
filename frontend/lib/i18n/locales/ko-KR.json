@@ -486,7 +486,11 @@
     "clearFilters": "필터 지우기",
     "gridView": "그리드 보기",
     "listView": "목록 보기",
-    "closeSearch": "검색 닫기"
+    "closeSearch": "검색 닫기",
+    "sourceRemoved": {
+      "label": "출처 삭제됨",
+      "hint": "이 파일을 만든 출처가 삭제되어 내용이 제거되었습니다. 다시 만들려면 채팅을 다시 실행하세요."
+    }
   },
   "notifications": {
     "title": "알림",
@@ -641,6 +645,8 @@
     "deleteCollectionBody": "'{{name}}' 및 그 안의 모든 항목이 영구적으로 삭제됩니다. 이 컬렉션을 사용하는 모든 에이전트에서도 제거됩니다. 이 작업은 되돌릴 수 없습니다.",
     "deleteFolderBody": "'{{name}}' 및 그 안의 모든 항목이 이 컬렉션에서 삭제됩니다.",
     "deleteFileBody": "'{{name}}'이(가) 이 컬렉션에서 삭제됩니다.",
+    "deleteAnswersNote": "이 항목을 사용한 답변은 제거됩니다. 해당 질문은 다시 할 수 있습니다.",
+    "deleteAnswersNoteBulk": "이 항목들을 사용한 답변은 제거됩니다. 해당 질문은 다시 할 수 있습니다.",
     "typedConfirmMismatch": "일치하지 않습니다. 표시된 그대로 입력하세요.",
     "deleteCollectionTitle": "컬렉션을 삭제할까요?",
     "deleteFolderTitle": "폴더를 삭제할까요?",
@@ -1763,6 +1769,7 @@
     },
     "voiceSttNotConfigured": "음성 입력을 사용하려면 AI 모델 설정에서 음성 인식(STT) 모델을 구성하세요.",
     "voiceSttLoading": "음성 기능을 확인하는 중…",
+    "voiceSttCheckFailed": "지금은 음성 입력을 확인할 수 없습니다. 잠시 후 다시 시도하세요.",
     "expandComposer": "입력창 펼치기",
     "stopGenerating": "생성 중지",
     "backToChat": "채팅으로 돌아가기",
@@ -2148,6 +2155,7 @@
     },
     "citationPopover": {
       "page": "{{page}}페이지",
+      "slide": "슬라이드 {{page}}",
       "paragraph": "{{paragraph}}번째 단락"
     },
     "searchDegraded": "결과가 완전하지 않을 수 있습니다.",
@@ -2265,6 +2273,9 @@
       "retry": "다시 시도"
     },
     "responseTabs": "답변 보기",
+    "sourceRemoved": {
+      "notice": "이 답변에 사용된 파일이 삭제되어 답변이 제거되었습니다."
+    },
     "notFound": {
       "title": "지식 베이스에서 “{{subject}}”에 관한 내용을 찾지 못했습니다.",
       "nothing": "이 답변은 이 주제에 관한 문서를 바탕으로 하지 않았습니다.",
@@ -7069,6 +7080,7 @@
     "fileInformation": "파일 정보",
     "citationLabel": "인용 {{index}}",
     "page": "{{number}}페이지",
+    "slide": "슬라이드 {{number}}",
     "paragraph": "{{number}}번째 단락",
     "showMore": "더 보기",
     "showLess": "간략히 보기",
