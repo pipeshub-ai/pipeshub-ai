@@ -4120,6 +4120,21 @@
         "title": "Piano",
         "description": "Open source e self-hosted. Business aggiunge sincronizzazione delle autorizzazioni e accesso SAML; Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro.",
         "descriptionPro": "Business include sincronizzazione delle autorizzazioni e accesso SAML; la pagina {{license}} mostra cosa copre la chiave di questa installazione. Enterprise Edition aggiunge multi-tenancy, provisioning SCIM, log di audit e altro."
+      },
+      "version": {
+        "title": "Versione",
+        "description": "Comunicali al supporto quando segnali un problema.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Versione",
+        "commit": "Commit",
+        "notSet": "Non impostata",
+        "copy": "Copia versione e commit",
+        "copied": "Versione e commit copiati",
+        "copyFailed": "Impossibile copiare. Seleziona il testo.",
+        "readFailed": "Impossibile leggere la versione in uso ora sul server."
       }
     },
     "mcpAccess": {

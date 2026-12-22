@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -58,6 +59,7 @@ import {
   storageTypes,
 } from '../constants/constants';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
+import { watchSetting } from '../../notification/registry/settings-change';
 import {
   embeddingServerKey,
   secretKeyConfigured,
@@ -151,7 +153,6 @@ import {
   WebSearchProviderConfiguration,
   canSearch,
 } from '../types/web-search.types';
-import { getCurrentOrgId } from '../../../libs/context/orgContext';
 import { localStorageSaveRefusal } from '../../storage/utils/replicas';
 import {
   CONFIG_SECRET_PLACEHOLDER,
@@ -209,12 +210,26 @@ import {
 import { modelDisplayName } from '../utils/model-display-name';
 import { unavailableBeforeCheck } from '../utils/health-check-relay';
 import { isRateLimitOnlyUpdate } from '../utils/ai-model-rate-limit';
-import { currentOrgContext } from '../../../libs/context/orgContext';
+import {
+  currentOrgContext,
+  getCurrentOrgId,
+} from '../../../libs/context/orgContext';
 import {
   assertLocalityDeclarable,
   localityRemovedWarning,
   revalidateLocality,
 } from '../../ai_mode/locality-declaration';
+import {
+  CONFIG_AI_MODELS_CHANGED,
+  CONFIG_PLATFORM_FLAGS_CHANGED,
+  CONFIG_SMTP_CHANGED,
+  CONFIG_SMTP_OFF,
+  CONFIG_SSO_CHANGED,
+  CONFIG_STORAGE_CHANGED,
+  CONFIG_WEB_SEARCH_CHANGED,
+  notifyConfigChanged,
+  actorOf,
+} from '../../notification/registry/config-events';
 
 const logger = Logger.getInstance({
   service: 'ConfigurationManagerController',
@@ -318,6 +333,10 @@ export const createStorageConfig =
   ) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.storageService,
+      );
       const storageType = req.body.storageType;
       let config: Record<string, any> = {};
       // config coming from file
@@ -463,6 +482,12 @@ export const createStorageConfig =
         default:
           throw new BadRequestError(`Unsupported storage type: ${storageType}`);
       }
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_STORAGE_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         message: 'Storage configuration saved successfully',
       });
@@ -707,12 +732,26 @@ export const createSmtpConfig =
           smtpConfig,
         );
       }
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
+      // What is stored after this write is what is compared, so no second read is needed.
+      const changed = !isDeepStrictEqual(
+        existing,
+        JSON.parse(JSON.stringify(smtpConfig)),
       );
-
+      // The settings are stored whether or not the mail service reloads them; a retry would read as unchanged.
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        if (changed)
+          void notifyConfigChanged(
+            CONFIG_SMTP_CHANGED,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config created successfully' })
@@ -823,11 +862,19 @@ export const deleteSmtpConfig =
       // explicit replacement is the recovery.
       await getParsedSmtpConfig(keyValueStoreService);
       await keyValueStoreService.delete(configPaths.smtp);
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        void notifyConfigChanged(
+          CONFIG_SMTP_OFF,
+          getCurrentOrgId(),
+          actorOf(req),
+        );
+      }
       res
         .status(200)
         .json({ message: 'SMTP config deleted successfully' })
@@ -858,6 +905,10 @@ export const setSmtpConfigEnabled =
       if (!existing) {
         throw new NotFoundError('SMTP is not configured');
       }
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.smtp,
+      );
       // Applied to the value as stored now, so a save that landed meanwhile keeps its other fields.
       await updateConfig<Record<string, unknown>>(
         keyValueStoreService,
@@ -865,11 +916,20 @@ export const setSmtpConfigEnabled =
         configPaths.smtp,
         (current) => ({ ...(current ?? existing), enabled }),
       );
-      await reloadMailSmtpConfig(
-        req.user,
-        communicationBackend,
-        scopedJwtSecret,
-      );
+      try {
+        await reloadMailSmtpConfig(
+          req.user,
+          communicationBackend,
+          scopedJwtSecret,
+        );
+      } finally {
+        if (await changed())
+          void notifyConfigChanged(
+            enabled ? CONFIG_SMTP_CHANGED : CONFIG_SMTP_OFF,
+            getCurrentOrgId(),
+            actorOf(req),
+          );
+      }
       res.status(200).json({ enabled }).end();
     } catch (error: unknown) {
       next(error);
@@ -1322,6 +1382,10 @@ export const setPlatformSettings =
         dataRetention,
         responseLanguage,
       });
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.platform.settings,
+      );
       const { result } = await controlPlane.run(
         { orgId, actor: actorRefOfUser(String(req.user?.userId)) },
         (tx) =>
@@ -1349,6 +1413,12 @@ export const setPlatformSettings =
           }),
       );
       const settings = result.value;
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_PLATFORM_FLAGS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Platform settings saved', settings })
@@ -1634,6 +1704,10 @@ export const setMicrosoftAuthConfig =
       );
       const authority = `https://login.microsoftonline.com/${tenantId}`;
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.auth.microsoft,
+      );
       await replaceConfig(
         keyValueStoreService,
         configCipher(),
@@ -1641,6 +1715,12 @@ export const setMicrosoftAuthConfig =
         { clientId, tenantId, authority, enableJit: enableJit ?? true },
       );
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_SSO_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Microsoft Auth config created successfully' })
@@ -1694,6 +1774,10 @@ export const setGoogleAuthConfig =
         GOOGLE_AUTH_SECRET_KEYS,
       );
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.auth.google,
+      );
       await replaceConfig(
         keyValueStoreService,
         configCipher(),
@@ -1701,6 +1785,12 @@ export const setGoogleAuthConfig =
         { clientId, enableJit: enableJit ?? true },
       );
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_SSO_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res
         .status(200)
         .json({ message: 'Google Auth config created successfully' })
@@ -3225,6 +3315,10 @@ export const createAIModelsConfig =
         });
       }
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
       // Only the model lists are replaced: the stored mode and role
       // assignments live in the same document and this body cannot set them.
       await aiModelsRepository(keyValueStoreService, save, req, [
@@ -3262,6 +3356,12 @@ export const createAIModelsConfig =
         await sendEvent(eventService, embeddingEvent);
       }
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({ message: 'AI config created successfully' }).end();
     } catch (error: any) {
       next(error);
@@ -3951,6 +4051,11 @@ export const addAIModelProvider =
             };
       await sendEvent(eventService, event);
 
+      void notifyConfigChanged(
+        CONFIG_AI_MODELS_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: `${modelType.toUpperCase()} provider added successfully`,
@@ -4266,6 +4371,10 @@ export const updateAIModelProvider =
       let movedDuringCheck = false as boolean;
       let activeChangedDuringSave = false as boolean;
       let localityRemoved = false as boolean;
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
       try {
         saved = await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
@@ -4407,6 +4516,12 @@ export const updateAIModelProvider =
             };
       await sendEvent(eventService, event);
       const modelForResponse = stripAiModelSecrets(updatedModel);
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: `${targetModelType.toUpperCase()} provider updated successfully`,
@@ -4674,6 +4789,11 @@ export const deleteAIModelProvider =
       const modelForResponse = stripAiModelSecrets(
         deletedModel as AIModelConfiguration,
       );
+      void notifyConfigChanged(
+        CONFIG_AI_MODELS_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: `${targetModelType.toUpperCase()} provider deleted successfully`,
@@ -4819,6 +4939,10 @@ export const updateDefaultAIModel =
         }
       }
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.aiModels,
+      );
       try {
         await aiModelsRepository(keyValueStoreService, save, req, [
           targetModelType,
@@ -4861,6 +4985,12 @@ export const updateDefaultAIModel =
             };
       await sendEvent(eventService, event);
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_AI_MODELS_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: `Default ${targetModelType} model updated successfully`,
@@ -5203,6 +5333,10 @@ export const updateWebSearchSettings =
     try {
       const { includeImages, maxImages, enabled } = req.body;
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.webSearch,
+      );
       // The change is applied to the value as stored now and written only if nobody changed it meanwhile.
       let normalizedSettings: ReturnType<
         typeof normalizeWebSearchSettings
@@ -5240,6 +5374,12 @@ export const updateWebSearchSettings =
         'web_search',
       );
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: 'Web search settings updated successfully',
@@ -5330,6 +5470,11 @@ export const addWebSearchProvider =
         },
       );
 
+      void notifyConfigChanged(
+        CONFIG_WEB_SEARCH_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider added successfully',
@@ -5444,6 +5589,10 @@ export const updateWebSearchProvider =
         return;
       }
 
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.webSearch,
+      );
       // Applied to the value as stored now; written only if nobody changed it meanwhile.
       let vanished = false as boolean;
       await updateConfig<WebSearchConfig>(
@@ -5483,6 +5632,12 @@ export const updateWebSearchProvider =
         return;
       }
 
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider updated successfully',
@@ -5581,6 +5736,11 @@ export const deleteWebSearchProvider =
         },
       );
 
+      void notifyConfigChanged(
+        CONFIG_WEB_SEARCH_CHANGED,
+        getCurrentOrgId(),
+        req.user?.userId as string | undefined,
+      );
       res.status(200).json({
         status: 'success',
         message: 'Web search provider deleted successfully',
@@ -5625,6 +5785,10 @@ export const updateDefaultWebSearchProvider =
               p.provider === DUCKDUCKGO_PROVIDER,
           );
       }
+      const changed = await watchSetting(
+        keyValueStoreService,
+        configPaths.webSearch,
+      );
       if (providerKey === DUCKDUCKGO_PROVIDER || storedDuckDuckGo) {
         const duckduckgoCheckOptions: AICommandOptions = {
           uri: `${appConfig.aiBackend}/api/v1/web-search-health-check`,
@@ -5695,6 +5859,12 @@ export const updateDefaultWebSearchProvider =
           },
         );
 
+        if (await changed())
+          void notifyConfigChanged(
+            CONFIG_WEB_SEARCH_CHANGED,
+            getCurrentOrgId(),
+            req.user?.userId as string | undefined,
+          );
         res.status(200).json({
           status: 'success',
           message: 'Default web search provider updated successfully',
@@ -5795,6 +5965,12 @@ export const updateDefaultWebSearchProvider =
           return current;
         },
       );
+      if (await changed())
+        void notifyConfigChanged(
+          CONFIG_WEB_SEARCH_CHANGED,
+          getCurrentOrgId(),
+          req.user?.userId as string | undefined,
+        );
       res.status(200).json({
         status: 'success',
         message: 'Default web search provider updated successfully',

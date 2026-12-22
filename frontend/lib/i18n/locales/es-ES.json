@@ -3994,6 +3994,21 @@
         "title": "Plan",
         "description": "Código abierto y autoalojado. Business añade la sincronización de permisos y el inicio de sesión SAML; Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más.",
         "descriptionPro": "Business incluye la sincronización de permisos y el inicio de sesión SAML; la página {{license}} muestra qué cubre la clave de esta instalación. Enterprise Edition añade multiinquilino, aprovisionamiento SCIM, registros de auditoría y más."
+      },
+      "version": {
+        "title": "Versión",
+        "description": "Indíquelos al soporte cuando informe de un problema.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Versión",
+        "commit": "Commit",
+        "notSet": "Sin definir",
+        "copy": "Copiar versión y commit",
+        "copied": "Versión y commit copiados",
+        "copyFailed": "No se pudo copiar. Seleccione el texto.",
+        "readFailed": "No se pudo leer la versión que ejecuta ahora el servidor."
       }
     },
     "mcpAccess": {

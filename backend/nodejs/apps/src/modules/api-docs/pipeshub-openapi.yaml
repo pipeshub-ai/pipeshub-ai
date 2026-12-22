@@ -33022,6 +33022,72 @@ security:
   - bearerAuth: []
   - oauth2: []
 paths:
+  /build-info:
+    get:
+      tags:
+        - Health
+      summary: The version and commit this install runs
+      description: |
+        The version and commit this install runs, and the edition, as admins see them in Workspace >
+        General. In a Docker image they are the `APP_VERSION` and `GIT_COMMIT` build arguments. A
+        source install without those variables reads `build-info.json` (written by `npm run build`),
+        and git (the `v*` tag nearest to `HEAD` in commit history, which need not be the highest
+        version, and the `HEAD` commit) only when that file is missing or unreadable. One source
+        gives both values: a value the chosen source leaves out is `null`, not read from the
+        next one.
+        For an org admin only; an OAuth access token also needs `config:read`. A build can choose
+        not to offer it; there it answers `404`, as a route that is not there.
+      operationId: getBuildInfo
+      security:
+        - bearerAuth: []
+        - oauth2:
+            - config:read
+      responses:
+        '200':
+          description: The build this install runs
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [edition, version, commitId]
+                properties:
+                  edition:
+                    type: string
+                    enum: [community, enterprise]
+                  version:
+                    type: string
+                    nullable: true
+                    example: 1.4.0
+                  commitId:
+                    type: string
+                    nullable: true
+                    example: e95035cfd1
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not an admin of this organization.
+
+            Also returned when the bearer token is an OAuth access token without the `config:read` scope (`HTTP_FORBIDDEN`, "Insufficient scope. Required: config:read"), checked right after authentication; session tokens are never scope-checked.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: This build does not offer it.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /health:
     get:
       tags:
