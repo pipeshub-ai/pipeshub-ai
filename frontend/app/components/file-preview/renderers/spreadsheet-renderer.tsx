@@ -133,11 +133,39 @@ function ensureSpreadsheetStyles(): void {
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────
+/** The reader returns a stored date as that wall-clock time in UTC; reading it in local time can move it to another day. */
+function formatDate(date: Date): string {
+  const hasTime = date.getUTCHours() !== 0 || date.getUTCMinutes() !== 0 || date.getUTCSeconds() !== 0;
+  return hasTime
+    ? date.toLocaleString(undefined, { timeZone: 'UTC' })
+    : date.toLocaleDateString(undefined, { timeZone: 'UTC' });
+}
+
 function formatCellValue(value: unknown): string {
   if (value == null) return '';
-  if (value instanceof Date) return value.toLocaleDateString();
+  if (value instanceof Date) return formatDate(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value).trim();
+}
+
+/** The text a cell shows: its formatted text when the reader kept one, else its value. */
+export function cellText(cell: XLSX.CellObject | undefined): string {
+  if (!cell) return '';
+  return cell.w || formatCellValue(cell.v);
+}
+
+export function isCsvSpreadsheet(fileName?: string, fileType?: string): boolean {
+  const ext = fileName?.split('.').pop()?.toLowerCase();
+  const mime = fileType?.toLowerCase();
+  return ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
+}
+
+/**
+ * A CSV is read as text: guessing types would turn a cell such as 2026-11-03 into a date shown in
+ * the viewer's time zone, sometimes on the wrong day. A workbook keeps the types it stores.
+ */
+export function readSpreadsheet(data: ArrayBuffer, csv: boolean): XLSX.WorkBook {
+  return XLSX.read(data, csv ? { ...XLSX_READ_OPTIONS, raw: true } : XLSX_READ_OPTIONS);
 }
 
 function colLetter(index: number): string {
@@ -151,7 +179,7 @@ function colLetter(index: number): string {
 }
 
 // ─── Process workbook into structured data ──────────────────────────
-function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
+export function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets: string[] } {
   const result: WorkbookData = {};
   const sheets = workbook.SheetNames;
 
@@ -191,7 +219,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
     for (const colIndex of visibleColumns) {
       const addr = XLSX.utils.encode_cell({ r: headerRowIndex, c: colIndex });
       const cell = worksheet[addr];
-      headers.push(cell?.w || cell?.v?.toString() || `Column ${colIndex + 1}`);
+      headers.push(cellText(cell) || `Column ${colIndex + 1}`);
     }
 
     // Count total visible data rows (excl. header and hidden rows) before capping.
@@ -221,7 +249,7 @@ function processWorkbook(workbook: XLSX.WorkBook): { data: WorkbookData; sheets:
         const colIndex = visibleColumns[i];
         const addr = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex });
         const cell = worksheet[addr];
-        rowData[`__col_${i}`] = cell?.w || cell?.v?.toString().trim() || '';
+        rowData[`__col_${i}`] = cellText(cell);
       }
 
       data.push(rowData);
@@ -321,12 +349,8 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   // We detect CSV via both the filename extension AND the MIME type, because
   // some records (e.g. files named "colors (2)") arrive without a recognisable
   // file extension but carry `text/csv` as their MIME type.
-  const rowOffset = useMemo(() => {
-    const ext = fileName?.split('.').pop()?.toLowerCase();
-    const mime = fileType?.toLowerCase();
-    const isCsv = ext === 'csv' || mime === 'text/csv' || mime === 'application/csv';
-    return isCsv ? 1 : 0;
-  }, [fileName, fileType]);
+  const isCsv = isCsvSpreadsheet(fileName, fileType);
+  const rowOffset = isCsv ? 1 : 0;
 
   // ── Inject animation styles ─────────────────────────────────────
   useEffect(() => { ensureSpreadsheetStyles(); }, []);
@@ -348,7 +372,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
         const arrayBuffer = await response.arrayBuffer();
         if (cancelled) return;
 
-        const wb = XLSX.read(arrayBuffer, XLSX_READ_OPTIONS);
+        const wb = readSpreadsheet(arrayBuffer, isCsv);
         if (cancelled) return;
 
         const { data, sheets } = processWorkbook(wb);
@@ -365,7 +389,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     dispatch({ type: 'RESET' });
     load();
     return () => { cancelled = true; };
-  }, [fileUrl]);
+  }, [fileUrl, isCsv]);
 
   // ── Current sheet data ──────────────────────────────────────────
   const currentSheetData = useMemo(() => {
