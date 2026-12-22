@@ -4,7 +4,7 @@ Rules this keeps (MEM-V2 V1.3):
 
 - Every call names a partition key, and every filter pins ``metadata.orgId`` and the partition. The one exception is
   ``partitions_held``: the owner sweep's job is to find partitions nobody names any more.
-- Deletes are by filter only (the stores have no delete by id).
+- Deletes are by filter only (the stores have no delete by id), so they take every span point of an item (OW-17).
 - The collection goes through ``CollectionRegistry`` (manifest, dimension and embedder guard, payload indexes) and every
   point is tagged with the collection's epoch (``metadata.embedEpoch``): the epoch is the index's generation.
 """
@@ -27,6 +27,7 @@ from app.services.vector_db.collections import CollectionType
 from app.services.vector_db.const.const import EMBED_EPOCH_FIELD, ORG_ID_FIELD
 from app.services.vector_db.memory_fields import (
     MEMORY_ITEM_ID_FIELD,
+    MEMORY_ITEM_LAYOUT_FIELD,
     MEMORY_ITEM_VERSION_FIELD,
     MEMORY_OWNER_ID_FIELD,
     MEMORY_PARTITION_KEY_FIELD,
@@ -64,6 +65,8 @@ class Coverage:
 
 @dataclass(frozen=True)
 class IndexedItem:
+    """One item's points, grouped: ``version`` is empty when they disagree or a span is missing (the item is not current)."""
+
     item_id: str
     version: str
     epoch: str
@@ -151,21 +154,31 @@ class MemoryIndex:
         self, org_id: str, items: Sequence[MemoryItem], vectors: Sequence[Sequence[float]], fence: Fence, model: str,
         generation: int = 0,
     ) -> None:
-        if len(items) != len(vectors):
-            raise ValueError("one vector per item")
+        """Write every span of the items: ``vectors`` holds one per span, in ``item.point_spans()`` order item by item."""
         if not items:
             return
         # Read fresh right before the write: the collection may have been relabelled for another model since it was ensured.
         await self._registry.check_writer_model(self.collection, self._fenced_model(model), fence)
+        spans = [(item, span) for item in items for span in item.point_spans()]
+        if len(spans) != len(vectors):
+            raise ValueError("one vector per span")
         points = [
             VectorPoint(
-                id=fence.point_id(base_point_id(org_id, item.partition, item.item_id)),
+                id=fence.point_id(base_point_id(org_id, item.partition, item.item_id, span)),
                 dense_vector=list(vector),
-                payload=payload_of(org_id, item, fence, model, self._exact, generation),
+                payload=payload_of(org_id, item, span, fence, model, self._exact, generation),
             )
-            for item, vector in zip(items, vectors, strict=True)
+            for (item, span), vector in zip(spans, vectors, strict=True)
         ]
         await self._db.upsert_points(self.collection, points)
+        # The items' points of another layout under this epoch (a span a new version or split dropped) go; other epochs are
+        # left to delete_epochs, so a newer epoch's points are never taken.
+        for partition in {item.partition for item in items}:
+            mine = [item for item in items if item.partition == partition]
+            await self._delete(
+                _pin(org_id, partition, **{MEMORY_ITEM_ID_FIELD: sorted({i.item_id for i in mine}), EMBED_EPOCH_FIELD: fence.token}),
+                must_not={MEMORY_ITEM_LAYOUT_FIELD: sorted({i.layout() for i in mine})},
+            )
 
     async def delete_items(self, org_id: str, partition: PartitionKey, item_ids: Sequence[str]) -> None:
         ids = sorted(set(item_ids))
@@ -195,21 +208,21 @@ class MemoryIndex:
         flt = await self._db.filter_collection(must=_pin(org_id, partition, **{MEMORY_RECORD_ID_FIELD: record_id}))
         await self._db.set_payload(self.collection, {MEMORY_SCOPE_FIELD: scope}, flt, refresh=True)
 
-    async def _delete(self, must: dict[str, object]) -> None:
+    async def _delete(self, must: dict[str, object], must_not: dict[str, object] | None = None) -> None:
         if not await self._db.collection_exists(self.collection):
             return
-        await self._db.delete_points(self.collection, await self._db.filter_collection(must=must), refresh=True)
+        await self._db.delete_points(self.collection, await self._db.filter_collection(must=must, must_not=must_not), refresh=True)
 
     # -- reads -----------------------------------------------------------------------------------------------
 
     async def indexed(self, org_id: str, partition: PartitionKey) -> list[IndexedItem]:
-        """Every point of the partition, paged to exhaustion."""
+        """The partition's items, one per item and epoch however many span points it has, paged to exhaustion."""
         if not await self._db.collection_exists(self.collection):
             return []
         await self._db.make_searchable(self.collection)
         flt = await self._db.filter_collection(must=_pin(org_id, partition))
-        fields = [f"metadata.{k}" for k in ("itemId", "itemVersion", "embedEpoch", "memoryGeneration")]
-        found: list[IndexedItem] = []
+        fields = [f"metadata.{k}" for k in ("itemId", "itemVersion", "embedEpoch", "memoryGeneration", "itemLayout", "spanCount")]
+        points: dict[tuple[str, str], list[tuple]] = {}
         offset: str | None = None
         while True:
             page = await self._db.scroll(self.collection, flt, _SCROLL_PAGE, offset=offset, with_payload=fields)
@@ -217,19 +230,31 @@ class MemoryIndex:
                 meta = (point.payload or {}).get("metadata") or {}
                 if meta.get("itemId"):
                     gen = meta.get("memoryGeneration")
-                    found.append(IndexedItem(str(meta["itemId"]), str(meta.get("itemVersion") or ""), str(meta.get("embedEpoch") or ""),
-                                             int(gen) if isinstance(gen, (int, float, str)) and str(gen).lstrip("-").isdigit() else 0))
+                    epoch = str(meta.get("embedEpoch") or "")
+                    points.setdefault((str(meta["itemId"]), epoch), []).append((
+                        str(meta.get("itemVersion") or ""),
+                        int(gen) if isinstance(gen, (int, float, str)) and str(gen).lstrip("-").isdigit() else 0,
+                        meta.get("itemLayout"), meta.get("spanCount")))
             offset = page.next_offset
             if not offset or not page.points:
-                return found
+                break
+        found: list[IndexedItem] = []
+        for (item_id, epoch), held in points.items():
+            version, generation, _, count = held[0]
+            # Current only when every span is there and all agree: a part cut short or of mixed layouts is written again.
+            whole = len(set(held)) == 1 and isinstance(count, int) and count == len(held)
+            found.append(IndexedItem(item_id, version if whole else "", epoch, generation))
+        return found
 
-    async def present(self, org_id: str, partition: PartitionKey, item_ids: Sequence[str], fence: Fence) -> set[str]:
-        """Which of the items have their point of this epoch in the store, by id (sees writes not yet searchable)."""
-        if not item_ids:
+    async def present(self, org_id: str, partition: PartitionKey, items: Sequence[MemoryItem], fence: Fence) -> set[str]:
+        """Which of the items have every span's point of this epoch in the store, by id (sees writes not yet searchable)."""
+        if not items:
             return set()
         _pin(org_id, partition)
-        by_point = {fence.point_id(base_point_id(org_id, partition, i)): i for i in item_ids}
-        return {by_point[p] for p in await self._db.existing_point_ids(self.collection, list(by_point))}
+        by_point = {fence.point_id(base_point_id(org_id, partition, i.item_id, s)): i.item_id for i in items for s in i.point_spans()}
+        there = await self._db.existing_point_ids(self.collection, list(by_point))
+        missing = {item_id for p, item_id in by_point.items() if p not in there}
+        return {i.item_id for i in items} - missing
 
     async def partitions_held(self, org_id: str) -> set[PartitionKey]:
         """Every partition the org has points in (the owner sweep's listing: the only call without a partition)."""

@@ -83,7 +83,7 @@ async def test_at_run_time_every_filter_pins_the_org_and_the_partition_key() -> 
         await w.index.delete_version(w.org, PERSON, "item-1", "v0")
         await w.index.delete_epochs(w.org, PERSON, [fence.token])
         await w.index.indexed(w.org, PERSON)
-        await w.index.present(w.org, PERSON, ["item-1"], fence)
+        await w.index.present(w.org, PERSON, [w.item(PERSON, 1)], fence)
         await w.index.delete_items(w.org, PERSON, ["item-2"])
         await w.index.partitions_held(w.org)
         await w.index.delete_partition(w.org, PERSON)

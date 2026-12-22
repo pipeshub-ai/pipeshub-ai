@@ -132,8 +132,8 @@ class MemoryProjector:
                     if wrote is not None:  # the version written is already wrong
                         await self._index.delete_version(org_id, partition, item_id, wrote.version)
                     unsettled.append(item_id)  # changed, or re-created after its delete: projected again
-            kept = [i for i in pending if i in now and i not in unsettled]
-            unsettled += sorted(set(kept) - await self._index.present(org_id, partition, kept, fence))  # removed by another pass
+            kept = [written[i] for i in pending if i in now and i not in unsettled]
+            unsettled += sorted({i.item_id for i in kept} - await self._index.present(org_id, partition, kept, fence))  # removed by another pass
             if not unsettled:
                 return PassResult(complete=not await self._index.moved(fence), projected=projected, deleted=deleted)
             pending = sorted(set(unsettled))
@@ -143,7 +143,7 @@ class MemoryProjector:
         written: dict[str, MemoryItem] = {}
         for start in range(0, len(items), _EMBED_BATCH):
             batch = items[start:start + _EMBED_BATCH]
-            vectors = await self._embedder.embed([item.canonical_line for item in batch])
+            vectors = await self._embedder.embed([item.canonical_line[a:b] for item in batch for a, b in item.point_spans()])
             await self._index.upsert(org_id, batch, vectors, fence, self._embedder.model, generation)
             written.update((item.item_id, item) for item in batch)
         return written

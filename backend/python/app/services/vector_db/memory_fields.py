@@ -14,12 +14,15 @@ MEMORY_ITEM_VERSION_FIELD = "metadata.itemVersion"
 MEMORY_SCOPE_FIELD = "metadata.scope"
 MEMORY_STATUS_FIELD = "metadata.status"
 MEMORY_RECORD_ID_FIELD = "metadata.recordId"
+# OW-17: an item has a point per span; ``itemLayout`` names the item's version and spans, so a write removes the item's points
+# of any other layout (a span dropped by a new version or a new split) by filter.
+MEMORY_ITEM_LAYOUT_FIELD = "metadata.itemLayout"
 
 # The memory collection's indexes on top of the managed ones (Redis refuses a filter on a field its index lacks).
 MEMORY_PAYLOAD_INDEXES = tuple(
     (name, {"type": "keyword"})
     for name in (
         MEMORY_PARTITION_KEY_FIELD, MEMORY_OWNER_ID_FIELD, MEMORY_ITEM_ID_FIELD, MEMORY_ITEM_KIND_FIELD,
-        MEMORY_ITEM_VERSION_FIELD, MEMORY_SCOPE_FIELD, MEMORY_STATUS_FIELD, MEMORY_RECORD_ID_FIELD,
+        MEMORY_ITEM_VERSION_FIELD, MEMORY_SCOPE_FIELD, MEMORY_STATUS_FIELD, MEMORY_RECORD_ID_FIELD, MEMORY_ITEM_LAYOUT_FIELD,
     )
 )

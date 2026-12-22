@@ -139,9 +139,21 @@ class World:
                    period_seconds=period, clock=lambda: self.clock[0])
 
     def item(self, partition: PartitionKey, n: int, version: str = "v1", **kw: object) -> MemoryItem:
-        defaults = {"kind": "part", "scope": "personal", "status": "active", "record_id": f"chat-{n % 2}", "block_id": f"b{n}"}
+        line = str(kw.pop("canonical_line", f"line {n} {version}"))
+        # Two points per item by default (OW-17: a part plus its spans), so every scenario runs with several points per part.
+        defaults = {"kind": "part", "scope": "personal", "status": "active", "record_id": f"chat-{n % 2}", "block_id": f"b{n}",
+                    "said_at_ms": SAID_AT_MS + n, "spans": ((0, 4), (5, len(line)))}
         defaults.update(kw)
-        return MemoryItem(f"item-{n}", partition, version=version, canonical_line=f"line {n} {version}", **defaults)  # type: ignore[arg-type]
+        return MemoryItem(f"item-{n}", partition, version=version, canonical_line=line, **defaults)  # type: ignore[arg-type]
+
+    async def points(self, partition: PartitionKey, item_id: str) -> list[dict]:
+        """Every point of one item, as the store holds them (text and metadata)."""
+        with for_org(self.org, job="test"):
+            await self.service.make_searchable(self.index.collection)
+            flt = await self.service.filter_collection(must={
+                "metadata.orgId": self.org, "metadata.partitionKey": str(partition), "metadata.itemId": item_id})
+            page = await self.service.scroll(self.index.collection, flt, 100)
+        return sorted((p.payload for p in page.points), key=lambda p: (p["metadata"]["spanStart"], p["metadata"]["spanEnd"]))
 
     async def held(self, partition: PartitionKey) -> dict[str, str]:
         with for_org(self.org, job="test"):
@@ -164,6 +176,7 @@ class World:
                 await self.registry.delete_collection(entry.name)
 
 
+SAID_AT_MS = 1_766_400_000_000  # 2025-12-22T10:40:00Z, epoch ms UTC
 PERSON = PartitionKey("person", "u1")
 OTHER = PartitionKey("person", "u2")
 TEAM_SAME_ID = PartitionKey("team", "u1")  # PERSON's owner id, another kind
@@ -725,8 +738,8 @@ class MemoryIndexContract:
         with for_org(world.org, job="test"):
             await reset_for_model_change(world.index, world.registry, world.org, org_scoped=True)
             # a pass that began before the reset lands its write afterwards, under the old generation
-            [vector] = await world.embedder.embed(["line 1 v1"])
-            await world.index.upsert(world.org, [world.item(PERSON, 1)], [vector], await world.index.fence(), MODEL, 0)
+            vectors = await world.embedder.embed(["line", "1 v1"])  # one per span
+            await world.index.upsert(world.org, [world.item(PERSON, 1)], vectors, await world.index.fence(), MODEL, 0)
             await world.projector().reconcile_due(world.org)
             held = await world.index.indexed(world.org, PERSON)
             generation = await world.index.generation(world.org)
@@ -910,6 +923,81 @@ class MemoryIndexContract:
         with for_org(world.org, job="test"):
             assert await world.watermarks.get(world.index.collection, world.org, PERSON) == before
 
+    # -- OW-17: several points per part, each with the time the part was said -------------------------------
+
+    async def test_ow17_a_part_has_one_point_per_span_and_reads_back_as_one_item(self, world: World) -> None:
+        line = "alpha beta gamma"
+        world.authority.put(world.org, world.item(PERSON, 1, canonical_line=line, spans=((0, 5), (6, 10), (0, 16))))
+        world.authority.put(world.org, world.item(PERSON, 2, spans=()))  # a writer that emits one point per part
+        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
+        points = await world.points(PERSON, "item-1")
+        assert [(p["metadata"]["spanStart"], p["metadata"]["spanEnd"], p["page_content"]) for p in points] == [
+            (0, 5, "alpha"), (0, 16, line), (6, 10, "beta")]
+        assert {p["metadata"]["partId"] for p in points} == {"item-1"}
+        assert {p["metadata"]["spanCount"] for p in points} == {3}
+        [whole] = await world.points(PERSON, "item-2")
+        assert (whole["metadata"]["spanStart"], whole["metadata"]["spanEnd"], whole["page_content"]) == (0, 9, "line 2 v1")
+        assert await world.held(PERSON) == {"item-1": "v1", "item-2": "v1"}  # grouped by part
+        world.clock[0] += 7200
+        again = await world.run(world.projector().reconcile(world.org, PERSON))
+        assert (again.complete, again.projected) == (True, 0)  # a part whose spans are all there is current
+
+    async def test_ow17_every_point_carries_the_time_its_part_was_said_in_epoch_ms(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1, said_at_ms=SAID_AT_MS))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        points = await world.points(PERSON, "item-1")
+        assert len(points) == 2
+        for p in points:
+            said = p["metadata"]["saidAt"]
+            assert type(said) is int and said == SAID_AT_MS
+
+    async def test_ow17_erasing_or_deleting_a_part_removes_every_one_of_its_points(self, world: World) -> None:
+        for n in (1, 2, 3):
+            world.authority.put(world.org, world.item(PERSON, n, spans=((0, 4), (5, 6), (0, 9))))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        assert len(await world.points(PERSON, "item-1")) == 3
+        world.authority.erase(world.org, PERSON, "item-1")  # a tombstone: the catch-up deletes by filter
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.index.delete_items(world.org, PERSON, ["item-2"])  # an erasure's own delete
+        assert await world.points(PERSON, "item-1") == []
+        assert await world.points(PERSON, "item-2") == []
+        assert len(await world.points(PERSON, "item-3")) == 3
+        with for_org(world.org, job="test"):
+            await world.index.delete_partition(world.org, PERSON)
+        assert await world.points(PERSON, "item-3") == []
+
+    async def test_ow17_a_part_rewritten_with_fewer_spans_keeps_no_stale_point(self, world: World) -> None:
+        world.authority.put(world.org, world.item(PERSON, 1, spans=((0, 4), (5, 6), (7, 9))))
+        world.authority.put(world.org, world.item(PERSON, 2, spans=((0, 4), (5, 6), (7, 9))))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        # A new version with fewer spans, and a new split of the same version (another splitter).
+        world.authority.edit(world.org, PERSON, "item-1", version="v2", canonical_line="line 1 v2", spans=((0, 9),))
+        world.authority.edit(world.org, PERSON, "item-2", spans=((0, 6),))
+        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
+        assert [(p["metadata"]["spanStart"], p["metadata"]["spanEnd"], p["metadata"]["itemVersion"])
+                for p in await world.points(PERSON, "item-1")] == [(0, 9, "v2")]
+        assert [(p["metadata"]["spanStart"], p["metadata"]["spanEnd"]) for p in await world.points(PERSON, "item-2")] == [(0, 6)]
+        world.clock[0] += 7200
+        assert (await world.run(world.projector().reconcile(world.org, PERSON))).projected == 0
+
+    async def test_ow17_another_owner_and_org_keep_their_points_when_a_part_with_spans_is_deleted(self, world: World) -> None:
+        a, b = world.org, uuid.uuid4().hex[:24]
+        for org in (a, b):
+            world.org = org
+            for p in (PERSON, TEAM_SAME_ID, OTHER):
+                world.authority.put(org, world.item(p, 1))
+                await world.run(world.projector().catch_up(org, p))
+        world.org = a
+        with for_org(a, job="test"):
+            await world.index.delete_items(a, PERSON, ["item-1"])
+        assert await world.points(PERSON, "item-1") == []
+        for p in (TEAM_SAME_ID, OTHER):
+            assert len(await world.points(p, "item-1")) == 2
+        world.org = b
+        for p in (PERSON, TEAM_SAME_ID, OTHER):
+            assert len(await world.points(p, "item-1")) == 2
+
     # -- payload rules --------------------------------------------------------------------------------------
 
     async def test_a_conversation_move_rewrites_the_scope_by_filter(self, world: World) -> None:
@@ -934,10 +1022,12 @@ class MemoryIndexContract:
                 "metadata.partitionKey": str(PERSON), "metadata.status": "hidden",
             })
             page = await world.service.scroll(world.index.collection, flt, 10)
-        [point] = page.points
-        meta = point.payload["metadata"]
-        assert (meta["recordId"], meta["blockId"], meta["itemKind"]) == ("chat-1", "b1", "part")
-        assert meta["embedEpoch"] == (await world.epochs.current(world.index.collection))
+        assert len(page.points) == 2
+        epoch = await world.epochs.current(world.index.collection)
+        for point in page.points:
+            meta = point.payload["metadata"]
+            assert (meta["recordId"], meta["blockId"], meta["itemKind"], meta["partId"]) == ("chat-1", "b1", "part", "item-1")
+            assert meta["embedEpoch"] == epoch
 
     async def test_a_vector_search_filtered_on_partition_scope_and_status_finds_only_its_points(self, world: World) -> None:
         """The filter every memory search carries (V1.4): org, partition, scope and status, on every store's search path."""
@@ -957,7 +1047,8 @@ class MemoryIndexContract:
             [hits] = await world.service.query_nearest_points(
                 world.index.collection, [HybridSearchRequest(dense_query=query, filter=flt, limit=10)],
             )
-        assert [(h.payload["metadata"]["itemId"], h.payload["metadata"]["partitionKey"]) for h in hits] == [("item-1", str(PERSON))]
+        # A reader groups hits by part: the item's two span points are one result.
+        assert {(h.payload["metadata"]["partId"], h.payload["metadata"]["partitionKey"]) for h in hits} == {("item-1", str(PERSON))}
 
     async def test_another_orgs_partition_of_the_same_name_is_untouched(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1))

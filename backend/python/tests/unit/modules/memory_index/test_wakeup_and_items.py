@@ -34,9 +34,28 @@ def test_a_malformed_partition_key_is_refused(raw: object) -> None:
 def test_an_item_has_a_known_kind_an_id_and_a_version() -> None:
     p = PartitionKey("person", "u1")
     with pytest.raises(ValueError):
-        MemoryItem("i", p, "note", "v", "line", "personal", "active")
+        MemoryItem("i", p, "note", "v", "line", "personal", "active", said_at_ms=1)
     with pytest.raises(ValueError):
-        MemoryItem("i", p, "part", "", "line", "personal", "active")
+        MemoryItem("i", p, "part", "", "line", "personal", "active", said_at_ms=1)
+
+
+@pytest.mark.parametrize("said_at_ms", [None, -1, 1.5, "1766400000000", True])
+def test_an_item_says_when_it_was_said_in_epoch_ms(said_at_ms: object) -> None:
+    with pytest.raises(ValueError):
+        MemoryItem("i", PartitionKey("person", "u1"), "part", "v", "line", "personal", "active", said_at_ms=said_at_ms)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("spans", [((0, 5),), ((2, 2),), ((-1, 2),), ((3, 1),), ((0, 2), (0, 2)), ((0, 1.5),)])
+def test_a_span_is_a_non_empty_unique_range_of_the_line(spans: object) -> None:
+    with pytest.raises(ValueError):
+        MemoryItem("i", PartitionKey("person", "u1"), "part", "v", "line", "personal", "active", said_at_ms=1, spans=spans)  # type: ignore[arg-type]
+
+
+def test_an_item_without_spans_is_one_span_over_its_whole_line() -> None:
+    item = MemoryItem("i", PartitionKey("person", "u1"), "part", "v", "line", "personal", "active", said_at_ms=1)
+    assert item.point_spans() == ((0, 4),)
+    split = MemoryItem("i", PartitionKey("person", "u1"), "part", "v", "line", "personal", "active", said_at_ms=1, spans=((2, 4), (0, 2)))
+    assert split.point_spans() == ((2, 4), (0, 2))
 
 
 def _wake(org: str | None, partition: object) -> StreamMessage:
@@ -131,5 +150,13 @@ def test_a_partition_key_built_directly_is_validated_like_a_parsed_one(kind: str
 def test_no_delimiter_in_an_id_makes_two_items_share_a_point() -> None:
     from app.modules.memory_index.items import base_point_id
 
-    assert base_point_id("o", PartitionKey("person", "u|x"), "y") != base_point_id("o", PartitionKey("person", "u"), "x|y")
-    assert base_point_id("o", PartitionKey("person", "u"), "x") == base_point_id("o", PartitionKey("person", "u"), "x")
+    p = PartitionKey("person", "u")
+    assert base_point_id("o", PartitionKey("person", "u|x"), "y", (0, 1)) != base_point_id("o", p, "x|y", (0, 1))
+    assert base_point_id("o", p, "x", (0, 1)) == base_point_id("o", p, "x", (0, 1))
+
+
+def test_each_span_of_a_part_has_a_point_id_of_its_own() -> None:
+    from app.modules.memory_index.items import base_point_id
+
+    p = PartitionKey("person", "u")
+    assert len({base_point_id("o", p, "x", s) for s in ((0, 4), (0, 2), (2, 4), (1, 4))}) == 4
