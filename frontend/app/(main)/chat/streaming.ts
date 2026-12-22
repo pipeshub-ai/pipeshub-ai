@@ -13,6 +13,8 @@
  *   silently — no React component subscribes to those fields.
  */
 
+import { recordAsk } from '@/app/(main)/components/getting-started/store';
+import { liveSentCommand, useCommandCatalog } from './commands';
 import { ChatApi, type StreamMessageCallbacks } from './api';
 import { pushRunCost } from './live-run-cost';
 import { approvalStreamCallbacks, seedPendingApprovals } from './approvals';
@@ -1264,6 +1266,14 @@ export async function streamMessageForSlot(
   const settleSend = (outcome: SendAttempt<true>): boolean => {
     if (sendSettled) return false;
     sendSettled = true;
+    // Here, so every way of asking counts, and a refused one does not. A card answer is not a question.
+    if ('sent' in outcome && !options?.resumeAskUserQuestion && !options?.reuseRowId) {
+      recordAsk(request.appliedFilters, {
+        projectId: slot.projectId,
+        agentId: request.agentId ?? slot.threadAgentId,
+        skill: liveSentCommand(query, useCommandCatalog.getState().commands) !== null,
+      });
+    }
     options?.onSendOutcome?.(outcome);
     return options?.onSendOutcome !== undefined;
   };
