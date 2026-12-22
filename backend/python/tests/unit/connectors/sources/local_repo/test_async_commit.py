@@ -147,7 +147,12 @@ def test_a_build_that_cannot_take_its_lock_for_lack_of_space_ends_its_run_and_is
 def test_the_build_reports_progress(repo, monkeypatch):
     put(repo, **{f"f{i}.py": f"x = {i}\n" for i in range(30)})
     ticks = iter(range(0, 10**6, 11))
-    monkeypatch.setattr(store, "_monotonic", lambda: float(next(ticks)))  # every report is due: ten seconds pass between two rows
+    real_clock = store._monotonic
+
+    def clock() -> float:  # every report is due: more than ten seconds pass between two rows, for the build only: the deadline of ``wait_commit`` is on this clock too
+        return float(next(ticks)) if threading.current_thread().name.startswith("local-repo-commit") else real_clock()
+
+    monkeypatch.setattr(store, "_monotonic", clock)
     real = store.Repo._changes_code
     seen: list[dict] = []
 

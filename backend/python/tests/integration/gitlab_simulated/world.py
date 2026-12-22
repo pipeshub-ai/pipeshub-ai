@@ -30,6 +30,7 @@ import gitlab.base
 import gitlab.utils
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.connectors.core.base.connector.stream_purpose import streaming_for_indexing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -60,6 +61,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.config_double import bridge_cas_class
 from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
@@ -78,7 +80,7 @@ ABSENT_ON_PURPOSE: dict[str, str] = {
     "commit": "a dict branch payload",
     "public_email": "older GitLab (UserBasic without public_email); switch members_expose_public_email",
     "size": "repository file payload without size",
-    "default_branch": "an empty repository has none",
+    "default_branch": "a project with the repository feature off has none (lib/api/entities/basic_project_details.rb)",
     "weight": "GitLab Free leaves weight out of an issue; Premium and Ultimate include it (docs/issues.md)",
     "iteration": "GitLab Free leaves iteration out of an issue; Premium and Ultimate include it (docs/issues.md)",
 }
@@ -162,6 +164,8 @@ class ConfigService:
     async def list_keys_in_directory(self, directory: str) -> list[str]:
         return [k for k in self.kv if k.startswith(directory)]
 
+bridge_cas_class(ConfigService)
+
 
 class LogCapture(logging.Handler):
     def __init__(self) -> None:
@@ -234,19 +238,27 @@ class World:
         self.check_offset_ms = 0           # the deletion check's wall clock runs this far ahead (sync_confirmed)
         self.scope: int | None = None  # the selected project id
         self.branch: str | None = None  # the branch filter; None = the project's default branch
+        self.pin: str | None = None  # the pinned revision (a tag name or a commit id); None = follow the branch
+        self.include: list[str] = []  # the include specs of the scoped project
+        self.exclude: list[str] = []  # the Exclude Paths entries
         self.synced_once = False
         self.pending_full_sync = False
         self.absent_reads: list[str] = []
         self.index_failures: list[tuple[str, str]] = []
         self.sync_errors: list[BaseException] = []
+        self.git_host: Any = None
+        self.git_dir: Any = None
 
     # ------------------------------------------------------------------ setup
 
     @classmethod
     async def create(cls, backend: str, monkeypatch: Any, *, behaviour: Behaviour | None = None,  # noqa: ANN401
-                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None) -> "World":
+                     personal: bool = False, domain: str = "acme.com", soft_delete: bool | None = None,
+                     git: bool = False) -> "World":
         graph = await graph_provider(backend, monkeypatch)
         world = cls(backend, graph, GitLab(behaviour), personal=personal, domain=domain)
+        if git:
+            await world._start_git_host()
         world.soft_delete = bool(os.environ.get("GITLAB_SIM_TRASH")) if soft_delete is None else soft_delete
         world.server.start()
         world._patch(monkeypatch)
@@ -263,8 +275,40 @@ class World:
         await world.add_pipeshub_user(world.creator_email, user_id=world.creator_id)
         return world
 
+    async def _start_git_host(self) -> None:
+        """Every commit of the simulator is also made in a real bare repository, served over https the way gitlab.com serves them
+        (``glsim/git_host.py``). Must run before the first project is added."""
+        import shutil
+        import ssl
+        import tempfile
+        from pathlib import Path
+
+        from tests.integration.gitlab_simulated.glsim.git_host import (
+            GitLabGitHost,
+            GitLabMirror,
+        )
+        from tests.support.git_host import https_pki
+
+        self.git_dir = Path(tempfile.mkdtemp(prefix="glsim-git-"))
+        self._rmtree = shutil.rmtree
+        from tests.integration.gitlab_simulated.helpers import GIT_HOST_NAME
+
+        ca, cert, key = https_pki([GIT_HOST_NAME])
+        for name, text in (("ca", ca), ("cert", cert), ("key", key)):
+            (self.git_dir / f"{name}.pem").write_text(text)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(str(self.git_dir / "cert.pem"), str(self.git_dir / "key.pem"))
+        self.gl.git_mirror = GitLabMirror(self.git_dir / "srv")
+        self.git_host = GitLabGitHost(self.git_dir / "srv", self.gl)
+        await self.git_host.start("127.0.0.1", tls=tls)
+        self.git_ca = str(self.git_dir / "ca.pem")
+
     def _patch(self, monkeypatch: Any) -> None:  # noqa: ANN401
         world, gl = self, self.gl
+        if self.git_host is not None:
+            from tests.integration.gitlab_simulated.helpers import allow_the_git_host
+
+            allow_the_git_host(monkeypatch, self.git_host.port)
 
         # python-gitlab's retry and Retry-After waits run on GitLab's clock, not the wall's.
         def _sleep(delay: float) -> None:
@@ -334,6 +378,7 @@ class World:
             self.pending_full_sync = True
         self.scope = project.id
         self.branch = None
+        self.pin, self.include, self.exclude = None, [], []
         self.config.clear()
         # The product's default per-request timeout; a busy test machine needs all of it.
         auth: dict[str, Any] = {"authType": "API_TOKEN", "token": token.value, "instanceUrl": self.gl.base_url,
@@ -363,6 +408,33 @@ class World:
             values["branch"] = {"operator": "in", "type": "select", "value": [name]}
         self.branch = name
 
+    def set_pin(self, project: Project, revision: str | None, *, ref: str | None = None) -> None:
+        """The admin pins the project to a tag or commit (None clears it), written as the save route stores it (``path#id@revision``).
+        A pin alone asks for no full sync (``sync_filters_changed_beyond_branch``): the next sync syncs the difference."""
+        values = self.config["filters"]["sync"]["values"]
+        if revision is None:
+            values.pop("pinned_revisions", None)
+        else:
+            entry = f"{project.path_with_namespace}#{project.id}@{revision}" + (f"~{ref}" if ref else "")
+            values["pinned_revisions"] = {"operator": "in", "type": "list", "value": [entry]}
+        self.pin = revision
+
+    def set_include(self, project: Project, *specs: str) -> None:
+        """The admin lists the paths to sync (none clears them). A change of the include list is a full resync."""
+        values = self.config["filters"]["sync"]["values"]
+        if specs:
+            values["include_paths"] = {"operator": "in", "type": "list",
+                                       "value": [f"{project.path_with_namespace}#{project.id}:{spec}" for spec in specs]}
+        else:
+            values.pop("include_paths", None)
+        self.include = list(specs)
+        if self.synced_once:
+            self.pending_full_sync = True
+
+    def set_exclude(self, *globs: str) -> None:
+        self.set_sync_filter("exclude_paths", list(globs))
+        self.exclude = list(globs)
+
     def select(self, project: Project, path: str | None = None) -> None:
         """The admin picks a different repository: the next sync is a full one."""
         self.config["filters"]["sync"]["values"]["project_ids"]["value"] = [path or project.path_with_namespace]
@@ -388,6 +460,18 @@ class World:
         connector = cls(self.logger, self.processor, self.store, self.config_service,
                         self.connector_id, "personal" if self.personal else "team", self.creator_id)
         assert await connector.init() is True, self.logs.text()[-2000:]
+        if self.git_host is not None:
+            from pathlib import Path
+
+            from app.connectors.sources.gitlab.git_dates import GitLabDates
+            from tests.integration.gitlab_simulated.helpers import git_host_url
+
+            git_url = git_host_url(self.git_host.port)
+            connector.repos.git.configure(cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url)
+            # The history for file dates reads the same host and cache as the listing, as it does against GitLab itself.
+            connector.repos._dates = GitLabDates(
+                connector.repos, cache_root=Path(self.git_dir) / "cache", ca_file=self.git_ca, base_url=git_url,
+            )
         self.connector = connector
         return connector
 
@@ -411,9 +495,10 @@ class World:
             if getattr(record, "mime_type", None) == "text/directory" or getattr(record, "is_file", True) is False:
                 continue
             try:
-                response = await self.connector.stream_record(record)
-                async for _ in response.body_iterator:
-                    pass
+                with streaming_for_indexing():  # as the indexing service reads (connectors router)
+                    response = await self.connector.stream_record(record)
+                    async for _ in response.body_iterator:
+                        pass
             except Exception as e:
                 self.index_failures.append((rid, repr(e)[:200]))
                 continue
@@ -546,8 +631,17 @@ class World:
         return p if p and not p.deleted else None
 
     def code_tree(self, p: Project) -> dict[str, bytes]:
-        """The files GitLab has on the synced branch: the chosen one, else the default."""
-        return p.tree(self.branch)
+        """The files GitLab has at what is synced (the pinned revision, else the chosen branch, else the default) that the
+        Include and Exclude entries keep."""
+        if self.pin is not None:
+            sha = p.tags.get(self.pin, self.pin)
+            tree = dict(p.commits[sha].tree) if sha in p.commits else {}
+        else:
+            tree = p.tree(self.branch)
+        if self.include or self.exclude:
+            policy = PathPolicy(include_specs=tuple(self.include), exclude_globs=tuple(self.exclude))
+            tree = {path: data for path, data in tree.items() if policy.keeps_file(path)}
+        return tree
 
     def _items(self, p: Project) -> list[Any]:
         return [*p.issues.values(), *p.mrs.values()]
@@ -629,8 +723,8 @@ class World:
             for m in p.mrs.values():
                 if not m.deleted and self.gl.can_read_mr(token_user, m) and str(m.id) not in docs:
                     out.missing.append(f"mr !{m.iid} {m.title}")
-            policy = PathPolicy()
-            for path in self.code_tree(p):
+            policy = PathPolicy(include_specs=tuple(self.include), exclude_globs=tuple(self.exclude))
+            for path in self.code_tree(p) if self.gl.can_read_code(token_user, p) else ():
                 name = path.rsplit("/", 1)[-1]
                 if name.startswith(".") or not policy.keeps_file(path, name):
                     continue
@@ -671,11 +765,17 @@ class World:
         return record
 
     async def stream(self, external_id: str) -> bytes:
+        """The file as a person opening it reads it."""
         assert self.connector is not None
         record = await self.typed(external_id)
         response = await self.connector.stream_record(record)
         chunks = [chunk async for chunk in response.body_iterator]
         return b"".join(c if isinstance(c, bytes) else c.encode() for c in chunks)
+
+    async def index_read(self, external_id: str) -> bytes:
+        """The file as the indexing service reads it (held to the content limit; served from git when it can be)."""
+        with streaming_for_indexing():
+            return await self.stream(external_id)
 
     async def stream_text(self, external_id: str) -> str:
         body = await self.stream(external_id)
@@ -724,6 +824,10 @@ class World:
             with contextlib.suppress(Exception):
                 await self.connector.cleanup()
         self.server.stop()
+        if self.git_host is not None:
+            with contextlib.suppress(Exception):
+                await self.git_host.stop()
+            self._rmtree(self.git_dir, ignore_errors=True)
         with contextlib.suppress(Exception):
             await self.graph.delete_connector_instance(self.connector_id, self.org_id)
 

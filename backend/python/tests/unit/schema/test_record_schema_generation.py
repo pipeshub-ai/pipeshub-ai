@@ -142,11 +142,13 @@ AGENT_SKILLS_PINNED = {
     1: "dd0419d71f58f6a8d045d5f4573c4f9c975b18d399d296452bea2ce1ef6aca6c",
     2: "945c86593ec79c4cb170a7d4689636d8365e5664ecaf2bceaa15954f8622fe7d",  # skill files in blob storage
     3: "471c6137d2e3c0964d0a0d3311a55d761f0e3764c52d64c4b9c88f0e8f2e1980",  # the approval stamp of a learned skill
+    4: "90aad74e53817536134ce8976d85ef72eb1fcc1a3810e6157f859be4f58f04ed",  # skill shares with roles; a warning stored with each skill file
 }
 AGENT_SKILL_VERSIONS_PINNED = {
     1: "ecbf10133e2fe13a820ba339a4af05566488938044dbe0a91b531d56539988b9",
     2: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # skill files in blob storage
     3: "0982a115dc37bae9989e187461cceb2dd7b50cbec2f58b6a562209c02de07008",  # unchanged rule; the generation moves with the skills rule
+    4: "bf16ebf115d2193cfe053edf17b6cf8480469dfcec2def6cfaeb5fd1029e43f4",  # the shares a deleted skill had; a warning stored with each skill file
 }
 
 

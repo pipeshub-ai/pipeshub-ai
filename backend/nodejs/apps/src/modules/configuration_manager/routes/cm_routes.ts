@@ -118,6 +118,7 @@ import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/f
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 
 import { userAdminCheck } from '../../user_management/middlewares/userAdminCheck';
+import { allowReplaceUnreadable } from '../../../libs/secrets/replaceUnreadable';
 import { addDataCollectionDefaultRoute } from './data-collection-default';
 import {
   decideSlackLinkRequest,
@@ -271,6 +272,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(smtpConfigSchema),
     createSmtpConfig(
       adminStore,
@@ -549,6 +551,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(platformSettingsSchema),
     setPlatformSettings(adminStore, controlPlane),
   );
@@ -1030,6 +1033,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(batchAddModelsRequestSchema),
     batchAddAIModels(adminStore, aiConfigEventService, appConfig, saveAiModels),
   );
@@ -1189,6 +1193,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
+    allowReplaceUnreadable(),
     ValidationMiddleware.validate(addProviderRequestSchema),
     addAIModelProvider(
       adminStore,
