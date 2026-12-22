@@ -3722,6 +3722,8 @@ class VectorStore(Transformer):
             except asyncio.CancelledError:
                 raise
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    raise  # the job's send allowance is spent: not this text's failure
                 if gateway is not None:
                     limited = gateway.hand_back_throttle(e)
                     if limited is not None:
@@ -3799,6 +3801,11 @@ class VectorStore(Transformer):
             except asyncio.TimeoutError as e:
                 last_error = e
             except Exception as e:
+                if wire.refused_by_allowance(e):
+                    # The stage job has used its sends: the request never left, and every further one of this run is
+                    # refused the same way. Not a provider failure to retry (an SDK reports it as a connection error):
+                    # it goes to the job, which waits for its next run.
+                    raise
                 # A remote provider's failure is classified by the gateway (a 500 is transient there); the local
                 # server keeps the narrower filter.
                 retriable = (
