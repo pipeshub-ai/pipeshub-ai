@@ -1323,6 +1323,22 @@ input.secret-field-masked::placeholder {
     scrollbar-color: var(--gray-8) var(--fill-muted);
   }
 }
+/* Lists keep the slim bar for a mouse or trackpad. A styled bar turns off a phone's overlay bar and keeps a
+   track beside every row, so on touch screens a list hides it, as other scroll areas do. */
+:root {
+  --table-scrollbar: 8px;
+}
+@media (pointer: coarse) {
+  :root {
+    --table-scrollbar: 0px;
+  }
+  [data-table-scroll-area='list'] {
+    scrollbar-width: none;
+  }
+  [data-table-scroll-area='list']::-webkit-scrollbar {
+    display: none;
+  }
+}
 
 /* A preview with its own zoom overrides this; the image renderer sizes by it. */
 :root {
