@@ -14,7 +14,11 @@ bottleneck was never the code, it was the verification.
 
 First record the migration heads the release ships, on the commit you tag
 (`main`, or the release branch for a hotfix), in a pull request merged before
-you tag (`backend/db/README.md`, Released heads):
+you tag (`backend/db/README.md`, Released heads). The **Release — prepare**
+workflow does it: run it from the Actions tab on that branch with the version
+(`0.7.1`). It opens the pull request, or says the file is already current and
+you can tag. A pull request it opens starts no checks on its own; close and
+reopen it to run them. By hand, it is:
 
 ```bash
 cd backend && python -m db.released_heads v0.7.1   # rewrites backend/db/released_heads.json
@@ -148,6 +152,27 @@ Fix forward and tag again: delete the failed tag on both sides first
 commit, or use the next patch version. There is nothing else to clean
 up: candidate tags are removed on success and are harmless if left behind,
 since nothing references them.
+
+**Never build and push the images by hand instead.** A hand-built image has no
+version label (`org.opencontainers.image.version`), skipped every gate above,
+and is not signed by the release workflow. The same build argument sets the
+`APP_VERSION` the app reads to know its own release, so every install of such
+an image gets no update notice and no one-click upgrade. That is what happened
+to 1.1.0 and 1.3.0, each after its run failed. The **Release — published image labels** workflow checks the latest
+release's tags, and `:latest` and `:slim`, every three hours, and opens an
+issue when one does not carry the release's version.
+
+What to do instead depends on the failure:
+
+| The run failed at | Do this |
+|-------------------|---------|
+| Resolve: `released_heads.json does not hold the migration heads` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit (or tag the next patch version) |
+| A runner that shut down, a registry or network timeout | **Re-run failed jobs** on the run. Nothing was promoted, so a re-run is safe |
+| Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
+
+A release that already went out with hand-pushed images is repaired by
+publishing the next patch version through this workflow, which moves `:latest`
+and `:slim` to it. The hand-pushed version tags stay as they were.
 
 ## Rolling back
 
