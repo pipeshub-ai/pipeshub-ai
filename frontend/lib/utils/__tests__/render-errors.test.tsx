@@ -66,6 +66,13 @@ describe('render errors', () => {
     expect(heard.mock.calls).toEqual([['left'], ['right']]);
   });
 
+  it('0 and -0 are different values, each announced once', () => {
+    const heard = vi.fn();
+    stop = onRenderError(heard);
+    for (const thrown of [0, -0, 0, -0]) announceRenderError(thrown);
+    expect(heard.mock.calls).toEqual([[0], [-0]]);
+  });
+
   it('the page-level fallback Next renders announces it', () => {
     const heard = vi.fn();
     stop = onRenderError(heard);

@@ -10,6 +10,8 @@ const announced = new WeakSet<object>();
 // A thrown string or number has no identity: the same value again this soon is the same failure.
 const SAME_FAILURE_MS = 1_000;
 const recentPrimitives = new Map<unknown, number>();
+// A Map takes -0 and 0 for the same key.
+const NEGATIVE_ZERO = Symbol('-0');
 
 /** Returns the function that stops listening. */
 export function onRenderError(listener: RenderErrorListener): () => void {
@@ -27,9 +29,10 @@ export function announceRenderError(error: unknown): void {
     announced.add(error);
   } else {
     const now = Date.now();
-    for (const [value, at] of recentPrimitives) if (now - at >= SAME_FAILURE_MS) recentPrimitives.delete(value);
-    if (recentPrimitives.has(error)) return;
-    recentPrimitives.set(error, now);
+    const key = Object.is(error, -0) ? NEGATIVE_ZERO : error;
+    for (const [recent, at] of recentPrimitives) if (now - at >= SAME_FAILURE_MS) recentPrimitives.delete(recent);
+    if (recentPrimitives.has(key)) return;
+    recentPrimitives.set(key, now);
   }
   for (const listener of [...listeners]) {
     try {
