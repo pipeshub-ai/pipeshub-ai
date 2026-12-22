@@ -3012,7 +3012,7 @@
     {
       "name": "READ_ONLY_SOURCES",
       "kind": "env",
-      "reason": "policy: the Box and SharePoint toolsets and catalog items are not offered while on (any value but 0/false/no/off; default on). Read by Python (app/agents/read_only_sources.py) and by the Node release catalog, which parses it the same way"
+      "reason": "policy: the Box and SharePoint toolsets and catalog items are not offered while on. Off when unset, blank or 0/false/no/off; any other value turns it on, so a mistyped value never lets a write tool back in. Read by Python (app/agents/read_only_sources.py) and by the Node release catalog, which parses it the same way"
     }
   ],
   "envFlagParse": {
