@@ -173,10 +173,7 @@ export function featureFlagSafeValues(): SecretKeyRegistry['featureFlags'] {
 }
 
 export type KeyClass =
-  | 'plain'
-  | 'secret'
-  | 'legacy-plaintext'
-  | 'component-sealed';
+  'plain' | 'secret' | 'legacy-plaintext' | 'component-sealed';
 
 // `[\s\S]` rather than `.` with the `s` flag (the build targets ES2016): any character, line terminators included,
 // exactly as Python's re.DOTALL fullmatch.
