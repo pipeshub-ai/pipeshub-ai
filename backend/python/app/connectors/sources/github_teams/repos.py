@@ -65,13 +65,13 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.content_cache.content_fetch import BlobTooLarge
 from app.connectors.core.base.content_cache.types import storable_path
 from app.connectors.core.base.error.stream_errors import (
-    SOURCE_REFUSAL_HEADER,
     not_downloadable,
     raise_for_stream_fetch,
 )
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.code_file_limits import oversized_file, too_large_reason
 from app.connectors.core.registry.code_indexing_flags import (
     code_branch,
     code_exclude_globs,
@@ -197,23 +197,7 @@ def _git_tree_entries(prefix: str, tree: Any) -> list[tuple[str, str, str, int |
 
 
 
-def too_large_reason(size: int) -> str:
-    """The reason a file over the content limit is not indexed: the same words whether the size was known at sync or only
-    at download. Shown to people, so it holds no path or repository name."""
-    return (
-        f"File is {size} bytes, above the {CODE_FILE_MAX_SIZE_BYTES}-byte "
-        "content-indexing limit; metadata synced, content not indexed"
-    )
-
-
-def _oversized(size: int) -> HTTPException:
-    # Marked as the source's refusal so indexing stores this detail as the reason: the record ends AUTO_INDEX_OFF, as it
-    # would have at sync had the size been known then, and stays searchable by name.
-    return HTTPException(
-        status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
-        detail=too_large_reason(size),
-        headers={SOURCE_REFUSAL_HEADER: "1"},
-    )
+_oversized = oversized_file
 
 
 _EXCLUDE_MEANING_KEY = "exclude_meaning"

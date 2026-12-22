@@ -315,6 +315,23 @@ class GitHubTeamsConnector(BaseConnector):
     async def on_background_init_failed(self, error: Exception | None) -> None:
         await notify_init_failed(self, "GitHub", error)
 
+    async def resolve_login(self) -> bool:
+        """Asks for the login again when the ``/user`` call at init did not give it (a rate limit that resets later than the call
+        waits, retries that ran out). True once it is known."""
+        if self._github_login:
+            return True
+        if self.data_source is None:
+            return False
+        try:
+            me_res = await self.runtime.ds_call(self.data_source.get_authenticated)
+            login = getattr(me_res.data, "login", None) if me_res.success and me_res.data is not None else None
+        except Exception:
+            return False
+        if isinstance(login, str) and login:
+            self._github_login = login
+            return True
+        return False
+
     async def _resolve_creator_identity(self) -> None:
         """Cache the configuring user's GitHub login (best-effort).
 
