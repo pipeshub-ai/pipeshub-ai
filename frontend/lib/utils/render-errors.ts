@@ -7,6 +7,9 @@ export type RenderErrorListener = (error: unknown) => void;
 const listeners = new Set<RenderErrorListener>();
 // A boundary and the fallback it shows both see the same error.
 const announced = new WeakSet<object>();
+// A thrown string or number has no identity: the same value again this soon is the same failure.
+const SAME_FAILURE_MS = 1_000;
+let lastPrimitive: { value: unknown; at: number } | null = null;
 
 /** Returns the function that stops listening. */
 export function onRenderError(listener: RenderErrorListener): () => void {
@@ -22,6 +25,10 @@ export function announceRenderError(error: unknown): void {
   if (typeof error === 'object' && error !== null) {
     if (announced.has(error)) return;
     announced.add(error);
+  } else {
+    const at = Date.now();
+    if (lastPrimitive && Object.is(lastPrimitive.value, error) && at - lastPrimitive.at < SAME_FAILURE_MS) return;
+    lastPrimitive = { value: error, at };
   }
   for (const listener of [...listeners]) {
     try {

@@ -44,6 +44,21 @@ describe('render errors', () => {
     expect(heard).toHaveBeenCalledWith(error);
   });
 
+  it('a thrown string is announced once too, and again when it is thrown later', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    const heard = vi.fn();
+    stop = onRenderError(heard);
+    const Throws = (): React.ReactNode => {
+      throw 'text';
+    };
+    const page = () => render(<Theme><ErrorBoundary><Throws /></ErrorBoundary></Theme>);
+    page();
+    expect(heard).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1_001_000);
+    page();
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
+
   it('the page-level fallback Next renders announces it', () => {
     const heard = vi.fn();
     stop = onRenderError(heard);
