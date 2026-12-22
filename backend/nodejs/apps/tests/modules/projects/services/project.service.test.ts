@@ -1070,8 +1070,9 @@ describe('ProjectService', () => {
       // Read back by the write's own stamp: what this delete took, not what another writer changed.
       const stamp = update.$set.deletedAt;
       expect(stamp).to.be.a('number');
-      expect(reads.firstCall.calledAfter(softDelete!)).to.equal(true);
-      expect(reads.firstCall.args[0]).to.deep.equal({
+      // The write first reads the live chats it takes (each gets its change row); the read-back is the last read.
+      expect(reads.lastCall.calledAfter(softDelete!)).to.equal(true);
+      expect(reads.lastCall.args[0]).to.deep.equal({
         orgId: new mongoose.Types.ObjectId(ORG_ID),
         projectId: new mongoose.Types.ObjectId(project._id),
         isDeleted: true,

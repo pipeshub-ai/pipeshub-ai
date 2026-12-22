@@ -37,6 +37,7 @@ vi.mock('@/lib/hooks/use-is-mobile', async (importActual) => ({
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/chat/utils/current-user-id', () => ({ getCurrentUserId: () => 'u-me' }));
 vi.mock('../header', () => ({ ChatSidebarHeader: () => null }));
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('@/chat/api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/api')>()),
   ChatApi: {
