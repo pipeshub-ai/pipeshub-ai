@@ -224,6 +224,7 @@ from app.edition_config import (
     authorize_connector_stats,
     build_graph_data_store,
     can_reveal_secrets,
+    connector_org_scope,
     default_connector_scope,
     ensure_oauth_default,
     forbid_inherited_oauth_mutation,
@@ -4540,9 +4541,11 @@ async def _connector_schedule_state(
     }
     try:
         # Raising, and uncached: a store error otherwise reads as no settings, which removes the schedule.
-        config = await config_for_org(org_id).get_config(
-            _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
-        )
+        # Bound to the connector's org: a store that keeps each org's keys apart refuses them to the caller's org-less token.
+        with connector_org_scope(org_id, _SCHEDULE_SWEEP_JOB):
+            config = await config_for_org(org_id).get_config(
+                _get_config_path_for_instance(connector_id), use_cache=False, raise_on_error=True,
+            )
     except Exception as e:
         logger.warning("Failed to read config for connector %s: %s", connector_id, e)
         return {**item, "sync": None, "unreadable": True}
@@ -4702,17 +4705,21 @@ async def get_all_scheduled_connector_instances_internal(
         # A failed org's connectors are missing from the listing: the caller must not take their schedules for orphans.
         partial = bool(failed_orgs)
         config_batch_size = _INTERNAL_ALL_SCHEDULED_BATCH_SIZE
+
+        async def sync_block_in_org(connector_id: str, org: str) -> tuple[dict[str, Any] | None, bool]:
+            # Bound to the connector's org, as its connectors were listed: a store that keeps each org's keys apart
+            # refuses them to the caller's org-less token. Each read is its own task, so the binding stays in it.
+            with connector_org_scope(org, _SCHEDULE_SWEEP_JOB):
+                return await _fetch_connector_sync_block(connector_id, config_for_org(org), logger)
+
         for batch_start in range(0, len(candidates), config_batch_size):
             batch = candidates[batch_start:batch_start + config_batch_size]
             orgs = [c["orgId"] for c in batch]
-            sync_blocks = await asyncio.gather(
-                *(
-                    _fetch_connector_sync_block(
-                        c["connectorId"], config_for_org(org), logger,
-                    )
-                    for c, org in zip(batch, orgs)
-                ),
-            )
+            # The caller's token names no org: it may widen into the cross-org scope, inside which each read binds its org.
+            with system(_SCHEDULE_SWEEP_JOB):
+                sync_blocks = await asyncio.gather(
+                    *(sync_block_in_org(c["connectorId"], org) for c, org in zip(batch, orgs)),
+                )
             for candidate, org, (sync, read_failed) in zip(batch, orgs, sync_blocks):
                 cid = candidate["connectorId"]
                 if read_failed:

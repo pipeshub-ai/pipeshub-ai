@@ -79,6 +79,7 @@ from app.api.middlewares.auth import (
 from app.connectors.api.connector_resolvers import (
     authorize_connector_stats,
     build_graph_data_store,
+    connector_org_scope,  # noqa: F401  (re-exported for the router)
     default_connector_scope,
     annotate_oauth_inheritance,
     ensure_oauth_default,

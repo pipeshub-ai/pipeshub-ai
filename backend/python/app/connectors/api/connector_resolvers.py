@@ -7,12 +7,14 @@ Shared router imports these via ``edition_config`` (comment-flip).
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Optional
 
 from fastapi import HTTPException, Request
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.http_status_code import HttpStatusCode
+from app.core.org_context import for_org
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.token_service.oauth_service import read_oauth_app_list
 from app.config.redaction import (
@@ -25,7 +27,7 @@ from app.utils.user_lookup import await_or_503, get_document_or_503, get_user_or
 from app.utils.user_messages import not_found
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,20 @@ def resolve_job_config_service(container: Any, org_id: Optional[str], job: str) 
     """The container config service, for a job that reads one connector's settings at a time."""
     del org_id, job
     return container.config_service()
+
+
+@contextmanager
+def connector_org_scope(org_id: Optional[str], job: str) -> Iterator[None]:
+    """Bind ``org_id`` while a cross-org job reads one connector's settings: enter it inside ``system(job)``.
+
+    The caller's token names no real org, and a settings store that keeps each org's keys apart answers an org's
+    key only to work bound to that org. No ``org_id`` binds nothing.
+    """
+    if not org_id:
+        yield
+        return
+    with for_org(org_id, job=job):
+        yield
 
 
 def build_graph_data_store(logger_: logging.Logger, graph_provider: Any, org_id: Optional[str]) -> GraphDataStore:
