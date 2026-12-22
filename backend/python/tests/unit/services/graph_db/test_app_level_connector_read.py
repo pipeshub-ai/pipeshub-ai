@@ -635,3 +635,23 @@ async def test_records_the_set_cannot_admit_never_make_each_reached_record_its_o
     assert sum(q.startswith("UNWIND $ids AS kh_id") for q in sent) == 2      # one per chunk of three read, not one per reached record
     assert sorted(provider.confirmed) == ["e-r1", "e-r2", "e-r3", "e-r4"]
     assert [c.kwargs["node_ids"] for c in provider.check_access.await_args_list] == [["x1", "x2"]]
+
+
+@pytest.mark.asyncio
+async def test_a_full_chunk_the_grant_filter_shrinks_still_reads_the_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chunk that was full when asked reads the walk from the App even if leaving out records only an unheld grant could admit takes
+    it below the set's minimum: otherwise one such record per chunk would keep every reached record on check_access for the whole read."""
+    monkeypatch.setattr(neo4j_provider, "_APP_REACH_MIN", 3)
+    monkeypatch.setattr(neo4j_provider, "_APP_CHECK_CHUNK", 3)
+    rows = [[False, [], True, "vg1", "g1"], [False, ["eA"], False, "v1", "r1"], [False, ["eA"], False, "v2", "r2"],
+            [False, [], True, "vg2", "g2"], [False, ["eA"], False, "v3", "r3"], [False, ["eA"], False, "v4", "r4"]]
+    provider, sent = _neo4j_reach(rows, {})
+    _deciding(provider)
+    provider.get_knowledge_hub_access_v3 = AsyncMock(return_value={"by_connector": {}})
+
+    found = await provider._get_virtual_ids_for_connector("user-1", "org-1", "conn-app", raise_on_error=True)
+
+    assert found == {"v1": "r1", "v2": "r2", "v3": "r3", "v4": "r4"}      # g1, g2: only a grant the user does not hold could open them
+    assert sum(q.startswith("MATCH (r:App") for q in sent) == 1      # the walk is read once
+    assert sorted(provider.confirmed) == ["e-r1", "e-r2", "e-r3", "e-r4"]
+    provider.check_access.assert_not_awaited()

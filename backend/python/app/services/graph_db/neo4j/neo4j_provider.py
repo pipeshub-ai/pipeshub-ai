@@ -10825,7 +10825,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     if by_reach and pending:
                         if user_key and any(only_by_grant(r) for r in pending) and (held_ids := await grants()) is not None:
                             pending[:] = [r for r in pending if not only_by_grant(r) or str(r[3]) in held_ids]
-                        if reach is None and len(pending) >= _APP_REACH_MIN:
+                        # A chunk full on entry reads the walk even if the grant filter shrank it, or one such record per chunk
+                        # would keep the set from ever running.
+                        if reach is None and pending and (full or len(pending) >= _APP_REACH_MIN):
                             reach = await app_reach()
                         if reach is not None and (candidates := [r for r in pending if in_reach(r) and str(r[1][0]) not in tried]):
                             sure = await confirmed(candidates)
