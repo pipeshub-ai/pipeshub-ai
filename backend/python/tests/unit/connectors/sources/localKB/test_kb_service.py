@@ -1938,6 +1938,34 @@ class TestCreateKbPermissions:
         assert result["success"] is True
 
     @pytest.mark.asyncio
+    async def test_names_only_who_gains_access_or_a_new_role(self, service) -> None:
+        """The share notices go to these lists, so a repeat share tells no one."""
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u3": "WRITER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 2})
+        service.update_kb_permission = AsyncMock(return_value={"success": True})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1", "u2", "u3"], ["t1", "t2"], "READER")
+
+        assert result["addedUsers"] == ["u2"]
+        assert result["addedTeams"] == ["t2"]
+        assert result["updatedUsers"] == ["u3"]
+
+    @pytest.mark.asyncio
+    async def test_a_repeat_share_names_no_one(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {"t1": None},
+        })
+        service.graph_provider.create_kb_permissions = AsyncMock(return_value={"success": True, "grantedCount": 0})
+
+        result = await service.create_kb_permissions("kb1", "requester1", ["u1"], ["t1"], "READER")
+
+        assert (result["addedUsers"], result["addedTeams"], result["updatedUsers"]) == ([], [], [])
+
+    @pytest.mark.asyncio
     async def test_an_existing_members_role_changes_only_through_the_guarded_update(self, service) -> None:
         """The write overwrites an existing grant's role, so re-sharing would
         let an owner demote the creator past update_kb_permission's guards."""
@@ -2154,6 +2182,20 @@ class TestUpdateKbPermission:
 
         result = await service.update_kb_permission("kb1", "req1", ["u1"], [], "WRITER")
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_names_only_users_whose_role_changed(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER", "gk_u2": "WRITER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.update_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.update_kb_permission("kb1", "req1", ["u1", "u2"], [], "WRITER")
+
+        assert result["success"] is True
+        assert result["changedUsers"] == ["u1"]
 
     @pytest.mark.asyncio
     async def test_all_targets_skipped(self, service):
@@ -2387,6 +2429,20 @@ class TestRemoveKbPermission:
 
         result = await service.remove_kb_permission("kb1", "req1", ["u1"], [])
         assert result["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_names_only_users_who_had_access(self, service) -> None:
+        _setup_kb_owner_resolve(service)
+        service.graph_provider.get_kb_permissions = AsyncMock(return_value={
+            "users": {"gk_u1": "READER"}, "teams": {}
+        })
+        service.graph_provider.count_kb_owners = AsyncMock(return_value=2)
+        service.graph_provider.remove_kb_permission = AsyncMock(return_value=True)
+
+        result = await service.remove_kb_permission("kb1", "req1", ["u1", "u2"], [])
+
+        assert result["success"] is True
+        assert result["removedUsers"] == ["u1"]
 
     @pytest.mark.asyncio
     async def test_reader_may_remove_only_their_own_permission(self, service: KnowledgeBaseService) -> None:
