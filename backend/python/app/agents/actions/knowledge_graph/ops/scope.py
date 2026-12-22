@@ -812,7 +812,7 @@ async def list_selected_nodes(
         # The turn's dates hold a selected record as a dated list_files holds it; a selected container (a folder
         # too) is listed whatever its own dates, as the listings below it are.
         before = len(named_nodes)
-        by_ingest = getattr(graph_provider, "kh_collection_dated_by_ingest", True) is not False
+        by_ingest = getattr(graph_provider, "kh_dates_non_numbers_as_zero", True) is not False
         named_nodes = [named for named in named_nodes if not _dated_out(named, window, by_ingest=by_ingest)]
         dates_dropped = len(named_nodes) != before
     else:
@@ -873,7 +873,7 @@ async def list_selected_nodes(
 def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> bool:
     """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` on the same store leaves
     it out: a folder stays whatever its own dates (``records_only``), and a record is dated by that listing's clock
-    (``_listing_date``; ``by_ingest``: the store's ``kh_collection_dated_by_ingest``)."""
+    (``_listing_date``; ``by_ingest``: the store's ``kh_dates_non_numbers_as_zero``)."""
     if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
         return False
     if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
@@ -898,17 +898,14 @@ def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> b
 
 
 def _listing_date(doc: Mapping, source: str, ingest: str, *, by_ingest: bool = True) -> float | None:
-    """A record's date as the listing's query reads it. ``by_ingest`` (Neo4j, ArangoDB: ``_cypher_kh_date``): a collection
-    item's ingest date, else the source date when there is one (a stored 0 stays 0), else the ingest date, else 0; a value
-    that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): the source date when there is one, else the
-    ingest date or 0, for every record; a value that is not a number is missing (None), which no bound admits."""
+    """A record's date as the listing's query reads it, for every record, a collection item too: the source date when there
+    is one (a stored 0 stays 0), else the ingest date, else 0. ``by_ingest`` (the store's ``kh_dates_non_numbers_as_zero``;
+    Neo4j, ArangoDB: ``_cypher_kh_date``): a value that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): it is
+    missing (None), which no bound admits."""
     if by_ingest:
-        if doc.get("connectorName") == "KB":
+        value = doc.get(source)
+        if value is None:
             value = doc.get(ingest)
-        else:
-            value = doc.get(source)
-            if value is None:
-                value = doc.get(ingest)
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
     from app.services.graph_db.postgres.kg.model import listing_ts
 

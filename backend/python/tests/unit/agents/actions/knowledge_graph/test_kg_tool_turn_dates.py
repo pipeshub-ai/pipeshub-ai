@@ -12,6 +12,7 @@ store's date filter follows); the stores themselves are tested in ``tests/integr
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -920,13 +921,17 @@ class TestSelectedNodesUnderDates:
         nodes = [
             # No source date: the listing dates it by when it was synced.
             NamedNode("records", "r-synced", {"recordName": "Synced", "createdAtTimestamp": D15}),
-            # A collection item: the listing dates it by when it was added, not the file's own date.
+            # A collection item is dated by the file's own date first, as any record: added in range, dated out of it.
             NamedNode("records", "r-kb", {"recordName": "Added", "connectorName": "KB",
                                           "sourceCreatedAtTimestamp": D30, "createdAtTimestamp": D15}),
+            # Added out of range, the file dated in range: kept.
+            NamedNode("records", "r-kb-file-in", {"recordName": "File", "connectorName": "KB",
+                                                  "sourceCreatedAtTimestamp": D15, "createdAtTimestamp": D30}),
             NamedNode("records", "r-none", {"recordName": "Undated"}),
         ]
         text = await self._list(monkeypatch, nodes, TURN)
-        assert text and "id=r-synced" in text and "id=r-kb" in text and "id=r-none" not in text
+        assert text and "id=r-synced" in text and "id=r-kb-file-in" in text
+        assert not re.search(r"id=r-kb\b(?!-)", text) and "id=r-none" not in text
 
     async def test_on_postgresql_a_selected_record_is_dated_as_its_listing_dates_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """PostgreSQL's listing dates every row by ``listing_ts`` (its own date first, a collection item too): the selection
@@ -934,9 +939,9 @@ class TestSelectedNodesUnderDates:
         from app.modules.retrieval.selection_scope import NamedNode
         from app.services.graph_db.postgres.provider import PostgresGraphProvider
 
-        assert PostgresGraphProvider.kh_collection_dated_by_ingest is False
+        assert PostgresGraphProvider.kh_dates_non_numbers_as_zero is False
         graph = MagicMock()
-        graph.kh_collection_dated_by_ingest = False
+        graph.kh_dates_non_numbers_as_zero = False
         nodes = [
             # File dated outside, added inside: the PostgreSQL listing drops it.
             NamedNode("records", "r-kb-out", {"recordName": "File old", "connectorName": "KB",
@@ -951,9 +956,9 @@ class TestSelectedNodesUnderDates:
         text = await self._list(monkeypatch, nodes, TURN, graph=graph)
         assert text and "id=r-kb-in" in text and "id=r-synced" in text
         assert "id=r-kb-out" not in text and "id=r-text" not in text
-        # The same selection on a store that dates a collection item by when it was added.
+        # Neo4j and ArangoDB date a collection item the same way: by its own date first.
         text = await self._list(monkeypatch, nodes, TURN)
-        assert text and "id=r-kb-out" in text and "id=r-kb-in" not in text
+        assert text and "id=r-kb-in" in text and "id=r-kb-out" not in text
 
     async def test_a_missing_or_zero_date_reads_as_zero_as_in_the_listing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from app.modules.retrieval.selection_scope import NamedNode

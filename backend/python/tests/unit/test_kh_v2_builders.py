@@ -10,6 +10,7 @@ the harness oracle in ``test_rule_equivalence.py``. Nothing here duplicates
 that — these assertions are about text, not about access.
 """
 
+import re
 from unittest.mock import MagicMock
 
 import pytest
@@ -600,11 +601,11 @@ def test_timestamps_and_flags_are_null_guarded(
 ) -> None:
     """An absent property is not zero and not false."""
     cypher = neo4j._kh_v2_projection_cypher()
-    assert "coalesce(node.createdAtTimestamp, 0)" in cypher
+    assert "coalesce(node.sourceCreatedAtTimestamp, node.createdAtTimestamp, 0)" in cypher
     assert "coalesce(node.isInternal, false)" in cypher
 
     aql = arango._kh_v2_projection_aql()
-    assert "NOT_NULL(node.createdAtTimestamp, 0)" in aql
+    assert "NOT_NULL(node.sourceCreatedAtTimestamp, node.createdAtTimestamp, 0)" in aql
     assert "NOT_NULL(node.isInternal, false)" in aql
 
 
@@ -642,16 +643,16 @@ def test_omitting_the_comparator_changes_nothing_else(
         assert full - base == {"sortKey", "nullRank"}, sorted(full - base)
 
 
-def test_the_dates_are_the_sources_except_in_a_collection(
+def test_the_dates_are_the_sources_for_every_node_a_collection_item_too(
     neo4j: Neo4jProvider, arango: ArangoHTTPProvider
 ) -> None:
-    """A connector item shows when it was written at the source, not when it was
-    synced; a collection item shows when it was uploaded. The sort, the date
-    filters and the cursor read the same fields, so they follow."""
+    """Every item shows when it was written at the source (a collection file: its own date), else when it was
+    synced or added. The sort, the date filters and the cursor read the same fields, so they follow."""
     slim = ArangoHTTPProvider._kh_v3_slim_aql((), "name")
     for text in (neo4j._kh_v2_projection_cypher(), arango._kh_v2_projection_aql(), slim):
         assert "sourceCreatedAtTimestamp, " in text and "sourceLastModifiedTimestamp, " in text
-        assert "connectorName" in text
+        # No collection special case: the added date is only the fallback, as for any record.
+        assert not re.search(r"connectorName\s*(=|==)\s*['\"]KB['\"]\s*(THEN|\?)\s*(coalesce|NOT_NULL)\(\w+\.(created|updated)AtTimestamp", text)
 
 
 def test_builders_emit_author_condition_on_both(neo4j: Neo4jProvider, arango: ArangoHTTPProvider) -> None:

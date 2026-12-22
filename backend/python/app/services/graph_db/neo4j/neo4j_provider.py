@@ -616,10 +616,9 @@ def _cypher_hub_origin(v: str) -> str:
 
 
 def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
-    """A knowledge hub date: the source's own for a connector node, the upload's
-    for a collection item (its source date is the file's, not when it was added)."""
-    return (f"CASE WHEN {v}.connectorName = 'KB' THEN coalesce({v}.{ingest}, 0) "
-            f"ELSE coalesce({v}.{source}, {v}.{ingest}, 0) END")
+    """A knowledge hub date: the node's own source date when it has one (a collection item's is the file's own date),
+    else when it was added or synced, else 0. The same for every node, as PostgreSQL's ``listing_ts``."""
+    return f"coalesce({v}.{source}, {v}.{ingest}, 0)"
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL

@@ -497,6 +497,73 @@ async def check_dated_listing_keeps_one_clock(kit: Kit, *, page_size: int = 2) -
                     assert dates == sorted(dates, reverse=order == "desc"), case
 
 
+async def check_collection_items_are_dated_by_their_own_date(kit: Kit) -> None:
+    """A Collection item is dated by its own (file) date first, as any record, and by when it was added only when it has none.
+    KSRCOUT (file 100, added 5000: an old file uploaded late) is outside a window from 4000 and inside one to 3000; KSRCIN (file
+    5000, added 100) the reverse; KZERO (file 5000, added 0) is inside the first; KNOSRC has no file date (added 5000): dated by
+    when it was added. KTRASH (trashed) and KORGB (another org's record wired under this Collection) are never listed. KAIN/KAOUT
+    are authored by Priya (file 5000 / 100), KNOAU is not: with the Author filter only KAIN is inside a window from 4000.
+    Marked records-only (a chat turn's dates) or not, created and updated; the date a row prints is the one it is filtered by."""
+    # name -> (file date or None, added, org, trashed)
+    stamps = {
+        "KSRCOUT": (100, 5000, "a", False), "KSRCIN": (5000, 100, "a", False), "KZERO": (5000, 0, "a", False),
+        "KNOSRC": (None, 5000, "a", False), "KTRASH": (5000, 100, "a", True), "KORGB": (5000, 5000, "b", False),
+        "KAIN": (5000, 100, "a", False), "KAOUT": (100, 5000, "a", False), "KNOAU": (5000, 100, "a", False),
+    }
+
+    async def extra(k: Kit, without: frozenset[str]) -> None:
+        g, i = k.provider, k.id
+        k.extra_ids += [i(n) for n in stamps]
+        for org in ("a", "b"):
+            names = [n for n, s in stamps.items() if s[2] == org]
+            org_id = k.org_a if org == "a" else k.org_b
+            with k.scope(org_id):
+                docs = []
+                for n in names:
+                    source, added, _, trashed = stamps[n]
+                    doc = {"_key": i(n), "orgId": org_id, "recordName": n, "recordType": "FILE", "origin": "UPLOAD", "connectorName": "KB",
+                           "connectorId": i("kb"), "externalRecordId": f"ext-{i(n)}", "mimeType": "application/pdf",
+                           "indexingStatus": "COMPLETED", "virtualRecordId": f"v-{i(n)}", "sizeInBytes": 5, "version": 1,
+                           "createdAtTimestamp": added, "updatedAtTimestamp": added, "isDeleted": trashed}
+                    if source is not None:
+                        doc |= {"sourceCreatedAtTimestamp": source, "sourceLastModifiedTimestamp": source}
+                    docs.append(doc)
+                await g.batch_upsert_nodes(docs, RECS)
+                await g.batch_create_edges([_e((RECS, i(n)), (APPS, i("kb"))) for n in names], CollectionNames.BELONGS_TO.value)
+                if org == "a":
+                    await g.batch_create_entity_relations([
+                        _e((RECS, i(n)), (USERS, i("priya")), edgeType="AUTHORED_BY", origin="CONNECTOR") for n in ("KAIN", "KAOUT")
+                    ])
+
+    await load(kit, extra=extra)
+    for marked in (True, False):
+        mark = {KH_DATES_RECORDS_ONLY: True} if marked else {}
+        for label in ("created_at", "updated_at"):
+            late = {r[0]: r for r in await _dated_rows(kit, page_size=100, sort_by="name", sort_order="asc", **{label: {"gte": 4000, **mark}}) if r[0] in stamps}
+            case = (label, marked, late)
+            assert set(late) == {"KSRCIN", "KZERO", "KNOSRC", "KAIN", "KNOAU"}, case
+            assert all(r[1] == 5000 and r[2] == 5000 for r in late.values()), case
+            early = {r[0]: r for r in await _dated_rows(kit, page_size=100, sort_by="name", sort_order="asc", **{label: {"lte": 3000, **mark}}) if r[0] in stamps}
+            assert set(early) == {"KSRCOUT", "KAOUT"}, (label, marked, early)
+            assert early["KSRCOUT"][1:] == (100, 100), early
+    with_author = {
+        n for n in await _listing_names(kit, author_ids=[kit.id("priya")], created_at={"gte": 4000}) if n in stamps
+    }
+    assert with_author == {"KAIN"}, with_author
+
+
+async def _listing_names(kit: Kit, **filters: Any) -> list[str]:  # noqa: ANN401
+    """Every row of Arjun's flat listing of the Collection, by name, under ``filters`` (one page)."""
+    hub = KnowledgeHubService(logger, kit.provider, _Config())
+    with kit.scope(kit.org_a):
+        page = await hub.get_nodes(
+            user_id=f"tok-{kit.id('arjun')}", org_id=kit.org_a, limit=100, sort_by="name", sort_order="asc",
+            parent_id=kit.id("kb"), parent_type="app", flattened=True, **filters,
+        )
+    assert page.success, page.error
+    return [kit.name_of(item.id) for item in page.items]
+
+
 async def check_linked_records_keep_to_the_dates(kit: Kit) -> None:
     """The opened record's linked records under a chat turn's dates: the dates are applied in the store's read, before its cut, so
     links outside them (AOUT, BOUT, which sort first) never fill the first page and hide the one inside (ZIN), and are never

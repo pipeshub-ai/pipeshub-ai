@@ -1107,10 +1107,9 @@ def _aql_hub_origin(v: str) -> str:
 
 
 def _aql_kh_date(v: str, source: str, ingest: str) -> str:
-    """A knowledge hub date: the source's own for a connector node, the upload's
-    for a collection item (its source date is the file's, not when it was added)."""
-    return (f'({v}.connectorName == "KB" ? NOT_NULL({v}.{ingest}, 0)'
-            f" : NOT_NULL({v}.{source}, {v}.{ingest}, 0))")
+    """A knowledge hub date: the node's own source date when it has one (a collection item's is the file's own date),
+    else when it was added or synced, else 0. The same for every node, as PostgreSQL's ``listing_ts``."""
+    return f"NOT_NULL({v}.{source}, {v}.{ingest}, 0)"
 
 
 def _aql_reach_walk(v: str, t: str) -> str:
