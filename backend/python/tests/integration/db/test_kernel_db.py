@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import os
 import random
+import re
+import subprocess
 from typing import TYPE_CHECKING, Never
 
 import asyncpg
@@ -59,6 +62,16 @@ def make_with_limits(env) -> Callable[..., Awaitable[KernelDB]]:
 
 
 # ---- start-up ----------------------------------------------------------------------------------------------
+def test_pgbouncer_has_the_security_fixes() -> None:
+    # 1.26.2: login bypasses and a packet forwarded to another pool's server in transaction mode; 1.26.0: SET search_path reaching other clients
+    if not os.environ.get("KERNEL_TEST_PGBOUNCER"):
+        pytest.skip("set KERNEL_TEST_PGBOUNCER")
+    out = subprocess.run([os.environ["KERNEL_TEST_PGBOUNCER"], "--version"], capture_output=True, text=True, check=True, timeout=30).stdout
+    version = re.search(r"PgBouncer (\d+)\.(\d+)\.(\d+)", out)
+    assert version, out
+    assert tuple(map(int, version.groups())) >= (1, 26, 2), out
+
+
 async def test_start_probes_capabilities_and_reads_the_epoch(env, make) -> None:
     db = await make()
     assert db.capabilities.pg_major == env.cluster.major

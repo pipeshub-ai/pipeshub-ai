@@ -86,7 +86,13 @@ jobs:
       - name: Install
         run: |
           pip install --require-hashes --no-deps -r backend/db/requirements-test.lock
+          # PgBouncer from the PGDG repository, as the other PostgreSQL jobs install it: the distribution's own build lags behind
+          # the security releases (1.26.2 is the oldest the tests accept)
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq -o Acquire::Retries=5 pgbouncer
+          dpkg --compare-versions "$(dpkg-query -W -f='${Version}' pgbouncer)" ge 1.26.2 || { pgbouncer --version; echo "::error::PgBouncer older than 1.26.2"; exit 1; }
 
       - name: Start PostgreSQL ${{ matrix.pg }} in memory, with no fsync
         # The tests create and drop databases and run migrations all the time. A runner's disk made each commit wait for a flush, and a
