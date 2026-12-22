@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTests": 50700,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -17016,7 +17016,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 423,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17029,7 +17029,7 @@
     "contract": 58,
     "integration": 85,
     "integration-docker": 16,
-    "unit": 247
+    "unit": 249
    },
    "markers": {
     "docker": 2
@@ -17311,7 +17311,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/unsent-attachments.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 2
+     "tests": 4
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/wp23-fixed-dimensions.test.ts",
