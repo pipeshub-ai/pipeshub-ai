@@ -450,6 +450,28 @@ describe('Configuration audit events', function () {
       }
     })
 
+    describe('Context search settings over HTTP', () => {
+      beforeEach(async () => {
+        kv = seededStore()
+        s = await serve(kv, backend.url)
+      })
+      afterEach(() => s.close())
+
+      it('saves and reloads Context without changing the existing default or logging the key', async () => {
+        const saved = await send('POST', '/web-search/providers', {
+          provider: 'context', configuration: { apiKey: SECRET }, isDefault: false,
+        })
+        expect(saved.status, saved.text).to.be.oneOf([200, 201])
+        const loaded = await send('GET', '/web-search')
+        expect(loaded.status, loaded.text).to.equal(200)
+        const providers = JSON.parse(loaded.text).providers
+        expect(providers.find((p: { provider: string }) => p.provider === 'context')).to.include({ isDefault: false })
+        expect(providers.find((p: { provider: string }) => p.provider === 'serper')).to.include({ isDefault: true })
+        expect(kv.values.get(configPaths.webSearch)).to.not.contain(SECRET)
+        expect(written([...saved.lines, ...loaded.lines])).to.not.contain(SECRET)
+      })
+    })
+
     describe('the other storage types (the table saves local storage)', () => {
       beforeEach(async () => {
         kv = seededStore()
