@@ -14,10 +14,13 @@ from __future__ import annotations
 import ast
 import functools
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 USER_ID = "ext-user-1"
 ORG_B = "org-b"
@@ -623,7 +626,7 @@ class TestConnectorsReadTheirCreatorInTheirOwnOrg:
         )
 
         @asynccontextmanager
-        async def transaction():
+        async def transaction() -> AsyncIterator[MagicMock]:
             yield tx
 
         processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
