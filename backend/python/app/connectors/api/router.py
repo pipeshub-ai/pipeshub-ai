@@ -8266,6 +8266,8 @@ async def _build_oauth_flow_config(
         linked_to_org_app = shared_oauth_config is not None and app_owner is None
 
         if not shared_oauth_config:
+            # The answer names the config; this line names the connector type and org instead (never the id).
+            logger.warning(f"Shared OAuth config for {connector_type} not found or access denied (org {org_id})")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail=f"OAuth config {oauth_config_id} not found or access denied"
@@ -10598,6 +10600,7 @@ async def get_connector_schema(
         await check_beta_connector_access(connector_type, request)
         metadata = await connector_registry.get_connector_metadata(connector_type)
         if not metadata:
+            logger.warning("Connector type not found")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Connector type not found"

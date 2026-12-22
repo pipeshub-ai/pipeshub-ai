@@ -1,6 +1,7 @@
 """Tests for the Notion connector and block parser."""
 
 import asyncio
+import logging
 from typing import Any, Dict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6391,7 +6392,11 @@ class TestSyncObjectsByTypeExtended:
         conn.data_entities_processor.on_new_records = AsyncMock()
 
         await conn._sync_objects_by_type("page")
-        conn.logger.warning.assert_called()
+        # The sync goes on; the one line names the failure, an ERROR since nothing classes a bare RuntimeError as Notion's.
+        # log_failure writes through makeRecord, or through log() when the logger is a mock it cannot build a record with.
+        levels = [c.args[1] for c in conn.logger.makeRecord.call_args_list if c.args[4] == "notion.page_files_failed"]
+        levels += [c.args[0] for c in conn.logger.log.call_args_list if c.args[1:2] == ("notion.page_files_failed",)]
+        assert levels == [logging.ERROR]
 
 
 class TestResolveUserAndPage:
