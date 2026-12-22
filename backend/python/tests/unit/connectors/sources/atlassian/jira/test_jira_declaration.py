@@ -113,11 +113,13 @@ SITE_A_FIELDS = [
 ]
 
 
-def _discovering(cls: type, status: int) -> SimpleNamespace:
+def _discovering(
+    cls: type, status: int, payload: object = SITE_A_FIELDS, ids: WorkFieldIds | None = None,
+) -> SimpleNamespace:
     """The parts of a Jira connector that reading the field list touches; the HTTP call answers ``status``."""
-    response = SimpleNamespace(status=status, payload=SITE_A_FIELDS)
+    response = SimpleNamespace(status=status, payload=payload)
     fake = SimpleNamespace(
-        logger=logging.getLogger("jira-declaration-test"), _work_field_ids=None,
+        logger=logging.getLogger("jira-declaration-test"), _work_field_ids=ids,
         publish_declaration=AsyncMock(return_value=True), _safe_json_parse=lambda r, _ctx: r.payload,
         _call_with_retry=AsyncMock(return_value=response),
         _get_fresh_datasource=AsyncMock(return_value=SimpleNamespace(get_fields_v2=AsyncMock(return_value=response))),
@@ -141,3 +143,23 @@ async def test_a_field_list_that_could_not_be_read_stores_nothing(cls: type) -> 
     await cls._discover_work_field_ids(fake)
     assert fake._work_field_ids is None
     fake.publish_declaration.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+@pytest.mark.parametrize("payload", [[None], [*SITE_A_FIELDS, "customfield_10016"]])
+async def test_a_field_list_with_a_row_that_is_not_an_object_keeps_the_ids_and_declaration(
+    cls: type, payload: list[object],
+) -> None:
+    # Such a list does not say the site has no story point field; published, it would drop points from the declaration.
+    fake = _discovering(cls, 200, payload, ids=SITE_B)
+    await cls._discover_work_field_ids(fake)
+    assert fake._work_field_ids == SITE_B
+    fake.publish_declaration.assert_not_awaited()
+
+
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+async def test_an_empty_field_list_is_read_and_declared(cls: type) -> None:
+    fake = _discovering(cls, 200, [], ids=SITE_B)
+    await cls._discover_work_field_ids(fake)
+    assert fake._work_field_ids == WorkFieldIds()
+    fake.publish_declaration.assert_awaited_once()

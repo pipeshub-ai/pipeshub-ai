@@ -3683,8 +3683,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 )
                 return
             fields_list = self._safe_json_parse(response, "work field discovery")
-            if isinstance(fields_list, list):
-                self._note_work_field_ids(fields_list)
+            if isinstance(fields_list, list) and self._note_work_field_ids(fields_list):
                 # Sync and reindex both read the ids here, and a reindex can rewrite points from them: the stored
                 # declaration must name the same fields.
                 await self.publish_declaration()
@@ -3694,12 +3693,18 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     def connector_declaration(self) -> ConnectorDeclaration | None:
         return jira_declaration(self._work_field_ids)
 
-    def _note_work_field_ids(self, fields_list: list[Any]) -> None:
-        self._work_field_ids = work_field_ids(fields_list)
+    def _note_work_field_ids(self, fields_list: list[Any]) -> bool:
+        """Keep the ids this field list names; False, keeping the last ids read, when it is malformed."""
+        ids = work_field_ids(fields_list)
+        if ids is None:
+            self.logger.warning("Jira field list malformed; sprints and story points use the last ids read")
+            return False
+        self._work_field_ids = ids
         self.logger.info(
             "Jira work fields: sprint %s, story points %s",
             list(self._work_field_ids.sprint) or "none", list(self._work_field_ids.story_points) or "none",
         )
+        return True
 
     def _get_issue_search_fields(self) -> list[str]:
         fields = list(ISSUE_SEARCH_FIELDS)

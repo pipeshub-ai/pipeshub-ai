@@ -77,9 +77,15 @@ class WorkFieldIds:
         return next((name for fid, name in self.names if fid == field_id), None)
 
 
-def work_field_ids(fields_list: object) -> WorkFieldIds:
-    """Read from the answer of GET /field (Cloud v3 or Data Center v2)."""
-    rows = [f for f in fields_list if isinstance(f, dict)] if isinstance(fields_list, list) else []
+def work_field_ids(fields_list: object) -> WorkFieldIds | None:
+    """Read from the answer of GET /field (Cloud v3 or Data Center v2); None when that answer is not a list of objects.
+
+    A row that is not an object may be the site's story point field, so a list holding one says nothing about which
+    fields the site has: reading it as "none" would publish a declaration without ``points``.
+    """
+    if not isinstance(fields_list, list) or not all(isinstance(f, dict) for f in fields_list):
+        return None
+    rows = fields_list
     found = custom_field_ids_by_key(rows, (SPRINT_KEY, STORY_POINTS_KEY))
     wanted = {*found.get(SPRINT_KEY, ()), *found.get(STORY_POINTS_KEY, ())}
     names = {

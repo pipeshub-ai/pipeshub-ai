@@ -180,6 +180,9 @@ class TestStoredForm:
                     "fields": [{"field": "points", "derivedFrom": {"id": "cf_1"}}]}]}),
         json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
                     "membership": {"kind": "parent_child", "direction": False}}]}),
+        # parent_child accepts a missing key, so only this one fails if a falsy key is dropped, not refused.
+        json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "TICKET",
+                    "membership": {"kind": "parent_child", "key": 0}}]}),
         json.dumps({"schema": DECLARATION_SCHEMA, "version": 1, "recordTypes": [{"recordType": "ITERATION",
                     "membership": {"kind": "property", "target": "iterationIds", "key": 0}}]}),
         # What a writer could never store: a lone surrogate (JSON escape) and text past the size bound.
