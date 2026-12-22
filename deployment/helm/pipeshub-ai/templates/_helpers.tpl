@@ -2176,6 +2176,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             - name: TELEMETRY_COLLECTION_FLAG
               value: {{ .Values.telemetry.collection.enabled | quote }}
 {{- end }}
+{{- if ne (toString (.Values.updateCheck).enabled) "" }}
+            - name: UPDATE_CHECK
+              value: {{ .Values.updateCheck.enabled | quote }}
+{{- end }}
             {{- if ne (toString .Values.config.maxConcurrentParsing) "" }}
             - name: MAX_CONCURRENT_PARSING
               value: {{ .Values.config.maxConcurrentParsing | quote }}
@@ -2399,6 +2403,10 @@ adds what is specific to its role after it (the main pod: Node and the agent har
             {{- if ne (toString .Values.config.embeddingBatchConcurrency) "" }}
             - name: EMBEDDING_BATCH_CONCURRENCY
               value: {{ .Values.config.embeddingBatchConcurrency | quote }}
+            {{- end }}
+            {{- if ne (toString .Values.config.indexingLlmMaxConcurrency) "" }}
+            - name: INDEXING_LLM_MAX_CONCURRENCY
+              value: {{ .Values.config.indexingLlmMaxConcurrency | quote }}
             {{- end }}
             {{- if ne (toString .Values.config.maxConcurrentIndexingLlmCalls) "" }}
             - name: MAX_CONCURRENT_INDEXING_LLM_CALLS
@@ -2743,6 +2751,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ (.Values.dataExplorer).enabled | default false | quote }}
             - name: DATA_EXPLORER_SESSION_MAX_MINUTES
               value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
+            - name: KB_DIRECT_DOWNLOAD_ENABLED
+              value: {{ (.Values.kbDirectDownload).enabled | default false | quote }}
 {{- end }}
 
 {{/*

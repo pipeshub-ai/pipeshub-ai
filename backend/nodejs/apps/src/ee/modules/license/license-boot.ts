@@ -12,7 +12,7 @@ import {
 } from 'express';
 import { z } from 'zod';
 import type { Container } from 'inversify';
-import { spawnDetached } from '../../../libs/context/orgContext';
+import { spawnDetached, systemTick } from '../../../libs/context/orgContext';
 import { EncryptionService } from '../../../libs/encryptor/encryptor';
 import { NotFoundError } from '../../../libs/errors/http.errors';
 import {
@@ -115,19 +115,22 @@ export function encryptedLicenseStore(
       : (JSON.parse(encryption.decrypt(stored)) as unknown);
   const encoded = (value: unknown): string =>
     encryption.encrypt(JSON.stringify(value));
+  // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
+  // A stored value that cannot be decrypted raises here, so it is never overwritten as if it were absent.
+  const update: Required<LicenseStore>['update'] = async (key, next) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const stored = await kv.get<string>(key);
+      const value = next(decoded(stored));
+      if (value === undefined) return;
+      if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
+    }
+    throw new Error(`${key} kept changing while it was being updated`);
+  };
   return {
     read: async (key) => decoded(await kv.get<string>(key)),
-    write: (key, value) => kv.set(key, encoded(value)),
-    // Compared against the ciphertext read, which the store keeps as written: another writer in between fails the swap.
-    async update(key, next) {
-      for (let attempt = 0; attempt < 5; attempt += 1) {
-        const stored = await kv.get<string>(key);
-        const value = next(decoded(stored));
-        if (value === undefined) return;
-        if (await kv.compareAndSet<string>(key, stored, encoded(value))) return;
-      }
-      throw new Error(`${key} kept changing while it was being updated`);
-    },
+    // The store refuses set() over an encrypted key, so a write is an update to the given value.
+    write: (key, value) => update(key, () => value),
+    update,
   };
 }
 
@@ -768,7 +771,10 @@ export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
 ): void {
   if (timer) return;
-  const run = (): void => void checkLicense(licenseStore);
+  const run = systemTick(
+    (): void => void checkLicense(licenseStore),
+    'license-check',
+  );
   timer = spawnDetached(() => {
     run();
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);

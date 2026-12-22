@@ -580,7 +580,9 @@ class Coordinator:
 
         follows = stage.name in FOLLOWER_STAGES
         marks = StageStatePatch(
-            reason=reason, **({"followers_due": True, "followers_after_key": None, "published_at_ms": None} if follows else {})
+            # What a pause kept goes too, as when the worker settles a skip.
+            reason=reason, paused_output=None, paused_fingerprint=None,
+            **({"followers_due": True, "followers_after_key": None, "published_at_ms": None} if follows else {}),
         )
         if not await self._states.cas(state.key, expected=state.status, new=ProgressStatus.SKIPPED, patch=marks):
             return

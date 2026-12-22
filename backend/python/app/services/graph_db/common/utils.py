@@ -77,6 +77,9 @@ KB_ROLE_PRIORITY: dict[str, int] = {
 # against a cycle, not a product limit: a cascade that stopped at 20 left
 # anything deeper behind.
 CONTAINMENT_MAX_DEPTH = 1000
+# A Knowledge listing's date window (``created_at``/``updated_at``, ``{"gte", "lte"}``) holding this key true bounds records only:
+# apps, record groups and folders are listed whatever their own dates, so an old folder with new files in it can still be opened.
+KH_DATES_RECORDS_ONLY = "recordsOnly"
 
 # Folders ``list_user_knowledge_bases`` returns per collection, the first by id;
 # ``foldersTruncated`` says more exist; browsing the collection pages through
@@ -609,6 +612,18 @@ def dedupe_agents_by_id(rows: Optional[List[Dict[str, Any]]]) -> List[str]:
             seen_ids.add(aid)
             names.append(r.get("agentName", "Unknown"))
     return names
+
+
+def agent_refs_by_id(rows: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """``{agentId, agentName}`` rows as ``{"id", "name"}`` references, one per agent id, first occurrence first."""
+    seen: set[str] = set()
+    refs: list[dict[str, str]] = []
+    for r in rows or []:
+        aid = r.get("agentId") if isinstance(r, dict) else None
+        if aid and aid not in seen:
+            seen.add(aid)
+            refs.append({"id": str(aid), "name": str(r.get("agentName") or "")})
+    return refs
 
 
 # Record-node status fields a query may select on (interpolated, so only these names).

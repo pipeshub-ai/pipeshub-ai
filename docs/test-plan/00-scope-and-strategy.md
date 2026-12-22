@@ -25,7 +25,7 @@ across the harness options, a trace from requirements to tests, and the work to 
 Regenerate the data-driven parts with:
 
 ```bash
-python3 scripts/harness_test_inventory.py          # tests per component (add --check in review)
+python3 scripts/harness_test_inventory.py          # test files per component (add --check in review, --counts for numbers)
 python3 scripts/e2e_covering_array.py              # covering arrays (add --check to verify coverage and constraints)
 python3 -m unittest discover -s scripts -p 'test_*.py'   # the tools' own tests (CI: main.yml connector-coverage job)
 ```

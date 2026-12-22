@@ -13,7 +13,11 @@ from app.config.constants.arangodb import CollectionNames, Connectors, Permissio
 from app.core.org_context import OrgMismatch, current_org_id
 from app.models.entities import EntityType
 from app.models.permission import RETIRED_ROLES
-from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, upload_times_undated
+from app.models.source_dates import (
+    DATED_ONLY_TIME_RANGE_KEY,
+    SOURCE_TIMESTAMP_ORIGIN_FIELD,
+    upload_times_undated,
+)
 from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY
 from app.services.graph_db.common.team_grant_role import TEAM_GRANT_ROLES
 from app.services.graph_db.common.utils import (
@@ -41,7 +45,7 @@ from app.services.graph_db.postgres import access as access_sql
 from app.services.graph_db.postgres.base import PgBase, _arango, _doc, _j
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from app.core.db import Tx
 
@@ -183,30 +187,62 @@ _PERSON_ANY_ORDER_LISTED_SQL = _listed_variant(_PERSON_ANY_ORDER_SQL, "person_an
 _PERSON_BY_KEY_LISTED_SQL = _listed_variant(_PERSON_BY_KEY_SQL, "person_by_key")
 
 
+# A time range on record r, as a search holds one (``permissions._DATE_FILTER``), from one jsonb parameter ($W, ``_window_param``): ``ca``/``cb`` bound
+# ``sourceCreatedAtTimestamp``, ``ua``/``ub`` ``sourceLastModifiedTimestamp``; ``u`` lets an upload pass a before-bound, ``d`` leaves uploads out. A missing
+# timestamp fails every bound it is asked for.
+_CREATED = "(CASE WHEN jsonb_typeof(r.doc->'sourceCreatedAtTimestamp') = 'number' THEN (r.doc->>'sourceCreatedAtTimestamp')::numeric END)"
+_MODIFIED = "(CASE WHEN jsonb_typeof(r.doc->'sourceLastModifiedTimestamp') = 'number' THEN (r.doc->>'sourceLastModifiedTimestamp')::numeric END)"
+_UPLOAD = "coalesce(r.doc->>'sourceTimestampOrigin', '') = 'upload'"
+_WINDOW_FILTER = """AND (($W::jsonb->>'ca') IS NULL OR <created> >= ($W::jsonb->>'ca')::numeric)
+                    AND (($W::jsonb->>'cb') IS NULL OR <created> <= ($W::jsonb->>'cb')::numeric OR (($W::jsonb->>'u')::boolean AND <upload>))
+                    AND (($W::jsonb->>'ua') IS NULL OR <modified> >= ($W::jsonb->>'ua')::numeric)
+                    AND (($W::jsonb->>'ub') IS NULL OR <modified> <= ($W::jsonb->>'ub')::numeric OR (($W::jsonb->>'u')::boolean AND <upload>))
+                    AND (NOT ($W::jsonb->>'d')::boolean OR NOT <upload>)""".replace("<created>", _CREATED).replace("<modified>", _MODIFIED).replace("<upload>", _UPLOAD)
+# Every candidate statement holds this once; the window goes right after it, before any cap, order or offset.
+_WINDOW_ANCHOR = "AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[]))"
+
+
+def _windowed(sql: str, param: int) -> str:
+    """``sql`` with the time range of parameter ``$param`` held on its candidates. Fails, never reads undated, if the anchor moved."""
+    if sql.count(_WINDOW_ANCHOR) != 1 or f"${param}" in sql:
+        raise AssertionError("the candidate statement no longer holds the record-type filter exactly once")
+    return sql.replace(_WINDOW_ANCHOR, _WINDOW_ANCHOR + "\n                    " + _WINDOW_FILTER.replace("$W", f"${param}"))
+
+
+def _window_param(time_range: Mapping[str, Any]) -> str:
+    """The jsonb of ``_WINDOW_FILTER`` for a time range (the providers' ``source_*_ms`` keys)."""
+    dated_only = bool(time_range.get(DATED_ONLY_TIME_RANGE_KEY)) and upload_times_undated()
+    bounds = {"ca": "source_created_after_ms", "cb": "source_created_before_ms", "ua": "source_updated_after_ms", "ub": "source_updated_before_ms"}
+    return _j({**{k: time_range[key] for k, key in bounds.items() if time_range.get(key) is not None},
+               "u": upload_times_undated() and not dated_only, "d": dated_only})
+
+
 class EntityAccessMixin(PgBase):
     # ---- the records of an entity ------------------------------------------------------------------------------
     async def _scan(self, tx: Tx, org: str, org_id: str, typ: str, ref: dict, record_types: list[str] | None, within: list | None, offset: int, limit: int,
-                    *, any_order: bool = False, by_key: bool = False, listed: bool = False) -> tuple[list, bool]:
+                    *, any_order: bool = False, by_key: bool = False, listed: bool = False, window: str | None = None) -> tuple[list, bool]:
         """One page of the live records of the org that ``ref`` links to, newest first, from at most ``ENTITY_CANDIDATE_SCAN_CAP`` found; whether the cap was reached.
         A record found by its own name is shown whether or not its content is indexed, the others only when it is. ``any_order``: the first ``limit`` candidates
         in no set order from offset 0, never capped (see ``get_permitted_entity_records``). ``listed``: the listing's records,
         indexed or not (``check_window_mode`` admits it only with a person ref in an any-order or by-key window). ``by_key``: the first ``limit``
-        candidates in record id order after the ref's ``after``, never capped."""
+        candidates in record id order after the ref's ``after``, never capped. ``window``: a ``_window_param`` the candidates are held to."""
+        held = (lambda sql, n: _windowed(sql, n)) if window is not None else (lambda sql, n: sql)
+        dated = (window,) if window is not None else ()
         if by_key:
-            rows = await tx.fetch(_PERSON_BY_KEY_LISTED_SQL if listed else _PERSON_BY_KEY_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+            rows = await tx.fetch(held(_PERSON_BY_KEY_LISTED_SQL if listed else _PERSON_BY_KEY_SQL, 12), org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
                                   _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"],
-                                  ref.get("after"))
+                                  ref.get("after"), *dated)
             return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
         if any_order and typ == PERSON_ENTITY_TYPE:
-            rows = await tx.fetch(_PERSON_ANY_ORDER_LISTED_SQL if listed else _PERSON_ANY_ORDER_SQL, org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
-                                  _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"])
+            rows = await tx.fetch(held(_PERSON_ANY_ORDER_LISTED_SQL if listed else _PERSON_ANY_ORDER_SQL, 11), org, org_id, ref["connectorIds"], list(record_types) if record_types else None,
+                                  _j(within) if within is not None else None, limit, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"], *dated)
             return [(r["id"], _doc(r["doc"])) for r in rows if r["id"]], False
         # Another type in any order: the first ``limit`` by id, which reads every candidate but answers the same.
         cap = limit if any_order else ENTITY_CANDIDATE_SCAN_CAP
         args = (org, org_id, ref["connectorIds"], list(record_types) if record_types else None, _j(within) if within is not None else None,
                 upload_times_undated(), offset, limit, cap)
         if typ == PERSON_ENTITY_TYPE:
-            rows = await tx.fetch("""/* pipeshub:graph.get_entity_candidate_records_person */ WITH s AS (SELECT r.id, r.doc FROM graph.nodes r
+            rows = await tx.fetch(held("""/* pipeshub:graph.get_entity_candidate_records_person */ WITH s AS (SELECT r.id, r.doc FROM graph.nodes r
                   WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
                     AND (r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))
                     AND r.doc->>'connectorId' = ANY($3::text[]) AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[]))
@@ -227,11 +263,11 @@ class EntityAccessMixin(PgBase):
                     ELSE coalesce(CASE WHEN jsonb_typeof(s.doc->'sourceLastModifiedTimestamp') = 'number' THEN (s.doc->>'sourceLastModifiedTimestamp')::float8 END,
                                   CASE WHEN jsonb_typeof(s.doc->'updatedAtTimestamp') = 'number' THEN (s.doc->>'updatedAtTimestamp')::float8 END, 0) END DESC, s.id) AS ord FROM s)
                 SELECT o.id, o.doc, o.ord, (SELECT count(*) FROM s) AS scanned FROM o WHERE o.ord > $7::int AND o.ord <= $7::int + $8::int
-                UNION ALL SELECT NULL, NULL, 0, (SELECT count(*) FROM s) WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.ord > $7::int AND o.ord <= $7::int + $8::int) ORDER BY ord""",
-                                  *args, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"])
+                UNION ALL SELECT NULL, NULL, 0, (SELECT count(*) FROM s) WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.ord > $7::int AND o.ord <= $7::int + $8::int) ORDER BY ord""", 14),
+                                  *args, ref["userIds"], ref["outTypes"], ref["inTypes"], ref["personIds"], *dated)
         else:
             edge, colls, scope = ("", (), "none") if typ == EntityType.RECORD.value else _TARGETS[typ]
-            rows = await tx.fetch("""/* pipeshub:graph.get_entity_candidate_records */ WITH s AS (SELECT r.id, r.doc FROM graph.nodes r
+            rows = await tx.fetch(held("""/* pipeshub:graph.get_entity_candidate_records */ WITH s AS (SELECT r.id, r.doc FROM graph.nodes r
                   WHERE r.org_id = $1 AND r.coll = 'records' AND r.doc->>'orgId' = $2 AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
                     AND ($11::text = '' OR r.doc->>'indexingStatus' = 'COMPLETED' OR coalesce((r.doc->>'hasIndexedCopy')::boolean, false))
                     AND r.doc->>'connectorId' = ANY($3::text[]) AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[]))
@@ -250,8 +286,8 @@ class EntityAccessMixin(PgBase):
                                   CASE WHEN jsonb_typeof(s.doc->'updatedAtTimestamp') = 'number' THEN (s.doc->>'updatedAtTimestamp')::float8 END, 0) END DESC, s.id) AS ord FROM s)
                 SELECT o.id, o.doc, o.ord, (SELECT count(*) FROM s) AS scanned FROM o WHERE o.ord > CASE WHEN $11::text = '' THEN 0 ELSE $7::int END AND o.ord <= CASE WHEN $11::text = '' THEN 1 ELSE $7::int + $8::int END
                 UNION ALL SELECT NULL, NULL, 0, (SELECT count(*) FROM s) WHERE NOT EXISTS (SELECT 1 FROM o WHERE o.ord > CASE WHEN $11::text = '' THEN 0 ELSE $7::int END
-                  AND o.ord <= CASE WHEN $11::text = '' THEN 1 ELSE $7::int + $8::int END) ORDER BY ord""",
-                                  *args[:9], ref["id"], edge, list(colls), scope)
+                  AND o.ord <= CASE WHEN $11::text = '' THEN 1 ELSE $7::int + $8::int END) ORDER BY ord""", 14),
+                                  *args[:9], ref["id"], edge, list(colls), scope, *dated)
         found = [(r["id"], _doc(r["doc"])) for r in rows if r["id"]]
         return found, not any_order and bool(rows) and int(rows[0]["scanned"] or 0) >= ENTITY_CANDIDATE_SCAN_CAP
 
@@ -273,7 +309,8 @@ class EntityAccessMixin(PgBase):
     async def get_permitted_entity_records(self, refs: list[dict[str, Any]], org_id: str, user_key: str, *, app_level_connector_ids: list[str],
                                            record_types: list[str] | None = None, limit_per_entity: int = 20, offset: int = 0, window: int = 200,
                                            timeout_seconds: float | None = None, within: list[dict[str, list[str]]] | None = None,
-                                           any_order: bool = False, by_key: bool = False, listed: bool = False) -> dict[tuple[str, str], PermittedEntityRows]:
+                                           any_order: bool = False, by_key: bool = False, listed: bool = False,
+                                           time_range: Mapping[str, Any] | None = None) -> dict[tuple[str, str], PermittedEntityRows]:
         """The window ``[offset, offset + window)`` of each entity's candidates, walked in order for up to ``limit_per_entity`` rows the user may read: one in a
         connector of ``app_level_connector_ids``, or one the user holds a permission role on. A user the graph does not know gets no rows. ``timeout_seconds`` is not applied."""
         check_window_mode(refs, offset=offset, any_order=any_order, by_key=by_key, listed=listed)
@@ -282,6 +319,7 @@ class EntityAccessMixin(PgBase):
             return {}
         limit, apps = max(1, limit_per_entity), set(app_level_connector_ids)
         scopes = within_param(within)
+        dated = _window_param(time_range) if time_range else None
         results: dict[tuple[str, str], PermittedEntityRows] = {}
         for typ, typed in _refs_by_type(refs).items():
             for ref in typed:
@@ -291,7 +329,7 @@ class EntityAccessMixin(PgBase):
                     if not await tx.fetchval("/* pipeshub:graph.get_permitted_entity_records_user */ SELECT count(*) FROM graph.nodes WHERE org_id = $1 AND coll = 'users' AND id = $2", org, user_key):
                         return None
                     found, capped = await self._scan(tx, org, org_id, typ, ref, record_types, scopes, max(0, offset), max(1, window), any_order=any_order,
-                                                    by_key=by_key, listed=listed)
+                                                    by_key=by_key, listed=listed, window=dated)
                     hits = []
                     roles: dict[str, Any] = {}
                     for pos, (rid, doc) in enumerate(found):

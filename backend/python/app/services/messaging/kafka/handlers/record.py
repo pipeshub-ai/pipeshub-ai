@@ -13,6 +13,7 @@ import aiohttp  # type: ignore
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from app import platform_events
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
@@ -174,6 +175,7 @@ from app.services.messaging.dependency_outage import (
     OUTAGE_SINCE_FIELD,
     DependencyUnavailableRequeue,
 )
+from app.services.messaging.download_stall import DownloadStalledRequeue
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
@@ -227,12 +229,14 @@ from app.services.vector_db.strategy_resolver import (
     reset_strategy_cache,
     resolve_persisted_strategy_name,
 )
-from app.telemetry.modules.record_storage_metrics import (
-    record_delete_guard,
-    record_rejected_too_large,
+from app.utils.api_call import (
+    ApiCallError,
+    ApiCallTimedOut,
+    ResponseTooLargeError,
+    make_api_call,
 )
-from app.utils.api_call import ApiCallError, ResponseTooLargeError, make_api_call
 from app.utils.error_class import log_failure, quotes_content
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.indexing_timing import current_timeline, note, stage
 from app.utils.jwt import generate_jwt
 from app.utils.logging_fields import log_event
@@ -587,7 +591,7 @@ class RecordEventHandler(BaseEventService):
         except RedisAdvisoryDown:
             return None      # skipped inside the window of a failure that was already warned about
         except Exception as exc:
-            replay_set.REPLAY_SET_ERRORS.inc("read")
+            platform_events.emit("indexing.replay_set.failed", operation="read")
             self.logger.warning("Replay set not read for record %s: %s", record_id, type(exc).__name__)
             return None
 
@@ -598,7 +602,7 @@ class RecordEventHandler(BaseEventService):
         except RedisAdvisoryDown:
             return      # skipped inside the window of a failure that was already warned about
         except Exception as exc:
-            replay_set.REPLAY_SET_ERRORS.inc("forget")
+            platform_events.emit("indexing.replay_set.failed", operation="forget")
             self.logger.warning("Replay set not removed for record %s: %s", record_id, type(exc).__name__)
 
     def _replay_ref(self, payload: dict) -> replay_set.DeliveryRef:
@@ -759,6 +763,7 @@ class RecordEventHandler(BaseEventService):
             return
 
         claim: str | None = None
+        failed_set = False  # the swap to FAILED was made: the record's queued copies are due their turn
         try:
             record = await self.event_processor.graph_provider.get_document(
                 record_id,
@@ -794,7 +799,21 @@ class RecordEventHandler(BaseEventService):
             # finish it, and the stale scan would hand it back with a fresh retry budget, for ever.
             if current_status in self._IN_FLIGHT_STATUSES:
                 claim = await self._claim_if_orphaned(record_id)
-            orphaned = claim is not None
+            elif current_status == ProgressStatus.QUEUED.value and self.record_leases is not None and self.record_leases.bound:
+                # A QUEUED record can already be another delivery's (a PostgreSQL row dead-lettered on its claim lets the
+                # record's next message run, and it writes IN_PROGRESS only after its download): held, it is not ours to fail.
+                claim = await self._claim_if_orphaned(record_id)
+                if claim is None:
+                    self.logger.log(
+                        logging.DEBUG if quiet else logging.INFO,
+                        "Discarded message for record %s after %d attempt(s); another delivery holds it, leaving it "
+                        "QUEUED: %s",
+                        record_id,
+                        attempts,
+                        reason,
+                    )
+                    return
+            orphaned = claim is not None and current_status in self._IN_FLIGHT_STATUSES
             if (
                 message.eventType == EventTypes.UPDATE_RECORD.value
                 and current_status == ProgressStatus.COMPLETED.value
@@ -839,6 +858,7 @@ class RecordEventHandler(BaseEventService):
                 )
                 return
 
+            failed_set = True
             # The record is ours now (nothing else can swap out of FAILED), so
             # fill in the remaining fields through the usual writer, which also
             # preserves a completed extraction and mirrors parsingStatus.
@@ -873,9 +893,6 @@ class RecordEventHandler(BaseEventService):
             # FAILED is terminal, so this may have been the repo's last file:
             # without asking here, the repo waits for an unrelated change.
             await self._request_code_edge_build_if_repo_drained(record_id, record)
-            if orphaned:
-                # Its queued copies were parked behind it; the next one gets its turn.
-                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
         except Exception as e:
             self.logger.error(
                 "Error while marking record %s FAILED after its message was "
@@ -886,6 +903,11 @@ class RecordEventHandler(BaseEventService):
                 exc_info=True,
             )
         finally:
+            if failed_set:
+                # Its queued copies were parked behind it, whether it was in flight or handed back QUEUED (a hand-back
+                # that reached the backstop): FAILED is terminal, so the next one gets its turn, even when a step after
+                # the swap failed. It handles its own failures.
+                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
             if claim is not None and self.record_leases is not None:
                 await self.record_leases.release(record_id, claim)
 
@@ -1786,7 +1808,7 @@ class RecordEventHandler(BaseEventService):
             row = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
             if row is None or not is_live_record(row):
                 return False
-        record_delete_guard("skipped_live")
+        platform_events.emit("record.delete_guard.applied", outcome="skipped_live")
         self.logger.info("deleteRecord %s is for an earlier life of a record that is live again; its id-keyed data is kept", record_id)
         return True
     async def _deindex_record(self, record_id: str, payload: dict) -> None:
@@ -2504,7 +2526,7 @@ class RecordEventHandler(BaseEventService):
             for key in _INTENT_PAYLOAD_KEYS:
                 payload.pop(key, None)
             stamped = None
-            refresh_intent.REFRESH_INTENT_EVENTS.inc("demoted")
+            platform_events.emit("record.refresh_intent.changed", change="demoted")
         superseded: tuple[str, ...] = ()
         if (
             paid_cache_run.refresh_requested(payload) and payload.get(refresh_intent.FROM_INTENT_KEY) is not True
@@ -2536,7 +2558,7 @@ class RecordEventHandler(BaseEventService):
                 record_id, CollectionNames.RECORDS.value, refresh_intent.intent_fields(intent_id, now_ms),
                 {refresh_intent.ID_FIELD: expected},
             ):
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("written")
+                platform_events.emit("record.refresh_intent.changed", change="written")
                 return intent_id
             latest = await graph.get_document(record_id, CollectionNames.RECORDS.value, raise_on_error=True)
             if latest is None:
@@ -2585,7 +2607,7 @@ class RecordEventHandler(BaseEventService):
             # replica reads the record, so a worker whose marker store is its own (Redis unreachable) still leaves the fact where the
             # others see it. The cache markers are the same fact for events of requests the record never held.
             if run.seen and await refresh_intent.clear_intent(graph, record_id, run.seen, {refresh_intent.DONE_ID_FIELD: run.seen}):
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("cleared")
+                platform_events.emit("record.refresh_intent.changed", change="cleared")
             if run.refresh and run.intent_id and org_id:
                 cache = paid_cache_access.paid_cache_for(self.config_service, self.logger)
                 await cache.mark_refresh_done(str(org_id), record_id, run.intent_id)
@@ -2623,7 +2645,7 @@ class RecordEventHandler(BaseEventService):
                 topic=Topic.RECORD_EVENTS.value, event_type=event_type, payload=payload, key=str(record_id),
             ),
         )
-        refresh_intent.REFRESH_INTENT_EVENTS.inc("followup")
+        platform_events.emit("record.refresh_intent.changed", change="followup")
 
     async def _begin_orphan_guard(self, record_id: str, record: dict) -> DeliveryGuard | None:
         """The delivery's existence guard: the delete markers seen now (the watermarks), the record's creation time, and a
@@ -3175,7 +3197,7 @@ class RecordEventHandler(BaseEventService):
                     f"The refresh completion marker of record {record_id} cannot be read", details={"record_id": record_id},
                 )
             if refresh_run is not None and state == "done":
-                refresh_intent.REFRESH_INTENT_EVENTS.inc("deduped")
+                platform_events.emit("record.refresh_intent.changed", change="deduped")
                 # The refresh ran: a stored copy of its id (a clear that did not land) goes now, so the sweep does not send it
                 # again and it does not age out as a request that was never served.
                 await self._clear_intent(record_id, refresh_run.intent_id)
@@ -3304,7 +3326,7 @@ class RecordEventHandler(BaseEventService):
                     )
                 note(outcome="skipped", reason="replayed" if replayed else "already_indexed")
                 if replayed:
-                    replay_set.REPLAYS_ACKNOWLEDGED.inc("indexing")
+                    platform_events.emit("indexing.replay.acknowledged", service="indexing")
                     self.logger.debug(f"Replay of a delivery that already completed record {record_id}: acknowledged")
                 else:
                     self.logger.debug(f"Indexing already done for record {record_id} with virtual_record_id {virtual_record_id}")
@@ -3743,6 +3765,10 @@ class RecordEventHandler(BaseEventService):
                         raise SpoolFullRequeue(
                             f"{record_id}: the indexing spool has no room", delay_s=REQUEUE_DELAY_S,
                         ) from full
+                    except ApiCallTimedOut as stalled:
+                        if resuming_enrichment or parse_now:
+                            raise  # a reader is waiting: the ordinary retry, not a wait of minutes
+                        raise DownloadStalledRequeue(f"{record_id}: the download from the connector stalled") from stalled
                     except ResponseTooLargeError:
                         await self._refuse_too_large(record_id, decision.limited_as)
                         yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=record_id))
@@ -4113,7 +4139,7 @@ class RecordEventHandler(BaseEventService):
                     if (refusal := too_large_refusal(last_exception)) is not None:
                         # A metrics fault must not stop the record being marked FAILED.
                         with contextlib.suppress(Exception):
-                            record_rejected_too_large(refusal.status)
+                            platform_events.emit("record.storage.rejected_too_large", status=refusal.status)
                     try:
                         record = await self.__update_document_status(
                             record_id=record_id,
@@ -4340,7 +4366,7 @@ class RecordEventHandler(BaseEventService):
             sink = BodySink(size_hint=size_hint)
             total_size = 0
             try:
-                async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                     try:
                         async with session.get(signed_url) as response:
                             if response.status != HttpStatusCode.SUCCESS.value:

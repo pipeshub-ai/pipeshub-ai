@@ -214,12 +214,23 @@ telemetry:
   collection:
     enabled: ""
 
+# Update check (UPDATE_CHECK): once a day, when an admin opens the app, asks GitHub for the latest
+# release and tells admins when a newer one is out. It sends no data about the install. Empty keeps
+# it on; "off" turns it off (air-gapped clusters).
+updateCheck:
+  enabled: ""
+
 # Data explorer (DATA_EXPLORER_ENABLED): an org admin's read-only, time-boxed view of
 # the org's raw stored data at /data-explorer. Off by default; see docs/data-explorer.md.
 dataExplorer:
   enabled: false
   # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
   sessionMaxMinutes: 120
+
+# Collection file downloads straight from S3 or Azure Blob through a short-lived signed link
+# (KB_DIRECT_DOWNLOAD_ENABLED). Off by default: files stream through PipesHub.
+kbDirectDownload:
+  enabled: false
 
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
@@ -703,7 +714,8 @@ config:
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
-  maxConcurrentIndexingLlmCalls: ""  # (24) LLM calls in flight per LLM-calling service
+  indexingLlmMaxConcurrency: ""  # (4) indexing LLM calls in flight per LLM-calling service; leaves rate room for chat
+  maxConcurrentIndexingLlmCalls: ""  # older name of indexingLlmMaxConcurrency, read when that one is empty
   cpuBudget: ""  # CPUs the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   memoryBudget: ""  # bytes the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   capacityProfile: ""  # (legacy) legacy or auto: auto sizes every cap from the pod's CPU and memory

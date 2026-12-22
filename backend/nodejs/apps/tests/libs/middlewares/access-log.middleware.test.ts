@@ -68,6 +68,9 @@ describe('accessLog: one http.request.end line per request', () => {
     records.get('/:kbId/throw/:rid', () => {
       throw new TypeError('sync bug')
     })
+    records.get('/:kbId/long', () => {
+      throw new Error(`first line\nsecond ${'x'.repeat(300)}`);
+    });
     records.get('/:kbId/down', () => {
       throw Object.assign(new TypeError('fetch failed'), {
         cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8000'), { code: 'ECONNREFUSED' }),
@@ -190,6 +193,21 @@ describe('accessLog: one http.request.end line per request', () => {
     expect(errors[0]!.metadata.error.stack).to.be.a('string')
   })
 
+  it('says why on the first line: the error message, on one line and cut short', async () => {
+    expect(await request('/api/v1/kb/kb1/fail/r2')).to.equal(500);
+    expect(await request('/api/v1/kb/kb1/long')).to.equal(500);
+    await accessLines(2);
+    const [fail, long] = errorLines();
+    expect(fail!.error_message).to.equal(
+      "Cannot read properties of undefined (reading 'x')",
+    );
+    expect(text(fail!).split('\n')[0]).to.include(
+      `error_message="Cannot read properties of undefined (reading 'x')"`,
+    );
+    expect(long!.error_message).to.have.length(160);
+    expect(long!.error_message).to.match(/^first line second x+…$/);
+  });
+
   it('an unreachable service is a 503 with no ERROR line at all', async () => {
     expect(await request('/api/v1/kb/kb1/down')).to.equal(503)
     const [line] = await accessLines(1)
@@ -200,7 +218,8 @@ describe('accessLog: one http.request.end line per request', () => {
   })
 
   it('a router that refuses before any route matched gives its mount', async () => {
-    expect(await request('/api/v1/pat/tokens')).to.equal(401)
+    // A token was sent and refused: a 401 for a request with no credential is logged at info.
+    expect(await request('/api/v1/pat/tokens', { headers: { authorization: 'Bearer refused-token' } })).to.equal(401)
     const [line] = await accessLines(1)
     expect(line).to.include({ level: 'info', route: '/api/v1/pat', status: 401, error_class: 'auth_expired' })
     expect(errorLines()[0]).to.include({ level: 'warning', route: '/api/v1/pat' })

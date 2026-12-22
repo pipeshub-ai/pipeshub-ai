@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from bs4 import BeautifulSoup
 
+from app import platform_events
 from app.ai_mode.resolver import AiModeResolver
 from app.config import file_types
 from app.config.configuration_service import ConfigurationService
@@ -43,7 +44,10 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
-from app.modules.code_graph.connectors import is_repo_file_without_points
+from app.modules.code_graph.connectors import (
+    is_catalog_or_metrics,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
@@ -212,7 +216,6 @@ from app.services.vector_db.strategy import (
     RecordContext,
     resolve_write_collection_name,
 )
-from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
 from app.utils.cpu_offload import offload_if_large
 from app.utils.error_class import log_failure
 from app.utils.file_signatures import SIGNATURE_BYTES, match_metadata_file_signature
@@ -382,6 +385,15 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
 def _gets_no_points(record: Mapping[str, Any]) -> bool:
     return is_repo_file_without_points(
         record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
+
+
+def _has_no_points_at_all(record: Mapping[str, Any]) -> bool:
+    """Whether a file whose text gets no points has nothing else that gets one. A file under ``locale/`` with a reader of its own
+    (a CSV, a workbook, a PDF) can hold tables or images, which keep their points; one read as its own lines holds only text."""
+    return _gets_no_points(record) and (
+        is_catalog_or_metrics(record.get("recordName"), record.get("externalRecordId"))
+        or parser_identity.is_source_text_key(parser_identity.graph_parser_key(record, None))
+    )
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -978,9 +990,10 @@ class EventProcessor:
         try:
             await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            # Logged once, without the error's text (a storage error can echo a path or a name).
+            # Logged once, without the error's text (a storage error can echo a path or a name), at its class's level: the
+            # orphan sweep retries it, so an outage is a WARNING and only our own bug an ERROR.
             log_failure(
-                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                self.logger, "index.abandoned_release_failed", e,
                 virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
@@ -1110,7 +1123,7 @@ class EventProcessor:
                 self.logger.warning("Could not record the page count of %s with its status: %s", record_id, error)
             if note is not None:
                 # The conditional write did not land, so this parse's note is not on the record; the next indexing writes it again.
-                PARSE_NOTE_WRITE_FAILED.inc("service")
+                platform_events.emit("record.parse_note.write_failed", site="service")
                 self.logger.warning("parse.note_write_failed", extra={"record_id": record_id, "where": "service"})
             fields.pop(INDEXING_NOTE_FIELD, None)
         await self.update_record_fields(record_doc, fields)
@@ -2669,7 +2682,13 @@ class EventProcessor:
             if DEDUP_ATTACH_TEST_DELAY_SECONDS > 0:
                 await asyncio.sleep(DEDUP_ATTACH_TEST_DELAY_SECONDS)
             completed = bool(attached_vrid) and twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
-            if completed and match.same_collection and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection):
+            # A repository file indexed to no points on purpose (a catalog, a text file under ``locale/``) has none to find, and
+            # neither will its copy: an empty answer says nothing was lost, and indexing the copy itself would write none either.
+            points_expected = not (_has_no_points_at_all(twin) and _has_no_points_at_all(doc))
+            if (
+                completed and match.same_collection and points_expected
+                and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection)
+            ):
                 # The twin's vectors were deleted under it (a delete or purge that won the guard first): copying its status
                 # would leave this record COMPLETED with nothing to find it by.
                 self.logger.warning(
@@ -2695,7 +2714,8 @@ class EventProcessor:
                 # The vectors this record needs already exist.
                 try:
                     await self._attach_to_finished_twin(
-                        twin, doc, content_rev=content_rev, verify_points_in=current_collection if completed else None
+                        twin, doc, content_rev=content_rev,
+                        verify_points_in=current_collection if completed and points_expected else None,
                     )
                 except AttachAborted as aborted:
                     self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), aborted)

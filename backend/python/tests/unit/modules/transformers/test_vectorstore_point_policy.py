@@ -1181,6 +1181,47 @@ async def test_a_reindexed_catalog_loses_the_points_an_earlier_index_wrote() -> 
     assert store.points == {}
 
 
+_NO_DOCUMENTS = "No documents to embed after filtering by block type"
+
+
+def _levels_of_no_documents(store: "_Store") -> list[str]:
+    log = store.vs.logger
+    return [level for level in ("info", "warning")
+            for call in getattr(log, level).call_args_list if call.args and call.args[0] == _NO_DOCUMENTS]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_catalog_without_points_is_logged_at_info() -> None:
+    store = _Store()
+    await _index_text(store, _repo_record("django.po", "django/conf/locale/de/LC_MESSAGES/django.po"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["info"]
+
+
+@pytest.mark.asyncio
+async def test_a_repo_catalog_that_also_lost_a_table_keeps_the_warning() -> None:
+    store = _Store()
+    container = BlocksContainer(blocks=[
+        Block(index=0, type=BlockType.TEXT, format=DataFormat.TXT, id="b0", data=LONG),
+        Block(index=1, type=BlockType.TABLE, format=DataFormat.JSON, id="t1", data={"table_summary": ""}),
+    ], block_groups=[])
+    await store.vs.index_documents(container, "o", "rec", "vr", record=_repo_record("django.po", "locale/django.po"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["warning"]
+
+
+@pytest.mark.asyncio
+async def test_another_record_with_nothing_to_embed_keeps_the_warning() -> None:
+    store = _Store()
+    container = BlocksContainer(blocks=[
+        Block(index=0, type=BlockType.TABLE, format=DataFormat.JSON, id="t0", data={"table_summary": ""}),
+    ], block_groups=[])
+    await store.vs.index_documents(
+        container, "o", "rec", "vr", record=_repo_record("notes.txt", "docs/notes.txt", connector="DRIVE"))
+    assert store.points == {}
+    assert _levels_of_no_documents(store) == ["warning"]
+
+
 def test_only_repo_files_of_record_type_file_are_skipped() -> None:
     from app.modules.code_graph.connectors import is_repo_file_without_points as skip
 

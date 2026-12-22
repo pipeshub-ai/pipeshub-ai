@@ -17,6 +17,7 @@ from typing import (
     cast,
 )
 
+from app import platform_events
 from app.config.constants.ai_models import AzureDocIntelligenceModel, OCRProvider
 from app.config.constants.arangodb import (
     CollectionNames,
@@ -151,8 +152,6 @@ from app.services.parsing.text_fallback import (
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.structure_generation import leaving_vrid
 from app.services.resource_governor.kinds import ParseKind
-from app.telemetry.modules.page_ocr_metrics import PARSE_NOTE_WRITE_FAILED
-from app.telemetry.modules.record_storage_metrics import pushed_properties_refused
 from app.utils.aimodels import INDEXING_SDK_RETRIES, is_multimodal_llm
 from app.utils.concurrency import MAX_CONCURRENT_PAGE_BUILDS
 from app.utils.cpu_offload import offload_if_large
@@ -742,7 +741,6 @@ class Processor:
                     handler = OCRHandler(self.logger, OCRProvider.VLM_OCR.value, config=self.config_service)
                     provider = OCRProvider.VLM_OCR.value
                 else:
-                    self.logger.warning("Scanned PDF detected but no OCR provider (Azure DI or multimodal LLM) is configured")
                     # Final on the first try: retrying cannot add a model.
                     raise MultimodalModelNotConfiguredError(SCANNED_PDF_NO_OCR_MESSAGE, doc_id=recordId)
 
@@ -1132,14 +1130,14 @@ class Processor:
         thread above the size of the downloaded document (``offload_if_large``).
         """
         if downloaded_rev is None:
-            pushed_properties_refused("unbound_input")
+            platform_events.emit("record.pushed_properties.refused", outcome="unbound_input")
             return NOT_PROVIDED
         named = parse_revision_id(record_doc.get("externalRevisionId"))
         if named is None:
-            pushed_properties_refused("unbound")
+            platform_events.emit("record.pushed_properties.refused", outcome="unbound")
             return NOT_PROVIDED
         if named[2] != downloaded_rev:
-            pushed_properties_refused("superseded")
+            platform_events.emit("record.pushed_properties.refused", outcome="superseded")
             return NOT_PROVIDED
         return await offload_if_large(push_properties, blocks_dict, sized_arg=downloaded_raw)
 
@@ -2890,7 +2888,7 @@ class Processor:
                 recordId, CollectionNames.RECORDS.value, {"indexingNote": note or unreadable_pages_note(pages)},
             )
         except Exception as exc:
-            PARSE_NOTE_WRITE_FAILED.inc("in_process")
+            platform_events.emit("record.parse_note.write_failed", site="in_process")
             self.logger.warning(
                 "parse.note_write_failed",
                 extra={"record_id": recordId, "error_type": type(exc).__name__},

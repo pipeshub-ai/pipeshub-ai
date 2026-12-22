@@ -2014,6 +2014,8 @@ export interface StreamChatRequest {
    * is ignored").
    */
   projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
   /**
    * `durable`: the default chat's Agent mode asks for the harness (ASSIST1).
    * `legacy`: the "New agent harness" switch is off (CTL-7). The server
@@ -2041,6 +2043,11 @@ export interface StreamChatRequest {
   toolApproval?: ToolApprovalAnswer;
   /** Compare mode only: asks the server for a `turn_started` event once the question is saved. */
   compareTurn?: true;
+  /**
+   * The fields the build adds to the body (`requestExtrasOf`), fixed when the question was asked. Unset: read when the
+   * body is built, from what the composer shows then.
+   */
+  requestExtras?: Record<string, unknown>;
 }
 
 export type ToolApprovalDecision = 'allow' | 'deny';
@@ -2426,7 +2433,17 @@ export interface QueuedSend {
   failed?: string;
   /** Sources the question names with `@`: they scope it when it goes. */
   mentionIds?: string[];
+  /**
+   * The fields the build added to requests when it was queued (`requestExtrasOf`, read by the caller of `queueSend`):
+   * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
+   */
+  requestExtras?: Record<string, unknown>;
+  /** What was chosen for a question the setup card held: it goes out with it. */
+  turn?: TurnOptions;
 }
+
+/** The request fields the composer clears once a message is sent. */
+export type TurnOptions = Pick<StreamChatRequest, 'gates' | 'codingEngine' | 'repository'>;
 
 // ── Search types ──────────────────────────────────────────────────────
 
@@ -2440,6 +2457,10 @@ export interface SearchRequest {
   filters: Partial<ChatKnowledgeFilters>;
   /** false: not saved to search history (a refinement of a search already there). */
   saveHistory?: boolean;
+  /** A search inside a project: the server searches only the project's sources (`searchScopeOf`). */
+  projectId?: string;
+  /** Inside a project: the caller turned every one of its sources off, so only the project's own files are searched. */
+  noSources?: boolean;
 }
 
 /** A person named on a result, worked out by the server for the reader. */
@@ -2504,7 +2525,9 @@ export interface SearchResultItem {
 export interface UnindexedMatch {
   recordId: string;
   recordName: string;
+  /** The app's name as the reader sees it (an instance may be renamed); `connectorId` names the app itself. */
   connector?: string | null;
+  connectorId?: string | null;
   note?: string;
 }
 

@@ -502,6 +502,7 @@ async def _turn_scope(
             project_sources=None,
             retrieval_user_id=reader,
             admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
@@ -712,6 +713,11 @@ async def _agent_environment(
         "knowledge": agent_knowledge,
         # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
         "skills": list(run.skills),
+        # The agent's owner, as the chat route names it: the pin's (a child's carries its parent's), else the agent's
+        # creator. An assigned skill is offered only while its owner can see it.
+        "agentOwnerKey": (
+            run.resolved.scope.agent_owner if run.resolved is not None else None
+        ) or (agent or {}).get("createdBy"),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,

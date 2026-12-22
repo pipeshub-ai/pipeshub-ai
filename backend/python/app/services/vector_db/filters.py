@@ -78,7 +78,7 @@ def org_for_filter(org_id: str | None = None, *, match_bound: bool = False) -> s
     never falls back to "every org". With ``match_bound`` an explicit org that differs from a bound
     one raises ``OrgMismatch``.
     """
-    from app.core import org_context  # deferred: the context module pulls in telemetry
+    from app.core import org_context  # deferred import
 
     if org_id is not None:
         if is_missing(org_id):
@@ -340,6 +340,17 @@ MAX_SCOPE_IDS = 100_000
 
 class ScopeFilterTooLarge(ValueError):
     """A viewer's scope list is longer than a store can take in one query."""
+
+
+class FilterTooLarge(ValueError):
+    """A filter's list of values is longer than the store will take in one search; refused rather than cut short, as a
+    shorter list would leave out records the caller may read."""
+
+    def __init__(self, store: str, count: int, cap: int) -> None:
+        super().__init__(f"{store}: a filter lists {count} values; at most {cap} are sent in one search")
+        self.store = store
+        self.count = count
+        self.cap = cap
 
 
 class ScopeFilterUnsupported(ValueError):
