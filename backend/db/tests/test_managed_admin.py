@@ -4,14 +4,21 @@ migration run with it, and the catalog and surface checks accept it as the boots
 on PostgreSQL 16 and later it holds ADMIN (without INHERIT or SET) on every role it created. Nothing is relaxed for any other role,
 and an owner that also holds an attribute reaching around row security is not the administrator."""
 import contextlib
+import textwrap
 
 import psycopg
 import pytest
 from psycopg import sql
 
-from db import bootstrap_roles, surface
+from db import bootstrap_roles, lint, surface
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import (
+    EXTENSIONS,
+    VETTED,
+    _drop_roles,
+    managed_admin_problems,
+    run_migrate,
+)
 
 pytestmark = pytest.mark.postgres
 ADMIN = "platform_admin"
@@ -206,3 +213,69 @@ def test_a_held_role_that_can_log_in_or_holds_an_attribute_is_still_in_the_surfa
     found = {v[1] for v in _violations(cluster, name) if v[0] == "50 surface: unexpected"}
     assert any(x.startswith("role probe_actor login=") for x in found), found
     assert any(x.startswith(f"member {surface.BOOTSTRAP_SUPERUSER} -> probe_actor ") for x in found), found
+
+
+def test_the_lint_knows_every_superuser_only_setting_of_the_server(cluster):
+    """db.lint refuses a revision that sets one of these; a new PostgreSQL release that adds one fails here until the lint lists it."""
+    with cluster.admin() as c:
+        server = {n for (n,) in c.execute("SELECT name FROM pg_settings WHERE context = 'superuser'")}
+    assert {n for n in server if n not in lint.SUPERUSER_SETTINGS and not n.startswith(lint._SUPERUSER_PREFIXES)} == set()
+
+
+@pytest.mark.parametrize("attrs,grant,problem", [
+    ("LOGIN CREATEROLE CREATEDB SUPERUSER", "", "SUPERUSER"), ("LOGIN CREATEROLE CREATEDB BYPASSRLS", "", "BYPASSRLS"),
+    ("LOGIN CREATEROLE CREATEDB REPLICATION", "", "REPLICATION"), ("LOGIN CREATEDB", "", "no CREATEROLE"),
+    ("LOGIN CREATEROLE CREATEDB", "probe_actor", "member of probe_actor"),
+])
+def test_the_managed_profile_refuses_an_administrator_no_managed_service_hands_out(cluster, attrs, grant, problem):
+    """The CI job's MIGRATE_TEST_MANAGED_ADMIN must be what a managed service gives: the check that guards it, on planted roles."""
+    with cluster.admin() as su:
+        for r in ("probe_provider_admin", "probe_actor"):
+            su.execute(f"DROP ROLE IF EXISTS {r}")
+        su.execute("CREATE ROLE probe_actor NOLOGIN")
+        try:
+            su.execute(f"CREATE ROLE probe_provider_admin {attrs} IN ROLE pg_monitor")
+            if grant:
+                su.execute(f"GRANT {grant} TO probe_provider_admin")
+            assert problem in managed_admin_problems(su, "probe_provider_admin")
+            su.execute("DROP ROLE probe_provider_admin")
+            su.execute("CREATE ROLE probe_provider_admin LOGIN CREATEROLE CREATEDB NOSUPERUSER NOBYPASSRLS IN ROLE pg_monitor, pg_signal_backend")
+            assert managed_admin_problems(su, "probe_provider_admin") == []
+        finally:
+            su.execute("DROP ROLE IF EXISTS probe_provider_admin")
+            su.execute("DROP ROLE probe_actor")
+
+
+# Each needs a superuser: a migration must fail where none exists, and db.lint must refuse it before it gets there.
+NEEDS_SUPERUSER = [
+    "SET session_replication_role = replica",
+    "CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
+    "CREATE FUNCTION kernel.p_evt() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN END $$; "
+    "CREATE EVENT TRIGGER p_evt ON ddl_command_end EXECUTE FUNCTION kernel.p_evt()",
+    "ALTER ROLE pipeshub_jobs BYPASSRLS",
+]
+
+
+@pytest.mark.parametrize("plant", NEEDS_SUPERUSER)
+def test_a_revision_that_needs_a_superuser_fails_the_lint_and_the_migration(managed, tmp_path, plant):
+    cluster, name = managed
+    d = tmp_path / "plant"
+    d.mkdir()
+    (d / "0001_plant.py").write_text(textwrap.dedent('''
+        from db.lib.run_sql import run_sql
+        revision = "plant_0001"
+        down_revision = None
+        branch_labels = ("plant",)
+        depends_on = "kernel_0010"
+        older_code_compatible = "a probe revision that never ships"
+        def upgrade():
+            run_sql(__file__)
+        def downgrade():
+            pass
+    '''))
+    (d / "0001_plant.sql").write_text(plant + ";\n")
+    assert lint.main([str(d / "0001_plant.sql")]) == 1
+    edition = tmp_path / "edition.py"
+    edition.write_text(f"EXTRA_MIGRATION_LOCATIONS = {[str(d)]!r}\n")
+    r = run_migrate(cluster.url(name, "pipeshub_migrate"), PIPESHUB_EDITION_FILE=str(edition), PG_MIGRATE_SURFACE_CHECK="skip")
+    assert r.returncode == 1, r.stdout + r.stderr
