@@ -297,7 +297,7 @@ class StreamRetention:
         self._minid_unsupported = False
         self._last_warned: dict[str, float] = {}
         # (stream, group) -> when a pass first found the group without consumers, for the groups the last audit
-        # found so. Rebuilt by every audit and dropped by a pass that does not trim (see ``_audit``).
+        # found so. Dropped at the start of every pass and rebuilt by its audit (see ``trim_once``).
         self._empty_since: dict[tuple[str, str], float] = {}
 
     def _warn(self, key: str, message: str, *args: object, level: int = logging.WARNING) -> None:
@@ -611,10 +611,14 @@ class StreamRetention:
         trim point only moves forward, ``XTRIM`` removes only entries below it and is idempotent, and every
         command the pass uses is still allowed at the cap. The lease is taken again once memory is freed."""
         self._behind = False
+        # Only the groups this pass finds empty are carried to the next one: a group that has a consumer again, or
+        # whose stream could not be read, starts over. Taken before anything can fail or return, so a pass that does
+        # not lead or that raises carries nothing.
+        empty_before, self._empty_since = self._empty_since, {}
         if await self._outcome() not in (LeaseOutcome.HELD, LeaseOutcome.MEMORY_CAPPED):
-            self._empty_since = {}  # nothing is read on this pass: what an earlier one saw is no longer "the pass before"
             return {}
         trimmed: dict[str, int] = {}
+        read_at = self._monotonic()  # when the groups are read: the audit runs after the trims, which may take long
         works = await self._round_one(list(streams), max_age_ms)
         await self._round(works, trimmed)
         # Round one is whole: a stream that ended its main trim on its own also gets its age trim (and the exact call
@@ -629,14 +633,11 @@ class StreamRetention:
             await self._sleep(0)
             await self._round(active, trimmed)
         lengths = await self._batch([("xlen", (w.stream,), {}) for w in works])
-        # Only the groups this pass finds empty are carried to the next one: a group that has a consumer again, or
-        # whose stream could not be read, starts over.
-        empty_before, self._empty_since = self._empty_since, {}
         for work, length in zip(works, lengths, strict=True):
             if isinstance(length, Exception):
                 self._skip(work.stream, length)
                 continue
-            self._audit(work.stream, work.plan.groups, work.plan.floors, int(length), empty_before)
+            self._audit(work.stream, work.plan.groups, work.plan.floors, int(length), read_at, empty_before)
         return trimmed
 
     def _audit(
@@ -645,10 +646,11 @@ class StreamRetention:
         groups: list[dict],
         floors: dict[str, str],
         length: int,
-        empty_before: "Mapping[tuple[str, str], float] | None" = None,
+        read_at: float,
+        empty_before: "Mapping[tuple[str, str], float]",
     ) -> None:
-        """Warnings about one stream, from the reads of this pass. ``empty_before``: when each group the pass before
-        found without consumers was first found so."""
+        """Warnings about one stream, from the reads of this pass. ``read_at``: when this pass read the groups.
+        ``empty_before``: when each group the pass before found without consumers was first found so."""
         over = length > self._alert_length
         if over:
             self._warn(
@@ -672,10 +674,9 @@ class StreamRetention:
                 # The reads are one moment a minute. A consumer that stopped (it deletes itself) or was removed for
                 # being idle leaves the group empty until one reads again, so the group is named only when the pass
                 # before found it empty too, ``EMPTY_GROUP_GRACE_SECONDS`` or more ago.
-                now = self._monotonic()
-                since = (empty_before or {}).get((stream, name), now)
+                since = empty_before.get((stream, name), read_at)
                 self._empty_since[(stream, name)] = since
-                if now - since >= EMPTY_GROUP_GRACE_SECONDS:
+                if read_at - since >= EMPTY_GROUP_GRACE_SECONDS:
                     self._warn(
                         f"dead:{stream}:{name}",
                         "Consumer group %s on stream %s has no consumers; it holds back trimming "

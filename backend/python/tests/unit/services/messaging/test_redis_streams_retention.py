@@ -761,3 +761,50 @@ async def test_a_pass_without_the_lease_forgets_the_empty_groups_seen_before_it(
         now[0] += 60.0
         await r.trim_once([S])
     assert NO_CONSUMERS in caplog.text
+
+
+@pytest.mark.parametrize("fails", ["lease", "reads"])
+async def test_a_pass_that_raises_forgets_the_empty_groups_seen_before_it(redis, caplog, monkeypatch, fails) -> None:
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    client, lease = Hooked(redis), Lease()
+    r = StreamRetention(client, log, lease, monotonic=lambda: now[0])
+
+    def down(*_a, **_k) -> Never:
+        raise ConnectionError("redis down")
+
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])
+        now[0] += 60.0
+        with monkeypatch.context() as m:
+            m.setattr(*((lease, "try_acquire") if fails == "lease" else (client, "pipeline")), down)
+            with pytest.raises(ConnectionError):
+                await r.trim_once([S])
+        now[0] += 60.0
+        await r.trim_once([S])  # the first look at the group since the failed pass
+        assert NO_CONSUMERS not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert NO_CONSUMERS in caplog.text
+
+
+async def test_the_time_a_pass_spends_trimming_does_not_count_towards_the_grace(redis, caplog) -> None:
+    """The grace is between two reads of the group; the audit runs after the trims, which may take long."""
+    await _group_left_by_its_consumer(redis)
+    now, trim_seconds = [0.0], [0.0]
+
+    async def slow_trim(*a, **k) -> object:
+        now[0] += trim_seconds[0]
+        return await redis.execute_command(*a, **k)
+
+    client = Hooked(redis)
+    client.execute_command = slow_trim
+    r = StreamRetention(client, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])  # read at 0
+        now[0] += 1.0
+        trim_seconds[0] = 100.0
+        await r.trim_once([S])  # read at 1, audited at 101
+        assert now[0] == 101.0 and NO_CONSUMERS not in caplog.text
+        await r.trim_once([S])  # read at 101
+    assert NO_CONSUMERS in caplog.text
