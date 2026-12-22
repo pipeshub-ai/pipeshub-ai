@@ -5,6 +5,7 @@ date). Search and ``fetch_record`` date a record by that source date, so ``fetch
 the filters; the listing used to cite it anyway, and an answer could show it as a source. ``cite_listed_records``
 holds each listed record to the turn's dates and people the way ``fetch_record`` does. The listing still shows the row.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -13,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
 from app.agents.actions.knowledge_graph.listing_citations import (
     LISTING_CITATIONS_OFF_KEY,
     cite_listed_records,
