@@ -1374,7 +1374,7 @@ export const reauthenticateAgentToolset =
  * Until confirmed, the agent's tools that list people, members, groups, sharees, roles or access requests are held.
  */
 export const agentToolConfirmation =
-  (appConfig: AppConfig, method: HttpMethod.GET | HttpMethod.POST) =>
+  (appConfig: AppConfig, method: typeof HttpMethod.GET | typeof HttpMethod.POST) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,

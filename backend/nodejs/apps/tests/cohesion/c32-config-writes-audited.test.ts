@@ -63,6 +63,8 @@ const SLACK_LINK =
   "a person's own Slack identity link (ADR-SLACKID-01), not configuration: the link records when it was made and admins list every one";
 
 const NOT_YET_AUDITED: Record<string, string> = {
+  'POST /api/v1/toolsets/agents/:agentKey/tool-confirmation':
+    "an admin's confirmation of a service account agent's tools (D-141): the Python route saves it to the key-value store with an agent.tools_confirmed line, outside the control plane",
   'PUT /api/v1/configurationManager/mcp/access':
     "the org's inbound /mcp policy (main #5581): saved straight to the key-value store, outside the control plane; SYNCMAIN1114-FU (bring it under the audited config writes)",
   'POST /api/v1/configurationManager/storageConfig': PLATFORM,
