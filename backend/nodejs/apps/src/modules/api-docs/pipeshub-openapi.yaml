@@ -641,6 +641,7 @@ components:
       description: The `token` of a data explorer session (`POST /data-explorer/session`).
       schema: { type: string, maxLength: 1024 }
     SessionDeliveryHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-session
       in: header
       required: false
@@ -651,6 +652,7 @@ components:
         type: string
         enum: [cookie]
     RefreshRotationHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-refresh-rotation
       in: header
       required: false
@@ -662,6 +664,7 @@ components:
         type: string
         enum: ['1', 'true', 'on']
     SessionOrgHeader:
+      x-speakeasy-ignore: true
       name: x-pipeshub-session-org
       in: header
       required: false
@@ -781,6 +784,7 @@ components:
       schema:
         type: string
     StreamFrame:
+      x-speakeasy-ignore: true
       name: frame
       in: query
       required: false
@@ -2829,7 +2833,7 @@ components:
           uniqueItems: true
           items: { type: string, pattern: '^[a-z0-9][a-z0-9_.-]{0,63}(?:@[A-Za-z0-9_.+-]{1,64})?$' }
           description: Engines admitted, by kind or kind@version.
-        mode: { type: string, enum: [plan, build, review] }
+        mode: { title: AgentEngineProfileMode, type: string, enum: [plan, build, review] }
         isolationMin: { type: string, enum: [docker, gvisor, k8s, managed, microvm] }
         egress: { type: string, pattern: '^(?:none|allowlist:[A-Za-z0-9_-]{1,64})$' }
         tools:
@@ -5975,6 +5979,7 @@ components:
         designation:
           type: string
         kind:
+          title: Kind
           type: string
           enum: [human, service]
           description: |
@@ -6000,6 +6005,7 @@ components:
             either way. It lets the steps that complete or undo a restore tell
             their own attempt from a later one. Not something to depend on.
         role:
+          title: Role
           type: string
           enum: [admin, member]
           description: Organization role stored on the user document (`admin` or `member`)
@@ -11439,8 +11445,10 @@ components:
         and waits for it (55 seconds unless an admin changed the wait). When the
         parse finishes in time the record's content is returned as for an indexed
         record. When it does not, the description is returned with `preparing: true`
-        and the paragraph starts `Content being prepared:`; reading again shortly
-        returns the content. A record that cannot be parsed (for example a
+        and the paragraph starts `Content being prepared:`; the content is pending. A
+        later read joins the parse already asked for (for up to 15 minutes, after which
+        it may ask again) and returns the content once it is stored (a large file or a
+        busy queue can take several minutes). A record that cannot be parsed (for example a
         password-protected file) gets the `Not indexed:` paragraph.
 
         `content` is the literal `No record found` when the caller may read
@@ -11472,6 +11480,7 @@ components:
           type: integer
           description: Present only with `truncated`. The length of the record's whole content, in characters.
         mode:
+          title: Mode
           type: string
           enum: [record, thread]
           description: Budgeted reads only. Which kind of read this was.
@@ -11569,7 +11578,9 @@ components:
             Present, and true, only when the record is not indexed and its content was still
             being prepared when the wait ended (55 seconds unless an admin changed it).
             `content` then holds the record's details and a note, `complete` is true for that
-            note, and reading the record again shortly returns its content.
+            note. The content is pending: a later read joins the parse already asked for (for up
+            to 15 minutes, after which it may ask again) and returns the content once it is
+            stored, which for a large file or a busy queue can take several minutes.
         truncatedBy:
           type: string
           nullable: true
@@ -13882,6 +13893,7 @@ components:
             The roles the people may hold on a record, with no repeats. The server trims and
             lower-cases each role before checking it.
           items:
+            title: PeopleFilterClauseRole
             type: string
             enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
         ids:
@@ -14006,6 +14018,7 @@ components:
                 type: array
                 maxItems: 12
                 items:
+                  title: AppliedFiltersRole
                   type: string
                   enum: [assignee, reporter, creator, author, owner, editor, shared_with, reviewer, recipient, lead, mentioned, involved]
               ids:
@@ -14206,7 +14219,6 @@ components:
             Record ids (UUIDs) to limit this turn to, with everything under
             them. The same as listing them in `filters.records`; both lists
             are merged.
-          example: ["9c65ca7d-feef-4612-910c-d8acf2e9fcc6"]
         filters:
           $ref: '#/components/schemas/Filters'
         appliedFilters:
@@ -14588,7 +14600,7 @@ components:
               `{kind: json_schema, path, schema}`, `{kind: citations}`, or `{kind: command, argv, timeoutS?}`.
               Paths are relative to the run's workspace and may not contain `.` or `..` segments.
             properties:
-              kind: { type: string, enum: [file, json_schema, citations, command] }
+              kind: { title: RunVerifyGateKind, type: string, enum: [file, json_schema, citations, command] }
         onFail: { type: string, enum: [flag, continue] }
         maxRounds: { type: integer, minimum: 1, maximum: 3 }
     TurnRunGates:
@@ -14915,7 +14927,7 @@ components:
               name: Siddhant Ota's Private
               nodeType: recordGroup
               connector: KB
-    RegenerateRequest:
+    RegenerateRequestFields:
       type: object
       additionalProperties: false
       description: |
@@ -15034,7 +15046,7 @@ components:
           minLength: 1
           description: |
             Chat mode used for regeneration. Each route names the values it
-            takes (`AssistantRegenerateRequest`, `AgentRegenerateRequest`).
+            takes (`RegenerateRequest`, `AgentRegenerateRequest`).
           example: "internal_search"
         reasoningEffort:
           type: string
@@ -15102,9 +15114,9 @@ components:
             caller: another user or org sending the same value gets a turn of
             its own and can stop nothing of yours.
 
-    AssistantRegenerateRequest:
+    RegenerateRequest:
       allOf:
-        - $ref: '#/components/schemas/RegenerateRequest'
+        - $ref: '#/components/schemas/RegenerateRequestFields'
         - type: object
           description: |
             Regeneration payload for an assistant conversation. `chatMode` is
@@ -15137,7 +15149,7 @@ components:
 
     AgentRegenerateRequest:
       allOf:
-        - $ref: '#/components/schemas/RegenerateRequest'
+        - $ref: '#/components/schemas/RegenerateRequestFields'
         - type: object
           description: |
             Regeneration payload for a scoped agent conversation. `chatMode`
@@ -15735,6 +15747,7 @@ components:
         roleName:
           type: string
         model:
+          title: MessagePartModel
           type: object
           additionalProperties: false
           description: |
@@ -15841,6 +15854,7 @@ components:
         - userCanConnect
       properties:
         kind:
+          title: UnavailableToolKind
           type: string
           enum: [toolset, mcp]
         instanceId:
@@ -16117,6 +16131,7 @@ components:
           type: boolean
           enum: [true]
         reason:
+          title: HiddenAnswerReason
           type: string
           enum:
             - no_longer_accessible
@@ -16156,6 +16171,7 @@ components:
           type: boolean
           enum: [true]
         reason:
+          title: Reason
           type: string
           enum: [no_access, no_longer_accessible, access_check_unavailable]
           description: |
@@ -16763,6 +16779,7 @@ components:
             their entry in `sharedWith`, or `read` by default.
           readOnly: true
         role:
+          title: ConversationRole
           type: string
           enum: [owner, collaborator, viewer]
           description: |
@@ -16949,6 +16966,7 @@ components:
           enum: [read, write]
           readOnly: true
         role:
+          title: ConversationListItemRole
           type: string
           enum: [owner, collaborator, viewer]
           readOnly: true
@@ -17436,7 +17454,7 @@ components:
         owner). Absent on every other conversation.
       required: [kind, scheduleId, firingId, scheduleName]
       properties:
-        kind: { type: string, enum: [schedule] }
+        kind: { title: ConversationScheduleOriginKind, type: string, enum: [schedule] }
         scheduleId: { type: string }
         firingId: { type: string }
         scheduleName: { type: string, description: "The schedule's name when it fired (the conversation is named after it)" }
@@ -17911,7 +17929,6 @@ components:
             in the project: a project the caller cannot see answers `404`, an
             archived one `409`, and with Projects turned off, `403`. An OAuth token
             or PAT also needs `project:read`.
-          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
@@ -18595,6 +18612,7 @@ components:
         required: [code]
         properties:
           code:
+            title: AccessNoticesCode
             type: string
             enum: [permissions_updating, connector_syncing, check_unavailable]
           connectorId:
@@ -19995,9 +20013,11 @@ components:
               isDefault: true
               modelFriendlyName: "GPT 5.4 mini"
           items:
+            title: ModelUnion
             oneOf:
               - type: string
               - type: object
+                title: Model
                 additionalProperties: false
                 properties:
                   modelKey:
@@ -20021,6 +20041,7 @@ components:
                   modelFriendlyName:
                     type: string
                   defaultReasoningEffort:
+                    title: ModelDefaultReasoningEffort
                     type: string
                     enum: [none, low, medium, high, max]
                     description: >-
@@ -21631,6 +21652,7 @@ components:
             Computed per request from `sharedWith`; defaults to `read` when no
             explicit share grant is attached to the serialized row.
         role:
+          title: AgentConversationListItemRole
           type: string
           enum: [owner, collaborator, viewer]
           readOnly: true
@@ -22201,6 +22223,7 @@ components:
           type: string
           enum: [read, write]
         role:
+          title: AgentConversationDetailAccessRole
           type: string
           enum: [owner, collaborator, viewer]
 
@@ -23657,6 +23680,7 @@ components:
           type: boolean
           example: false
         code:
+          title: Code
           type: string
           enum: [DESKTOP_OFFLINE, DESKTOP_UNCLAIMED, DESKTOP_OWNED_BY_OTHER_DEVICE]
         message:
@@ -23670,6 +23694,7 @@ components:
             - retryable
           properties:
             code:
+              title: Code
               type: string
               enum: [DESKTOP_OFFLINE, DESKTOP_UNCLAIMED, DESKTOP_OWNED_BY_OTHER_DEVICE]
             connectorId:
@@ -52905,6 +52930,7 @@ paths:
             maximum: 100
             default: 25
         - name: cursor
+          x-speakeasy-ignore: true
           in: query
           required: false
           description: Checked as shown, then unused (the list always answers `403`)
@@ -53066,6 +53092,7 @@ paths:
             type: integer
             minimum: 0
         - name: textLayer
+          x-speakeasy-ignore: true
           in: query
           description: |
             For viewing. `true` asks for a scanned PDF with the text layer that OCR added during
@@ -58509,6 +58536,7 @@ paths:
             Checked against the listed values (`400` otherwise) but not
             applied: every message type is returned.
           schema:
+            title: GetConversationByIdQueryParamMessageType
             type: string
             enum: [user_query, bot_response, error, feedback, system, tool_call]
       responses:
@@ -58597,6 +58625,7 @@ paths:
                               type: string
                               format: objectId
                             messageType:
+                              title: MessageMessageType
                               type: string
                               enum: [user_query, bot_response, error, feedback, system, tool_call]
                             content:
@@ -58819,6 +58848,7 @@ paths:
                             type: string
                             enum: [read, write]
                           role:
+                            title: GetConversationByIdRole
                             type: string
                             enum: [owner, collaborator, viewer]
                       sharedBy:
@@ -59022,6 +59052,7 @@ paths:
                             additionalProperties: false
                             properties:
                               messageType:
+                                title: GetConversationByIdMessageFiltersMessageType
                                 type: object
                                 additionalProperties: false
                                 properties:
@@ -60906,7 +60937,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AssistantRegenerateRequest'
+              $ref: '#/components/schemas/RegenerateRequest'
       responses:
         '200':
           description: |
