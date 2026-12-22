@@ -13,16 +13,17 @@ import pytest
 
 from app.config.secret_key_registry_data import REGISTRY
 from app.config.secret_keys import (
+    UNENCRYPTED_KEYS,
     classify,
     is_secret_bearing,
     is_unencrypted_key,
     unscoped_path,
 )
-from app.edition import extra_unencrypted_keys
 
 BACKEND = Path(__file__).resolve().parents[4]
 REPO = BACKEND.parent
-EXTRA_PLAIN = frozenset(extra_unencrypted_keys())
+# The plain keys this build adds through its extension point: merged into UNENCRYPTED_KEYS beside the registry's.
+EXTRA_PLAIN = frozenset(UNENCRYPTED_KEYS) - frozenset(REGISTRY["unencryptedKeys"])
 
 
 def built_class(key: str, shared_class: str) -> str:

@@ -1,10 +1,10 @@
 import { expect } from 'chai';
 import fs from 'fs';
 import path from 'path';
-import { EXTRA_UNENCRYPTED_KEYS } from '../../../src/edition';
 import {
   InvalidConfigKey,
   SECRET_KEY_REGISTRY,
+  UNENCRYPTED_KEYS,
   checkKeyName,
   classify,
   isSecretBearing,
@@ -15,9 +15,11 @@ import {
  * One classifier: Node decides plain / secret / legacy-plaintext exactly as Python does, from the shared registry. The
  * cases file lists every key the stack writes; Python runs the same file (tests/unit/config/test_secret_key_classification.py).
  */
+/** The plain keys this build adds through its extension point: merged into UNENCRYPTED_KEYS beside the registry's. */
+const extraPlain = UNENCRYPTED_KEYS.filter((key) => !SECRET_KEY_REGISTRY.unencryptedKeys.includes(key));
 /** The class this build gives a key: the shared case's, except a key it adds as plain through its extension point. */
 const builtClass = (key: string, sharedClass: string): string =>
-  EXTRA_UNENCRYPTED_KEYS.includes(unscopedPath(key)) ? 'plain' : sharedClass;
+  extraPlain.includes(unscopedPath(key)) ? 'plain' : sharedClass;
 
 describe('secret key classification (shared cases)', () => {
   const config = path.resolve(__dirname, '../../../../../config');
