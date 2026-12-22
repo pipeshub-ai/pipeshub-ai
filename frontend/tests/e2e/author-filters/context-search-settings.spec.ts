@@ -41,7 +41,7 @@ test('saving Context beside an existing default discloses fallback queries', asy
   await page.getByPlaceholder('Enter your Context.dev API key').fill('synthetic-context-browser-key');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Context.dev is configured and may receive search queries as a fallback. Set it as default to try it first.')).toBeVisible();
-  expect(posted).toEqual([{ provider: 'context', configuration: { apiKey: 'synthetic-context-browser-key' } }]);
+  expect(posted).toEqual([{ provider: 'context', configuration: { apiKey: 'synthetic-context-browser-key' }, isDefault: false }]);
   expect(providers.find((provider) => provider.isDefault)?.provider).toBe('serper');
   await testInfo.attach('context-saved-fallback-notice', { body: await page.screenshot(), contentType: 'image/png' });
 });
