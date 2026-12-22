@@ -391,7 +391,8 @@ export class RunSweeper {
           lastTickMs: last?.durationMs,
           lastTickEndedAt:
             last === null ? undefined : new Date(last.endedAt).toISOString(),
-          sinceLastTickMs: last === null ? undefined : this.now() - last.endedAt,
+          sinceLastTickMs:
+            last === null ? undefined : this.now() - last.endedAt,
           ticksSkipped: last?.skipped,
         }),
       );

@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTests": 50700,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -2888,7 +2888,7 @@
    "name": "Journal, execution store, outbox and sweepers",
    "status": "built",
    "files": 157,
-   "tests": 1070,
+   "tests": 1072,
    "filesByLevel": {
     "cohesion": 3,
     "component": 2,
@@ -2903,7 +2903,7 @@
     "contract": 181,
     "fault": 1,
     "integration": 215,
-    "unit": 637
+    "unit": 639
    },
    "markers": {
     "fault": 1,
@@ -3482,7 +3482,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/run-sweeper.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 13
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/secret-key-rotation-kv.redis.itest.ts",
