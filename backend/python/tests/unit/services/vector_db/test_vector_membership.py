@@ -1,7 +1,7 @@
 """Tests for VRID-level connectorIds / recordGroupIds on vector points."""
 
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -71,7 +71,7 @@ def _graph(
     gp.get_records_by_virtual_record_id = AsyncMock(return_value=keys or [])
     recs = records or {}
 
-    async def _get_document(key, collection):
+    async def _get_document(key, collection, **_kwargs):
         return recs.get(key)
 
     gp.get_document = AsyncMock(side_effect=_get_document)
@@ -872,7 +872,7 @@ class TestMembershipConcurrency:
             trace.append("read")
             return list(state["keys"])
 
-        async def _doc(key, collection):
+        async def _doc(key, collection, **_kwargs):
             await asyncio.sleep(0.01)  # yield between read and write
             return recs.get(key)
 
@@ -1386,7 +1386,7 @@ class TestResolveFansOut:
             "r3": {"connectorId": "c3"},
         }
 
-        async def _doc(key, collection):
+        async def _doc(key, collection, **_kwargs):
             return recs[key]
 
         gp = AsyncMock()
@@ -1396,6 +1396,41 @@ class TestResolveFansOut:
 
         connectors, _ = await resolve_vector_membership(gp, "vr-order")
         assert connectors == ["c1", "c2", "c3"]
+
+
+class TestARecordReadThatFails:
+    """A failed read of one record is retried; a record that is gone is not."""
+
+    @staticmethod
+    def _sync_parts(answer: Exception | None) -> tuple[AsyncMock, AsyncMock, MagicMock]:
+        async def _doc(key: str, _collection: str, *, raise_on_error: bool = False) -> dict | None:
+            if key == "r1":
+                return {"_key": "r1", "connectorId": "c1"}
+            if answer is not None and raise_on_error:
+                raise answer
+            return None
+
+        graph = _graph(keys=["r1", "r2"])
+        graph.get_document = AsyncMock(side_effect=_doc)
+        locator = MagicMock()
+        locator.collections_for_records = MagicMock(return_value=["records"])
+        locator.all_collections = AsyncMock(return_value=["records"])
+        return AsyncMock(), graph, locator
+
+    @pytest.mark.asyncio
+    async def test_the_sync_raises_so_its_event_is_retried(self) -> None:
+        vdb, graph, locator = self._sync_parts(ConnectionError("graph flaky"))
+        with patch("app.services.vector_db.membership.mark_scope_stale", AsyncMock()) as stale:
+            with pytest.raises(ConnectionError):
+                await sync_vector_membership(vdb, locator, graph, "vr-1", MagicMock())
+        stale.assert_awaited_once()
+        vdb.set_payload.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_that_is_gone_still_skips_the_write(self) -> None:
+        vdb, graph, locator = self._sync_parts(None)
+        await sync_vector_membership(vdb, locator, graph, "vr-1", MagicMock())
+        vdb.set_payload.assert_not_awaited()
 
 
 class TestStorageReconcileIsOptIn:
