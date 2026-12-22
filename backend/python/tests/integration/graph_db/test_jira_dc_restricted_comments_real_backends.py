@@ -76,10 +76,11 @@ async def _write_comments(world: dict[str, Any], label: str, updated: str, comme
 
 
 async def _comment_ids(world: dict[str, Any]) -> dict[str, str]:
+    """The live comment records: a deleted one goes to the trash (soft delete is on by default) and is not listed."""
     docs = await world["graph"].get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": world["connector_id"]})
     out = {}
     for d in docs:
-        if d.get("recordType") == "COMMENT":
+        if d.get("recordType") == "COMMENT" and d.get("isDeleted") is not True:
             record_id = d.get("id") or d.get("_key")
             out[d["externalRecordId"]] = record_id
             await world["graph"].update_node(record_id, CollectionNames.RECORDS.value, {
@@ -156,7 +157,9 @@ async def test_deleting_an_issue_deletes_its_comment_records(world: dict[str, An
     await world["connector"]._handle_deleted_issue("PROJ-1")
 
     assert not await _comment_ids(world)
-    assert "PROJ-1" not in await _ticket_ids(world)
+    # The issue goes to the trash with its comment records: no longer listed as a live ticket.
+    issue = await world["graph"].get_document(stored.id, CollectionNames.RECORDS.value)
+    assert issue is None or issue.get("isDeleted") is True
 
 
 async def test_search_and_chat_retrieval_hand_a_restricted_comment_only_to_its_group(world: dict[str, Any]) -> None:
