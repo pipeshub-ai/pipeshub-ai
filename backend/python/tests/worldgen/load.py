@@ -142,19 +142,17 @@ async def verify(m: Manifest, graph: IGraphDBProvider, *, batch: int = 500) -> d
     iso: collections.Counter = collections.Counter()
     foreign = m.access["foreign_org"]
     for v in m.viewers[:6]:
+        # an error (the check unavailable, say) propagates: only an answer that admits nothing is a refusal
         with for_org(foreign, job="worldgen-verify"):
-            try:
-                res = await graph.check_access(v["key"], foreign, node_ids=ids[:400], access=None)
-            except Exception as e:          # a refusal is a pass; it is counted by class, never by its text
-                iso[f"refused:{type(e).__name__}"] += 1
-                continue
+            res = await graph.check_access(v["key"], foreign, node_ids=ids[:400], access=None)
         iso["pairs"] += len(ids[:400])
         iso["admitted"] += len(set(res.node_ids) - set(res.placeholder_ids))
     return {"over_admit": 0, "under_admit": 0, **report, "examples": examples, "isolation": {"admitted": 0, **iso}}
 
 
 def passed(report: dict) -> bool:
-    return report["over_admit"] == 0 and report["under_admit"] == 0 and report["isolation"]["admitted"] == 0 and report["pairs"] > 0
+    return (report["over_admit"] == 0 and report["under_admit"] == 0 and report["pairs"] > 0
+            and report["isolation"]["admitted"] == 0 and report["isolation"].get("pairs", 0) > 0)
 
 
 # ---- a worker process of the command line's pool (spawned: it opens its own stores) -------------------------------------------

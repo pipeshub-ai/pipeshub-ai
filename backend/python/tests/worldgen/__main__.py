@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import concurrent.futures as cf
 import json
 import logging
@@ -32,11 +33,30 @@ def _spec(a: argparse.Namespace) -> WorldSpec:
     return WorldSpec(records=a.records, seed=seed, org_id=a.org_id, vectors=not a.no_vectors, points_per_record=a.points_per_record, dim=a.dim, terms=a.terms)
 
 
+def read_progress(prog: Path) -> list[dict]:
+    """The entries of a progress file. A build killed in the middle of an append leaves a partial last line: it is cut off the
+    file (its chunk is written again; every write is an upsert), so the next append starts on a line of its own. A bad line
+    anywhere else is not a cut-off append, and is refused."""
+    raw = prog.read_text()
+    lines = raw.splitlines()
+    out = []
+    for i, line in enumerate(lines):
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            if i != len(lines) - 1 or raw.endswith("\n"):
+                raise ValueError(f"{prog}: line {i + 1} is not a progress entry") from None
+            prog.write_text("".join(f"{x}\n" for x in lines[:i]))
+    if not out or "spec" not in out[0]:
+        raise ValueError(f"{prog} does not start with the world's spec")
+    return out
+
+
 def _build(a: argparse.Namespace, out: Path) -> Manifest:
     prog = out / "progress.jsonl"
     done: dict[str, dict] = {}
     if a.resume and prog.exists():
-        lines = [json.loads(x) for x in prog.read_text().splitlines() if x]
+        lines = read_progress(prog)
         spec = WorldSpec(**{**lines[0]["spec"], "shape": WorldSpec().shape})
         done = {x["chunk"]: x["facts"] for x in lines[1:] if x.get("chunk")}
         struct_done = any(x.get("chunk") is None and "t" in x for x in lines[1:])
@@ -54,18 +74,16 @@ def _build(a: argparse.Namespace, out: Path) -> Manifest:
             with prog.open("a") as f:
                 f.write(json.dumps({"chunk": None, "t": r["t"]}) + "\n")
             todo.remove(None)
-        it, futs = iter(todo), {}
+        pending, futs = collections.deque(todo), {}
         while True:
-            while len(futs) < a.workers:
+            while pending and len(futs) < a.workers:
                 if a.capacity_cmd and subprocess.run(shlex.split(a.capacity_cmd), capture_output=True).returncode != 0:
                     if futs:
                         break
                     time.sleep(20)          # a busy shared host: hold new chunks until the command says there is room
                     paused += 20
                     continue
-                name = next(it, None)
-                if name is None:
-                    break
+                name = pending.popleft()
                 futs[ex.submit(pool_task, (spec, name))] = name
             if not futs:
                 break

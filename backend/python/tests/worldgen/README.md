@@ -42,7 +42,9 @@ python -m tests.worldgen verify --manifest /tmp/w/manifest.json            # exi
 
 - **Database.** Use a test database only. The graph is written with the connectors login (`PG_CORE_URL`, `PG_POOLER`). The
   vectors use the pgvector settings the services read (`PGVECTOR_*`). With `PGVECTOR_PLACEMENT=own_leaf`, the default, run the
-  placement worker (`python -m db.maintain placement --watch 0.5` from `backend/`), or the first vector write times out.
+  placement worker from `backend/`, or the first vector write times out. It runs on the migrate and jobs logins, which
+  `prepare_pg_test_db.sh` prints under other names:
+  `PG_MIGRATE_URL="$PG_TEST_MIGRATE_URL" PG_JOBS_URL="$PG_TEST_JOBS_URL" python -m db.maintain placement --watch 0.5`.
 - **Seed.** Without `--seed`, a random seed is picked and recorded in the manifest. Pin the seed to compare runs; let it vary
   in nightly runs so different worlds get tested.
 - **Size.** `--records` sets the size. At 10M records use `--points-per-record 3`, which keeps the points near 30M, or

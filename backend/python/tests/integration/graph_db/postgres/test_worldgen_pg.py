@@ -16,6 +16,7 @@ import pytest
 from app.services.vector_db.pgvector.config import PgVectorConfig
 from app.services.vector_db.pgvector.pgvector import PgVectorService
 from tests.worldgen import Stores, WorldSpec, build, passed, verify
+from tests.worldgen.load import COLLECTION
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -32,16 +33,24 @@ async def world_org(pg_db, org_ctx) -> AsyncIterator[str]:
         await pg_db.run(lambda tx: tx.execute("DELETE FROM graph.nodes WHERE org_id = $1", org), write=True)
 
 
-async def test_a_small_world_loads_through_the_write_paths_and_the_access_check_matches_its_oracle(pg_provider, world_org, monkeypatch) -> None:
-    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")     # the world's rows pass the schemas the services write under
-    spec = WorldSpec(records=int(os.environ.get("WORLDGEN_RECORDS", "1500")), seed=int(os.environ.get("WORLDGEN_SEED", "20261222")),
-                     org_id=world_org, points_per_record=2, dim=16)
+@pytest.fixture
+async def vectors(world_org) -> AsyncIterator[PgVectorService]:
+    """pgvector on the indexing login; afterwards the world's points go through the store's own org-scoped delete."""
     vdb = await PgVectorService.create(PgVectorConfig(dsn=os.environ["PG_TEST_INDEXING_URL"], jobs_dsn=os.environ["PG_TEST_JOBS_URL"],
                                                       pool_max=2, pooler="none", placement="none"))
     try:
-        m = await build(spec, Stores(pg_provider, vdb), sample_records=400, sample_chunks=8)
+        yield vdb
+        await vdb.delete_points(COLLECTION, await vdb.filter_collection(must={"metadata.orgId": world_org}))
     finally:
         await vdb.disconnect()
+
+
+async def test_a_small_world_loads_through_the_write_paths_and_the_access_check_matches_its_oracle(pg_provider, world_org, vectors,
+                                                                                                    monkeypatch) -> None:
+    monkeypatch.setenv("GRAPH_SCHEMA_ENFORCEMENT", "strict")     # the world's rows pass the schemas the services write under
+    spec = WorldSpec(records=int(os.environ.get("WORLDGEN_RECORDS", "1500")), seed=int(os.environ.get("WORLDGEN_SEED", "20261222")),
+                     org_id=world_org, points_per_record=2, dim=16)
+    m = await build(spec, Stores(pg_provider, vectors), sample_records=400, sample_chunks=8)
     assert m.sha256 == (await build(spec, Stores(None), sample_records=400, sample_chunks=8)).sha256   # writing does not change the manifest
 
     con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])
@@ -56,7 +65,7 @@ async def test_a_small_world_loads_through_the_write_paths_and_the_access_check_
     report = await verify(m, pg_provider)
     assert passed(report), report
     assert report["pairs"] == len(m.viewers) * len(m.access["records"]) and 0 < report["oracle_admits"] < report["pairs"]
-    assert report["isolation"]["pairs"] > 0 or any(k.startswith("refused:") for k in report["isolation"])
+    assert report["isolation"] == {"admitted": 0, "pairs": 6 * min(400, len(m.access["records"]))}
 
     # the comparison can fail: facts that deny each viewer one record it reads read as over-admits
     denied = dataclasses.replace(m, access={**m.access, "admitted": {k: v[1:] for k, v in m.access["admitted"].items()}})
