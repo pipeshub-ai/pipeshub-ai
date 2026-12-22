@@ -215,6 +215,8 @@ _STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
+_STORE_CHUNKS_TTL_SECONDS = 60
+_STORE_CHUNKS_MAX_ORGS = 1000
 
 
 if TYPE_CHECKING:
@@ -950,6 +952,7 @@ class RetrievalService:
         self._cached_embedding_config_hash: str | None = None
         self._embedding_model_lock = asyncio.Lock()
         self._query_embeddings = QueryEmbeddingCache()
+        self._store_chunks: dict[tuple[str, ...], tuple[float, int]] = {}      # (org, collections) -> (when counted, chunks)
 
         self.logger.info(
             f"Retrieval service initialised: strategy='{collection_registry.strategy_name}', "
@@ -1074,11 +1077,12 @@ class RetrievalService:
             self.logger.error(f"Error getting LLM: {str(e)}")
             return None
 
-    async def get_embedding_model_instance(self, use_cache: bool = False) -> Embeddings | None:
+    async def get_embedding_model_instance(self, use_cache: bool = True) -> Embeddings | None:
         """Return the dense embedding model, cached across calls while config is stable.
 
-        The config is re-read every call so a provider/model change in the admin
-        UI takes effect immediately; but when the config hash hasn't changed the
+        The config is read through the config cache, which a change invalidates in
+        every process; a caller acting on a change it was just told of passes
+        ``use_cache=False``. When the config hash hasn't changed the
         previously-built model instance is reused, avoiding the heavy
         construction cost on every query.
         """
@@ -3605,8 +3609,14 @@ class RetrievalService:
         """This org's chunks in the collections its search reads, or None when a
         store cannot count them. Only this org's points are counted: a collection
         shared with other orgs must not let their volume decide how this org's
-        search runs (and so what it says). A provider that cannot be asked raises."""
+        search runs (and so what it says). The count reads every chunk of the org
+        and only tells a small store from a large one, so it is kept
+        for a minute. A provider that cannot be asked raises."""
         collections = await self._resolve_search_collections(org_id, user_id)
+        key = (org_id, *sorted(collections))
+        kept = self._store_chunks.get(key)
+        if kept is not None and time.monotonic() - kept[0] < _STORE_CHUNKS_TTL_SECONDS:
+            return kept[1]
         org_filter = await self.vector_db_service.filter_collection(must={"orgId": org_id})
         try:
             counts = await asyncio.gather(
@@ -3616,7 +3626,10 @@ class RetrievalService:
             return None
         if not all(isinstance(count, int) for count in counts):
             return None
-        return sum(counts)
+        if len(self._store_chunks) >= _STORE_CHUNKS_MAX_ORGS:
+            self._store_chunks.clear()
+        self._store_chunks[key] = (time.monotonic(), sum(counts))
+        return self._store_chunks[key][1]
 
     @_announced("lexical")
     @search_trace.traced_call

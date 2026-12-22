@@ -455,13 +455,15 @@ class _DeleteFailed(Exception):
 
 class _BatchLookups:
     """The store of one ``on_new_records`` call, answering a repeated lookup of a
-    group, user, user group or role from the first answer.
+    group, user, user group, role or person from the first answer.
 
     Only what was found is kept: a missing record group is created as a stub
-    right after the miss and has to be found by the next record. Safe because
-    ``on_new_records`` writes no user, user group or role and never changes a
-    record group's id, which is all a caller reads from the answer. Every other
-    call goes to the store unchanged.
+    right after the miss and has to be found by the next record, and so is a
+    missing person. Safe because ``on_new_records`` writes no user, user group
+    or role, never changes a record group's id or deletes a person, and a caller
+    reads only the id from the answer. A user looked up by its source id is
+    kept when missing too, as no user is written here. Every other call goes to
+    the store unchanged.
     """
 
     _KEPT = frozenset({
@@ -469,23 +471,177 @@ class _BatchLookups:
         "get_user_by_email",
         "get_user_group_by_external_id",
         "get_app_role_by_external_id",
+        "get_user_by_source_id",
+        "get_person_by_email",
+        "get_person_by_source_key",
     })
+    # Kept when missing as well: nothing in ``on_new_records`` creates them.
+    _KEPT_MISSING = frozenset({"get_user_by_source_id"})
+
+    # Writes that cannot store a record under an external id or key this batch read as missing: edges and people.
+    # Any other write, except the record upserts that name what they store, forgets every such miss.
+    _KEEP_MISSES_ACROSS = frozenset({
+        "batch_create_edges", "create_edges_if_absent", "create_inherit_permissions_relation_record",
+        "create_record_relation", "delete_edges_to", "link_record_to_group", "replace_edges_to",
+        "replace_record_entity_relations", "upsert_person_by_email", "upsert_person_by_source_key",
+    })
+
+    # Calls that neither read nor delete entityRelations edges, record-to-record nodeRelations or inheritPermissions
+    # edges, nor delete a node one may point at: a write held back may run after them. Any other call sends the held
+    # writes first.
+    _AFTER_HELD_WRITES = frozenset({
+        "get_record_group_by_external_id", "get_user_by_email", "get_user_group_by_external_id", "get_app_role_by_external_id",
+        "get_user_by_source_id", "get_person_by_email", "get_person_by_source_key", "get_record_by_external_id", "get_record_by_key",
+        "batch_upsert_records", "link_record_to_group", "create_record_relation", "create_inherit_permissions_relation_record",
+        "replace_edges_to", "upsert_person_by_email", "upsert_person_by_source_key",     # replace_edges_to: permission edges here
+    })
+    _HELD_MAX = 500
 
     def __init__(self, store: TransactionStore) -> None:
         self._store = store
         self._found: dict[tuple, Any] = {}
+        # entityRelations replaces held back to send as one, by record, all of one (collections, origin, kept types)
+        self._held: dict[str, list[dict]] = {}
+        self._held_shape: tuple | None = None
+        # record-to-record edges held back, by edge collection, in the order they were asked for (a later one wins)
+        self._held_edges: dict[str, list[dict]] = {}
+        provider = getattr(store, "graph_provider", None)
+        self._hold = getattr(provider, "defers_writes", False) is True and callable(getattr(store, "replace_records_entity_relations", None))
+        # Records this batch read as not stored, by (connector, external id) and by key, until a write may store them.
+        self._missing_external: set[tuple[str, str]] = set()
+        self._missing_keys: set[str] = set()
+
+    @classmethod
+    async def prefetched(cls, store: TransactionStore, records: list[Record]) -> "_BatchLookups":
+        """The lookups of one slice, with which of its records are stored already read (``prefetch_records``)."""
+        lookups = cls(store)
+        await lookups.prefetch_records(records)
+        return lookups
+
+    async def prefetch_records(self, records: list[Record]) -> None:
+        """Read in one query per connector which of the batch's records are stored, by external id and by key, so a
+        record that is not stored is not looked up again on its own. A failed read raises, as every read here does."""
+        by_connector: dict[str, set[str]] = {}
+        keys: set[str] = set()
+        for record in records:
+            if record.connector_id and record.external_record_id:
+                by_connector.setdefault(record.connector_id, set()).add(record.external_record_id)
+            if record.id:
+                keys.add(record.id)
+        for connector_id, external_ids in by_connector.items():
+            found = await self._store.get_records_by_external_ids(connector_id, sorted(external_ids))
+            if isinstance(found, dict):      # only an answer of the documented shape says what is missing
+                self._missing_external.update((connector_id, x) for x in external_ids if x not in found)
+        if keys:
+            stored = await self._store.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "_key", sorted(keys), ["_key"], raise_on_error=True,
+            )
+            if isinstance(stored, list):
+                present = {str(d.get("_key")) for d in stored if isinstance(d, dict)}
+                self._missing_keys.update(keys - present)
+
+    def _stored_now(self, name: str, args: tuple, kwargs: dict) -> None:
+        """A write is about to run: forget the misses it may turn into records."""
+        if name in self._KEEP_MISSES_ACROSS or not (self._missing_external or self._missing_keys):
+            return
+        if name in ("batch_upsert_records", "upsert_record_under_parent"):
+            written = args[0] if args else kwargs.get("records", kwargs.get("record"))
+            for record in written if isinstance(written, list) else [written]:
+                self._missing_external.discard((getattr(record, "connector_id", None), getattr(record, "external_record_id", None)))
+                self._missing_keys.discard(getattr(record, "id", None))
+            return
+        self._missing_external.clear()
+        self._missing_keys.clear()
+
+    async def replace_record_entity_relations(
+        self, record_id: str, to_collections: list[str], origin: str, edges: list[dict], *, keep_edge_types: Collection[str] = (),
+    ) -> None:
+        """Held back where the store fails the whole transaction on a failed write (``defers_writes``), and
+        sent with the slice's others by ``flush``; sent now everywhere else."""
+        if not self._hold:
+            return await self._store.replace_record_entity_relations(record_id, to_collections, origin, edges, keep_edge_types=keep_edge_types)
+        if not record_id or not to_collections or not origin:
+            raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
+        shape = (tuple(to_collections), origin, frozenset(keep_edge_types))
+        # a second replace of one record keeps the kept-type edges of the first, so it is not merged into it
+        if self._held and (shape != self._held_shape or record_id in self._held or len(self._held) >= self._HELD_MAX):
+            await self.flush()
+        self._held_shape = shape
+        self._held[record_id] = list(edges)
+        return None
+
+    async def create_record_relation(self, from_record_id: str, to_record_id: str, relation_type: str) -> None:
+        if not self._hold:
+            return await self._store.create_record_relation(from_record_id, to_record_id, relation_type)
+        now = get_epoch_timestamp_in_ms()
+        await self._hold_edge(CollectionNames.NODE_RELATIONS.value, {
+            "from_id": from_record_id, "from_collection": CollectionNames.RECORDS.value, "to_id": to_record_id,
+            "to_collection": CollectionNames.RECORDS.value, "relationshipType": relation_type, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        })
+        return None
+
+    async def create_inherit_permissions_relation_record(self, child_record_id: str, parent_record_id: str) -> None:
+        if not self._hold:
+            return await self._store.create_inherit_permissions_relation_record(child_record_id, parent_record_id)
+        now = get_epoch_timestamp_in_ms()
+        await self._hold_edge(CollectionNames.INHERIT_PERMISSIONS.value, {
+            "from_id": child_record_id, "from_collection": CollectionNames.RECORDS.value, "to_id": parent_record_id,
+            "to_collection": CollectionNames.RECORDS.value, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+        })
+        return None
+
+    async def _hold_edge(self, collection: str, edge: dict) -> None:
+        if sum(map(len, self._held_edges.values())) >= self._HELD_MAX:
+            await self.flush()
+        self._held_edges.setdefault(collection, []).append(edge)
+
+    async def flush(self) -> None:
+        """Send the held writes: the entity-relations replaces in one call, the edges in one call per collection.
+        Before the slice commits, and before any call that may see them."""
+        if self._held:
+            held, (collections, origin, keep) = self._held, self._held_shape
+            self._held, self._held_shape = {}, None
+            await self._store.replace_records_entity_relations(held, list(collections), origin, keep_edge_types=keep)
+        while self._held_edges:
+            collection, edges = self._held_edges.popitem()
+            await self._store.batch_create_edges(edges, collection=collection)
+
+    async def get_record_by_external_id(self, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        connector_id = kwargs.get("connector_id", args[0] if args else None)
+        external_id = kwargs.get("external_id", args[1] if len(args) > 1 else None)
+        if (connector_id, external_id) in self._missing_external:
+            return None      # not stored at any visibility
+        return await self._store.get_record_by_external_id(*args, **kwargs)
+
+    async def get_record_by_key(self, key: str, **kwargs: Any) -> Any:  # noqa: ANN401
+        if key in self._missing_keys:
+            return None
+        return await self._store.get_record_by_key(key, **kwargs)
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         attr = getattr(self._store, name)
+        if (self._held or self._held_edges) and name not in self._AFTER_HELD_WRITES and asyncio.iscoroutinefunction(attr):    # a plain function reads nothing stored
+            async def after_held(*args: object, **kwargs: object) -> object:
+                await self.flush()
+                return await getattr(self, name)(*args, **kwargs)
+
+            return after_held
         if name not in self._KEPT:
-            return attr
+            if not callable(attr) or name.startswith(("get_", "is_", "_")):
+                return attr
+
+            def write(*args: object, **kwargs: object) -> object:
+                self._stored_now(name, args, kwargs)
+                return attr(*args, **kwargs)
+
+            return write
 
         async def lookup(*args: object, **kwargs: object) -> object:
             key = (name, args, tuple(sorted(kwargs.items())))
             if key in self._found:
                 return self._found[key]
             value = await attr(*args, **kwargs)
-            if value is not None:
+            if value is not None or name in self._KEPT_MISSING:
                 self._found[key] = value
             return value
 
@@ -3145,6 +3301,9 @@ class DataSourceEntitiesProcessor:
         if not storage_cleanup:
             return pending_moves
 
+        if isinstance(lookups := tx_store, _BatchLookups):
+            # The path walks the stored parent edges, so the new parent edge this record's sync holds back goes first.
+            await lookups.flush()
         try:
             new_path = await storage_cleanup.build_record_path(record, transaction=tx_store.txn)
         except Exception as e:
@@ -4458,7 +4617,7 @@ class DataSourceEntitiesProcessor:
         pending_moves: list[PendingMove] = []
         await self.limit_if_licence_lapsed(record.connector_id for record, _ in batch_slice)
         async with self._drop_access_after(narrowed_connectors), self._sync_transaction(explicit=_SLICE_EXPLICIT) as store:
-            tx_store = _BatchLookups(store)
+            tx_store = lookups = await _BatchLookups.prefetched(store, [record for record, _ in batch_slice])
             # Per slice, not for the whole batch: the slices before this one
             # have moved their blobs, so the stored paths are where they are.
             old_path_map = await self._snapshot_old_paths(batch_slice, tx_store)
@@ -4483,6 +4642,7 @@ class DataSourceEntitiesProcessor:
 
                 if processed_record:
                     records_to_publish.append(processed_record)
+            await lookups.flush()      # the entity-relations writes it held back, before the commit
             # shortcut: a slice that moves stored files publishes after the commit and the moves, as before, so indexing finds them
             # moved (lost to a crash in between, until the stranded-record sweep); upgrade if the moves become part of the transaction.
             deindex_events = deindex.events if deindex is not None else []

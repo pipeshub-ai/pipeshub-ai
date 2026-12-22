@@ -374,6 +374,27 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         except Exception as e:
             raise ConnectionError(f"Failed to get key: {e}") from e
 
+    async def get_keys(self, keys: list[str]) -> "dict[str, Optional[T]]":
+        """All of ``keys`` in one round trip: a pipeline of GETs, not MGET, which a cluster refuses across slots (CROSSSLOT)."""
+        wanted = list(dict.fromkeys(keys))
+        if not wanted:
+            return {}
+        try:
+            async with self._get_client().pipeline(transaction=False) as pipe:
+                for key in wanted:
+                    pipe.get(self._build_key(key))
+                values = await pipe.execute()
+        except Exception as e:
+            raise ConnectionError(f"Failed to get keys: {e}") from e
+        found: dict[str, Optional[T]] = {}
+        for key, value_bytes in zip(wanted, values):
+            try:
+                found[key] = None if value_bytes is None else self.deserializer(value_bytes)
+            except json.JSONDecodeError:
+                logger.error("Failed to deserialize value")
+                found[key] = None
+        return found
+
     async def get_raw(self, key: str) -> Optional[bytes]:
         try:
             return await self._get_client().get(self._build_key(key))

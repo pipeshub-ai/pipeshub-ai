@@ -3210,6 +3210,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agent_loop_lib/transport/test_ollama_done_reason.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_coverage.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_prompt_cache.py` unit
+- `backend/python/tests/unit/agent_loop_lib/transport/test_openai_raw_chat_stream.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_openai_responses.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_opik_error_text.py` unit
 - `backend/python/tests/unit/agent_loop_lib/transport/test_opik_tracing.py` unit
@@ -3536,6 +3537,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_skills_sandbox_e2e.py` unit
 - `backend/python/tests/unit/agents/adapter/test_skills_wiring_gate.py` unit
 - `backend/python/tests/unit/agents/adapter/test_solo_parity_golden.py` unit
+- `backend/python/tests/unit/agents/adapter/test_spend_callbacks_transport.py` unit
 - `backend/python/tests/unit/agents/adapter/test_sse_bridge.py` unit
 - `backend/python/tests/unit/agents/adapter/test_stream_drop_retry.py` unit
 - `backend/python/tests/unit/agents/adapter/test_structured_tool_short_description.py` unit
@@ -3753,6 +3755,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/api/middlewares/test_request_url_integrity.py` unit
 - `backend/python/tests/unit/api/middlewares/test_session_only.py` unit
 - `backend/python/tests/unit/api/middlewares/test_token_policy.py` unit
+- `backend/python/tests/unit/api/middlewares/test_turn_gate.py` unit
 - `backend/python/tests/unit/api/middlewares/test_websocket_auth.py` unit
 - `backend/python/tests/unit/api/routes/test_agent.py` unit
 - `backend/python/tests/unit/api/routes/test_agent_acts_as_caller.py` unit

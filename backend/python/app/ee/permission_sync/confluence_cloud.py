@@ -1027,12 +1027,42 @@ class ConfluenceCloudPermissionsMixin:
         self.logger.warning(f"Restrictions of {page_id} have more than {self._RESTRICTION_MAX_PAGES} pages")
         return None
 
-    async def _fetch_page_permissions(self, page_id: str) -> Optional[list[Permission]]:
+    @staticmethod
+    def _listed_restrictions(item: Optional[dict[str, Any]]) -> Optional[list[dict[str, Any]]]:
+        """The read and update restrictions a listing returned inline (``LISTING_RESTRICTION_EXPAND``), in the shape
+        ``_read_all_restrictions`` returns; None unless every list is there and complete, so the caller reads them."""
+        listed = item.get("restrictions") if isinstance(item, dict) else None
+        if not isinstance(listed, dict):
+            return None
+        out = []
+        for operation in ("read", "update"):
+            principals = (listed.get(operation) or {}).get("restrictions") if isinstance(listed.get(operation), dict) else None
+            if not isinstance(principals, dict):
+                return None
+            merged: dict[str, dict[str, list]] = {}
+            for kind in ("user", "group"):
+                page = principals.get(kind)
+                entries = page.get("results") if isinstance(page, dict) else None
+                if not isinstance(entries, list):
+                    return None
+                total, limit = page.get("totalSize"), page.get("limit")
+                # A full page, a larger total or a next link may hide more principals: read them in full instead.
+                if (isinstance(total, int) and total > len(entries)) or (isinstance(limit, int) and 0 < limit <= len(entries)) \
+                        or (page.get("_links") or {}).get("next"):
+                    return None
+                merged[kind] = {"results": entries}
+            out.append({"operation": operation, "restrictions": merged})
+        return out
+
+    async def _fetch_page_permissions(
+        self, page_id: str, listed: Optional[dict[str, Any]] = None
+    ) -> Optional[list[Permission]]:
         """
         Fetch permissions for a Confluence page using v1 API.
 
         Args:
             page_id: The page ID
+            listed: the item as a listing returned it; its inline restrictions save the read when complete
 
         Returns:
             List of Permission objects, or None when the restrictions could not be
@@ -1045,7 +1075,9 @@ class ConfluenceCloudPermissionsMixin:
         try:
             self.logger.debug(f"Fetching permissions for page: {page_id}")
 
-            restrictions = await self._read_all_restrictions(page_id)
+            restrictions = self._listed_restrictions(listed)
+            if restrictions is None:
+                restrictions = await self._read_all_restrictions(page_id)
             if restrictions is None:
                 return None
 

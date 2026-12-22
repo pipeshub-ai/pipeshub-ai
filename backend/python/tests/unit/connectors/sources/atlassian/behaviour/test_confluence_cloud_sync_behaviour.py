@@ -2525,6 +2525,10 @@ class TestSpentQuotaEdges:
         self, api, db, checkpoints, search, spent_at
     ) -> None:
         TestAttachmentsGoneFromAPage()._page_with(api, search, "att1")
+        # An image: without one the sync reads neither the page's body nor its comments.
+        api.on("GET", f"{V2}/pages/10/attachments", {"results": [{"id": "att1", "title": "att1.png", "mediaType": "image/png",
+            "fileId": "f-att1", "fileSize": 10, "version": {"number": 1}, "_links": {"download": "/download/attachments/10/att1.png"}}],
+            "_links": {"base": WIKI}})
         api.on("GET", f"{V2}/pages/10/footer-comments", {"results": [], "_links": {}})
 
         def spent(_: httpx.Request) -> httpx.Response:

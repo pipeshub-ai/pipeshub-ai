@@ -422,7 +422,13 @@ async def test_lock_timeout_and_pool_wait_timeout(env, make, monkeypatch) -> Non
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"), pytest.raises(PoolTimeout):  # the only pooled connection is in use by another task
         async with db.uow(timeout_ms=150):
             pass
-    release.set()
+    with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):       # with a wait bound of its own, a wait past the budget leaves the statements all of it
+        with pytest.raises(PoolTimeout):
+            async with db.uow(timeout_ms=60_000, pool_wait_ms=100):
+                pass
+        asyncio.get_running_loop().call_later(0.4, release.set)
+        async with db.uow(timeout_ms=200, pool_wait_ms=10_000) as tx:
+            assert await tx.fetchval("SELECT current_setting('statement_timeout')") == "200ms"
     await holder_task
 
 
@@ -471,8 +477,11 @@ async def test_no_cross_org_rows_over_3000_pooled_transactions(env, make) -> Non
     await admin.close()
 
 
-@pytest.mark.parametrize("max_prepared, pooler, works", [(200, "pgbouncer_txn", True), (0, "pgbouncer_txn", True), (0, "azure_pgbouncer", True), (0, "none", False)])
-async def test_prepared_statements_behind_the_pooler(env, max_prepared, pooler, works) -> None:
+@pytest.mark.parametrize("max_prepared, pooler, works, prepared", [(200, "pgbouncer_txn", True, False), (0, "pgbouncer_txn", True, False), (0, "azure_pgbouncer", True, False),
+                                                                     (0, "none", False, False), (200, "pgbouncer_txn", True, True), (0, "pgbouncer_txn", False, True)])
+async def test_prepared_statements_behind_the_pooler(env, monkeypatch, max_prepared, pooler, works, prepared) -> None:
+    # PG_POOLER_PREPARED keeps the statement cache on behind a pooler: safe only when the pooler tracks prepared statements
+    monkeypatch.setenv("PG_POOLER_PREPARED", "1" if prepared else "")
     port = env.start_bouncer(max_prepared=max_prepared, pool_size=2)
     errors = 0
     db = KernelDB(DbConfig(service="query", dsn=env.dsn("query", port), pooler=pooler, pool_max=20))
@@ -482,7 +491,7 @@ async def test_prepared_statements_behind_the_pooler(env, max_prepared, pooler, 
         errors += 1
         db = None
     if db is not None:
-        assert db.cfg.statement_cache_size == (100 if pooler == "none" else 0)  # the cache is on only for a direct connection
+        assert db.cfg.statement_cache_size == (100 if pooler == "none" or prepared else 0)  # on for a direct connection or when the pooler tracks them
 
         async def one(i) -> None:
             nonlocal errors

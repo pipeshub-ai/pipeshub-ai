@@ -813,6 +813,9 @@ _KH_CHILDREN_ORDER_DDL = (f"CREATE INDEX {KH_CHILDREN_ORDER_INDEX} IF NOT EXISTS
 # whatever its statistics. Each has its unhinted twin, run where the index is refused (`_execute_hinted`).
 _KH_WINDOW_ORDER_HINT = "USING INDEX SEEK kh_ur:NODE_RELATION(khFrom, khOrd, khChild)"
 _KH_STUBS_ORDER_HINT = "USING INDEX SEEK kh_r:NODE_RELATION(khFrom, khOrd, khChild)"
+# A batch read of records by external id names its (externalRecordId, connectorId) index: a plan cached while the graph
+# was near empty can pick the connectorId index instead and scan the whole connector for every id.
+_RECORD_EXTERNAL_ID_HINT = "USING INDEX r:Record(externalRecordId, connectorId)"
 # The order stamps on an edge; never part of an edge document handed out (`node_validator.INTERNAL_PROPERTIES` lists them too).
 _KH_EDGE_INTERNAL_PROPERTIES = frozenset({"khFrom", "khOrd", "khChild"})
 # What the backend derives and keeps itself on records, groups and hierarchy edges: never taken from a caller's document, which could
@@ -6152,20 +6155,24 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         transaction: str | None = None,
         visibility: RecordVisibility = RecordVisibility.LIVE,
     ) -> dict[str, Record]:
-        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query."""
+        """See :meth:`IGraphDBProvider.get_records_by_connector_external_ids`: one query, on the index named by
+        ``_RECORD_EXTERNAL_ID_HINT`` (without it a stale plan was seen scanning the connector, ~0.5 s a call on 15k records)."""
         wanted = list(dict.fromkeys(external_ids))
         if not wanted:
             return {}
-        query = f"""
-        UNWIND $external_ids AS external_id
-        MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
-        WHERE {cypher_record_visibility("r", visibility)}
-        WITH external_id, head(collect(r)) AS r
-        RETURN external_id, r
-        """
+        def lookup(hint: str) -> str:
+            return f"""
+            UNWIND $external_ids AS external_id
+            MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
+            {hint}
+            WHERE {cypher_record_visibility("r", visibility)}
+            WITH external_id, head(collect(r)) AS r
+            RETURN external_id, r
+            """
         try:
-            results = await self.client.execute_query(
-                query, parameters={"external_ids": wanted, "connector_id": connector_id}, txn_id=transaction,
+            results = await self._execute_hinted(
+                lookup(_RECORD_EXTERNAL_ID_HINT), lookup(""),
+                {"external_ids": wanted, "connector_id": connector_id}, transaction, index="record_external_id",
             )
             return {
                 row["external_id"]: Record.from_arango_base_record(

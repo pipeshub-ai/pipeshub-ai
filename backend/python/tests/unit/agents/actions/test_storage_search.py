@@ -3102,6 +3102,21 @@ class TestResolvesInside:
         monkeypatch.setattr(mod, "_open_inside", swap_after_check)
         assert mod._read_scored_record(leaf, scope).read == len("{}")
 
+    def test_a_file_checked_moments_ago_is_not_opened_again(self, tmp_path, mode, monkeypatch) -> None:
+        from app.agents.actions.storage_search import storage_search as mod
+
+        scope, _outside = self._tree(tmp_path)
+        leaf = os.path.join(scope, "a", "b", "doc1", "record_1.json")
+        opened = []
+        real_open = mod._open_inside
+        monkeypatch.setattr(mod, "_open_inside", lambda *a, **k: opened.append(a) or real_open(*a, **k))
+        first = mod._read_scored_record(leaf, scope)
+        assert mod._read_scored_record(leaf, scope) is first and len(opened) == 1
+        monkeypatch.setattr(mod.time, "monotonic", lambda now=mod.time.monotonic(): now + mod._SCORED_RECHECK_SECS + 1)
+        with open(leaf, "w", encoding="utf-8") as f:
+            f.write('{"a": 1}')
+        assert mod._read_scored_record(leaf, scope).read == len('{"a": 1}') and len(opened) == 2
+
     @pytest.mark.timeout(5)
     def test_an_unconfined_read_refuses_a_fifo_without_blocking(self, tmp_path) -> None:
         from app.agents.actions.storage_search.storage_search import _read_scored_record
@@ -3176,6 +3191,25 @@ class TestConnectorPathResolutionPerCall:
             assert path is None and "could not read storage config" in err
             path, err = await tool._resolve_connector_path("c")
         assert err is None and path.endswith(os.path.join("records", "c"))
+
+    @pytest.mark.asyncio
+    async def test_a_connector_without_records_costs_one_lstat(self, tmp_path, monkeypatch) -> None:
+        """Most connectors of an org have no records directory, and a pattern match asks for every one."""
+        from app.agents.actions.storage_search import storage_search
+
+        (tmp_path / "org-1" / "PipesHub" / "records").mkdir(parents=True)
+        tool = StoragePatternMatch(_make_state(org_id="org-1"))
+        with patch(
+            "app.agents.actions.storage_search.storage_search._resolve_mount_root",
+            return_value=str(tmp_path),
+        ):
+            await tool._resolve_connector_path("warm")  # reads the records root
+            realpath = MagicMock(side_effect=os.path.realpath)
+            monkeypatch.setattr(storage_search.os.path, "realpath", realpath)
+            path, err = await tool._resolve_connector_path("missing")
+
+        assert path is None and "no records directory found" in err
+        realpath.assert_not_called()
 
 class TestAccessSharedWithinATurn:
     """Every StoragePatternMatch of one chat turn shares its access answers:

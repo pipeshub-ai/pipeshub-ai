@@ -188,10 +188,13 @@ NAME_NODES = "/* pipeshub:kg.listing_name_nodes */ SELECT coll, node_id FROM gra
 # the connector spread evenly over its keys (one seek of records_app each: the first rows by key are its oldest, often its folders), and how many of them the search keeps
 # by its own condition (``filters_sql``). Each row counts once: probes that fall in a gap of the keys (keys are shared by every node of the org) all land on the row
 # after it, so a connector whose keys hold a wide gap returns fewer rows than probes.
+# The positions are computed first (OFFSET 0): arithmetic is not leakproof, so compared with the key directly it is no index condition under row security, and every probe
+# read the org's rows from the first one.
 def name_sample_sql(query: str, p: Params) -> str:
     return (f"/* pipeshub:kg.listing_name_sample */ SELECT count(DISTINCT r.sk) AS seen, count(DISTINCT r.sk) FILTER (WHERE {LIVE}{filters_sql({'search_query': query}, p)}) AS hits "
-            "FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b CROSS JOIN generate_series(0, $3 - 1) AS g(i) "
-            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= b.lo + (b.hi - b.lo) * g.i / $3 "
+            "FROM (SELECT b.lo + (b.hi - b.lo) * g.i / $3 AS at FROM (SELECT min(sk) AS lo, max(sk) AS hi FROM kg.records WHERE org_id = $1 AND app_sk = $2) b "
+            "CROSS JOIN generate_series(0, $3 - 1) AS g(i) OFFSET 0) q "
+            "CROSS JOIN LATERAL (SELECT r.sk, r.name_key, r.kind, r.deleted, r.placeholder, r.alien FROM kg.records r WHERE r.org_id = $1 AND r.app_sk = $2 AND r.sk >= q.at "
             "ORDER BY r.sk LIMIT 1) r")
 
 

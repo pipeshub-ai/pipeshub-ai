@@ -353,6 +353,58 @@ class TestCrossProcessCancel:
             await owner_registry.unregister("run-1")
 
 
+class _BatchingKVStore(_FakeKVStore):
+    """Counts single-key and many-key reads."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.single_reads = 0
+        self.batch_sizes: list[int] = []
+
+    async def get_key(self, key: str) -> str | None:
+        self.single_reads += 1
+        return await super().get_key(key)
+
+    async def get_keys(self, keys: list[str]) -> dict[str, str | None]:
+        self.batch_sizes.append(len(keys))
+        return {key: self.data.get(key) for key in keys}
+
+
+class TestBatchedPolls:
+    async def test_the_runs_of_one_process_are_polled_with_one_read_a_tick(self) -> None:
+        store = _BatchingKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        tokens = {run: CancellationToken() for run in ("run-1", "run-2", "run-3")}
+        for run, token in tokens.items():
+            await registry.register(run, token, _owner())
+        try:
+            assert await until(lambda: len(store.batch_sizes) >= 3)
+            assert store.single_reads == 0
+            assert 3 in store.batch_sizes
+            assert max(store.batch_sizes) == 3
+
+            assert await KVBackedRunCancellationRegistry(store).cancel("run-2", _owner()) == "cancelled"
+            await asyncio.wait_for(tokens["run-2"].wait(), timeout=2.0)
+            assert not tokens["run-1"].is_cancelled and not tokens["run-3"].is_cancelled
+        finally:
+            for run in tokens:
+                await registry.unregister(run)
+
+    async def test_a_failed_batch_read_reaches_every_watcher_and_they_keep_polling(self) -> None:
+        store = _BatchingKVStore()
+        registry = KVBackedRunCancellationRegistry(store)
+        store.get_keys = AsyncMock(side_effect=ConnectionError("down"))  # type: ignore[method-assign]
+        tokens = {run: CancellationToken() for run in ("run-1", "run-2")}
+        for run, token in tokens.items():
+            await registry.register(run, token, _owner())
+        try:
+            assert await until(lambda: store.get_keys.await_count >= 3)
+            assert all(not task.done() for task in registry._watchers.values())
+        finally:
+            for run in tokens:
+                await registry.unregister(run)
+
+
 class TestUnregister:
     async def test_stops_the_watcher_task_and_deletes_the_kv_key(self) -> None:
         store = _FakeKVStore()

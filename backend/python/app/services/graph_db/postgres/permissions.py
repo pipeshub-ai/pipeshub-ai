@@ -1,6 +1,7 @@
 """Permissions: who a user is to the graph, and the batch access check that every permission decision goes through."""
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import CollectionNames, Connectors, RecordTypes
@@ -31,10 +32,10 @@ from app.services.graph_db.postgres.base import (
     _j,
     _timeout_ms,
 )
-from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft
+from app.services.graph_db.postgres.identity import _AGENT_CAN, _soft, user_doc_in
 from app.services.graph_db.postgres.kg import listing as kgl
 from app.services.graph_db.postgres.kg import read as kg_read
-from app.services.graph_db.postgres.kg.reader import seeks
+from app.services.graph_db.postgres.kg.reader import SEEKS_FIRST, seeks
 from app.services.graph_db.postgres.kh_listing import (
     UNDECIDED_MAX,
     KhGrants,
@@ -43,6 +44,7 @@ from app.services.graph_db.postgres.kh_listing import (
 from app.services.graph_db.taxonomy import own_record_labels
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.turn_memo import memo_if
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
@@ -112,8 +114,8 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
 SELECT 'grantee' AS kind, c AS coll, id, NULL::text AS cid, NULL::text AS via, 0::bigint AS n FROM gr
 UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
 UNION ALL SELECT 'link', to_coll, to_id, cid, NULL, n FROM lk
-UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk JOIN graph.edges b ON b.org_id = $1 AND b.coll = 'permission' AND b.from_coll = lk.to_coll
-        AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
+UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1
+        AND b.coll = 'permission' AND b.from_coll = lk.to_coll AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER' OFFSET 0) b
     WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)
 ORDER BY kind, n, id""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
     "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
@@ -267,7 +269,7 @@ class PermissionsMixin(PgBase):
         """:data:`_GATE_SQL` read and shaped: the grantees (the user, then its groups, roles, teams and organizations, each sorted), the gated apps, the live source
         accounts (in edge order) and, per gated connector, the (collection, id) of those accounts and of their groups, roles and teams (``linked``, as
         :meth:`_check_gate` hands the check): a node sharing another's id holds nothing."""
-        async with seeks(tx):
+        async with seeks(tx, generic_plan=True):     # read once or more per tool call of a chat: planned each time, it cost 30x its run
             rows = await tx.fetch(_GATE_SQL, org, user_key, access_sql.PRINCIPALS, [*_ROLE_RANK, *sorted(RETIRED_ROLES)], list(access_sql.SOURCE_ACCOUNT_COLLS),
                                   list(self._gate_closed_edge_keys()))
         by: dict[str, dict[str, list[str]]] = {}
@@ -313,7 +315,7 @@ class PermissionsMixin(PgBase):
                     by_conn[r["cid"]].append(r["id"])
             return {"grantee_ids": grantees, "gated_app_ids": gated, "by_connector": {k: list(dict.fromkeys(v)) for k, v in by_conn.items()}}
         # one snapshot outside a transaction: the gate and the grants are one state of the graph
-        return await self._q(go, transaction, isolation="repeatable_read", timeout_ms=_timeout_ms(timeout))
+        return await self._q(go, transaction, isolation="repeatable_read", timeout_ms=_timeout_ms(timeout), settings=SEEKS_FIRST)
 
     async def _check_gate(self, tx: Tx, org: str, user_key: str) -> dict[str, Any]:
         """The access a check reads when the caller holds none: the gate of ``get_knowledge_hub_access_v3`` without its grants (``linked`` instead), so the check reads the grants
@@ -359,7 +361,7 @@ class PermissionsMixin(PgBase):
             return await kg_read.accessible_rows(lambda fn: kg_read.in_savepoint(tx, fn, profiled=True), org, ids, vrids, acc, walk, self._db, sample_run=unit)
         # through _q, the provider's one way to the database, as every other read: a store that cannot answer fails the check (check_access raises).
         # The check's deadline (``timeout``) bounds that unit; a caller's transaction keeps its own limit.
-        return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms)
+        return await self._q(check, transaction, isolation="repeatable_read", timeout_ms=timeout_ms, settings=SEEKS_FIRST if access is None else None)
 
     async def get_selection_nodes(self, org_id: str, *, group_ids: list[str], record_ids: list[str],
                                   exact_record_ids: list[str], limit: int) -> dict[str, list[dict[str, Any]]]:
@@ -607,13 +609,21 @@ class PermissionsMixin(PgBase):
         async def go(tx: Tx) -> dict[str, list[str]]:
             gate = await self._gate(tx, org, user_key)
             return {"grantee_ids": list(dict.fromkeys(gate[0])), "gated_app_ids": list(dict.fromkeys(gate[1]))} if gate else {"grantee_ids": [], "gated_app_ids": []}
-        return await self._q(go, transaction)
+        return await self._q(go, transaction, settings=SEEKS_FIRST)
 
     async def get_accessible_containers(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None = None,
                                         time_range: dict[str, int] | None = None) -> AccessibleContainers:
         """The Apps the permission gate lets the user reach, and nothing trusted, as Neo4j's and ArangoDB's: a search scopes by them and the verifier (the batch access
         check on the hits) decides every record, so the search never enumerates what the user may read (the record-id path is O(org): past 20 s at 1M records).
-        See the interface for the contract. A request for another org reaches nothing."""
+        See the interface for the contract. A request for another org reaches nothing.
+
+        Read once per chat turn (app.utils.turn_memo), as on Neo4j: it only chooses where a search looks, and nothing is trusted, so what a user lost during the
+        turn is still refused by the check of each hit. An answer that could not be given is asked again."""
+        key = ("accessible_containers", current_org_id(), org_id, user_id, json.dumps([filters, time_range], sort_keys=True, default=str))
+        return await memo_if(key, lambda: self._get_accessible_containers(user_id, org_id, filters, time_range), lambda c: c.fallback_reason is None)
+
+    async def _get_accessible_containers(self, user_id: str, org_id: str, filters: dict[str, list[str]] | None,
+                                     time_range: dict[str, int] | None) -> AccessibleContainers:
         unsupported = _unsupported_container_filters(filters, time_range)
         if unsupported:
             return AccessibleContainers(fallback_reason=unsupported)
@@ -629,21 +639,26 @@ class PermissionsMixin(PgBase):
         org = current_org_id()
         if org_id != org:
             return AccessibleContainers(scope_connector_ids=scope_set)
-        try:
-            user = await self.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id)
-            user_key = (user or {}).get("id") or (user or {}).get("_key")
+        async def go(tx: Tx) -> list[Any] | None:
+            # one unit for the user, the gate and the apps: this runs on every search, and each unit is four round trips
+            user = await user_doc_in(tx, org, user_id)
+            user_key = (user or {}).get("id")
             if not user_key:
-                return AccessibleContainers(fallback_reason="user_not_found")
-            access = await self.get_knowledge_hub_access_context_v2(user_key, org)
+                return None
+            gate = await self._gate(tx, org, user_key)
             # unscoped, a project's hidden Collection stays out of search, as on the record-id path; a scoped request reaches one only by naming it
-            rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.accessible_container_apps */ SELECT a.id,
+            return await tx.fetch("""/* pipeshub:graph.accessible_container_apps */ SELECT a.id,
                   coalesce((a.doc->>'vectorMembershipBackfilled')::boolean, false) AND NOT coalesce((a.doc->>'vectorMembershipBackfillExhausted')::boolean, false) AS ready
                 FROM graph.nodes a WHERE a.org_id = $1 AND a.coll = 'apps' AND a.id = ANY($2::text[])
                   AND ($3::text[] IS NULL OR a.id = ANY($3::text[])) AND (NOT coalesce((a.doc->>'isHidden')::boolean, false) OR $3::text[] IS NOT NULL)""",
-                                                     org, list(access["gated_app_ids"]), sorted(scope_set) if scope_set is not None else None), None)
+                                  org, list(dict.fromkeys(gate[1])) if gate else [], sorted(scope_set) if scope_set is not None else None)
+        try:
+            rows = await self._q(go, None, settings=SEEKS_FIRST)      # the user is read by key too (a vetted function)
+            if rows is None:
+                return AccessibleContainers(fallback_reason="user_not_found")
         except Exception as exc:
             error_class.log_failure(self.logger, "graph.provider.failed", exc, include_error_text=False,
-                                    op="get_accessible_containers")
+                                    op="_get_accessible_containers")
             return AccessibleContainers(fallback_reason="query_failed")
         # points of an App whose membership arrays were never written carry no connectorIds, so a container filter cannot see them at all
         unready = sorted(r["id"] for r in rows if not r["ready"])

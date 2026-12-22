@@ -395,6 +395,42 @@ class TestFreshness:
         assert kv.reads == reads_after_first
 
     @pytest.mark.asyncio
+    async def test_readers_that_miss_together_share_one_listing(self) -> None:
+        """A listing scans the whole keyspace; when the cache expires under load each request must not run its own."""
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        svc = kv.as_config_service()
+        store = CollectionManifestStore(svc, MagicMock())
+
+        lists = await asyncio.gather(*(store.list() for _ in range(20)))
+
+        assert svc.list_keys_in_directory.await_count == 1
+        assert all([e.name for e in found] == ["records"] for found in lists)
+
+    @pytest.mark.asyncio
+    async def test_a_fresh_reader_never_joins_a_listing_already_running(self) -> None:
+        kv = FakeKV()
+        svc = kv.as_config_service()
+        store = CollectionManifestStore(svc, MagicMock())
+
+        await asyncio.gather(store.list(), store.list(fresh=True))
+
+        assert svc.list_keys_in_directory.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_reader_leaves_the_shared_listing_to_the_others(self) -> None:
+        kv = FakeKV()
+        await _store(kv).record(_entry("records"))
+        store = _store(kv)
+        first = asyncio.ensure_future(store.list())
+        second = asyncio.ensure_future(store.list())
+        await asyncio.sleep(0)
+
+        first.cancel()
+
+        assert [e.name for e in await second] == ["records"]
+
+    @pytest.mark.asyncio
     async def test_fresh_read_bypasses_the_cache(self):
         """The rebuild and model-change paths pass fresh=True; acting on a
         stale view there drops the wrong collections."""

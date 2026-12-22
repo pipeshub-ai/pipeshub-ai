@@ -532,6 +532,13 @@ def _join_mount(base: str, mount_name: str) -> str:
     return joined
 
 
+def _no_records_dir_error(connector_id: str) -> str:
+    return (
+        f"Error: no records directory found for connector '{connector_id}'. "
+        "Verify the connector_id is correct and records have been indexed."
+    )
+
+
 def _resolve_mount_root(mount_name: str) -> str:
     """Return the storage mount root, as ``localMountPath`` in local-storage.provider.ts resolves it.
 
@@ -1300,11 +1307,13 @@ def _stage_env() -> dict[str, str]:
 # grep stages run through ripgrep when it is installed and can reproduce the
 # stage exactly: it searches files on several threads, ~3x faster than GNU grep
 # on one search. Anything else (or no ripgrep) runs as GNU grep, as written.
-# Threads per ripgrep run: min(GREP_THREADS, CPUs / 2), or CPUs / 2 when unset,
-# so concurrent searches leave CPU for the event loop.
+# Threads per ripgrep run: min(GREP_THREADS, CPUs / 2), or 2 when unset, so concurrent
+# searches leave CPU for the event loop. Under load 2 threads served 5-10% more chats
+# than CPUs / 2 (16) at the same latency; idle, a 1.7 GB scan takes ~50 ms instead of ~20.
 # shortcut: threads print files in no fixed order, so a search cut short by a byte
 # cap or `head` can return a different subset each run; sort output if that matters.
 _GREP_THREADS_ENV = "GREP_THREADS"
+_DEFAULT_GREP_THREADS = 2
 _CGROUP_CPU_MAX = "/sys/fs/cgroup/cpu.max"
 # grep short flags with an exact ripgrep equivalent ("" = ripgrep already does it).
 # A stage using any other flag runs as GNU grep.
@@ -1334,13 +1343,13 @@ def _available_cpus() -> int:
 
 
 def _grep_threads() -> int:
-    """Threads per ripgrep run: ``min(GREP_THREADS, CPUs // 2)``, or ``CPUs // 2`` when unset; at least 1."""
+    """Threads per ripgrep run: ``min(GREP_THREADS, CPUs // 2)``, or ``min(2, CPUs // 2)`` when unset; at least 1."""
     limit = max(_available_cpus() // 2, 1)
     try:
         wanted = int(os.environ.get(_GREP_THREADS_ENV, "").strip() or 0)
     except ValueError:
         wanted = 0
-    return min(wanted, limit) if wanted > 0 else limit
+    return min(wanted if wanted > 0 else _DEFAULT_GREP_THREADS, limit)
 
 
 @functools.cache
@@ -2027,10 +2036,23 @@ _scored_record_cache: SizeBoundedCache[_ScoredRecord] = SizeBoundedCache(
 )
 
 
+# Where a file's checked read was kept, and when it was last checked. Searches running together rank the same files: within
+# these seconds they use the text already read, without opening each file again (three system calls each, on threads that take the
+# interpreter from the event loop). Who may see a record is decided before ranking, on every search.
+_SCORED_RECHECK_SECS = 5.0
+_SCORED_CHECKED_MAX = 100_000
+_scored_checked: dict[tuple[str, str], tuple[float, tuple[str, int, int]]] = {}
+
+
 def _read_scored_record(full_path: str, confine_to: str | None = None) -> _ScoredRecord:
     """*full_path*'s search text, read for scoring. With *confine_to* (a real
     path) the file is opened once, inside it and not through a symlink, and
     read from that descriptor only if it is a regular file."""
+    now = time.monotonic()
+    if confine_to is not None and (checked := _scored_checked.get((full_path, confine_to))) is not None and now < checked[0]:
+        hit = _scored_record_cache.get(checked[1])
+        if hit is not None:
+            return hit
     if confine_to is None:
         fd = os.open(full_path, _READ_FLAGS & ~getattr(os, "O_NOFOLLOW", 0))
     else:
@@ -2042,6 +2064,10 @@ def _read_scored_record(full_path: str, confine_to: str | None = None) -> _Score
         if not stat.S_ISREG(st.st_mode):
             raise PermissionError(f"not a regular file: {full_path}")
         key = (full_path, st.st_mtime_ns, st.st_size)
+        if confine_to is not None:
+            if len(_scored_checked) >= _SCORED_CHECKED_MAX:
+                _scored_checked.clear()
+            _scored_checked[(full_path, confine_to)] = (now + _SCORED_RECHECK_SECS, key)
         hit = _scored_record_cache.get(key)
         if hit is not None:
             return hit
@@ -2333,13 +2359,16 @@ class StoragePatternMatch:
         # Path mirrors getFullDocumentPath() in Node.js: orgId/PipesHub/records/<cid>
         connector_dir = os.path.join(records_dir, connector_id)
 
-        # A real directory directly under the real records dir is inside it;
-        # anything else (a link, nothing there) takes the full check below.
+        # A real directory directly under the real records dir is inside it, and
+        # nothing there means no records (most connectors of an org have none);
+        # anything else (a link, an unreadable entry) takes the full check below.
         try:
             if stat.S_ISDIR(os.lstat(os.path.join(base_dir, connector_id)).st_mode):
                 return connector_dir, None
+        except FileNotFoundError:
+            return None, _no_records_dir_error(connector_id)
         except OSError:
-            pass  # not there or unreadable: the full check below decides
+            pass  # unreadable: the full check below decides
 
         # Defense-in-depth against path traversal: even though connector_id is
         # already validated against a strict charset above, verify the resolved
@@ -2349,10 +2378,7 @@ class StoragePatternMatch:
             return None, "Error: connector path escapes base directory"
 
         if not os.path.isdir(connector_dir):
-            return None, (
-                f"Error: no records directory found for connector '{connector_id}'. "
-                "Verify the connector_id is correct and records have been indexed."
-            )
+            return None, _no_records_dir_error(connector_id)
 
         return connector_dir, None
 

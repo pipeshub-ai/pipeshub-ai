@@ -176,6 +176,28 @@ _REPLICATION_CACHE_SECONDS = 60.0
 _REPLICATION_READ_ATTEMPTS = 3
 
 
+def _send_resolved_queries_as_is(client: AsyncQdrantClient) -> AsyncQdrantClient:
+    """``client``, made to send a query request whose query is already resolved (a ``models.Query``) as it is.
+
+    qdrant-client deep-copies every request of a batch query before resolving its query field, even when resolving
+    leaves the field as it was: for a hybrid search that copies both legs' vectors, ~16 ms of event-loop time per
+    search. A request that needs resolving (a raw vector, a point id) still goes through the client's own path.
+    """
+    resolve_request = getattr(client, "_resolve_query_request", None)
+    resolve = getattr(client, "_resolve_query", None)
+    if not callable(resolve_request) or not callable(resolve):
+        return client
+
+    def resolved_as_is(request: object) -> object:
+        query = getattr(request, "query", None)
+        if query is not None and resolve(query) is query:
+            return request
+        return resolve_request(request)
+
+    client._resolve_query_request = resolved_as_is  # type: ignore[method-assign]
+    return client
+
+
 def _stored_dense_vectors(telemetry: Mapping, infos: Mapping[str, Mapping]) -> dict[str, dict[str, int]]:
     """Per collection, the vectors each dense vector name holds on this node's local shards (``num_vectors_by_name``)."""
     out: dict[str, dict[str, int]] = {}
@@ -828,7 +850,7 @@ class QdrantService(IVectorDBService):
                     # Its own copy: the library writes its user agent into the dict it is given, then warns when the
                     # next client is handed that key, and the settings connect() compares would no longer match.
                     kwargs["grpc_options"] = dict(kwargs["grpc_options"])
-                client = AsyncQdrantClient(**kwargs)
+                client = _send_resolved_queries_as_is(AsyncQdrantClient(**kwargs))
                 self._clients[loop] = client
                 if len(self._clients) > 1:
                     logger.info(

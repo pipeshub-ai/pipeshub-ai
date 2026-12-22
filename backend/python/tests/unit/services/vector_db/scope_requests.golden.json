@@ -494,12 +494,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -546,12 +548,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -579,12 +583,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -605,12 +611,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -628,12 +636,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   }
@@ -680,12 +690,14 @@
      "rescore": true
     }
    },
-   "query": [
-    0.1,
-    0.2,
-    0.3,
-    0.4
-   ],
+   "query": {
+    "nearest": [
+     0.1,
+     0.2,
+     0.3,
+     0.4
+    ]
+   },
    "using": "dense",
    "with_payload": false
   },
@@ -721,14 +733,16 @@
    },
    "limit": 14,
    "query": {
-    "indices": [
-     3,
-     9
-    ],
-    "values": [
-     0.5,
-     0.25
-    ]
+    "nearest": {
+     "indices": [
+      3,
+      9
+     ],
+     "values": [
+      0.5,
+      0.25
+     ]
+    }
    },
    "using": "sparse",
    "with_payload": false
