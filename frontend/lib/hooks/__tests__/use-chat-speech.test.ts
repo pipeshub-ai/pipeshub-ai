@@ -132,6 +132,43 @@ describe('useChatSpeechRecognition', () => {
     expect(result.current.unavailableReason).toBe('stt-not-configured');
   });
 
+  it('says the check failed, not "configure a model", when the capabilities check failed', () => {
+    mockedConfig.mockReturnValue({
+      hasStt: false,
+      hasTts: false,
+      tts: null,
+      stt: null,
+      isLoading: false,
+      error: new Error('503'),
+      checkFailed: true,
+    });
+    mockedBrowserStt.mockReturnValue({
+      ...makeSttResult('browser'),
+      isSupported: false,
+    });
+
+    const { result } = renderHook(() => useChatSpeechRecognition());
+    expect(result.current.isSupported).toBe(false);
+    expect(result.current.unavailableReason).toBe('stt-check-failed');
+  });
+
+  it('keeps the browser recognizer when the check failed and the browser has one', () => {
+    mockedConfig.mockReturnValue({
+      hasStt: false,
+      hasTts: false,
+      tts: null,
+      stt: null,
+      isLoading: false,
+      error: new Error('503'),
+      checkFailed: true,
+    });
+
+    const { result } = renderHook(() => useChatSpeechRecognition());
+    expect(result.current.isSupported).toBe(true);
+    expect(result.current.unavailableReason).toBeNull();
+    expect(result.current.transcript).toBe('browser');
+  });
+
   it('asks for server STT configuration on Brave even when browser recognition is present', () => {
     mockedConfig.mockReturnValue({
       hasStt: false,

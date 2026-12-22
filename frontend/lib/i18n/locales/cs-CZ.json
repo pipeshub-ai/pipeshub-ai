@@ -1814,6 +1814,7 @@
     },
     "voiceSttNotConfigured": "Pro povolení hlasového vstupu nakonfigurujte v nastavení Modely AI model pro převod řeči na text (STT).",
     "voiceSttLoading": "Zjišťování možností rozpoznávání řeči…",
+    "voiceSttCheckFailed": "Hlasový vstup se teď nepodařilo ověřit. Zkuste to za chvíli znovu.",
     "expandComposer": "Rozbalit editor zprávy",
     "stopGenerating": "Zastavit generování",
     "backToChat": "Zpět na chat",
