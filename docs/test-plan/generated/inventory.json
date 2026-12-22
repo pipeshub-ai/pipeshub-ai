@@ -17151,6 +17151,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_llm_error_class.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_mcp_access.py",
      "level": "unit",
      "markers": []
