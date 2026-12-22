@@ -87,9 +87,6 @@ class TestExecuteQuery:
         (_neo4j("Neo.ClientError.Statement.SyntaxError", "Invalid input 'RETRN'"), "internal", logging.ERROR),
         (ClientError._hydrate_neo4j(code="Neo.ClientError.Statement.EntityNotFound", message="Unable to load NODE 4:1"),
          "conflict", logging.WARNING),
-        # A leader election is an outage, not our bug (main: internal, ERROR).
-        (_neo4j("Neo.ClientError.Cluster.NotALeader", "No write operations are allowed on this database"),
-         "unavailable", logging.WARNING),
         (_neo4j("Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "read-only"), "unavailable", logging.WARNING),
     ])
     async def test_classes(self, capture, error: Exception, cls: str, level: int) -> None:
@@ -98,6 +95,25 @@ class TestExecuteQuery:
             await provider_upsert(_client(logger, AsyncMock(side_effect=error)))
         (record,) = _db(records)
         assert log_record_fields(record)["error_class"] == cls and record.levelno == level
+
+    async def test_a_leader_change_is_retried_once_then_one_unavailable_failure(self, capture) -> None:
+        # A leader election is an outage, not our bug (main: internal, ERROR). It refused the query before it ran, so
+        # the query is retried once on the same driver; a second refusal is the call's one failure record.
+        logger, records = capture
+        error = _neo4j("Neo.ClientError.Cluster.NotALeader", "No write operations are allowed on this database")
+        autocommit = AsyncMock(side_effect=error)
+        with pytest.raises(Neo4jError) as raised:
+            await provider_upsert(_client(logger, autocommit))
+        assert raised.value is error and autocommit.await_count == 2
+        retry, failure = _db(records)
+        retry_fields, failure_fields = log_record_fields(retry), log_record_fields(failure)
+        assert retry.getMessage() == "db.query.retry" and retry.levelno == logging.WARNING
+        assert retry_fields["reason"] == "connection_lost" and retry_fields["error_type"] == "NotALeader"
+        assert retry_fields["backend"] == "neo4j" and retry_fields["op"] == "execute_query"
+        assert failure.getMessage() != "db.query.retry" and failure.levelno == logging.WARNING
+        assert failure_fields["error_class"] == "unavailable" and failure_fields["code"] == "Neo.ClientError.Cluster.NotALeader"
+        assert failure_fields["backend"] == "neo4j" and failure_fields["op"] == "execute_query"
+        assert "No write operations" not in str(vars(retry))
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:
         logger, records = capture
