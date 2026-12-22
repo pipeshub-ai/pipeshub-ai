@@ -17910,7 +17910,6 @@ components:
             in the project: a project the caller cannot see answers `404`, an
             archived one `409`, and with Projects turned off, `403`. An OAuth token
             or PAT also needs `project:read`.
-          example: 66f0c1a2b3c4d5e6f7a8b9c0
     SemanticSearchBoundingBox:
       type: object
       additionalProperties: false
