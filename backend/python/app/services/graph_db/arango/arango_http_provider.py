@@ -2197,6 +2197,16 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             ["externalParentId", "connectorId"],
         )
 
+        # SINGLE: externalRevisionId and codeFiles.fileHash. The GitLab git cache looks stored records and code files up by
+        # blob id alone (repos._blob_state, repos._holders); unindexed, each batch scans the whole collection. In the
+        # background: an upgraded install builds them over every record while ingestion keeps writing.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.RECORDS.value, ["externalRevisionId"], in_background=True,
+        )
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.CODE_FILES.value, ["fileHash"], in_background=True,
+        )
+
         # SINGLE: orgId (queried independently and with other fields)
         await self.http_client.ensure_persistent_index(
             CollectionNames.RECORDS.value,

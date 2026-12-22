@@ -2141,6 +2141,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             "FOR (n:Record) ON (n.externalRecordId)"
         )
 
+        # SINGLE: externalRevisionId. The GitLab git cache looks stored records up by blob id, 500 at a time and by this
+        # property alone (repos._blob_state, repos._holders); unindexed, each batch scans the records of every connector.
+        indexes.append(
+            "CREATE INDEX record_external_revision_id IF NOT EXISTS "
+            "FOR (n:Record) ON (n.externalRevisionId)"
+        )
+
         # SINGLE: File.path (get_records_by_file_path: a delete reported by path only)
         indexes.append(
             "CREATE INDEX file_path IF NOT EXISTS "
@@ -2552,6 +2559,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         indexes.append(
             "CREATE INDEX code_file_org_path_connector_group IF NOT EXISTS "
             "FOR (n:Codefiles) ON (n.orgId, n.filePath, n.connectorId, n.recordGroupId)"
+        )
+
+        # SINGLE: fileHash. The over-limit half of the GitLab blob lookup (repos._holders) filters on it alone.
+        indexes.append(
+            "CREATE INDEX code_file_file_hash IF NOT EXISTS "
+            "FOR (n:Codefiles) ON (n.fileHash)"
         )
 
         # COMPOSITE: orgId + qualifiedName — symbol lookup by identity.
