@@ -152,6 +152,63 @@ class TestHealthCheckConnectorService:
             with pytest.raises(Exception, match="health check"):
                 await Health.health_check_connector_service(container)
 
+    @pytest.mark.asyncio
+    async def test_connection_error_attempt_is_info_and_exhaustion_is_error(self) -> None:
+        """A refused connection is one retried attempt (INFO); only exhaustion is an ERROR."""
+        container = _make_container()
+        logger = container.logger.return_value
+        mock_config_service = container.config_service()
+        mock_config_service.get_config = AsyncMock(
+            return_value={"connectors": {"endpoint": "http://conn:8088"}}
+        )
+
+        mock_session = MagicMock()
+        mock_session.get = MagicMock(side_effect=aiohttp.ClientError("connect failed"))
+        mock_session_cm = MagicMock()
+        mock_session_cm.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session_cm.__aexit__ = AsyncMock(return_value=False)
+
+        expected = "Connection error during connector service health check: connect failed"
+
+        with (
+            patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
+            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
+            patch("app.health.health.HealthCheckConfig", _SmallRetry),
+        ):
+            with pytest.raises(Exception, match="Connection error during connector service"):
+                await Health.health_check_connector_service(container)
+
+        info_messages = [call.args[0] for call in logger.info.call_args_list]
+        assert info_messages.count(f"⚠️ {expected}") == 2
+        logger.warning.assert_not_called()
+        logger.error.assert_called_once_with(f"❌ {expected}")
+
+    @pytest.mark.asyncio
+    async def test_non_200_answer_keeps_warning(self) -> None:
+        """A connector that answers with a non-200 status is still a WARNING per attempt."""
+        container = _make_container()
+        logger = container.logger.return_value
+        mock_config_service = container.config_service()
+        mock_config_service.get_config = AsyncMock(
+            return_value={"connectors": {"endpoint": "http://conn:8088"}}
+        )
+
+        mock_session_cm = _mock_aiohttp_session(
+            response_status=503, response_text="Service Unavailable"
+        )
+
+        with (
+            patch("app.health.health.aiohttp.ClientSession", return_value=mock_session_cm),
+            patch("app.health.health.asyncio.sleep", new_callable=AsyncMock),
+            patch("app.health.health.HealthCheckConfig", _OneRetry),
+        ):
+            with pytest.raises(Exception, match="health check failed with status 503"):
+                await Health.health_check_connector_service(container)
+
+        logger.warning.assert_called_once_with(
+            "❌ Connector service health check failed with status 503: Service Unavailable"
+        )
+
 
 # ---------------------------------------------------------------------------
 # health_check_kv_store

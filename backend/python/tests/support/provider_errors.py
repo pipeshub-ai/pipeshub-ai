@@ -27,11 +27,12 @@ _OPENAI_ERRORS: dict[int, type[openai.APIStatusError]] = {
 _REQUEST = httpx.Request("POST", "https://api.example/v1/chat/completions")
 
 
-def openai_error(status: int, error: dict | None = None) -> openai.APIStatusError:
+def openai_error(status: int, error: dict | None = None, headers: dict[str, str] | None = None) -> openai.APIStatusError:
     """The openai SDK's error for ``status``, its message in the SDK's own format (``Error code: N - {body}``) and,
-    as the SDK does, the inner ``error`` object as ``body`` (so ``.code`` and ``.type`` are set from it)."""
+    as the SDK does, the inner ``error`` object as ``body`` (so ``.code`` and ``.type`` are set from it). ``headers``
+    are added to the response's (a ``retry-after``, say)."""
     body = {"error": error or {"message": MARK, "type": "invalid_request_error", "param": None, "code": None}}
-    response = httpx.Response(status, request=_REQUEST, headers={"x-request-id": "req_f24b"})
+    response = httpx.Response(status, request=_REQUEST, headers={"x-request-id": "req_f24b", **(headers or {})})
     return _OPENAI_ERRORS[status](f"Error code: {status} - {body}", response=response, body=body["error"])
 
 

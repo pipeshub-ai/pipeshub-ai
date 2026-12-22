@@ -742,7 +742,6 @@ class Processor:
                     handler = OCRHandler(self.logger, OCRProvider.VLM_OCR.value, config=self.config_service)
                     provider = OCRProvider.VLM_OCR.value
                 else:
-                    self.logger.warning("Scanned PDF detected but no OCR provider (Azure DI or multimodal LLM) is configured")
                     # Final on the first try: retrying cannot add a model.
                     raise MultimodalModelNotConfiguredError(SCANNED_PDF_NO_OCR_MESSAGE, doc_id=recordId)
 

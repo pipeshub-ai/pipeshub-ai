@@ -21,8 +21,8 @@ import { withCurrentOrgId } from '@/lib/navigation';
 import type { PaginationControls } from '@/app/components/file-preview/types';
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
 import { refusalMessage } from '@/lib/api/api-error';
-import { selectRecordPreviewCacheEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
-import { openRecordRange, shouldOpenByRange, type RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
+import { openPreviewRange } from '@/lib/record-content/open-preview-range';
 import { openRecordContent, PartyLeftError, SessionEndedError, type Pending, type RecordLease, type Variant, type Grant } from '@/lib/record-content';
 import {
   canShowReindexMenu,
@@ -102,9 +102,9 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const [fileUrl, setFileUrl] = useState('');
   const [fileBlob, setFileBlob] = useState<Blob | undefined>(undefined);
   // A large PDF read by byte ranges; `rangeBlockedFor` is the record whose range mode ended (it then opens whole).
-  const [rangeTransport, setRangeTransport] = useState<RecordRangeTransport | undefined>(undefined);
+  const [rangeSource, setRangeSource] = useState<RecordRangeSource | undefined>(undefined);
   const [rangeBlockedFor, setRangeBlockedFor] = useState<string | null>(null);
-  const rangeRef = useRef<RecordRangeTransport | null>(null);
+  const rangeRef = useRef<RecordRangeSource | null>(null);
   const [fileType, setFileType] = useState('');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -166,7 +166,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     revokeBlobUrl();
     setFileUrl('');
     setFileBlob(undefined);
-    setRangeTransport(undefined);
+    setRangeSource(undefined);
     setFileName('');
     setFileType('');
     setCurrentPage(1);
@@ -213,27 +213,21 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
         }
 
         // A large PDF is read by the pages shown. Anything but a partial answer opens the whole record as usual.
-        if (
-          rangeBlockedFor !== recordId &&
-          selectRecordPreviewCacheEnabled(useFeatureFlagsStore.getState()) &&
-          shouldOpenByRange(details.record)
-        ) {
+        if (rangeBlockedFor !== recordId) {
           const epoch = epochRef.current;
-          // A range that cannot be opened is no reason to fail the page: the whole record is tried below, and only
-          // its failure is shown.
-          const opened: Awaited<ReturnType<typeof openRecordRange>> = await openRecordRange({
+          const opened = await openPreviewRange({
             recordId,
+            record: details.record,
+            grant,
+            isStale: () => cancelled,
             onFallback: () => {
               if (epochRef.current === epoch) setRangeBlockedFor(recordId);
             },
-          }).catch(() => ({ mode: 'whole' as const }));
-          if (cancelled) {
-            if (opened.mode === 'range') opened.transport.destroy();
-            return;
-          }
-          if (opened.mode === 'range') {
-            rangeRef.current = opened.transport;
-            setRangeTransport(opened.transport);
+          });
+          if (cancelled) return;
+          if (opened) {
+            rangeRef.current = opened;
+            setRangeSource(opened);
             setFileType('application/pdf');
             setIsLoading(false);
             return;
@@ -336,7 +330,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
     setCurrentPage(1);
     setTotalPages(null);
     setZoomLevel(1);
-  }, [recordId, fileUrl, fileBlob, rangeTransport]);
+  }, [recordId, fileUrl, fileBlob, rangeSource]);
 
   const handlePrevPage = () => setCurrentPage((p) => Math.max(1, p - 1));
   const handleNextPage = () => {
@@ -367,7 +361,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
   const paginationVisibility = shouldShowPagination(fileType, fileName, totalPages, isLoading, false);
   const hasError = !isLoading && !!error;
   const hasPreviewError = !isLoading && !!previewError;
-  const hasDownloadableFile = Boolean(fileUrl || fileBlob || rangeTransport);
+  const hasDownloadableFile = Boolean(fileUrl || fileBlob || rangeSource);
   const headerTitle = recordDetails?.record.recordName || fileName || t('recordView.loading');
   const handleFullscreenToggle = async () => {
     const el = previewHostRef.current;
@@ -761,7 +755,7 @@ export function RecordViewShell({ recordId }: RecordViewShellProps) {
                   fileName={fileName}
                   fileType={fileType}
                   fileBlob={fileBlob}
-                  rangeTransport={rangeTransport}
+                  rangeSource={rangeSource}
                   webUrl={webUrl}
                   pagination={paginationControls}
                   citations={sharedCitation ? [sharedCitation] : undefined}

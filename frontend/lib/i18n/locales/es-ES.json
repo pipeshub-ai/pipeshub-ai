@@ -5574,6 +5574,7 @@
         "other": "{{name}} se ha añadido, pero aún no funciona. Abajo verás por qué.",
         "dismiss": "Listo"
       },
+      "unavailable": "Los servidores MCP no están disponibles temporalmente porque no se puede acceder al almacén de ajustes. No se ha cambiado nada. Vuelve a intentarlo en un momento.",
       "searchYourServers": "Buscar en tus servidores",
       "categories": {
         "communication": "Comunicación",
@@ -6623,7 +6624,9 @@
         "previewCut": "Se muestran los primeros 200 KB. Descarga el archivo para verlo entero.",
         "previewError": "No se ha podido abrir el archivo",
         "removeTitle": "¿Eliminar {{path}}?",
-        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan."
+        "removeBody": "Esto quita {{path}} de la habilidad. Las versiones anteriores del historial de la habilidad lo conservan.",
+        "downloadWarnTitle": "¿Descargar {{path}}?",
+        "downloadAnyway": "Descargar"
       },
       "versions": {
         "empty": "Todavía no hay historial de versiones.",
@@ -6651,6 +6654,7 @@
         "preview": "Vista previa",
         "previewError": "No se ha podido previsualizar esta skill",
         "confirmImport": "Importar Skill",
+        "confirmWithoutRefused": "Importar sin estos archivos",
         "source": "Origen: {{source}}",
         "nameHint": "En minúsculas y con guiones. Cámbielo si el nombre original ya corresponde a una skill integrada (por ejemplo, pptx).",
         "nameInvalid": "El nombre solo puede contener letras minúsculas, números y guiones simples.",
@@ -6658,10 +6662,9 @@
         "resourceCount_one": "{{count}} recurso",
         "resourceCount_other": "{{count}} recursos",
         "resourceCount_many": "{{count}} de recursos",
-        "skippedBinary_one": "No se ha importado {{count}} archivo. Consulta las advertencias.",
-        "skippedBinary_many": "No se han importado {{count}} de archivos. Consulta las advertencias.",
-        "skippedBinary_other": "No se han importado {{count}} archivos. Consulta las advertencias.",
-        "filesLabel": "Archivos del paquete"
+        "filesLabel": "Archivos del paquete",
+        "refusedTitle": "Archivos que no se pueden importar",
+        "refusedNote": "No se importa nada a menos que importes la habilidad sin estos archivos."
       },
       "candidates": {
         "title": "Skills candidatas pendientes",
@@ -6694,16 +6697,29 @@
         "sampleArguments": "Argumentos de ejemplo",
         "tryIt": "Probar",
         "saveFirst": "Guarda los cambios para probarlos.",
-        "share": "Quién puede usarlo",
-        "shareDescription": "Un comando compartido aparece en el menú / de todas las personas con las que se comparte, con el nombre de su autor.",
-        "sharePersonal": "Solo tú",
-        "shareTeam": "Equipo: {{team}}",
-        "shareOrg": "Todos en tu organización",
-        "shareError": "Guardado, pero no se pudo compartir el comando. Vuelve a intentarlo.",
         "problemShadowed": "Oculto por el comando integrado /{{name}}. Cámbiale el nombre para usarlo.",
         "shadowedTitle": "Algunos comandos están ocultos por comandos integrados",
         "shadowedBody": "PipesHub ahora tiene comandos integrados con estos nombres, por lo que se ejecuta el integrado. Cámbiales el nombre para usarlos:",
         "shadowedDismiss": "Entendido"
+      },
+      "sharing": {
+        "title": "Compartir {{name}}",
+        "share": "Compartir",
+        "owner": "Propietario",
+        "editor": "Editor",
+        "editorDescription": "Puede cambiar su contenido y sus archivos",
+        "viewer": "Lector",
+        "viewerDescription": "Puede leerla y usarla",
+        "org": "Todos en tu organización",
+        "orgDescription": "Permite que todos en la organización encuentren y usen esta habilidad.",
+        "orgOff": "Sin acceso",
+        "orgError": "No se pudo cambiar el acceso de la organización. Inténtalo de nuevo.",
+        "sharedBy": "Compartida por {{author}} · {{role}}",
+        "formerMember": "un antiguo miembro",
+        "viewerReadOnly": "{{author}} la compartió contigo para leerla y usarla. Solo su propietario o un editor pueden cambiarla.",
+        "editorNotice": "{{author}} la compartió contigo como editor. Solo su propietario puede compartirla o eliminarla.",
+        "filterAll": "Todas",
+        "filterShared": "Compartidas conmigo"
       },
       "scan": {
         "findingsTitle": "Qué encontró el analizador",
@@ -8406,6 +8422,7 @@
     "somethingWentWrong": "Algo salió mal",
     "serverBusy": "El servidor está ocupado",
     "connectedServiceProblem": "Problema con un servicio conectado",
+    "settingsUnreadable": "No se pueden leer los ajustes guardados",
     "accessDeniedDescription": "No tienes permiso para hacer esto. Pide acceso al administrador de tu espacio de trabajo.",
     "invalidRequestDescription": "Algunos datos no son válidos. Revísalos e inténtalo de nuevo.",
     "notFoundDescription": "Puede que se haya movido o eliminado. Actualiza la página e inténtalo de nuevo.",
@@ -9108,6 +9125,30 @@
     "fileTooLarge": "Cada archivo debe ser de 5 MB o menos.",
     "tooManyFiles": "Puedes adjuntar hasta 5 archivos.",
     "filesTotalTooLarge": "Los archivos pueden ocupar hasta 8 MB en total."
+  },
+  "storedSettings": {
+    "unreadable": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Es probable que la SECRET_KEY del servidor no sea la misma con la que se guardó: restaura esa clave para recuperarla.",
+    "unreadableMember": "Esta configuración está guardada, pero no se puede leer, así que no se ha cambiado nada. Pide a tu administrador que revise la SECRET_KEY del servidor.",
+    "conflict": "Otra persona ha cambiado esto. Vuelve a cargar e inténtalo de nuevo.",
+    "badge": "No se puede leer",
+    "replace": "Reemplazar la configuración guardada",
+    "replaceHint": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a introducir todos los valores secretos, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacing": "Estás reemplazando la configuración guardada. Vuelve a introducir todos los valores secretos obligatorios, porque los antiguos no se pueden leer.",
+    "replaceHintNoSecrets": "¿No puedes restaurar la clave? Reemplaza la configuración: vuelves a elegir cada ajuste, los valores antiguos se sobrescriben para siempre y el registro de auditoría lo anota.",
+    "replacingNoSecrets": "Estás reemplazando la configuración guardada. Revisa cada ajuste antes de guardar, porque los valores antiguos no se pueden leer.",
+    "replaceRequired": "Obligatorio para reemplazar la configuración guardada",
+    "replacePickType": "Elige la acción que quieres volver a configurar.",
+    "replacePickTypePlaceholder": "Elegir una acción",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "¿No puedes restaurar la clave? Elimina los servidores que no se pueden leer y vuelve a añadirlos. También se eliminan sus credenciales, y el registro de auditoría anota cada eliminación.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "Se eliminó {{count}} servidor que no se podía leer. Vuelve a añadirlo para usarlo.",
+    "deletedUnreadable_many": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadable_other": "Se eliminaron {{count}} servidores que no se podían leer. Vuelve a añadirlos para usarlos.",
+    "deletedUnreadableAgents_one": "{{count}} agente perdió un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a este agente:",
+    "deletedUnreadableAgents_many": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "deletedUnreadableAgents_other": "{{count}} agentes perdieron un servidor eliminado. Vuelve a añadir el servidor y después conéctalo a estos agentes:",
+    "dismiss": "Dismiss"
   },
   "aiAccounts": {
     "common": {

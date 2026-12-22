@@ -70,6 +70,7 @@ export { FeedbackDislikeExtras } from '@/app/(main)/chat/components/message-area
 export type { FeedbackDislikeExtrasProps } from '@/app/(main)/chat/components/message-area/feedback-dislike-extras';
 // An extra chat filter panel tab and footer content, and the composer's pill row (OSS: none; the pills as they are)
 export { useFilterPanelExtraTab, FilterPanelFooterExtras, AgentPanelFooterExtras } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
+export { AgentMcpTabNotice } from '@/app/(main)/chat/components/chat-panel/expansion-panels/agent-mcp-tab-notice';
 export type { FilterPanelExtraTab, FilterPanelExtrasProps } from '@/app/(main)/chat/components/chat-panel/expansion-panels/filter-panel-extras';
 // More groups of results in the composer's Filters popover, beside People (OSS: none)
 export { useComposerFilterGroups } from '@/app/(main)/chat/components/composer-filters/filter-groups';

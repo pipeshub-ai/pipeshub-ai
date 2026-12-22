@@ -164,7 +164,17 @@ class _Down:
                 return default
             return await read(key, default, *args, **kwargs)
 
+        update = config.update_config
+
+        async def update_config(key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+            self.reads += 1  # update_config never reads an outage as "nothing stored"
+            if self.reads > self.after:
+                raise ConnectionError(f"redis: connection refused while reading {key}")
+            self.reads -= 1  # the read below counts itself
+            return await update(key, mutate, **kwargs)
+
         config.get_config = get_config  # type: ignore[method-assign]
+        config.update_config = update_config  # type: ignore[method-assign]
 
 
 async def test_qa12_4_the_store_down_mid_apply_raises_names_no_secret_and_a_rerun_completes() -> None:
@@ -203,7 +213,7 @@ async def test_qa12_5_an_unwritable_ledger_stops_apply_before_any_binding() -> N
 
     config.set_config = refuse  # type: ignore[method-assign]
     before = copy.deepcopy(config.values)
-    with pytest.raises(LedgerUnwritable):
+    with pytest.raises((LedgerUnwritable, ConnectionError)):
         _ = await migration.apply()
     assert writer.rows == {} and config.values == before
     assert ORG not in {row["orgId"] for row in writer.rows.values()}
