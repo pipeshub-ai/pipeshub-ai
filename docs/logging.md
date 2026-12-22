@@ -389,6 +389,11 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
 failed run's exception is logged once there; `SyncTaskManager` then logs it at DEBUG (`task.failed`).
+A run that went on past parts of the source it could not read fails with the class of what it skipped: the source's
+(a Graph 403 is `forbidden`; a part given only a reason, such as "unreadable", takes the class of the error behind it
+when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
+or `internal` once a part failed in our own code or was given a reason with neither. Only
+`internal` is an ERROR. SharePoint's `SyncHealth` does this.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.

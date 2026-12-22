@@ -13,6 +13,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.registry.filters import IndexingFilterKey
 from app.connectors.core.work_periods import (
     RELEASED,
     UNRELEASED,
@@ -115,6 +116,7 @@ class MilestonesSync:
                     c.data_entities_processor, periods,
                     connector_name=Connectors(c.connector_name), connector_id=c.connector_id,
                     group_external_id=group_id, group_type=RecordGroupType.PROJECT,
+                    indexing_off=bool(c.indexing_filters) and not c.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
                 self.logger.info(
                     "Milestones of %s: %s new, %s updated, %s unchanged",
