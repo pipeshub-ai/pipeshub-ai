@@ -711,6 +711,8 @@ _LEADS_INTO_NAME = _FILLER_WORDS | frozenset(
     "those its their our your my his her which who while where when if not both either into like over between "
     "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces".split()
 )
+# Words that make a label a clause of the answer rather than a title: "Travel is not reimbursable".
+_CLAUSE_WORDS = _LEADS_INTO_NAME - _FILLER_WORDS
 # What a document is, singular as `_name_words` gives it: "FDA guidance" names fda.gov whatever the page's title.
 _DOCUMENT_WORDS = frozenset(
     "article book database doc document file fact faq guidance guide guideline information label manual note notice "
@@ -719,13 +721,15 @@ _DOCUMENT_WORDS = frozenset(
 _SITE_SUFFIXES = frozenset("www com org net gov edu int eu co uk io".split())
 _WORD_RE = re.compile(r'\w+')
 # "NW-118", "report-q3.pdf": the answer itself rather than a label for where it came from.
-_IDENTIFIER_TEXT_RE = re.compile(r'\S*\d\S*|\S(?:.*\S)?\.[A-Za-z][A-Za-z0-9]{1,4}')
+_IDENTIFIER_TEXT_RE = re.compile(r'\S*\d\S*|\S(?:.*\S)?\.[A-Za-z][A-Za-z0-9]{0,4}')
 _TRAILING_BADGES_RE = re.compile(rf'(?:\s*{_CITATION_BADGE})+\s*$', re.IGNORECASE)
 _LIST_MARKER_RE = re.compile(r'[\s#>*+-]*\w{1,3}[.)]')
 _ABBREVIATION_END_RE = re.compile(r'\b(?:e\.g|i\.e|etc|vs|cf|no|nos|sec|art|fig|dr|mr|mrs|ms|st)\.$', re.IGNORECASE)
 _SENTENCE_END = ('.', '!', '。')
 # What follows a link that closes its sentence, line or table cell, or that another link follows.
 _AFTER_LABEL_RE = re.compile(r'[ \t]*(?:$|[\n.,;)|\[])')
+# The same after a finished sentence, without the comma: "[Travel policy](ref1), however, …" opens the next one.
+_ENDS_AFTER_SENTENCE_RE = re.compile(r'[ \t]*(?:$|[\n.;)|\[])')
 _NEXT_SENTENCE_RE = re.compile(r'[ \t]+[A-Z]')
 # A capitalised word that only opens a sentence, so the label before it cannot be that sentence's subject.
 _SENTENCE_OPENER_RE = re.compile(
@@ -750,6 +754,20 @@ def _source_words(citation: dict[str, Any]) -> frozenset[str]:
     return frozenset(words)
 
 
+def _names_only_source(kept: str, source_words: Collection[str]) -> bool:
+    """Whether ``kept`` reads as the source's name and nothing the answer says: its words, up to a first comma or
+    colon, are the source's own or kinds of document ("FDA guidance"), and what follows reads as more of a title
+    ("FDA guidance, scope and status"), not a clause ("Travel is not reimbursable")."""
+    split = re.search(r'[,:]', kept)
+    head, rest = (kept[:split.start()], kept[split.end():]) if split else (kept, '')
+    head_words = set(_name_words(head))
+    return (
+        bool(head_words)
+        and set(source_words) >= head_words - _DOCUMENT_WORDS
+        and not any(word in _CLAUSE_WORDS for word in _WORD_RE.findall(rest.lower()))
+    )
+
+
 def _source_label_as_shown(kept: str, written: str, following: str, source_words: Collection[str]) -> str:
     """``kept`` as the sentence can carry it when it only names the cited source.
 
@@ -759,7 +777,12 @@ def _source_label_as_shown(kept: str, written: str, following: str, source_words
     need it. Text that is part of the sentence, or does not name the source, stays as written.
     """
     words = _name_words(kept)
-    if not words or words[0] not in source_words or _IDENTIFIER_TEXT_RE.fullmatch(kept):
+    if (
+        not words
+        or words[0] not in source_words
+        or not _names_only_source(kept, source_words)
+        or _IDENTIFIER_TEXT_RE.fullmatch(kept)
+    ):
         return kept
     before_badges = _TRAILING_BADGES_RE.sub('', written)
     line = before_badges.rsplit('\n', 1)[-1].rstrip(' \t*_"”’\'')
@@ -767,7 +790,7 @@ def _source_label_as_shown(kept: str, written: str, following: str, source_words
         return kept
     closes = _AFTER_LABEL_RE.match(following)
     if line.endswith(_SENTENCE_END):
-        if closes or _SENTENCE_OPENER_RE.match(following):
+        if _ENDS_AFTER_SENTENCE_RE.match(following) or _SENTENCE_OPENER_RE.match(following):
             return ''
         return f"({kept})" if _NEXT_SENTENCE_RE.match(following) else kept
     last_word = re.search(r'\w+[)%]?$', line)
@@ -777,7 +800,6 @@ def _source_label_as_shown(kept: str, written: str, following: str, source_words
         and before_badges == written
         and written[-1:].isspace()
         and last_word.group().lower() not in _LEADS_INTO_NAME
-        and source_words >= set(words) - _DOCUMENT_WORDS
     ):
         return f"({kept})"
     return kept

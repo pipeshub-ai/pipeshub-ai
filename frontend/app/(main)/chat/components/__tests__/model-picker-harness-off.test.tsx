@@ -19,6 +19,7 @@ import { ASSISTANT_CTX, useChatStore } from '@/chat/store';
 import { ModelSelectorPanel } from '../chat-panel/expansion-panels/model-selector/model-selector-panel';
 
 const ORG_OFF = { useHarness: false, harnessMajor: 1, reason: 'org_disabled', resumeInFlightRuns: false, harnessOn: false };
+const PAUSED = { useHarness: false, harnessMajor: 1, reason: 'kill_switch', resumeInFlightRuns: false, harnessOn: true };
 
 const open = async () => {
   render(<Theme><ModelSelectorPanel selectedModel={null} onModelSelect={vi.fn()} /></Theme>);
@@ -34,14 +35,17 @@ describe('model picker: which models are limited', () => {
     }));
   });
 
-  it('is not asked when the server has the harness off', async () => {
-    useFeatureFlagsStore.setState({ flags: {}, readFailed: false, agentHarness: null });
+  it.each([
+    ['the server has the harness off', { flags: {}, readFailed: false, agentHarness: null }],
+    ['the org has its switch off', { flags: {}, readFailed: false, agentHarness: ORG_OFF }],
+  ])('is not asked when %s', async (_name, state) => {
+    useFeatureFlagsStore.setState(state);
     await open();
     expect(ask).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['the org has its switch off', { flags: {}, readFailed: false, agentHarness: ORG_OFF }],
+    ['the harness is on for the org but paused', { flags: {}, readFailed: false, agentHarness: PAUSED }],
     ['the flags are not loaded yet', { flags: null, readFailed: false, agentHarness: null }],
     ['the flags could not be read', { flags: {}, readFailed: true, agentHarness: null }],
   ])('is asked when %s', async (_name, state) => {

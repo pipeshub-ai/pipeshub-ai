@@ -89,6 +89,16 @@ def test_before_a_next_sentence_the_name_goes_in_brackets() -> None:
         ("The owner is new. [Lena Fischer](ref1)", (TRAVEL,), "The owner is new. Lena Fischer [1]"),
         ("Who approves it? [Travel policy owner](ref1)", (TRAVEL,), "Who approves it? Travel policy owner [1]"),
         ("Some rules, e.g. [Travel policy](ref1)", (TRAVEL,), "Some rules, e.g. Travel policy [1]"),
+        # The answer, starting with a word of the source's name.
+        ("Please note this. [Travel is not reimbursable](ref1).", (TRAVEL,), "Please note this. Travel is not reimbursable [1]."),
+        ("Note this. [Travel policy, not the handbook, applies](ref1).", (TRAVEL,),
+         "Note this. Travel policy, not the handbook, applies [1]."),
+        # The subject of the next sentence, a clause after it.
+        ("It changed. [Travel policy](ref1), however, still sets the limits.", (TRAVEL,),
+         "It changed. Travel policy [1], however, still sets the limits."),
+        # A file name with a one-letter extension.
+        ("One file matches. [main.c](ref1)", ({"title": "main.c", "url": "https://app.test/record/r4/preview", "internal": True},),
+         "One file matches. main.c [1]"),
     ],
 )
 def test_text_the_answer_needs_stays_as_written(text: str, sources: tuple[dict[str, Any], ...], shown: str) -> None:

@@ -38,7 +38,7 @@ import {
   type ReasoningEffort,
 } from '@/chat/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
-import { selectFeatureFlagsKnown, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { selectAgentHarnessOn, selectFeatureFlagsKnown, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { ModelSelectorExtraOptions, modelUnavailableReasons } from '@/config';
 import { CompareToggle, useCompareAvailable } from '@/chat/compare/components/compare-picker-toggle';
 import { useCompareStore } from '@/chat/compare/compare-store';
@@ -152,8 +152,9 @@ export function ModelSelectorPanel({
   // G-41 and the edition's reasons: models the person may not pick here, shown as unavailable.
   const [unavailable, setUnavailable] = useState<UnavailableModels>(() => ({ group: new Set(), reasons: new Map() }));
 
-  // The server read its flags and has the harness off: it does not serve which models are limited.
-  const limitsNotServed = useFeatureFlagsStore((s) => selectFeatureFlagsKnown(s) && s.agentHarness === null);
+  // The server read its flags and has the harness off, on the install or for this org: its namespace guard answers
+  // 404 for which models are limited.
+  const limitsNotServed = useFeatureFlagsStore((s) => selectFeatureFlagsKnown(s) && !selectAgentHarnessOn(s));
   useEffect(() => {
     if (limitsNotServed) return;
     let cancelled = false;

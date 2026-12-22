@@ -18,6 +18,10 @@ PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
         ("The <b>best</b>  plan\n today", "The best plan today"),
         ("How List<String> differs from List<Integer>", "How List<String> differs from List<Integer>"),
         ("Effect at p < 0.05 and x > 3", "Effect at p < 0.05 and x > 3"),
+        ("H<sub>2</sub>O and COVID-<b>19</b>", "H2O and COVID-19"),
+        ("HTML <b> vs <strong>", "HTML <b> vs <strong>"),
+        ("<p>First</p><p>Second</p> line<br>two<br />three", "First Second line two three"),
+        ("<b>Bold <i>and</i> more</b>", "Bold and more"),
         ("", ""),
     ],
 )
