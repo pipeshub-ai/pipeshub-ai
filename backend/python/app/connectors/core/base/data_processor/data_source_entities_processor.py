@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Literal, NamedTuple, Optional, overload
 
 from app import platform_events
 from app.config import file_types
@@ -151,6 +151,7 @@ from app.modules.indexing.record_diagnostics import (
     WriteKind,
 )
 from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.modules.record_metadata.projection import clear_projection
 from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
@@ -197,6 +198,7 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
+from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -480,6 +482,18 @@ def _edge_group(edge: dict, end: str) -> str | None:
         return ref.split("/", 1)[1]
     side = end.lstrip("_")
     return str(edge[f"{side}_id"]) if edge.get(f"{side}_collection") == groups and edge.get(f"{side}_id") else None
+
+
+class SavedRecords(NamedTuple):
+    """What ``on_new_records(..., report=True)`` did with the records it was given.
+
+    ``saved``: written, or found already up to date. ``quarantined``: ids of the records the schema
+    refused, which a re-run refuses again. A record in neither was skipped (in the trash, owned
+    elsewhere, not content).
+    """
+
+    saved: list[Record]
+    quarantined: list[str]
 
 
 class ParentPlacement(NamedTuple):
@@ -4394,6 +4408,24 @@ class DataSourceEntitiesProcessor:
             record.id, error.collection,
         )
 
+    @overload
+    async def on_new_records(
+        self,
+        records_with_permissions: list[tuple[Record, list[Permission]]],
+        *,
+        replace_permissions: bool = ...,
+        report: Literal[False] = ...,
+    ) -> list[Record]: ...
+
+    @overload
+    async def on_new_records(
+        self,
+        records_with_permissions: list[tuple[Record, list[Permission]]],
+        *,
+        replace_permissions: bool = ...,
+        report: Literal[True],
+    ) -> SavedRecords: ...
+
     # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
     @retry_on_deadlock(timeout_attempts=1)
     async def on_new_records(
@@ -4401,17 +4433,27 @@ class DataSourceEntitiesProcessor:
         records_with_permissions: list[tuple[Record, list[Permission]]],
         *,
         replace_permissions: bool = False,
-    ) -> list[Record]:
+        report: bool = False,
+    ) -> list[Record] | SavedRecords:
         """Returns the records it saved: written, or found already up to date. A record it
         quarantined (schema rejection) or skipped (in the trash, owned elsewhere, not content)
-        is left out, so a caller that removes what a record replaces keeps it for those."""
+        is left out, so a caller that removes what a record replaces keeps it for those.
+
+        With ``report``, returns ``SavedRecords``, which also names the quarantined records: a
+        caller that must not keep serving what such a record would have replaced can tell it from
+        one skipped on purpose."""
         # Records this attempt committed or quarantined: the rest count failed if it fails for good.
         settled = 0
         saved: list[Record] = []
+        quarantined: list[str] = []
+
+        def answer() -> list[Record] | SavedRecords:
+            return SavedRecords(saved, quarantined) if report else saved
+
         try:
             if not records_with_permissions:
                 self.logger.warning("on_new_records received an empty list; skipping processing.")
-                return saved
+                return answer()
 
             narrowed_connectors: set[str] = set()
             # After a timeout the rest of the call goes in the halved slices: smaller transactions hold fewer
@@ -4437,6 +4479,7 @@ class DataSourceEntitiesProcessor:
                 except SchemaValidationError as e:
                     if len(batch_slice) == 1:
                         self._quarantine_record(batch_slice[0][0], e)
+                        quarantined.append(batch_slice[0][0].id)
                         settled += 1
                         start += 1
                         retried = False
@@ -4468,7 +4511,7 @@ class DataSourceEntitiesProcessor:
                 *written_slice, published = written
                 saved.extend(written_slice[0])
                 await self._after_slice_committed(*written_slice, published=published)
-            return saved
+            return answer()
         except Exception as e:
             if not will_retry(self, e):
                 # A retry re-runs the whole call, so after a partial commit this also counts
@@ -5413,6 +5456,27 @@ class DataSourceEntitiesProcessor:
         # A record that was never indexed has no deleteRecord event, but has a title point.
         await self._publish_record_titles(deletes=[(record_id, existing.get("connectorId") or None)])
         return False
+
+    async def clear_projected_properties(self, record_ids: list[str]) -> int:
+        """Drop the projected property values of records a connector rewrote while their source time stayed put.
+
+        Their projection still reads as current, so neither indexing nor the sweep would replace what an older
+        connector version projected; once cleared the sweep projects them again from the stored record
+        (``projection.clear_projection``). Returns how many held a projection. Raises on a failed read or write.
+        """
+        graph_provider = getattr(self.data_store_provider, "graph_provider", None)
+        if graph_provider is None or not record_ids:
+            return 0
+        docs = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", list(dict.fromkeys(record_ids)), raise_on_error=True,
+        )
+        cleared = 0
+        for doc in docs or []:
+            if await clear_projection(graph_provider, doc):
+                cleared += 1
+        if cleared:
+            log_event(self.logger, "record_projection.cleared", cleared_count=cleared, record_count=len(record_ids))
+        return cleared
 
     async def _remember_deleted_code_files(self, records: list[dict] | list[str]) -> None:
         """Keep what each code file about to be deleted defined, so the edge build
@@ -6965,6 +7029,28 @@ class DataSourceEntitiesProcessor:
             if authenticated_by else None
         )
         return authenticated_by, user or {}
+
+    async def get_linked_source_user_id(self, connector_id: str, created_by: str | None) -> str | None:
+        """The source account id (``sourceUserId`` of its user-app relation) of the account this connector's
+        ``authenticatedAs`` link points at; None when there is no link or the account carries no id. A failed read
+        raises: a caller decides from it whether the credentials moved."""
+        async with self.data_store_provider.transaction() as tx_store:
+            _, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+            key = authenticator.get("_key") or authenticator.get("id")
+            if not key:
+                return None
+            links = [e for e in await tx_store.get_edges_from_node(
+                f"{CollectionNames.USERS.value}/{key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
+            ) if e.get("connectorId") == connector_id]
+            if not links:
+                return None
+            target = str(links[0].get("_to") or "").split("/", 1)[-1]
+            relation = await tx_store.get_edge(
+                target, CollectionNames.USERS.value, connector_id, CollectionNames.APPS.value,
+                CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+            ) if target else None
+        source_user_id = (relation or {}).get("sourceUserId")
+        return str(source_user_id) if source_user_id not in (None, "") else None
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
         """The user document of whoever authenticated this connector; empty when there is none."""
@@ -9138,31 +9224,8 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             await tx_store.ensure_team_app_edge(connector_id, self.org_id)
 
-    @retry_on_deadlock()
-    async def open_app_to_org_team(self, connector_id: str) -> bool:
-        """Let the org's All team through the connector gate, for content the source opens to everyone, and say whether
-        the edge is there afterwards (an org without its All team gets none). Until then the gate alone kept every
-        user the connector does not link away from grants still naming them (left from before withdrawals took them),
-        so those grants go first, in one statement that checks the link (``remove_unlinked_user_access_to_connector``):
-        deactivated users and guests are included, and a user linked meanwhile keeps theirs. Every call removes them
-        again, gate open or not, so a pass that missed some is made good."""
-        if await self.skips_permission_writes(connector_id):
-            return False
-        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
-            await tx_store.remove_unlinked_user_access_to_connector(connector_id)
-            await tx_store.ensure_team_app_edge(connector_id, self.org_id)
-        return await self.org_team_app_edge_exists(connector_id)
-
-    async def org_team_app_edge_exists(self, connector_id: str) -> bool:
-        """Whether the org's All team passes the connector gate now. A failed read raises."""
-        async with self.data_store_provider.transaction() as tx_store:
-            return bool(await tx_store.get_edge(
-                f"all_{self.org_id}", CollectionNames.TEAMS.value, connector_id, CollectionNames.APPS.value,
-                CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
-            ))
-
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
-        """Undo ``open_app_to_org_team``: the org's members pass the gate again only through their own links."""
+        """Take the org's All team off the connector gate: its members pass it again only through their own links."""
         if await self.skips_permission_writes(connector_id):
             return
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
