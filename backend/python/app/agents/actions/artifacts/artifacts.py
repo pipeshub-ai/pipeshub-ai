@@ -684,6 +684,7 @@ class ArtifactManager:
         try:
             outside = await ids_outside_scope(
                 self.chat_state, graph_provider, self.chat_state.get("user_id", ""), org_id, [record_id],
+                with_dates=True,
             )
         except Exception as exc:
             log_failure(logger, "artifact.download_url.failed", exc, record_id=record_id, step="scope", include_error_text=False)

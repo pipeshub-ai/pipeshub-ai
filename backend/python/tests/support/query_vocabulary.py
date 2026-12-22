@@ -389,9 +389,23 @@ def _module_binding(path: Path | None, name: str) -> tuple[bool, ast.AST | None]
     return False, None
 
 
+# What the analysis asks of a whole module, worked out once per tree: its source text (``ast.unparse`` of a 30,000-line provider is seconds) and the
+# names some function declares ``global``. Asked again for every constant and class attribute a statement names, these were the scan's whole cost. The
+# tree is kept beside its facts, so its id cannot be taken by another tree.
+_MODULE_FACTS: dict[int, tuple[ast.Module, str, frozenset[str]]] = {}
+
+
+def _module_facts(tree: ast.Module) -> tuple[str, frozenset[str]]:
+    hit = _MODULE_FACTS.get(id(tree))
+    if hit is None or hit[0] is not tree:
+        globals_ = frozenset(name for n in ast.walk(tree) if isinstance(n, ast.Global) for name in n.names)
+        hit = _MODULE_FACTS[id(tree)] = (tree, ast.unparse(tree), globals_)
+    return hit[1], hit[2]
+
+
 def _declared_global(tree: ast.Module, name: str) -> bool:
     """Whether some function declares ``global NAME`` (so it can rebind the module-level name)."""
-    return any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(tree))
+    return name in _module_facts(tree)[1]
 
 
 def _targets_of_stmt(n: ast.AST) -> set[str]:
@@ -409,7 +423,7 @@ def _closed_class_constant(attr: str, scope: _Scope, seen: frozenset[Any], depth
     """``self.ATTR``: assigned exactly once in a class body of this file, to a closed expression, and never reassigned through an instance or the class."""
     classes = [c for c in ast.walk(scope.tree) if isinstance(c, ast.ClassDef)]
     found = [n for c in classes for n in c.body if isinstance(n, (ast.Assign, ast.AnnAssign)) and attr in _targets_of_stmt(n)]
-    src = ast.unparse(scope.tree)
+    src = _module_facts(scope.tree)[0]
     rebound = bool(re.search(rf"\b(?:self|cls|\w+)\.{re.escape(attr)}\s*(?:[+\-|]?=(?!=)|\.(?:append|extend|update|add|pop|clear)\()", src))
     if not found and not rebound:
         # defined on a base class in another file: exactly one class-body definition in the whole application
@@ -440,7 +454,7 @@ def _closed_constant(name: str, scope: _Scope, seen: frozenset[Any], depth: int)
 def _module_binding_in(scope: _Scope, name: str) -> tuple[bool, ast.AST | None]:
     local = [n for n in scope.tree.body if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and name in _targets_of_stmt(n)]
     if local:  # defined in this very file: its text is not necessarily an application file (a probe's source), so check it directly
-        src = ast.unparse(scope.tree)
+        src = _module_facts(scope.tree)[0]
         mutated = bool(re.search(_MUTATION.pattern.replace("{name}", re.escape(name)), src)) or _declared_global(scope.tree, name)
         once = len(local) == 1 and isinstance(local[0], (ast.Assign, ast.AnnAssign)) and not mutated
         return once, (local[0].value if isinstance(local[0], (ast.Assign, ast.AnnAssign)) else None)
@@ -500,6 +514,7 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
     calls = _calls_of(fn.name)
     if not calls:
         return False
+    checked = False
     for call, caller, path in calls:
         if any(isinstance(a, ast.Starred) for a in call.args) or any(k.arg is None for k in call.keywords):
             return False
@@ -509,13 +524,48 @@ def _closed_param(fn: ast.AST | None, name: str, seen: frozenset[Any], depth: in
             passed = call.args[positional.index(name) - offset]
         else:
             passed = next((k.value for k in call.keywords if k.arg == name), None)
+        if _hands_on_unchanged(call, caller, fn, name, passed):
+            continue  # an override passing this parameter on to the method it overrides: its callers are among these calls
+        checked = True
         scope = _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), caller)
         if passed is not None:
             if not _closed(passed, scope, seen, depth + 1):
                 return False
         elif defaults.get(name) is None or not _closed(defaults[name], _Scope(_tree(path) or ast.Module(body=[], type_ignores=[]), None), seen, depth + 1):
             return False
-    return True
+    return checked  # only hand-ons: nothing outside them passes a value, so nothing proves it
+
+
+def _hands_on_unchanged(call: ast.Call, caller: ast.AST | None, fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
+                        passed: ast.AST | None) -> bool:
+    """Whether ``call`` is ``super().f(...)`` in an override of the same name that passes its own ``name`` parameter, unwritten, for the
+    same parameter in the same place, with no default of its own (or the same literal). The override is reached only by calls of that name, which are the calls being checked, and they
+    bind the same argument to it. Only ``super()`` counts: a function that merely shares the name (a route handler calling a provider
+    method) is called by its framework, not by these calls. A parameter taken in another place is not skipped either."""
+    via_super = (isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Call)
+                 and isinstance(call.func.value.func, ast.Name) and call.func.value.func.id == "super")
+    if not via_super or not isinstance(passed, ast.Name) or passed.id != name or not isinstance(caller, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    if caller.name != fn.name or caller is fn or _writes_loops(caller, name):
+        return False
+
+    def place(f: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str, int]:
+        positional = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
+        if name in positional:
+            return ("positional", positional.index(name))
+        return ("keyword", 0) if name in (a.arg for a in f.args.kwonlyargs) else ("absent", 0)
+
+    def default(f: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST | None:
+        positional = [a.arg for a in (*f.args.posonlyargs, *f.args.args)]
+        return {**dict(zip(reversed(positional), reversed(f.args.defaults), strict=False)),
+                **{a.arg: d for a, d in zip(f.args.kwonlyargs, f.args.kw_defaults, strict=True) if d is not None}}.get(name)
+
+    # A call that leaves the argument out gets the override's default, not the one checked for ``fn``: the override has none, or the
+    # same literal (a name could mean something else where the override is defined).
+    own, base = default(caller), default(fn)
+    same_default = own is None or (isinstance(own, ast.Constant) and isinstance(base, ast.Constant) and type(own.value) is type(base.value)
+                                   and own.value == base.value)
+    return place(caller) == place(fn) != ("absent", 0) and same_default
 
 
 def _closed_call(call: ast.Call, scope: _Scope, seen: frozenset[Any], depth: int) -> bool:

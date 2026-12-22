@@ -307,6 +307,11 @@ export interface ExecutionStore {
    */
   sweep(limit: number, transcripts?: SweptTranscripts): Promise<number>;
   /**
+   * APPROVAL-DEADLINE: runs whose approval wait passed with nobody deciding (`approvalWaitExpired`), across orgs,
+   * oldest deadline first. A read: the caller expires each approval through `control`.
+   */
+  approvalWaitsDue(limit: number): Promise<HarnessRun[]>;
+  /**
    * Interactive root runs (no schedule trigger, no parent) still queued with
    * no attempt counted, claimable and unchanged for `ageMs` (DB time), oldest
    * first (UX3). The age counts from the later of the last change and
@@ -315,6 +320,15 @@ export interface ExecutionStore {
    * to release, not this.
    */
   unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]>;
+  /**
+   * Runs still held for their admitted-history check: queued, never attempted, with a `notBefore` at least
+   * `minHoldMs` past their admission (a hold, never a real wait), admitted `ageMs` or more ago (DB time), oldest first.
+   */
+  heldRuns(
+    minHoldMs: number,
+    ageMs: number,
+    limit: number,
+  ): Promise<HarnessRun[]>;
   /**
    * Inline runs still queued `tClaimMs` after they became claimable become
    * dispatched, with a `run_ready` wake hint. Returns runs promoted.

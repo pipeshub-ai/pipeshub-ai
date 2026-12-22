@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlsplit
@@ -69,19 +69,21 @@ async def _black_hole() -> AsyncIterator[int]:
         server.close()
 
 
-def _free_port() -> int:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
+@contextmanager
+def _refusing_port() -> Iterator[int]:
+    """A port bound and not listening: a connect to it is refused, and no other test can take it meanwhile."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield sock.getsockname()[1]
 
 
-def _config(transport: MCPTransport, url: str, **overrides: Any) -> MCPServerConfig:  # noqa: ANN401
+def _config(
+    transport: MCPTransport, url: str, connect_timeout_seconds: float = _CONNECT_S, **overrides: Any,  # noqa: ANN401
+) -> MCPServerConfig:
     return MCPServerConfig(
         id="inst-bh", org_id="org-1", created_by="u1", name="BlackHole", type_id="custom", transport=transport,
-        url=url, auth_mode=MCPAuthMode.NONE, created_at=0, updated_at=0, connect_timeout_seconds=_CONNECT_S,
-        **overrides,
+        url=url, auth_mode=MCPAuthMode.NONE, created_at=0, updated_at=0,
+        connect_timeout_seconds=connect_timeout_seconds, **overrides,
     )
 
 
@@ -106,8 +108,10 @@ async def test_a_silent_handshake_is_a_timeout(transport: MCPTransport) -> None:
 
 
 async def test_a_refused_connection_stays_unavailable() -> None:
-    with pytest.raises(MCPConnectionError) as caught:
-        await MCPClientManager(_config(MCPTransport.STREAMABLE_HTTP, f"http://127.0.0.1:{_free_port()}/mcp")).open()
+    # A connect budget no loaded runner reaches: the refusal must arrive before it, or the call is rightly a timeout.
+    with _refusing_port() as port, pytest.raises(MCPConnectionError) as caught:
+        config = _config(MCPTransport.STREAMABLE_HTTP, f"http://127.0.0.1:{port}/mcp", connect_timeout_seconds=30)
+        await asyncio.wait_for(MCPClientManager(config).open(), 60)
 
     assert not isinstance(caught.value, TimeoutError)
     assert mcp_error_code(caught.value) == "unavailable"

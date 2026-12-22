@@ -18,7 +18,11 @@ import pytest
 from app.modules.parsers import parse_pool
 from app.modules.parsers.parse_pool import DedicatedPool, ParseWorkerError
 from app.services.resource_governor.kinds import ParseKind, lane_charge_bytes
-from tests.support.presentation_worker_jobs import hold_until, run_out_of_memory
+from tests.support.presentation_worker_jobs import (
+    hold_until,
+    inflate_refused_deck,
+    run_out_of_memory,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -233,6 +237,20 @@ async def test_a_deck_past_its_memory_limit_fails_alone_on_a_fresh_worker(pool: 
     assert await parse_pool.submit_dedicated(DECKS, os.getpid) != before
     container = await parse_pool.submit_dedicated(DECKS, presentation_to_blocks, decks.text_deck(2), CAPS)
     assert container.blocks[0].data == "Slide 1: Title 1"
+
+
+@pytest.mark.asyncio
+async def test_a_deck_whose_inflate_its_memory_limit_refused_fails_alone_on_a_fresh_worker(pool: None) -> None:
+    """The limit can land inside zlib, which reports it as a damaged stream: still the limit, so the worker goes."""
+    from app.services.chat_attachments.presentations import CAPS
+    from tests.support import presentation_decks as decks
+
+    before = await parse_pool.submit_dedicated(DECKS, os.getpid)
+
+    with pytest.raises(MemoryError):
+        await parse_pool.submit_dedicated(DECKS, inflate_refused_deck, decks.text_deck(2), CAPS)
+
+    assert await parse_pool.submit_dedicated(DECKS, os.getpid) != before
 
 
 def test_a_pool_whose_second_lane_cannot_start_stops_the_lanes_that_did() -> None:

@@ -3,6 +3,8 @@ oauth_apps_router = None
 knowledge_hub_service_factory = None
 sharing_router = None 
 agent_sharing_router = None
+# Who a connector is shared with, for the notice of its removal. None: connectors are not shared by name.
+connector_share_user_ids = None
 # Routes mounted ahead of the shared query routers / beside the entity router.
 query_extension_router = None
 entity_extension_router = None
@@ -28,6 +30,11 @@ mcp_runner_settings = None
 # a person may answer for the conversation or for good. None: no layer governs web search or page opening, and every
 # other layer's ask is answered once, as each card asks it.
 layer_ask_answers = None
+# Conditions and aggregates added to find_records, as "package.module:ATTRIBUTE"
+# paths: an internal extension hook, subject to change
+# (``app.modules.retrieval.record_query.extensions``). The default adds
+# ``inside``, the records within a folder or page.
+record_query_extensions: tuple[str, ...] = ("app.modules.retrieval.record_query.inside:INSIDE",)
 # A service account agent's own credentials: any editor of the agent sets them.
 agent_credentials_admin_only = False
 from app.config.redaction import can_reveal_secrets, hide_secrets_by_default
@@ -79,7 +86,9 @@ from app.connectors.api.connector_resolvers import (
     forbid_inherited_oauth_mutation,
     mask_oauth_config_for_response,
     oauth_create_extra_fields,
+    prepare_oauth_app_delete,  # noqa: F401  (re-exported for the router)
     resolve_config_service,
+    resolve_job_config_service,  # noqa: F401  (re-exported for the router)
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,
@@ -87,6 +96,9 @@ from app.connectors.api.connector_resolvers import (
     strip_redacted_fields,
 )
 vector_store_rebuild_available = True
+# Extension hook for domain packs (app.modules.record_index.packs): None, a callable returning packs, or a
+# "module:attr" path to one, imported on first use so this module never imports a pack.
+domain_packs = None
 # Low-level service classes (token refresh, OAuth registry, EventService):
 
 from app.edition_services import TokenRefreshService, ToolsetTokenRefreshService
@@ -95,6 +107,11 @@ from app.edition_services import get_data_entities_processor_cls
 
 # Who may use the data explorer (app/api/routes/data_explorer.py) once signed in with its scope: an admin of the request's org.
 check_data_explorer_access = check_user_is_admin
+
+
+def check_knowledge_hub_listing() -> None:
+    """Called where a process mounts the Knowledge Hub router, before it serves: raises to refuse to start when a
+    required listing extension is not installed as it must be. This build has no extension to check."""
 
 # Routers served by one service each. They are read on attribute access, so a service
 # that never mounts one does not load its module (the connector service would otherwise

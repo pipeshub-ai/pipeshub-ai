@@ -79,3 +79,13 @@ describe('EntityPageHeader', () => {
     expect(header('var(--space-2)').style.paddingTop).toBe('var(--space-2)');
   });
 });
+
+describe('EntityPageHeader title block', () => {
+  // A px basis on the element itself applies as a height once the header stacks, leaving a gap above the search.
+  it('takes its 240px basis only in the side-by-side layout', () => {
+    const block = header().firstElementChild as HTMLElement;
+    expect(block.style.flex).toBe('');
+    expect(block.style.getPropertyValue('--flex-basis')).toBe('auto');
+    expect(block.style.getPropertyValue('--flex-basis-md')).toBe('240px');
+  });
+});

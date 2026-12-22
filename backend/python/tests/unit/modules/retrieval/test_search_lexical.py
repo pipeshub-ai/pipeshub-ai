@@ -2,6 +2,7 @@
 and permission filter as ``search_with_filters``."""
 
 from collections.abc import Iterator
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -267,23 +268,41 @@ class TestSeveralCollections:
 
 
 class TestStoreSize:
-    @pytest.mark.asyncio
-    async def test_counts_every_collection_the_search_reads(self) -> None:
-        from app.services.vector_db.models import VectorCollectionInfo
+    """The store's size decides whether grep scans every command (a small store). Only the asking org's chunks
+    count: a collection shared with other orgs must not let their volume change this org's search (the unreadable-records property)."""
 
+    @staticmethod
+    def _counting(points: dict[tuple[str, str], int]) -> Any:  # noqa: ANN401
         db = _vector_db(sparse=False, text=True, batches=[])
-        db.get_collection_info = AsyncMock(side_effect=lambda name: VectorCollectionInfo(
-            name=name, exists=True, points_count={"col-1": 120, "col-2": 30}[name],
-        ))
+        db.filter_collection = AsyncMock(side_effect=lambda must=None, **_kw: {"must": dict(must or {})})
+        db.count_points = AsyncMock(side_effect=lambda name, flt: points.get((name, flt["must"].get("orgId")), 0))
+        return db
+
+    @pytest.mark.asyncio
+    async def test_counts_this_orgs_chunks_in_every_collection_the_search_reads(self) -> None:
+        db = self._counting({("col-1", "o1"): 120, ("col-2", "o1"): 30, ("col-1", "o2"): 10**9})
         svc = _service(db, _graph(), containers_on=False)
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 
         assert await svc.lexical_store_chunks("o1", "u1") == 150
+        for call in db.count_points.await_args_list:
+            assert call.args[1]["must"] == {"orgId": "o1"}
 
     @pytest.mark.asyncio
-    async def test_a_collection_with_no_count_makes_the_size_unknown(self) -> None:
+    async def test_other_orgs_chunks_never_change_the_size(self) -> None:
+        sizes = []
+        for other in (10, 10**9):
+            db = self._counting({("col-1", "o1"): 120, ("col-1", "o2"): other})
+            svc = _service(db, _graph(), containers_on=False)
+            svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1"])
+            sizes.append(await svc.lexical_store_chunks("o1", "u1"))
+        assert sizes == [120, 120]
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_count_makes_the_size_unknown(self) -> None:
         db = _vector_db(sparse=False, text=True, batches=[])
-        db.get_collection_info = AsyncMock(side_effect=[MagicMock(points_count=120), MagicMock(points_count=None)])
+        db.filter_collection = AsyncMock(return_value={})
+        db.count_points = AsyncMock(side_effect=NotImplementedError)
         svc = _service(db, _graph(), containers_on=False)
         svc.collection_registry.resolve_for_query = AsyncMock(return_value=["col-1", "col-2"])
 

@@ -20,9 +20,11 @@ import {
   KnowledgeLimitChoice,
   isKnowledgeLimitValid,
   knowledgeLimitForApi,
+  sameKnowledgeLimit,
   selectionFromLimit,
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
+import { ClientCredentialsKnowledgeLimitField, clientCredentialsKnowledgeLimit } from '@/config';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import {
   DestructiveTypedConfirmationDialog,
@@ -41,6 +43,7 @@ import type { OAuthClient, OAuthGrantTypeValue, OAuthScopeItem } from '../types'
 import {
   isValidHttpUrl,
   isValidOAuthRedirectUri,
+  redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 
 const GRANT_OPTIONS: { value: OAuthGrantTypeValue; labelKey: string }[] = [
@@ -602,8 +605,9 @@ export function ManageOAuthApplicationPanel({
       const uris = redirectUris.map((u) => u.trim()).filter(Boolean);
       if (uris.length === 0) {
         errors.redirectUris = t('workspace.oauth2.create.errorRedirectRequired');
-      } else if (uris.some((u) => !isValidOAuthRedirectUri(u))) {
-        errors.redirectUris = t('workspace.oauth2.create.errorRedirectInvalid');
+      } else {
+        const problem = redirectUriProblemMessage(uris, t);
+        if (problem) errors.redirectUris = problem;
       }
     }
 
@@ -649,7 +653,17 @@ export function ManageOAuthApplicationPanel({
   const scopesRequirementMet =
     totalScopeCount === 0 || selectedScopes.size > 0;
 
-  const limitValid = isKnowledgeLimitValid(knowledgeLimit);
+  const usesClientCredentials = grantTypes.has('client_credentials');
+  const limitProblem = usesClientCredentials
+    ? clientCredentialsKnowledgeLimit.problem(knowledgeLimit, {
+        limit: detail?.knowledgeLimit,
+        hadClientCredentials:
+          !!detail && parseGrantTypesFromDetail(detail.allowedGrantTypes).has('client_credentials'),
+      })
+    : isKnowledgeLimitValid(knowledgeLimit)
+      ? null
+      : 'knowledgeLimit.pickOne';
+  const limitValid = limitProblem === null;
 
   const formStructurallyValid = baseGeneralValid && scopesRequirementMet && limitValid;
 
@@ -667,8 +681,8 @@ export function ManageOAuthApplicationPanel({
       if (baseGeneralValid && !scopesRequirementMet) {
         return t('workspace.oauth2.create.errorScopeRequired');
       }
-      if (baseGeneralValid && !limitValid) {
-        return t('knowledgeLimit.pickOne');
+      if (baseGeneralValid && limitProblem) {
+        return t(limitProblem);
       }
       return t('workspace.oauth2.manageApplication.saveDisabledInvalid');
     }
@@ -684,7 +698,7 @@ export function ManageOAuthApplicationPanel({
     formStructurallyValid,
     baseGeneralValid,
     scopesRequirementMet,
-    limitValid,
+    limitProblem,
     isDirty,
     t,
   ]);
@@ -704,6 +718,7 @@ export function ManageOAuthApplicationPanel({
       const redirectUrisClean = usesAuthorizationCode
         ? redirectUris.map((u) => u.trim()).filter(Boolean)
         : [];
+      const limitToSend = knowledgeLimitForApi(knowledgeLimit);
       const payload = {
         name: name.trim(),
         description: description.trim() || undefined,
@@ -715,7 +730,11 @@ export function ManageOAuthApplicationPanel({
         privacyPolicyUrl: optionalUrlOrEmpty(privacyPolicyUrl),
         termsOfServiceUrl: optionalUrlOrEmpty(termsOfServiceUrl),
         isConfidential: detail.isConfidential ?? true,
-        knowledgeLimit: knowledgeLimitForApi(knowledgeLimit) ?? null,
+        // Left out when unchanged: a stored limit the API would now refuse
+        // (one naming nothing) must not stop an edit to another field.
+        ...(!sameKnowledgeLimit(limitToSend, detail.knowledgeLimit) && {
+          knowledgeLimit: limitToSend ?? null,
+        }),
       };
 
       await Oauth2Api.updateOAuthClient(clientId, payload);
@@ -1572,13 +1591,23 @@ export function ManageOAuthApplicationPanel({
             <Tabs.Content value="granular">
               <fieldset disabled={!isCreator} style={EDITABLE_FIELDSET_STYLE}>
                 <Box style={CARD_STYLE}>
-                  <KnowledgeLimitChoice
-                    appName={name.trim() || t('knowledgeLimit.app.thisApp')}
-                    value={knowledgeLimit}
-                    onChange={setKnowledgeLimit}
-                    idPrefix="oauth-app-manage"
-                    forApp
-                  />
+                  {usesClientCredentials ? (
+                    <ClientCredentialsKnowledgeLimitField
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      serviceAccountId={tokenIdentityUserId || undefined}
+                    />
+                  ) : (
+                    <KnowledgeLimitChoice
+                      appName={name.trim() || t('knowledgeLimit.app.thisApp')}
+                      value={knowledgeLimit}
+                      onChange={setKnowledgeLimit}
+                      idPrefix="oauth-app-manage"
+                      forApp
+                    />
+                  )}
                 </Box>
               </fieldset>
             </Tabs.Content>

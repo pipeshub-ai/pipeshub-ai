@@ -30,6 +30,8 @@ _after_response: list[str] = []
 
 class _ConfigService:
     async def get_config(self, key, **kwargs) -> dict[str, str]:
+        if key == auth_module.REPLAY_STATE_KEY:  # Node's session-end records are complete: its answers may be reused
+            return {"state": "done", "at": 1, "instance": "node-1"}
         return {"jwtSecret": JWT_SECRET, "scopedJwtSecret": SCOPED_SECRET}
 
 
@@ -154,7 +156,7 @@ def test_scoped_token_without_org_is_401_except_on_the_pre_org_allowlist(client)
 
 def test_pre_org_allowlist_is_exactly_the_documented_routes() -> None:
     # Adding a route here is a security decision: update docs/org-context.md in the same change.
-    assert auth_module.PRE_ORG_SERVICE_ROUTES == frozenset({"/api/v1/parse/providers"})
+    assert auth_module.PRE_ORG_SERVICE_ROUTES == frozenset({"/api/v1/parse/providers", "/parse-pdf"})
 
 
 def test_allowlisted_route_accepts_an_orgless_token_unbound() -> None:

@@ -61,6 +61,7 @@ def _connector(cls: type, sync_point: dict, delta: object) -> MagicMock:
     c._get_initial_delta_link = AsyncMock(return_value=NEW)
     c._perform_initial_full_sync = AsyncMock(return_value=True)
     c.data_entities_processor.get_all_user_groups = AsyncMock(return_value=[])
+    c._copies_no_source_access = AsyncMock(return_value=False)  # licensed: the group reads run
     c._refresh_all_groups = False
     c._inactive_emails = set()
     for name in ("_apply_group_changes", "_start_group_sync_over"):

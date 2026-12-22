@@ -2,8 +2,9 @@
 
 Notion's API has no page permission list, so in per-user mode each user connects their own
 Notion account, and a page reaches a user only when their own credential lists it. This module
-holds the pieces that do not need the connector: which token a call runs with, the grant a pass
-writes, and who a token belongs to.
+holds the pieces that do not need the connector: which token a call runs with and who a token
+belongs to. The grant a pass writes is read from Notion, so it is in
+``app.ee.permission_sync.notion_per_user``.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
     OAuthProvider,
@@ -25,8 +27,7 @@ from app.connectors.core.base.user_access import (
     get_connection,
     save_connection,
 )
-from app.models.entities import Record, RecordType
-from app.models.permission import EntityType, Permission, PermissionType
+from app.models.entities import RecordType
 from app.sources.client.notion.notion import NotionClient, NotionRESTClientViaToken
 from app.sources.external.notion.notion import NotionDataSource
 from app.utils.cluster_refresh_lock import (
@@ -70,26 +71,6 @@ def acting_as(connection: UserConnection) -> Iterator[None]:
         yield
     finally:
         _ACTIVE.reset(token)
-
-
-def user_grant(connection: UserConnection) -> Permission:
-    return Permission(email=connection.email, type=PermissionType.READ, entity_type=EntityType.USER)
-
-
-def with_user_grant(
-    record: Record, permissions: list[Permission], connection: UserConnection
-) -> tuple[Record, list[Permission]]:
-    """A page or data source a user's own listing returned: their grant, and no inheritance.
-
-    Notion lets a sub-page be narrower than its parent, so a page that inherited would reach
-    everyone who can open the parent. A placeholder is never visible and is left as it is.
-    """
-    if record.record_type in GRANTED_TYPES and not record.is_placeholder:
-        record.inherit_permissions = False
-        # Other users' grants come from their own passes; the grants a user lost are dropped by their pass.
-        record.adds_permissions = True
-        return record, [user_grant(connection)]
-    return record, permissions
 
 
 class NotionAccessError(ValueError):
@@ -283,7 +264,10 @@ async def _refresh_connection_locked(
             connector_id, config_service=config_service, org_id=org_id, logger=logger
         )
         # Stored below, and only over the refresh token spent here.
-        provider = OAuthProvider(oauth_config, config_service, connection_path(connector_id, connection.user_id))
+        provider = OAuthProvider(
+            oauth_config, config_service, connection_path(connector_id, connection.user_id),
+            refresh_token_of=_connection_refresh_token,
+        )
         try:
             token = await provider.refresh_access_token(stored.refresh_token, persist=False)
         finally:
@@ -325,12 +309,23 @@ async def _refresh_connection_locked(
     return True
 
 
+def _connection_refresh_token(record: dict[str, Any]) -> str | None:
+    """The refresh token a stored connection holds: the rotated one the provider stored under ``credentials``, else the one
+    the connection was saved with (``refreshToken``)."""
+    rotated = record.get("credentials")
+    if isinstance(rotated, dict) and rotated.get("refresh_token"):
+        return rotated["refresh_token"]
+    return record.get("refreshToken")
+
+
 async def _drop_rotated(config_service: ConfigurationService, connector_id: str, user_id: str) -> None:
-    path = connection_path(connector_id, user_id)
-    data = await config_service.get_config(path, use_cache=False, keep_in_cache=False, raise_on_error=True)
-    if isinstance(data, dict) and "credentials" in data:
+    def drop(data: Any) -> Any:  # noqa: ANN401
+        if not (isinstance(data, dict) and "credentials" in data):
+            return NO_CHANGE
         del data["credentials"]
-        await config_service.set_config(path, data, keep_in_cache=False)
+        return data
+
+    await config_service.update_config(connection_path(connector_id, user_id), drop, keep_in_cache=False)
 
 
 def _adopt(connection: UserConnection, stored: UserConnection) -> None:

@@ -42,6 +42,7 @@ from app.services.vector_db.traffic import (
 from app.utils.logger import log_record_fields
 from app.utils.loop_lag_monitor import LoopLagMonitor
 from tests.support.loop_clock import holdable_loop_time
+from tests.support.platform_event_capture import event_calls
 from tests.support.settle import settle
 
 if TYPE_CHECKING:
@@ -189,6 +190,19 @@ class TestLimits:
         store.hold = False
         assert await settle(store.upsert_points("records", [])) == "ok"
 
+    async def test_the_calls_waiting_for_a_permit_can_be_read_by_work_that_can_wait(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
+        store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 0
+        store.hold = True
+        calls = [asyncio.create_task(store.upsert_points("records", [])) for _ in range(3)]
+        await _settle()
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 2          # one holds the permit, two wait for it
+        assert traffic.lane_waiting(VectorLane.SEARCH) == 0
+        store.release.set()
+        assert await asyncio.gather(*calls) == ["ok"] * 3
+        assert traffic.lane_waiting(VectorLane.INDEXING) == 0
+
     async def test_a_store_calling_its_own_methods_does_not_wait_on_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
         store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
@@ -230,19 +244,16 @@ class TestLaneGauges:
         monkeypatch.setenv(traffic.INDEXING_CONCURRENCY_ENV, "1")
         store = govern_vector_traffic(_FakeStore(), VectorLane.INDEXING)
         store.hold = True
-        with patch.object(traffic, "VECTOR_LANE_IN_USE") as in_use, \
-                patch.object(traffic, "VECTOR_LANE_WAITING") as waiting, \
-                patch.object(traffic, "VECTOR_LANE_LIMIT") as limit:
+        with event_calls("vector_traffic.lane.measured", "lane", "in_use", "waiting") as measured, \
+                event_calls("vector_traffic.lane.limited", "lane", "limit") as limit:
             first = asyncio.create_task(store.upsert_points("records", []))
             queued = asyncio.create_task(store.upsert_points("records", []))
             await _settle()
-            limit.set.assert_called_once_with("indexing", value=1.0)
-            in_use.set.assert_called_with("indexing", value=1.0)
-            waiting.set.assert_called_with("indexing", value=1.0)
+            limit.assert_called_once_with("indexing", 1)
+            measured.assert_called_with("indexing", 1, 1)
             store.release.set()
             assert await asyncio.gather(first, queued) == ["ok", "ok"]
-            in_use.set.assert_called_with("indexing", value=0.0)
-            waiting.set.assert_called_with("indexing", value=0.0)
+            measured.assert_called_with("indexing", 0, 0)
 
 
 class TestHealthSignal:

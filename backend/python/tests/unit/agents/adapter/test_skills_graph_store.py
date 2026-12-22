@@ -94,10 +94,14 @@ class FakeGraphProvider:
         self, collection: str, filters: dict[str, Any],
         return_fields: list[str] | None = None, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
-        return [
+        docs = [
             dict(doc) for doc in self._col(collection).values()
             if all(doc.get(k) == v for k, v in filters.items())
         ]
+        if not return_fields:
+            return docs
+        # As the providers project: the named fields only, `_key` the node's id, an absent field None.
+        return [{f: doc.get("id" if f == "_key" else f) for f in return_fields} for doc in docs]
 
     async def batch_upsert_nodes(self, nodes: list[dict[str, Any]], collection: str, transaction: str | None = None) -> bool:
         col = self._col(collection)
@@ -146,7 +150,7 @@ class FakeGraphProvider:
 
     async def update_node_fields_if_match(
         self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
-        transaction: str | None = None,
+        transaction: str | None = None, *, clock_at_most: float | None = None, unset: tuple[str, ...] = (),
     ) -> bool:
         assert expected, "update_node_fields_if_match needs an expectation"
         _assert_neo4j_safe(updates, f"update_node_fields_if_match({collection})")
@@ -154,6 +158,8 @@ class FakeGraphProvider:
         if existing is None or not _holds(existing, expected):
             return False
         existing.update(updates)
+        for field in unset:
+            existing.pop(field, None)
         return True
 
     async def delete_node_if_match(
@@ -192,7 +198,7 @@ class FakeGraphProvider:
         return before - len(self._edges[collection])
 
     async def get_edges_to_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         target_key = str(node_id).split("/", 1)[-1]
         matches: list[dict[str, Any]] = []
@@ -206,7 +212,7 @@ class FakeGraphProvider:
         return matches
 
     async def get_edges_from_node(
-        self, node_id: str, edge_collection: str, transaction: str | None = None,
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> list[dict[str, Any]]:
         source_key = str(node_id).split("/", 1)[-1]
         return [
@@ -216,7 +222,7 @@ class FakeGraphProvider:
 
     async def get_edge(
         self, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
-        transaction: str | None = None,
+        transaction: str | None = None, *, raise_on_error: bool = False,
     ) -> dict[str, Any] | None:
         for edge in self._edges.get(collection, []):
             source = str(edge.get("from_id") or edge.get("_from") or "").split("/", 1)[-1]
@@ -319,9 +325,8 @@ class TestRevisionRoundTrip:
         versions_after_rollback = await store.list_versions("deploy-service")
         assert {v.version for v in versions_after_rollback} == {"1.0.0", "1.0.1"}
 
-    async def test_delete_keeps_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
-        """The archive stays for runs pinned to it (the skill-orphans task removes it later); a new skill of the
-        name sees none of it."""
+    async def test_delete_takes_the_versions_and_a_new_skill_of_the_name_starts_clean(self) -> None:
+        """The org's archive of the skill goes with it; another org's skill of the name keeps its own."""
         graph = FakeGraphProvider()
         store = _store(graph)
         await store.create_skill("deploy-service", _SKILL_MD)
@@ -332,7 +337,7 @@ class TestRevisionRoundTrip:
 
         assert await store.delete_skill("deploy-service")
 
-        assert [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
+        assert not [v for v in graph._col("agentSkillVersions").values() if v.get("orgId") == "org-1"]
         assert len(await other.list_versions("deploy-service")) == 1
         await store.create_skill("deploy-service", _SKILL_MD)
         assert await store.list_versions("deploy-service") == []
@@ -383,7 +388,7 @@ class TestRevisionRoundTrip:
         in graph_store.py) — a naive overwrite would silently reset them."""
         graph = FakeGraphProvider()
         store = _store(graph)
-        tracker = GraphUsageTracker(graph, "org-1", "user-1")
+        tracker = GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True)
 
         await store.create_skill("deploy-service", _SKILL_MD)
         await tracker.record_activation("deploy-service", "session-1")
@@ -431,9 +436,9 @@ class TestNeo4jSafeEncoding:
         await store.update_skill("deploy-service", _SKILL_MD.replace("Push it.", "Push it hard."))
         assert await store.get_resource("deploy-service", "scripts/run.py") == "print('hi')"
 
-        await store.rollback("deploy-service", "1.0.0")
-        # The 1.0.0 snapshot was taken at update time — after the resource
-        # write — so rollback restores the resource along with the content.
+        await store.rollback("deploy-service", "1.0.1")
+        # Writing the file saved version 1.0.1 (a file change is a version), so rolling back to it restores the
+        # file along with the content; 1.0.0 had no file.
         assert await store.get_resource("deploy-service", "scripts/run.py") == "print('hi')"
 
     async def test_legacy_nested_resources_map_still_readable(self) -> None:
@@ -445,7 +450,9 @@ class TestNeo4jSafeEncoding:
         await store.create_skill("deploy-service", _SKILL_MD)
         # Simulate a legacy doc: inject the old map shape directly.
         doc = graph._col("agentSkills")["org-1_deploy-service"]
-        doc.pop("resourcePaths"), doc.pop("resourceContents")
+        for field in ("resourcePaths", "resourceDocIds", "resourceSizes", "resourceSha256", "resourceContentTypes",
+                      "resourceContents"):
+            doc.pop(field)
         doc["resources"] = {"scripts/old.py": "legacy content"}
 
         assert await store.get_resource("deploy-service", "scripts/old.py") == "legacy content"
@@ -497,7 +504,10 @@ class TestNeo4jSafeEncoding:
         graph = FakeGraphProvider()
         store = _store(graph)
 
-        with pytest.raises(SkillFormatError):
+        with (
+            patch("app.agent_loop_lib.modules.providers.skills.validator.MAX_RESOURCE_FILE_BYTES", 1024 * 1024),
+            pytest.raises(SkillFormatError),
+        ):
             await store.create_skill(
                 "deploy-service", _SKILL_MD,
                 resources={"assets/big.bin": "x" * (3 * 1024 * 1024)},
@@ -589,8 +599,8 @@ class TestOrgIsolation:
         await org1_store.create_skill("deploy-service", _SKILL_MD)
         await org2_store.create_skill("deploy-service", _SKILL_MD)
 
-        org1_tracker = GraphUsageTracker(graph, "org-1", "user-1")
-        org2_tracker = GraphUsageTracker(graph, "org-2", "user-1")
+        org1_tracker = GraphUsageTracker(graph, "org-1", "user-1", visible=lambda _doc: True)
+        org2_tracker = GraphUsageTracker(graph, "org-2", "user-1", visible=lambda _doc: True)
         await org1_tracker.record_activation("deploy-service", "s1")
 
         assert (await org1_tracker.get_experience("deploy-service")).total_activations == 1
@@ -685,7 +695,7 @@ class TestSkillManagerCandidateDelegation:
 
     def _manager(self, graph: FakeGraphProvider, org_id: str = "org-1") -> SkillManager:
         store = _store(graph, org_id=org_id)
-        tracker = GraphUsageTracker(graph, org_id, "user-1")
+        tracker = GraphUsageTracker(graph, org_id, "user-1", visible=lambda _doc: True)
         return SkillManager(
             store=store, index=_NullIndex(), tracker=tracker, validator=SkillValidator(),
             evaluator=RubricSkillEvaluator(),

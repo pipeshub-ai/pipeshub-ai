@@ -407,6 +407,88 @@ class TestStderrHelpers:
 
         assert _read_stderr_tail(None) == ""
 
+    def test_read_stderr_tail_masks_a_sent_value_the_cut_would_split(self, tmp_path: Path) -> None:
+        from app.agents.mcp.client import _read_stderr_tail
+
+        big_key = "k" + "Q7z" * 5_461
+        log = tmp_path / "stderr.log"
+        log.write_text(f"auth {big_key} refused\n")
+
+        tail = _read_stderr_tail(log, (big_key,))
+
+        assert big_key[-20:] not in tail
+        assert tail == "auth [REDACTED] refused"
+
+    def test_a_status_line_masks_a_longest_allowed_token_that_is_the_whole_first_line(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        big_key = "k" + "Q7z" * 5_461
+        said = _server_said(MCPError(INVALID_PARAMS, f"{big_key}\nsecond line"), (f"Bearer {big_key}",))
+
+        assert big_key[:20] not in said
+        assert said == "[REDACTED]"
+
+    def test_a_handshake_error_without_a_status_masks_what_this_attempt_sent(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_REQUEST
+
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        error = manager._connect_error(MCPError(INVALID_REQUEST, "token q7Rz2mXv9LpT4wKsN3bY expired"), wire.WireRecord(), "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "token [REDACTED] expired"
+
+    def test_a_transport_error_masks_what_this_attempt_sent(self) -> None:
+        from app.agents.mcp import wire
+
+        manager = MCPClientManager(_config(), headers={"Authorization": "Bearer q7Rz2mXv9LpT4wKsN3bY"})
+        record = wire.WireRecord(unsent=OSError("proxy refused Authorization: Bearer q7Rz2mXv9LpT4wKsN3bY"))
+
+        error = manager._connect_error(RuntimeError("connect failed"), record, "")
+
+        assert "q7Rz2m" not in str(error)
+        assert str(error) == "Couldn't reach the MCP server: proxy refused Authorization: [REDACTED]"
+
+    def test_a_status_line_masks_a_header_value_pattern_redaction_would_change(self) -> None:
+        from mcp.shared.exceptions import MCPError
+        from mcp.types import INVALID_PARAMS
+
+        from app.agents.mcp.client import _server_said
+
+        header = "q7Rz2mXv9LpT4wKsN3bY password=hidden"
+        said = _server_said(MCPError(INVALID_PARAMS, f"bad header {header}"), (header,))
+
+        assert said == "bad header [REDACTED]"
+
+    @pytest.mark.parametrize(("key", "in_path"), [
+        ("q7Rz2mXv9LpT4wKsN3bY", "q7Rz2mXv9LpT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L?pT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L#pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4wKsN3bY", "q7Rz2mXv9L%3FpT4wKsN3bY"),
+        ("q7Rz2mXv9L#pT4wKsN3bY", "q7Rz2mXv9L%23pT4wKsN3bY"),
+        ("q7Rz2mXv9L?pT4w[KsN3bY", "q7Rz2mXv9L%3FpT4w[KsN3bY"),
+        ("q7Rz2mXv9L?pT4w|KsN3bY", "q7Rz2mXv9L%3FpT4w|KsN3bY"),
+        ("q7Rz2mXv9L%?pT4wKsN3bY", "q7Rz2mXv9L%%3FpT4wKsN3bY"),
+    ])
+    def test_an_http_status_line_masks_a_sent_value_in_the_url_path(self, key: str, in_path: str) -> None:
+        import httpx
+
+        from app.agents.mcp.client import _describe_error
+
+        request = httpx.Request("GET", f"https://mcp.example.com/keys/{in_path}/mcp?token=x")
+        error = httpx.HTTPStatusError("boom", request=request, response=httpx.Response(403, request=request))
+
+        described = _describe_error(error, (key,))
+
+        assert "q7Rz2m" not in described
+        assert "pT4wKs" not in described
+        assert described.startswith("HTTP 403 Forbidden from ")
+
     def test_read_stderr_tail_returns_empty_on_oserror(self, tmp_path: Path) -> None:
         from app.agents.mcp.client import _read_stderr_tail
 

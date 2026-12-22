@@ -17,7 +17,6 @@ import type { ExternalStoreAdapter } from '@assistant-ui/react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { useChatStore, ctxKeyFromAgent, getEffectiveModel, getRequestReasoningEffort, projectAgentCapabilities } from './store';
 import { streamMessageForSlot, cancelStreamForSlot } from './streaming';
-import { showNoModelToast } from './utils/no-model-toast';
 import { showRemoteRunInProgressToast } from './utils/remote-run-toast';
 import { fetchModelsForContext } from './utils/fetch-models-for-context';
 import {
@@ -41,6 +40,14 @@ import {
 import { hasAnyFilter } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
+  composerFiltersOffered,
+  composerKeyFor,
+  toApiFilters,
+  toAppliedFilters,
+  turnComposerScope,
+  useComposerFiltersStore,
+} from './stores/composer-filters-store';
+import {
   buildCitationMapsFromApi,
 } from './components/message-area/response-tabs/citations';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
@@ -53,7 +60,8 @@ import {
   parseAnswerMessage,
 } from './components/message-area/ask-user-question-card';
 import { appendResumeParts, settledSteps, withQuestionOnAsk } from './utils/tool-display';
-import { answerErrorText } from './harness-errors';
+import { answerErrorText, isCutOffAnswer } from './harness-errors';
+import { withErrorDetail } from './error-detail';
 import type { ChatStreamErrorInfo } from './stream-error';
 import { toSentCommand } from './commands';
 import { isToolApprovalResumeQuery } from './tool-approval';
@@ -70,6 +78,7 @@ import { chatExtension } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
+import { resendScope } from './utils/restore-applied-filters';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
 export const ATTACHMENT_ONLY_STREAM_QUERY = 'See below attached file(s).';
@@ -300,9 +309,7 @@ export function buildStreamChatRequestForSlot(
   const modelCtxKey = ctxKeyFromAgent(effectiveAgentId ?? null);
   // A compared slot keeps its own model for card and approval follow-ups, whatever the composer shows.
   const rawModel = compareModelForSlot(slotId) ?? getEffectiveModel(modelCtxKey);
-  if (!rawModel) {
-    showNoModelToast();
-  }
+  // No model in the list (yet): the server picks the org's default, or refuses with SETUP_REQUIRED and the setup card.
   const effectiveModel = rawModel ?? { modelKey: '', modelName: '', modelFriendlyName: '' };
   const reasoningEffort = getRequestReasoningEffort(modelCtxKey, effectiveModel);
 
@@ -339,6 +346,20 @@ export function buildStreamChatRequestForSlot(
       ? { apps: [], kb: [] }
       : buildAssistantApiFilters(assistantFilters);
 
+  // "Answer only from": this conversation's people go with every question until removed, and only
+  // where the composer shows them (not in web search, not for an agent with no knowledge to search).
+  const composerShown =
+    !isWebSearch &&
+    composerFiltersOffered({
+      isAgent,
+      agentKnowledgeDefaults: knowledgeDefaults,
+      queryMode: currentState.settings.queryMode,
+    });
+  const composer = composerShown ? useComposerFiltersStore.getState().get(composerKeyFor(slotId)) : null;
+  const composerApi = composer ? toApiFilters(composer) : null;
+  const composerApplied = composer ? toAppliedFilters(composer) : {};
+  const hasComposerFilters = Object.keys(composerApplied).length > 0;
+
   const metaCache = currentState.collectionMetaCache;
   // Which nodes the question names with @: they scope this question, and show as chips in it when it is read back.
   const rawMentionIds = options?.mentionIds ?? outgoingMessage?.metadata?.custom?.mentionIds;
@@ -352,18 +373,26 @@ export function buildStreamChatRequestForSlot(
     : Boolean(projectScope && !isWebSearch && currentState.projectKnowledgeScope === null);
   // Try again sends a failed question with the scope it was sent with (`retryTurnMessage`), whatever is selected now.
   const resent = outgoingMessage?.metadata?.custom?.resendFilters as AppliedFilters | undefined;
-  const idsOf = (nodes: AppliedFilterNode[] | undefined) => (nodes ?? []).map((node) => node.id);
-  const resolvedFilters: ChatKnowledgeFilters = resent
-    ? {
-        apps: idsOf(resent.apps),
-        kb: idsOf(resent.kb),
-        ...(resent.recordGroups?.length ? { recordGroups: idsOf(resent.recordGroups) } : {}),
-        ...(resent.records?.length ? { records: idsOf(resent.records) } : {}),
-        ...(resent.recordsExact?.length ? { recordsExact: idsOf(resent.recordsExact) } : {}),
-      }
+  const placeFilters: ChatKnowledgeFilters = resent
+    ? resendScope(resent, isAgent)
     : mentionIds.size > 0
       ? withMentionedIds(unnarrowed ? { apps: [], kb: [] } : chatFilters, [...mentionIds], (id) => metaCache[id]?.nodeType)
       : chatFilters;
+  const turnFilters = resent ? (turnComposerScope(resent)?.filters ?? {}) : (composerApi?.filters ?? {});
+  const resolvedFilters: ChatKnowledgeFilters = { ...placeFilters, ...turnFilters };
+  // A project's sources nobody narrowed are not sent: the server expands them, so they never count against the
+  // request's id limit with the composer's people. The question still shows them (`placeApplied`).
+  const projectUnnarrowed = !isAgent && unnarrowed && !resent && mentionIds.size === 0;
+  const sentFilters: ChatKnowledgeFilters = projectUnnarrowed ? { apps: [], kb: [], ...turnFilters } : resolvedFilters;
+  // Every project source turned off is not nothing picked: the server then searches only the project's own files.
+  // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
+  const projectPick = !isAgent && projectScope && !isWebSearch ? currentState.projectKnowledgeScope : null;
+  const noSources =
+    !isAgent &&
+    Boolean(projectScope) &&
+    !isWebSearch &&
+    mentionIds.size === 0 &&
+    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(projectPick)));
   const buildAppliedFilterNodes = (ids: string[]): AppliedFilterNode[] =>
     ids
       .filter((id) => id.trim().length > 0)
@@ -381,7 +410,7 @@ export function buildStreamChatRequestForSlot(
       });
 
   const hasFilters = hasAnyFilter(resolvedFilters);
-  const appliedFilters: AppliedFilters | undefined = resent ?? (hasFilters
+  const placeApplied: AppliedFilters | undefined = hasFilters
     ? {
         apps: buildAppliedFilterNodes(resolvedFilters.apps),
         kb: buildAppliedFilterNodes(resolvedFilters.kb),
@@ -395,9 +424,12 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes(resolvedFilters.recordsExact) }
           : {}),
       }
-    : isAgent
+    : isAgent || hasComposerFilters || noSources
       ? { apps: [], kb: [] }
-      : undefined);
+      : undefined;
+  // A resent question carries the people it was first sent with; otherwise the composer's go with it.
+  const appliedFilters: AppliedFilters | undefined =
+    resent ?? (placeApplied ? { ...placeApplied, ...composerApplied } : undefined);
 
   const sendFields = outgoingMessage
     ? chatExtension.send.requestFields(currentSlot, outgoingMessage, { isAgent })
@@ -412,7 +444,8 @@ export function buildStreamChatRequestForSlot(
       : buildStreamRequestModeFields(currentState.settings, isAgent)),
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    filters: resolvedFilters,
+    filters: sentFilters,
+    ...(noSources ? { noSources: true } : {}),
     ...(appliedFilters ? { appliedFilters } : {}),
     conversationId: currentSlot.convId || undefined,
     // Only meaningful for a brand-new conversation — once `convId` exists the
@@ -859,7 +892,8 @@ export function loadHistoricalMessages(
       const streamError: ChatStreamErrorInfo | null =
         code === null ? null : { code, source: answerWords !== null ? 'answer' : 'run' };
       const failedCustom = {
-        citationMaps: buildCitationMapsFromApi([]),
+        // A cut-off answer keeps the citations its partial text numbers; the row is checked per record as any answer.
+        citationMaps: buildCitationMapsFromApi(isCutOffAnswer(code) ? msg.citations || [] : []),
         // A hidden answer shows the server's notice, not a failure card: someone else's failed run looks like any
         // other hidden answer.
         ...(msg.answerHidden
@@ -877,7 +911,12 @@ export function loadHistoricalMessages(
         ...history.rowCustom(msg, options),
         ...(msg.createdAt ? { createdAt: msg.createdAt } : {}),
       };
-      const failedText = failureWords ?? (msg.content || 'An error occurred. Please try again.');
+      // A cut-off answer keeps the text the model had shown; the code's notice is drawn under it (`ChatResponse`).
+      const failedText =
+        isCutOffAnswer(code) && msg.content?.trim()
+          ? msg.content
+          : // With the provider's reason a saved error answer kept, as the live answer showed it.
+            withErrorDetail(failureWords ?? (msg.content || 'An error occurred. Please try again.'), msg.errorDetail);
       if (isFailedCardResumeError(messages, i)) {
         // That answer produced no reply to merge; a later one comes after its own answer row. To a reader the card is
         // on none of the rows of, nothing of it is kept to answer again: the failure is what its turn came to.
@@ -991,7 +1030,8 @@ export function loadHistoricalMessages(
       }
 
       if (mergeNextBotIntoId) {
-        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten) {
+        // A reply removed because a record it used was deleted is empty, and still carries its notice to the card's row.
+        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten && msg.sourceRemoved !== true) {
           mergeNextBotIntoId = null;
           continue;
         }
@@ -1003,6 +1043,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.status;
           // The row shows this reply's answer: its not-found fact is this reply's, never the asking row's.
           delete prevCustomRest.notFound;
+          delete prevCustomRest.sourceRemoved;
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
@@ -1027,6 +1068,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
@@ -1059,6 +1101,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload
               ? { persistedAskUserQuestion: capturedPayload }
@@ -1149,6 +1192,8 @@ export function loadHistoricalMessages(
           ?? (forOpenCard ? lastUnansweredAnswers : {})
         );
         const answers = { ...prevAnswers, ...parsed };
+        // Answered, with none of what was picked in the words this reader gets (withheld from them): still answered.
+        const picksWithheld = taken && Boolean(payload) && Object.keys(answers).length === 0;
         Object.assign(last, {
           // The text an earlier run saved on the row is not the reply the server is still writing.
           ...(resumesOnServer ? { content: [{ type: 'text' as const, text: '' }] } : {}),
@@ -1167,6 +1212,7 @@ export function loadHistoricalMessages(
               ...(taken && Object.keys(answers).length
                 ? { persistedAskUserQuestionAnswers: answers }
                 : {}),
+              ...(picksWithheld ? { persistedAskUserQuestionAnswerWithheld: true } : {}),
               ...(resumesOnServer ? { resumesOnServer: true } : {}),
             },
           },

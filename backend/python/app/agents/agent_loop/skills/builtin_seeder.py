@@ -45,19 +45,29 @@ from app.agent_loop_lib.modules.providers.skills.loader import (
 from app.agent_loop_lib.modules.providers.skills.validator import SkillValidator
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 
-__all__ = ["BuiltinSkillSeeder", "SEED_IDENTITY"]
+__all__ = ["BuiltinSkillSeeder", "SEED_IDENTITY", "builtin_pack_roots"]
 
 logger = logging.getLogger(__name__)
 
 SEED_IDENTITY = "system:builtin-seeder"
 
 
+def builtin_pack_roots(root: str) -> list[str]:
+    """The in-repo `builtin_packs/` and the directories of packs the edition adds (`edition_services`)."""
+    from app import edition_services
+
+    return [root, *edition_services.extra_builtin_pack_roots()]
+
+
 class BuiltinSkillSeeder:
-    def __init__(self, packs_root: str, *, validator: SkillValidator | None = None) -> None:
+    def __init__(self, packs_root: str | Sequence[str], *, validator: SkillValidator | None = None) -> None:
         validator = validator or SkillValidator()
-        self._packs: list[Skill] = load_skills_from_dir(packs_root)
+        roots = [packs_root] if isinstance(packs_root, str) else list(packs_root)
+        self._packs: list[Skill] = [skill for root in roots for skill in load_skills_from_dir(root)]
         if not self._packs:
             # Zero packs means the SKILL.md files didn't ship with the build
             # (e.g. a `**/*.md` .dockerignore rule stripping them from the
@@ -68,6 +78,11 @@ class BuiltinSkillSeeder:
                 "the builtin SKILL.md files are missing from this deployment "
                 "(packaging/COPY problem?)"
             )
+        names = [skill.metadata.name for skill in self._packs]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            # Files are keyed by pack name: two packs of one name would be seeded with each other's files.
+            raise RuntimeError(f"BuiltinSkillSeeder: more than one pack named {', '.join(repeated)} under {roots!r}")
         for skill in self._packs:
             # Fails process startup loudly on a broken in-repo pack rather
             # than silently skipping it forever — this is our own content,

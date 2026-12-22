@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
-from app.modules.indexing import rekey_metrics
 from app.modules.reconciliation.service import ReconciliationService
+from app.plugins.telemetry.modules import indexing_metrics
 from app.services.vector_db.errors import VectorsNotFetchable
 from app.services.vector_db.models import CollectionConfig, ScrollResult
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
@@ -25,6 +25,7 @@ from tests.support.index_world import (
     make_store,
     parse,
 )
+from tests.support.write_batch import write_batch
 
 N = 100
 
@@ -62,7 +63,7 @@ def _point_ids(db: InMemoryVectorDBService) -> set[str]:
 async def _legacy_record(store, db) -> Blob:
     """The record as an older version stored it: random block ids, metadata of no scheme."""
     legacy = parse(_doc())
-    await store._embed_and_upsert_documents(documents(legacy), RID, COLL)
+    await write_batch(store, documents(legacy), RID, COLL)
     store._embed_documents_with_retry.reset_mock()
     blob = Blob()
     blob.saved = ReconciliationService().build_metadata(legacy).to_dict()
@@ -100,7 +101,7 @@ async def test_only_the_changed_blocks_are_embedded(db) -> None:
 
 async def test_a_store_that_cannot_return_vectors_embeds_again_and_counts_it(db, monkeypatch) -> None:
     recorder = _Recorder()
-    monkeypatch.setattr(rekey_metrics, "REKEY_FALLBACK", recorder)
+    monkeypatch.setattr(indexing_metrics.REKEY_FALLBACK, "inc", recorder.inc)
     store = make_store(db)
     blob = await _legacy_record(store, db)
     db.scroll_with_vectors = AsyncMock(side_effect=VectorsNotFetchable("no vectors"))
@@ -113,7 +114,7 @@ async def test_a_store_that_cannot_return_vectors_embeds_again_and_counts_it(db,
 
 async def test_a_partial_read_embeds_the_blocks_and_keeps_the_old_points_until_they_are_stored(db, monkeypatch) -> None:
     recorder = _Recorder()
-    monkeypatch.setattr(rekey_metrics, "REKEY_FALLBACK", recorder)
+    monkeypatch.setattr(indexing_metrics.REKEY_FALLBACK, "inc", recorder.inc)
     store = make_store(db)
     blob = await _legacy_record(store, db)
     real = db.scroll_with_vectors
@@ -127,7 +128,7 @@ async def test_a_partial_read_embeds_the_blocks_and_keeps_the_old_points_until_t
     first_embed_saw: list[int] = []
     embed = store._embed_documents_with_retry.side_effect
 
-    async def spying_embed(texts: list[str], rid: str, witness_out: list | None = None) -> list[list[float]]:
+    async def spying_embed(texts: list[str], rid: str, witness_out: list | None = None, **_budget: object) -> list[list[float]]:
         first_embed_saw.append(len(db.collections[COLL]))
         return embed(texts, rid)
 
@@ -141,7 +142,7 @@ async def test_a_partial_read_embeds_the_blocks_and_keeps_the_old_points_until_t
 
 async def test_moved_blocks_are_counted(db, monkeypatch) -> None:
     moved = _Recorder()
-    monkeypatch.setattr(rekey_metrics, "REKEYED", moved)
+    monkeypatch.setattr(indexing_metrics.REKEYED, "inc", moved.inc)
     store = make_store(db)
     blob = await _legacy_record(store, db)
     await index(store, blob, _doc(changed=(5,)))

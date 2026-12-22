@@ -28,6 +28,7 @@ from app.connectors.sources.web.fetch_strategy import (
     unsafe_address_response,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.error.stream_errors import connection_failure
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -168,19 +169,43 @@ class TestWebConnectorConfig:
     async def test_init_missing_config(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=None)
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
+
+    @pytest.mark.asyncio
+    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self) -> None:
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=["not", "a", "dict"])
         assert await connector.init() is False
 
     @pytest.mark.asyncio
+    async def test_init_raises_the_store_error_when_settings_cannot_be_read(self) -> None:
+        # An outage must not read as "no URL configured".
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        with pytest.raises(ValueError) as raised:
+            await connector.init()
+        assert isinstance(raised.value.__cause__, ConnectionError)
+        assert "kv down" not in str(raised.value)
+        assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
+        # Not mapped to "could not reach the site" (502). The toggle's catch-all raises a 500 from it, and the
+        # request layer reads the store error in that chain to answer 503.
+        assert connection_failure(raised.value, connector="Web") is None
+
+    @pytest.mark.asyncio
     async def test_init_missing_url(self):
+        # Raised, not False, so turning the connector on names the missing URL instead of "check your credentials".
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"sync": {"type": "single"}})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_missing_sync_block(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"other": "data"})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_fetch_and_parse_config_max_pages_clamp_high(self):
@@ -1953,7 +1978,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector_cov()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 
@@ -2140,11 +2165,11 @@ class TestInitSession:
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector_fullcov()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:

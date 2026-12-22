@@ -68,8 +68,18 @@ describe('AS1-13: the turn asks for the harness, and a conversation keeps its ha
   it('reads the conversation\'s harness from what it holds', () => {
     expect(conversationHarness(undefined)).toBe('new');
     expect(conversationHarness(slot({}))).toBe('new');
-    expect(conversationHarness(slot({ convId: 'c-1', messages: [durableAnswer] }))).toBe('durable');
+    expect(conversationHarness(slot({ convId: 'c-1', durable: true, messages: [durableAnswer] }))).toBe('durable');
     expect(conversationHarness(slot({ convId: 'c-1', messages: [legacyAnswer] }))).toBe('legacy');
+    // Today's loop saves its run id too: the server's `durable` says the harness, not a saved run id.
+    expect(conversationHarness(slot({ convId: 'c-1', durable: false, messages: [durableAnswer] }))).toBe('legacy');
+  });
+
+  it('a loaded chat with nothing answered yet (a group chat made empty) follows the switch, as a new one does', () => {
+    const question = { role: 'user', metadata: { custom: {} } };
+    expect(conversationHarness(slot({ convId: 'c-1', durable: false, hasLoaded: true, messages: [question] }))).toBe('new');
+    // Not loaded yet: what it holds says nothing, so it keeps the conversation's lock.
+    expect(conversationHarness(slot({ convId: 'c-1', durable: false, messages: [] }))).toBe('legacy');
+    expect(conversationHarness(slot({ convId: 'c-1', durable: false, hasLoaded: true, messages: [legacyAnswer] }))).toBe('legacy');
   });
 
   const field = (overrides: Partial<Parameters<typeof chatHarnessField>[0]>) =>

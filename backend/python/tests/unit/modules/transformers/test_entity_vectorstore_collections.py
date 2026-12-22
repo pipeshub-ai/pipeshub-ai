@@ -6,6 +6,7 @@ and every model-change recreate, inside that org's collection.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
@@ -17,6 +18,7 @@ from app.exceptions.indexing_exceptions import VectorStoreError
 from app.models.entities import EntityRecord, EntityType, EntityTypeCategory
 from app.modules.transformers import entity_vectorstore as module
 from app.modules.transformers.entity_vectorstore import EntityVectorStore
+from app.services.vector_db.storage_layout import new_collection_config
 from tests.support.embedding_config import (
     another_process,
     config_service,
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from app.config.configuration_service import ConfigurationService
+    from app.services.vector_db.models import CollectionConfig
 
 BGE = FakeEmbeddingModel(1.0, 4)
 SMALL = FakeEmbeddingModel(2.0, 6)
@@ -72,6 +75,19 @@ def _store(
     )
 
 
+def _record_creates(db: FakeEntityCollections) -> list[CollectionConfig]:
+    """The config of every collection ``db`` creates from now on."""
+    create = db.create_collection
+    configs: list[CollectionConfig] = []
+
+    async def spy(collection_name: str, config: CollectionConfig) -> None:
+        configs.append(config)
+        await create(collection_name, config)
+
+    db.create_collection = spy  # type: ignore[method-assign]
+    return configs
+
+
 def _topic(entity_id: str, name: str, org_id: str) -> EntityRecord:
     return EntityRecord(
         entity_id=entity_id, entity_type=EntityType.TOPIC, name=name, org_id=org_id,
@@ -93,6 +109,32 @@ class TestTheDefaultIsOneSharedCollection:
 
         assert db.created == [SHARED]
         assert db.names(SHARED) == {"Payroll", "Pricing"}
+
+    async def test_it_is_created_with_the_records_layout_and_an_8_mb_wal(self) -> None:
+        db = FakeEntityCollections()
+        configs = _record_creates(db)
+        store = _store(db, config_service(), own_collection=False)
+
+        await _two_orgs(store)
+
+        (config,) = configs
+        assert config.wal_capacity_mb == 8
+        assert replace(config, wal_capacity_mb=None) == new_collection_config(
+            config.embedding_size, enable_sparse=config.enable_sparse,
+        )
+
+    async def test_a_model_change_recreate_and_a_reset_create_it_with_an_8_mb_wal_too(self) -> None:
+        db, config = FakeEntityCollections(), config_service()
+        configs = _record_creates(db)
+        store = _store(db, config, own_collection=False)
+        await _two_orgs(store)
+        await switch_embedding_model(config, SMALL_CONFIG)
+
+        await store.embedding_fingerprint(recreate=True)
+        assert await store.reset_collection() is True
+
+        assert db.created == [SHARED, SHARED, SHARED]
+        assert [c.wal_capacity_mb for c in configs] == [8, 8, 8]
 
     async def test_reads_and_deletes_stay_in_it_filtered_by_org(self) -> None:
         db = FakeEntityCollections()

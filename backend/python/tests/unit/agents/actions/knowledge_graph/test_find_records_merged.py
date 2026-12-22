@@ -31,6 +31,7 @@ from app.modules.retrieval.record_query.model import (
     PersonCondition,
     RecordQueryResult,
 )
+from app.modules.retrieval.record_query.recall import recall_terms
 
 CONTEXT = EntityAccessContext(
     org_id="org", user_key="ukey", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({"jira"}),
@@ -117,6 +118,45 @@ async def test_a_name_naming_no_one_says_so_and_points_at_search(
     ok, text = await op.execute_find_records(_state([]), where=[{"person": {"name": "Nobody Here"}}])
     assert ok and "No readable records are linked to a person matching" in text
     engine.assert_not_awaited()
+
+
+async def test_a_name_naming_no_one_inside_any_of_matches_nothing_and_the_rest_still_runs(
+    engine: AsyncMock, readable: dict[str, list[str]],
+) -> None:
+    ok, text = await op.execute_find_records(_state([]), where=[{"any_of": [
+        {"person": {"name": "Nobody Here"}}, {"field": "priority", "in": ["HIGHEST"]},
+    ]}])
+    assert ok and "No readable records are linked to a person matching" not in text
+    (cond,) = _ran(engine).where
+    person = cond.any_of[0]
+    assert isinstance(cond, AnyOf) and isinstance(person, PersonCondition)
+    assert person.person.ids == [op.NO_PERSON_ID]
+    assert f'Person "Nobody Here" is {op.NO_ONE_LABEL}.' in text
+
+
+async def test_a_name_naming_no_one_under_not_runs_and_matches_nothing(
+    engine: AsyncMock, readable: dict[str, list[str]],
+) -> None:
+    ok, _ = await op.execute_find_records(_state([]), where=[{"not": {"person": {"name": "Nobody Here"}}}])
+    assert ok and _ran(engine).where[0].not_.person.ids == [op.NO_PERSON_ID]
+
+
+async def test_a_name_naming_no_one_that_every_match_needs_still_says_so(
+    engine: AsyncMock, readable: dict[str, list[str]],
+) -> None:
+    ok, text = await op.execute_find_records(_state([]), where=[{"all_of": [
+        {"field": "priority", "in": ["HIGHEST"]}, {"person": {"name": "Nobody Here"}},
+    ]}, {"any_of": [{"person": {"name": "Nobody Here"}}, {"field": "status", "in": ["OPEN"]}]}])
+    assert ok and "No readable records are linked to a person matching" in text
+    engine.assert_not_awaited()
+
+
+async def test_a_person_that_matches_nothing_is_searched_for_by_the_name_asked() -> None:
+    query = op.RecordQuery.model_validate({"where": [{"any_of": [
+        {"person": {"name": "Nobody Here", "ids": [op.NO_PERSON_ID]}}, {"field": "status", "in": ["OPEN"]},
+    ]}]})
+    names = op._names({}, {"Nobody Here": op.NO_ONE_LABEL})
+    assert "Nobody Here" in recall_terms(query, names)
 
 
 async def test_me_is_the_user_asking(engine: AsyncMock, readable: dict[str, list[str]]) -> None:
@@ -261,6 +301,7 @@ async def test_possible_matches_are_listed_apart_cited_and_never_in_the_total(
     from app.modules.retrieval.record_query.recall import RecallCheck
 
     check = RecallCheck(ran=True, possible=[_possible(f"p{i}") for i in range(12)])
+    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))  # no search left running unread
     monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=check))
     op.cite_listed_records.return_value = {"p0": "[R1]"}
     ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
@@ -283,6 +324,7 @@ async def test_a_recall_check_that_did_not_run_says_so(
 ) -> None:
     from app.modules.retrieval.record_query.recall import RecallCheck
 
+    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))  # no search left running unread
     monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=RecallCheck(**check)))
     ok, text = await op.execute_find_records(_state(), where=[{"field": "status", "in": ["OPEN"]}])
     assert ok and line in text.splitlines()

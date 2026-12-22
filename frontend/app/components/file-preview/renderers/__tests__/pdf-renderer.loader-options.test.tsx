@@ -13,14 +13,19 @@ vi.mock('../owned-pdf-loader', () => ({
 }));
 
 vi.mock('react-pdf-highlighter', () => ({
-  PdfHighlighter: () => null,
+  // A class: the renderer extends it.
+  PdfHighlighter: class PdfHighlighter extends React.Component {
+    render() {
+      return null;
+    }
+  },
   Highlight: () => null,
   AreaHighlight: () => null,
   Popup: () => null,
 }));
 
 import { PDFRenderer } from '../pdf-renderer';
-import type { RecordRangeTransport } from '@/lib/record-content/pdf-range-transport';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 
 afterEach(() => {
   cleanup();
@@ -57,18 +62,18 @@ describe('PDFRenderer loader options', () => {
 });
 
 describe('PDFRenderer loading by byte ranges', () => {
-  const transport = { length: 200 * 1024 * 1024 } as unknown as RecordRangeTransport;
+  const transport = { length: 200 * 1024 * 1024 } as unknown as RecordRangeSource;
 
-  it('hands pdf.js the range transport and turns off the background fetch and streaming', () => {
+  it('hands the loader the range source and turns off the background fetch and streaming', () => {
     render(
       <Theme>
-        <PDFRenderer fileUrl="" fileName="big.pdf" rangeTransport={transport} />
+        <PDFRenderer fileUrl="" fileName="big.pdf" rangeSource={transport} />
       </Theme>,
     );
     expect(loaderProps.length).toBeGreaterThan(0);
     for (const props of loaderProps) {
-      expect(props.range).toBe(transport);
-      expect(props.length).toBe(200 * 1024 * 1024);
+      // The loader makes one handle per load from it.
+      expect(props.rangeSource).toBe(transport);
       expect(props.disableAutoFetch).toBe(true);
       expect(props.disableStream).toBe(true);
       expect(props.rangeChunkSize).toBe(1024 * 1024);
@@ -85,7 +90,7 @@ describe('PDFRenderer loading by byte ranges', () => {
       </Theme>,
     );
     for (const props of loaderProps) {
-      for (const key of ['range', 'length', 'disableAutoFetch', 'disableStream', 'rangeChunkSize']) {
+      for (const key of ['rangeSource', 'range', 'length', 'disableAutoFetch', 'disableStream', 'rangeChunkSize']) {
         expect(props, key).not.toHaveProperty(key);
       }
     }

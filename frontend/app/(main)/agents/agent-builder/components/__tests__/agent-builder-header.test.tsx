@@ -87,3 +87,20 @@ describe('AgentBuilderHeader', () => {
     expect((screen.getByRole('textbox') as HTMLInputElement).disabled).toBe(true);
   });
 });
+
+describe('the name field on a phone', () => {
+  const nameBox = () => screen.getByDisplayValue('Support bot').closest('div[style*="max-width: 100%"]:not(.rt-TextFieldRoot)') as HTMLElement;
+
+  // Sharing its row with the version status left the field a few letters wide.
+  it('takes a whole row, so the version status wraps below it', () => {
+    viewport.mobile = true;
+    viewport.belowDesktop = true;
+    renderHeader();
+    expect(nameBox().style.flex).toBe('1 0 100%');
+  });
+
+  it('keeps its own width on a desktop', () => {
+    renderHeader();
+    expect(nameBox().style.flex).toBe('');
+  });
+});

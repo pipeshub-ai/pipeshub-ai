@@ -15,6 +15,7 @@ the fixture its docstring names.
 * DP8 ``RunRestoreContract`` (``restores``: ``RestoreHarness``)
 * DP9 ``InputRendererContract`` (``renderers``: a factory of fresh renderers)
 * DP12 ``ImportedHistoryContract`` (``imported_history``)
+* DP16 ``NoteResolverContract`` (``note_resolver``: a resolver and the references it knows)
 """
 
 from __future__ import annotations
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
         DurableToolPort,
         ImportedHistory,
         InputRenderer,
+        NoteResolver,
         PostRunStep,
         PreRunGate,
         PreRunStep,
@@ -488,6 +490,38 @@ class ImportedHistoryContract:
         assert await imported_history.messages(IMPORTED) == await imported_history.messages(IMPORTED)
 
 
+UNKNOWN_NOTE_REF = "no-such-item"
+
+
+class NoteResolverContract:
+    """A resolved note's references are asked on every compile: the answer names only what was asked, leaves out
+    what it cannot show (the kernel renders a marker), and never raises for an unknown reference."""
+
+    @pytest.fixture
+    def note_resolver(self) -> tuple[NoteResolver, Mapping[str, str]]:
+        raise NotImplementedError("provide a note_resolver fixture: the resolver and the texts of its known refs")
+
+    async def test_dp16_1_known_references_get_their_text_and_nothing_unasked(
+        self, note_resolver: tuple[NoteResolver, Mapping[str, str]]
+    ) -> None:
+        resolver, known = note_resolver
+        asked = [*known, UNKNOWN_NOTE_REF]
+        answer = await resolver.resolve(asked)
+        assert set(answer) <= set(asked) - {UNKNOWN_NOTE_REF}
+        assert {ref: answer[ref] for ref in known if ref in answer} == {ref: known[ref] for ref in answer}
+        assert all(answer.values()), "a reference it answers for has text"
+
+    async def test_dp16_2_an_unknown_reference_is_left_out_not_raised(
+        self, note_resolver: tuple[NoteResolver, Mapping[str, str]]
+    ) -> None:
+        resolver, _ = note_resolver
+        assert await resolver.resolve([UNKNOWN_NOTE_REF]) == {}
+
+    async def test_dp16_3_no_references_no_answer(self, note_resolver: tuple[NoteResolver, Mapping[str, str]]) -> None:
+        resolver, _ = note_resolver
+        assert await resolver.resolve([]) == {}
+
+
 def _text(message: UserMessage | AssistantMessage | object) -> str:
     content = getattr(message, "content", "")
     if isinstance(content, str):
@@ -506,6 +540,7 @@ __all__ = [
     "GateCase",
     "ImportedHistoryContract",
     "InputRendererContract",
+    "NoteResolverContract",
     "ModelPortHarness",
     "PostRunStepContract",
     "PreRunGateContract",

@@ -75,12 +75,11 @@ class ScopedSkillManager:
         source: "SkillSource | None" = None,
         limit: int = 10,
     ) -> "list[SkillMatch]":
-        # Over-fetch, then filter — the underlying index doesn't know about
-        # per-agent scoping, so a naive `limit` passthrough could return
-        # fewer than `limit` visible matches even when more exist.
+        # Every match, then filter: the index knows nothing of per-agent scoping, so any cut before the filter
+        # can fill the limit with skills the agent may not see and hide one it may.
         matches = await self._manager.search(
             query, category=category, subcategory=subcategory, tags=tags,
-            status=status, source=source, limit=max(limit * 4, limit),
+            status=status, source=source, limit=max(len(self._manager.catalog_snapshot()), limit),
         )
         return [m for m in matches if self._shown(m.skill)][:limit]
 
@@ -100,7 +99,13 @@ class ScopedSkillManager:
             raise RegistryError(f"Skill {name!r} is not assigned to this agent")
         return await self._manager.activate_skill(name, session_id)
 
-    async def load_resource(self, name: str, path: str) -> str:
+    async def create(self, *args: Any, **kwargs: Any) -> "SkillMetadata":  # noqa: ANN401
+        """A skill this run made is the run's to use and edit for the rest of it, whatever it was assigned."""
+        metadata = await self._manager.create(*args, **kwargs)
+        self._allowed.add(metadata.name)
+        return metadata
+
+    async def load_resource(self, name: str, path: str) -> str | bytes:
         from app.agent_loop_lib.core.exceptions import RegistryError
 
         if not self._visible(name):

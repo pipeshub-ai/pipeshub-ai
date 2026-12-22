@@ -23,5 +23,6 @@ TestPermissions = _cases.TestPermissions
 TestPersistedCredentials = _cases.TestPersistedCredentials
 TestExpressions = _cases.TestExpressions
 TestAgent = _cases.TestAgent
+TestTestPaths = _cases.TestTestPaths
 TestTriggersAndOwners = _cases.TestTriggersAndOwners
 TestThisRepository = _cases.TestThisRepository
