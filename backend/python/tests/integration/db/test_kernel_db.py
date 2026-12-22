@@ -114,6 +114,15 @@ async def test_prologue_binds_role_org_request_id_timeouts_and_plan_mode(env, ma
                          "pm": "force_custom_plan", "an": "pipeshub-connectors/dev", "ro": "on"}
 
 
+@pytest.mark.parametrize("work_mem", ["64MB", "64 MB"])      # sent with BEGIN, or bound when it cannot be inlined
+async def test_the_settings_a_unit_starts_under_are_applied(make, work_mem: str) -> None:
+    db = await make()
+    with as_org("aaaaaaaaaaaaaaaaaaaaaaaa"):
+        async with db.uow(settings={"work_mem": work_mem}) as tx:
+            assert await tx.fetchval("SELECT current_setting('work_mem')") == "64MB"
+            assert tx.settings == {"work_mem": work_mem}
+
+
 async def test_hostile_request_id_is_replaced(make) -> None:
     db = await make()
     with as_org("aaaaaaaaaaaaaaaaaaaaaaaa", request_id="x'); DROP TABLE kx.docs; --" + "A" * 5000):

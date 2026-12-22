@@ -41,7 +41,6 @@ from app import edition, platform_events
 from app.core import org_context
 from app.core.db import capabilities as caps_mod
 from app.core.db import catalog
-from app.core.db import pipe as _pipe
 from app.core.db.config import TIMEOUT_CLASSES, DbConfig
 from app.core.db.errors import (
     CachedPlanInvalidated,
@@ -196,14 +195,6 @@ class _SqlTxn:
         await self._con.execute("ROLLBACK")
 
 
-_SETS = re.compile(r"set_config\s*\(|\bSET\s+(LOCAL\s+)?[a-z_]|\bRESET\b", re.IGNORECASE)
-
-
-def _changes_settings(sql: str) -> bool:
-    """A statement that may change a setting for the statements after it: statement mode cannot carry that, the unit needs a transaction."""
-    return _SETS.search(sql) is not None
-
-
 def safe_request_id(rid: str | None) -> str:
     """A request id comes from a client header: anything outside ``[A-Za-z0-9._:-]{1,64}`` is replaced by a hash."""
     if rid and _REQUEST_ID.fullmatch(rid):
@@ -253,11 +244,6 @@ class Tx:
         self.settings: Mapping[str, str] | None = None  # the ``settings`` the unit started under, until the read they are for ends (kg.reader.seeks)
         self.owed: tuple[str, tuple[object, ...]] | None = None  # puts planner settings back: sent before the next statement, never when the unit ends first
         self._open = True
-        # statement mode (pipe.py, prototype): no transaction is held; each statement is sent with the prologue (these args) in one pipeline.
-        # The unit switches to a real transaction (``_upgrade``) the moment it needs one: a savepoint, a statement that changes settings.
-        self._pipe_args: list[str] | None = None
-        self._pipe_wait_s = 0.0
-        self._upgrade_to: Callable[[Tx], Awaitable[None]] | None = None
 
     @staticmethod
     def _check_usage(sql: str) -> None:
@@ -275,8 +261,6 @@ class Tx:
         text = _text(sql)
         if not internal and text.refusal:
             raise UowUsageError(text.refusal)
-        if self._pipe_args is not None and (op == "executemany" or _changes_settings(sql) or self.owed is not None):
-            await self._upgrade()
         if self.owed is not None:
             (back, values), self.owed = self.owed, None
             await self._run("execute", back, *values, internal=True)
@@ -294,10 +278,7 @@ class Tx:
                 if text.on_graph else graph_call_metrics.not_measured()
             )
             with measure as call:
-                if self._pipe_args is not None:
-                    result = await self._db._pipe_run(self, op, sql, args)
-                else:
-                    result = await getattr(self._con, op)(sql, *args)
+                result = await getattr(self._con, op)(sql, *args)
                 call.set_rows(result)
         except BaseException as e:  # a cancelled statement also aborts the transaction; it is no failed query and writes nothing
             self.failed = True
@@ -317,15 +298,9 @@ class Tx:
         threshold = db_query_log.slow_query_ms()
         if threshold and (time.perf_counter() - t0) * 1000 >= threshold:
             self._record(op, site, t0)
-        if self._pipe_args is None:
-            self._verify_in_transaction()
+        self._verify_in_transaction()
         self.completed += 1
         return result
-
-    async def _upgrade(self) -> None:
-        """Leave statement mode: from here on the unit runs in a real transaction (what it read so far was read committed anyway)."""
-        if self._pipe_args is not None and self._upgrade_to is not None:
-            await self._upgrade_to(self)
 
     def _verify_in_transaction(self) -> None:
         """Protocol-level check behind the text guard: the server must still report an open transaction.
@@ -360,7 +335,6 @@ class Tx:
         """
         if not _IDENT.fullmatch(table) or not columns:
             raise ValueError(f"invalid staging table {table!r}")
-        await self._upgrade()
         for name, typ in columns.items():
             if not _IDENT.fullmatch(name) or not _COLTYPE.fullmatch(typ):
                 raise ValueError(f"invalid staging column {name!r} {typ!r}")
@@ -395,7 +369,6 @@ class Tx:
         """
         if not _IDENT.fullmatch(name):
             raise ValueError(f"invalid savepoint name {name!r}")
-        await self._upgrade()
         back = ""
         if self.owed is not None and not self.owed[1]:      # no values to bind: it goes in the same message
             back, self.owed = f"{self.owed[0]}; ", None
@@ -449,13 +422,6 @@ class Tx:
         gets from its sixth run on) reads far more than its custom plan; the rest of the unit keeps its mode, which is put back afterwards. A failed
         statement leaves the unit failed."""
         self._check_usage(sql)  # a refusal must come before the mode changes: nothing would put it back
-        if self._pipe_args is not None:  # statement mode: the plan mode goes in this statement's own prologue
-            args_was, self._pipe_args = self._pipe_args, [*self._pipe_args[:5], "force_custom_plan", self._pipe_args[6]]
-            try:
-                return await self._run("fetch", sql, *args)
-            finally:
-                if self._pipe_args is not None:
-                    self._pipe_args = args_was
         was = await self._run("fetchval", "/* pipeshub:kernel.plan_mode */ SELECT current_setting('plan_cache_mode')", internal=True)
         mode = "/* pipeshub:kernel.plan_mode */ SELECT set_config('plan_cache_mode', $1, true)"
         if was != "force_custom_plan":
@@ -597,7 +563,6 @@ class KernelDB:
         self._pool: asyncpg.Pool | None = None
         self._jobs_pool: asyncpg.Pool | None = None
         self._reserved_pool: asyncpg.Pool | None = None
-        self._pipe_pool: Any = None  # psycopg pool for statement-mode reads (pipe.py), only with PG_READ_PIPELINE=1
         # asyncpg pools belong to the event loop that made them; a unit of work started from another loop (the indexing worker
         # thread runs its own) gets a pool of its own on that loop, created on first use. Keyed by the loop (a strong key, the creation
         # task holds the loop anyway) and pruned explicitly: every lookup drops, and terminates the pools of, loops that are closed; at
@@ -627,13 +592,6 @@ class KernelDB:
             if cfg.jobs_dsn:
                 self._jobs_pool = await create_pool(cfg.jobs_dsn, max_size=cfg.jobs_pool_max, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/jobs", idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
-            if _pipe.ENABLED:
-                try:
-                    # a statement holds its connection for one round trip, so a quarter of the pool serves it; the pooler's client cap counts both pools
-                    self._pipe_pool = await _pipe.open_pool(cfg.dsn, max_size=max(cfg.pool_max // 4, 4), min_size=min(cfg.pool_min, 4),
-                                                            statement_cache_size=cfg.statement_cache_size, application_name=name + "/pipe")
-                except ImportError:
-                    logger.warning("PG_READ_PIPELINE is set but psycopg is not installed; read units keep their transactions")
             table = caps_mod.load_table()
             async with self._open(self._pool, role=cfg.role, org_id="", request_id="boot", klass=cfg.timeout_class, write=False) as tx:
                 sql, names = caps_mod.probe_sql(table)
@@ -660,10 +618,6 @@ class KernelDB:
                 self._drop_side(loop)
 
     async def close(self) -> None:
-        if self._pipe_pool is not None:
-            pipe_pool, self._pipe_pool = self._pipe_pool, None
-            with suppress(Exception):
-                await pipe_pool.close()
         pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
@@ -740,10 +694,7 @@ class KernelDB:
         outer = _current_tx.get()
         if outer is not None and outer._open:
             raise UowUsageError("a unit of work cannot start inside another one; pass the open handle instead")
-        piped = (self._pipe_pool is not None and not jobs and not write and isolation == "read_committed" and not lineage and not settings
-                 and pool is self._pool and asyncio.get_running_loop() is self._home_loop)
-        opener = self._open_pipe if piped else self._open
-        async with opener(pool, role=JOBS_ROLE if jobs else self.cfg.role, org_id=ctx.org_id or "",
+        async with self._open(pool, role=JOBS_ROLE if jobs else self.cfg.role, org_id=ctx.org_id or "",
                               request_id=safe_request_id(ctx.request_id), klass="jobs" if jobs else self.cfg.timeout_class,
                               write=write, timeout_ms=timeout_ms, isolation=isolation, lineage=lineage,
                               custom_plan=custom_plan, idempotent=idempotent, generic_plan=generic_plan, pool_wait_ms=pool_wait_ms,
@@ -876,7 +827,6 @@ class KernelDB:
             if merged is not None:
                 txn = _SqlTxn(con)
                 await self._begin_read(con, tx, merged, t_begin)
-                tx.settings = settings
             else:
                 try:
                     await txn.start()
@@ -886,6 +836,9 @@ class KernelDB:
                     raise mapped from e
                 await self._prologue(con, tx, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=write, custom_plan=custom_plan,
                                      generic_plan=generic_plan)
+                for name, value in (settings or {}).items():
+                    await tx._run("execute", "/* pipeshub:kernel.settings */ SELECT set_config($1, $2, true)", name, value, internal=True)
+            tx.settings = settings
             if lineage:
                 await tx._run("execute", "/* pipeshub:kernel.lineage */ SELECT set_config('app.org_lineage', "
                               "array_to_string(kernel.org_lineage(current_setting('app.org_id')), ','), true)", internal=True)
@@ -929,97 +882,6 @@ class KernelDB:
                 outcome=outcome,
                 duration_seconds=time.perf_counter() - t_start,
             )
-
-    @asynccontextmanager
-    async def _open_pipe(self, pool: asyncpg.Pool, *, role: str, org_id: str, request_id: str, klass: str, write: bool,
-                         timeout_ms: int | None = None, isolation: str = "read_committed", lineage: bool = False,
-                         custom_plan: bool = False, idempotent: bool = False, generic_plan: bool = False,
-                         pool_wait_ms: int | None = None, settings: Mapping[str, str] | None = None) -> AsyncIterator[Tx]:
-        """A read-committed read unit in statement mode (pipe.py): no connection is held between its statements. It takes a pooled
-        connection and a real transaction only if it needs one (``Tx._upgrade``), and then ends like any read unit."""
-        tc = TIMEOUT_CLASSES[klass]
-        limits = await self._limits(org_id)
-        statement_ms = min(x for x in (tc.statement_ms, timeout_ms, limits and limits.statement_timeout_ms) if x)
-        work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
-        t_start = time.perf_counter()
-        tx = Tx(None, self, klass=klass, idempotent=idempotent, request_id=request_id)  # type: ignore[arg-type]
-        tx.org_id, tx.role = org_id, role
-        tx._pipe_args = _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, custom_plan=custom_plan, generic_plan=generic_plan)
-        tx._pipe_wait_s = (pool_wait_ms or statement_ms) / 1000
-        held: list[Any] = []  # [con, txn] once the unit has a transaction
-
-        async def upgrade(t: Tx) -> None:
-            args, t._pipe_args = t._pipe_args, None
-            try:
-                con = await pool.acquire(timeout=t._pipe_wait_s)
-            except TimeoutError as e:
-                raise PoolTimeout("no pooled connection became free in time") from e
-            except (OSError, asyncpg.PostgresError) as e:
-                lost = connect_failure(e)
-                if lost is None:
-                    raise
-                raise lost from e
-            t._con = con
-            merged = read_begin_sql(isolation, args or [])
-            if merged is not None:
-                held[:] = [con, _SqlTxn(con)]
-                await self._begin_read(con, t, merged, time.perf_counter())
-            else:
-                txn = con.transaction(isolation=isolation, readonly=True)
-                held[:] = [con, txn]
-                await txn.start()
-                await self._prologue(con, t, role, org_id, request_id, statement_ms, tc.lock_ms, work_kb, write=False, custom_plan=custom_plan,
-                                     generic_plan=generic_plan)
-
-        tx._upgrade_to = upgrade
-        outcome, ends_later = "rollback", False
-        try:
-            yield tx
-            for step in tx.before_commit:
-                await step(tx)
-            await self._check_alive(tx._con, tx, write=False)
-            if held:
-                tx.commit_sent = True
-                ends_later = isinstance(held[1], _SqlTxn) and asyncio.get_running_loop() is self._home_loop
-                if not ends_later:
-                    try:
-                        await held[1].commit()
-                    except Exception as e:
-                        mapped = self.map_error(e, tx)
-                        raise (CommitOutcomeUnknown("connection lost after COMMIT was sent") if isinstance(mapped, ConnectionLost) else mapped) from e
-            outcome = "commit"
-        except BaseException as e:
-            if not tx.commit_sent:
-                with suppress(Exception):
-                    e.commit_not_sent = True  # type: ignore[attr-defined]
-            if held:
-                await self._abort(held[0], held[1], tx)
-            raise
-        finally:
-            tx._close()
-            if held:
-                if ends_later:
-                    self._end_later(pool, held[0])
-                else:
-                    await self._release(pool, held[0])
-            platform_events.emit(
-                "db.unit_of_work.completed",
-                service=self.cfg.service,
-                outcome=outcome,
-                duration_seconds=time.perf_counter() - t_start,
-            )
-
-    async def _pipe_run(self, tx: Tx, op: str, sql: str, args: Sequence[object]) -> Any:  # noqa: ANN401
-        pro, order = _pipe.convert(PROLOGUE_READ)
-        pargs = tx._pipe_args or []
-        try:
-            return await _pipe.run(self._pipe_pool, op, pro, [pargs[k - 1] for k in order], sql, args, timeout_s=tx._pipe_wait_s)
-        except _pipe.PoolWaitTimeout as e:
-            raise PoolTimeout("no pooled connection became free in time") from e
-        except _pipe.RoleLeak as e:
-            platform_events.emit("db.session_role.leaked", service=self.cfg.service)
-            logger.error("a session role was found on a pooled connection; discarding it")
-            raise SessionRoleLeak("a session-level role was left on the pooled connection") from e
 
     async def _check_alive(self, con: asyncpg.Connection, tx: Tx, *, write: bool) -> None:
         """COMMIT of an aborted transaction answers ROLLBACK without an error, so ask first. The flag is the fast path;

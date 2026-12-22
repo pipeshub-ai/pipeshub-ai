@@ -10,7 +10,7 @@ describe('PgDocumentRepository.serverClockMs', () => {
 
   beforeEach(() => {
     pool = new FakePool((text) => (/document_server_clock/.test(text) ? { rows: [{ n: '1700000000123' }] } : { rows: [] }))
-    configurePg(new PgRuntime({ pool, sleep: async () => {} }))
+    configurePg(new PgRuntime({ pool, defaultService: 'node', sleep: async () => {} }))
   })
   afterEach(() => configurePg(undefined))
 

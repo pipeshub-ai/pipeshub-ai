@@ -204,6 +204,16 @@ class TestGetConfig:
             assert store.get_key.await_count == 3
 
     @pytest.mark.asyncio
+    async def test_an_uncached_read_that_hid_a_failure_is_not_remembered_as_absent(self) -> None:
+        # What an encrypted store does with an outage when not asked to raise: it answers None.
+        store = AsyncMock()
+        store.get_key = AsyncMock(return_value=None)
+        svc = _build_service(store)
+        assert await svc.get_config("/services/aiModels", use_cache=False) is None
+        store.get_key.return_value = {"llm": []}
+        assert await svc.get_config("/services/aiModels", use_cache=True, raise_on_error=True) == {"llm": []}
+
+    @pytest.mark.asyncio
     async def test_a_failed_cached_read_is_not_remembered_as_absent(self) -> None:
         store = AsyncMock()
         store.get_key = AsyncMock(side_effect=[ConnectionError("down"), "set"])

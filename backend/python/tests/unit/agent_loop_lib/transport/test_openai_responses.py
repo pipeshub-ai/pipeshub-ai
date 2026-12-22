@@ -260,6 +260,16 @@ class TestSSEData:
         sdk, ours = await self._both([b'data: {"a":1}\r', b"\n\r", b"\n", b'data: {"b":2}\r\n\r\n'])
         assert ours == sdk == [b'{"a":1}', b'{"b":2}']
 
+    @pytest.mark.asyncio
+    async def test_an_event_ended_by_two_crs_is_read_without_waiting_for_more(self) -> None:
+        from harness_core.models.transports.openai import _sse_data
+
+        async def held_open() -> AsyncIterator[bytes]:
+            yield b"data: [DONE]\r\r"
+            pytest.fail("the next chunk was read before the finished event was given")
+
+        assert await anext(_sse_data(held_open())) == b"[DONE]"
+
     def test_streaming_response_helper_is_public_api(self) -> None:
         from openai.resources.responses import AsyncResponses
 

@@ -333,7 +333,11 @@ class PageWrites:
 
     async def submit(self, save: Coroutine[Any, Any, None]) -> None:
         """Start this page's save once the previous page's has finished; its error is raised here."""
-        await self.drain()
+        try:
+            await self.drain()
+        except BaseException:
+            save.close()  # it never starts
+            raise
         self._task = spawn_in_request(save)
 
     async def drain(self) -> None:
@@ -348,11 +352,13 @@ class PageWrites:
         if self._failed is not None:
             raise self._failed
 
-    async def settle(self) -> None:
-        """On an error already on its way out: let the save in flight finish, and log (not raise) its own error."""
+    async def settle(self, raised: Exception) -> None:
+        """On ``raised``, already on its way out: let the save in flight finish, and log (not raise) an error of its own."""
         try:
             await self.drain()
         except Exception as e:
+            if e is raised:
+                return
             self._logger.warning(f"Saving a listing page failed too: {e}")
 
     async def cancel(self) -> None:
@@ -2952,7 +2958,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             await page_writes.cancel()
             raise
         except Exception as e:
-            await page_writes.settle()
+            await page_writes.settle(e)
             self.logger.error(f"❌ {content_type.capitalize()} sync failed: {e}", exc_info=True)
             raise
 

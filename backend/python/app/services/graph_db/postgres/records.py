@@ -211,17 +211,21 @@ class RecordsMixin(PgBase):
             rows = []
             if 0 < len(connector_id) <= 200 and all(0 < len(x) <= 2000 for x in wanted):      # the vetted read of graph_0044: one index probe per id
                 for i in range(0, len(wanted), 1000):
-                    rows += await self._q(lambda tx, page=wanted[i:i + 1000]: tx.fetch("""/* pipeshub:graph.records_by_external_ids */ SELECT DISTINCT ON (external_id)
-                            external_id, doc FROM graph.records_by_external_ids($1, $2)
-                            WHERE ($3::int = 0 OR coalesce((doc->>'isDeleted')::boolean, false) = ($3::int = 2)) ORDER BY external_id""",
-                                                                                     connector_id, page, vis), transaction)
+                    rows += await self._q(lambda tx, page=wanted[i:i + 1000]: tx.fetch("""/* pipeshub:graph.records_by_external_ids */ SELECT external_id,
+                            (array_agg(doc) FILTER (WHERE $3::int = 0 OR coalesce((doc->>'isDeleted')::boolean, false) = ($3::int = 2)))[1] AS doc, count(*) AS held
+                            FROM graph.records_by_external_ids($1, $2) GROUP BY external_id""", connector_id, page, vis), transaction)
             else:      # a key the function refuses: the plain statement (row-level security keeps the key's index out of it: it reads the org's records)
                 rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.get_records_by_connector_external_ids */ SELECT DISTINCT ON (x)
                         x AS external_id, n.doc FROM unnest($3::text[]) AS x JOIN graph.nodes n ON n.org_id = $1 AND n.coll = 'records'
                         AND n.doc->>'connectorId' = $2 AND n.doc->>'externalRecordId' = x
                         WHERE ($4::int = 0 OR coalesce((n.doc->>'isDeleted')::boolean, false) = ($4::int = 2)) ORDER BY x""",
                                                          org, connector_id, wanted, vis), transaction)
-            return {r["external_id"]: Record.from_arango_base_record(_arango(_doc(r["doc"]), _RECORDS)) for r in rows}
+            found = {r["external_id"]: Record.from_arango_base_record(_arango(_doc(r["doc"]), _RECORDS)) for r in rows if r["doc"] is not None}
+            for r in rows:      # a full probe with no visible record may have left one out: read that id alone
+                if r["doc"] is None and r["held"] >= _RECORD_BY_EXTERNAL_PAGE \
+                        and (one := await self.get_record_by_external_id(connector_id, r["external_id"], transaction, visibility)) is not None:
+                    found[r["external_id"]] = one
+            return found
         except Exception as e:
             raise GraphQueryError(f"Could not look up {len(wanted)} records of connector {connector_id}") from e
 

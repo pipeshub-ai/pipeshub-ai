@@ -160,11 +160,16 @@ async def _sse_data(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
     equivalence is tested against the SDK decoder over random chunk splits."""
     fields = _SSEFields()
     buf = b""
+    after_cr = False
     async for chunk in chunks:
+        if after_cr and chunk:
+            chunk = chunk.removeprefix(b"\n")      # the second half of a CR LF split across two chunks: the CR ended the line
+            after_cr = False
+        if not chunk:
+            continue
+        after_cr = chunk.endswith(b"\r")
         buf += chunk
-        # A trailing CR may be the first half of a CR LF split across two chunks: it waits for the next one.
-        end = len(buf) - 1 if buf.endswith(b"\r") else len(buf)
-        cut = max(buf.rfind(b"\n", 0, end), buf.rfind(b"\r", 0, end)) + 1
+        cut = max(buf.rfind(b"\n"), buf.rfind(b"\r")) + 1
         if cut:
             for data in fields.lines(buf[:cut]):
                 yield data

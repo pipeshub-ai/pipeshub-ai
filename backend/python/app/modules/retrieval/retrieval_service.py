@@ -216,6 +216,7 @@ _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data
 USER_CACHE_TTL = 300  # 5 minutes
 MAX_USER_CACHE_SIZE = 1000  # Max number of users to keep in cache
 _STORE_CHUNKS_TTL_SECONDS = 60
+_EMBEDDING_CONFIG_MAX_AGE_SECONDS = 60      # how stale a cached model config may be when its change notification was lost
 _STORE_CHUNKS_MAX_ORGS = 1000
 
 
@@ -1094,7 +1095,8 @@ class RetrievalService:
         """
         try:
             ai_models = await self.config_service.get_config(
-                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True
+                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True,
+                max_age_seconds=_EMBEDDING_CONFIG_MAX_AGE_SECONDS,
             )
             embedding_configs = (ai_models or {}).get("embedding")
             config_hash = embedding_client_key(embedding_configs)
