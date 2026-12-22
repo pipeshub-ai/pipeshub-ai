@@ -583,6 +583,9 @@ services:
         hard: 60000
     restart: always
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      - NEO4J_dbms_usage__report_enabled=false
+      - NEO4J_client_allow__telemetry=false
       - NEO4J_AUTH=neo4j/${NEO4J_PASSWORD:-your_password}
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*

@@ -5,6 +5,8 @@
 # The licence public keys are pinned into the API as the Dockerfiles pin them, from the same two variables in the environment:
 # PIPESHUB_LICENSE_PUBLIC_KEYS and PIPESHUB_LICENSE_KEYS_REQUIRED (backend/nodejs/apps/docker/pin-license-keys.js).
 . "$(dirname "$0")/lib.sh"
+# next build (the web UI below) sends anonymous usage data to Vercel unless this is set.
+export NEXT_TELEMETRY_DISABLED=1
 out=$(abspath "$1")
 case "$os-$arch" in
   linux-x86_64) plat=linux-x64 sum=$NODE_SHA256_LINUX_X64;;

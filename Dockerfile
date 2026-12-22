@@ -120,6 +120,8 @@ RUN mkdir -p /app/templates && cd src && find . \( -name '*.hbs' -o -path './plu
 # Static export so the Node.js API can serve files from `backend/dist/public`.
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS frontend-build
 WORKDIR /app/frontend
+# Next.js sends anonymous usage data to Vercel from `next build` unless this is set.
+ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY frontend/package*.json ./
 

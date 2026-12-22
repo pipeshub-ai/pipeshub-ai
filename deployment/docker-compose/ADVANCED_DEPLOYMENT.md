@@ -143,6 +143,18 @@ All variables are optional. When set, they suppress the corresponding interactiv
 | `UPDATE_CHECK` | `off` turns off the daily check for a newer release (admins' update notice); it sends no data about the install. `install.sh` does not save it: add `UPDATE_CHECK=off` to `.env`, or to the `PIPESHUB_ENV_EXTRA` file on a first install | empty: on |
 | `PIPESHUB_UPDATE_HELPER` | `off` skips the [one-click upgrade helper](#one-click-upgrades-from-the-update-notice) and removes one already set up; `UPDATE_CHECK=off` does the same | empty: set up where supported |
 
+The stores' own usage reporting is off in every Compose file, whatever `TELEMETRY_COLLECTION_FLAG` says: Qdrant
+(`QDRANT__TELEMETRY_DISABLED=true`), Neo4j (`NEO4J_dbms_usage__report_enabled=false`, `NEO4J_client_allow__telemetry=false`),
+ArangoDB (`arangod --server.telemetrics-api=false`) and mongosh: scripted runs such as the healthcheck skip it in
+any Docker container, and the MongoDB service in `docker-compose.yml` (and every file that extends it) writes
+`/etc/mongosh.conf` with `forceDisableTelemetry: true` so an interactive shell reports nothing either. Redis has none. To turn one back on, override the variable or command in a Compose
+override file. `tests/store_telemetry_test.py` checks every Compose file.
+
+Next.js reports nothing either. The image builds the dashboard with `next build` and the hot-reload container runs
+`next dev`; both set `NEXT_TELEMETRY_DISABLED=1`, so building an image sends no usage data to Vercel. The installed app
+serves the built pages from the Node service and runs no Next.js process. `scripts/test_next_telemetry.py` checks every
+Dockerfile stage and script that runs Next.js.
+
 ### App container memory
 
 On a fresh install the installer sizes `APP_MEMORY_LIMIT` from what the machine

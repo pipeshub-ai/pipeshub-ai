@@ -23,6 +23,9 @@ services:
     # 3.1-3.4 GB of this 4 GB limit across runs.
     mem_limit: 4g
     environment:
+      # Neo4j's usage report and Neo4j Browser's usage analytics, both on by default.
+      - NEO4J_dbms_usage__report_enabled=false
+      - NEO4J_client_allow__telemetry=false
       - NEO4J_AUTH=neo4j/khpermpass
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_dbms_security_procedures_unrestricted=apoc.*
@@ -38,6 +41,8 @@ services:
 
   arango:
     image: arangodb:3.12.4@sha256:b7cc8dbf5f24c0fe235b6e50a26dbcfaebaf9abe0d322acefcf3dab63b5a0102
+    # ArangoDB before 3.12.10 serves telemetrics that arangosh sends to the vendor; this switches the API off.
+    command: ["arangod", "--server.telemetrics-api=false"]
     ports:
       - "8530:8529"
     # Raised from 512m/384M: at those values this container was OOM-killed
