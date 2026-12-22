@@ -59,6 +59,8 @@ MAX_DESCRIBED_ATTRIBUTES = 5
 HELD_PROBE_BATCH = 100
 #: Readable records one batch holder scan admits before it rescans for the keys it has not seen held yet.
 HELD_SCAN_CAP = 200
+#: How much a single-key probe's scan cap grows each time every readable record it admitted held no value for the key.
+PROBE_SCAN_GROWTH = 4
 CATALOG_UNREADABLE_MSG = "The attribute catalog could not be read - try again. This is not an empty result."
 NOT_FOUND_IN_SCOPE_MSG = (
     'No attribute "{key}" found on the records you can open that were checked; narrow the question to a project, '
@@ -173,15 +175,27 @@ async def probe(
     ``narrowing`` (the question's own conditions, ``narrowing_of``) is tried first: a readable holder under it is one in
     the asker's scope, and a narrow question finds it long before a whole-scope scan would. Only the whole scope decides
     that none holds the key."""
+    deadline = question_deadline() if deadline is None else deadline
+
+    async def first_holder(where: Sequence[Condition]) -> Holders:
+        # The engine stops at the scan cap's count of readable records, held or not: a readable record whose stored text
+        # names the key with no value is admitted and holds nothing. So the cap grows until a holder is read, the
+        # candidates run out, or the deadline.
+        cap = 1
+        while True:
+            found = await holders(state, context, catalog, key, where=where, apps=apps, anchor=anchor, scan_cap=cap,
+                                  correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+            if found.held or found.complete or _left(deadline) <= 0:
+                return found
+            cap *= PROBE_SCAN_GROWTH
+
     if narrowing:
-        near = await holders(state, context, catalog, key, where=narrowing, apps=apps, anchor=anchor, scan_cap=1,
-                             correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+        near = await first_holder(narrowing)
         if near.held:
             log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="narrowed",
                       outcome="held")
             return near
-    held = await holders(state, context, catalog, key, apps=apps, anchor=anchor, scan_cap=1,
-                         correlation_id=correlation_id, deadline=deadline, until_deadline=True)
+    held = await first_holder(())
     outcome = "held" if held.held else "not_held" if held.complete else "deadline"
     log_event(logger, "catalog.visibility", level=logging.DEBUG, query_id=correlation_id, path="scan", outcome=outcome)
     return held

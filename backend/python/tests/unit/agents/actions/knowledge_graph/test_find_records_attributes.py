@@ -635,3 +635,31 @@ async def test_a_holder_older_than_a_full_scan_of_records_that_hold_the_key_empt
     monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     ok, text = await _find(world, describe=["escalation tier"], limit=0)
     assert ok and "Escalation tier" in text and "Gold" in text and "No attribute named like" not in text
+
+
+@pytest.mark.parametrize("narrowed", [False, True], ids=["whole_scope", "narrowed"])
+async def test_a_condition_on_a_key_held_behind_readable_records_that_name_it_empty_is_not_refused(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, narrowed: bool,
+) -> None:
+    """The visibility probe of a key a question reads: readable records newer than the holder name the key with no value,
+    and each is admitted before the holder is read. The probe reads on to the holder instead of ending at the first."""
+    tier = _definition(f"{JIRA}/customfield_7998", "Support tier", AttributeType.KEYWORD)
+    world["provider"].rows += [_row(100 + i, {tier.key: None}, due=_day("2026-12-10")) for i in range(5)]
+    world["provider"].rows.append(_row(900, {tier.key: "Gold"}, due=_day("2026-12-01")))
+
+    async def catalog(_state: object, context: Any) -> ra.Catalog:  # noqa: ANN401
+        every = [*EVERY, tier]
+        return ra.Catalog(attr.visible(every, context.app_ids), every)
+
+    async def admitted(_provider: object, _context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        return frozenset(k for k in keys if k != "r004")
+
+    monkeypatch.setattr(op, "load_catalog", catalog)
+    monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
+    where: list[dict[str, Any]] = [{"field": tier.key, "missing": True}]
+    if narrowed:
+        where.append({"field": "due", "from": "2026-11-01"})
+    ok, text = await _find(world, where=where, limit=0)
+    assert ok, text
+    assert text != str(attr.UnknownAttribute(tier.key)) and ra.NOT_FOUND_IN_SCOPE_MSG.split("{")[0] not in text
