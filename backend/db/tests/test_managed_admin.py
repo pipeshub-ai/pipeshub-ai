@@ -16,6 +16,7 @@ from .conftest import (
     EXTENSIONS,
     VETTED,
     _drop_roles,
+    fresh_database,
     managed_admin_problems,
     run_migrate,
 )
@@ -83,6 +84,36 @@ def test_a_non_superuser_administrator_bootstraps_and_migrates_with_every_check_
     assert _violations(cluster, name) == []
     with cluster.admin(name) as c:  # the large-object functions belong to the platform's superuser: a warning, not a failure
         assert c.execute("SELECT count(*) FROM kernel.rls_warnings").fetchone()[0] > 0
+
+
+def test_an_extension_the_service_installed_first_stands_for_the_one_the_migrations_create(cluster):
+    """Where only the service's administrator may create extensions it installs btree_gin too; the migrations leave it in place."""
+    with _managed(cluster) as (c, name):
+        with c.admin(name) as su:                  # the service's own CREATE on the layout's schema, for its extension step only
+            su.execute(f"GRANT CREATE ON SCHEMA ext TO {ADMIN}")
+        with psycopg.connect(host="127.0.0.1", port=c.port, user=ADMIN, dbname=name, autocommit=True) as a:
+            a.execute("CREATE EXTENSION btree_gin WITH SCHEMA ext")       # trusted: the database's owner may create it
+        with c.admin(name) as su:
+            su.execute(f"REVOKE CREATE ON SCHEMA ext FROM {ADMIN}")
+            assert su.execute("SELECT extowner::regrole::text FROM pg_extension WHERE extname = 'btree_gin'").fetchone()[0] == ADMIN
+        r = _migrate(c, name)
+        assert r.returncode == 0, r.stdout
+        assert _violations(c, name) == []
+
+
+def test_without_a_managed_administrator_an_extension_the_migrations_did_not_create_is_reported(cluster):
+    name = "t_ext_owner"
+    fresh_database(cluster, name, VETTED)
+    try:
+        with cluster.admin(name) as su:
+            su.execute("CREATE EXTENSION btree_gin WITH SCHEMA ext")
+        r = _migrate(cluster, name)
+        assert r.returncode == 4, r.stdout                                 # the surface check: the whole run rolls back
+        assert f"('50 surface: unexpected', 'extension btree_gin schema=ext owner={surface.BOOTSTRAP_SUPERUSER}')" in r.stdout, r.stdout
+    finally:
+        with cluster.admin() as su:
+            su.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+            _drop_roles(su)
 
 
 # Names that a pattern, a quoting rule or a token substitution could get wrong: '_' is a LIKE wildcard ('pipeshubx_admin' matched

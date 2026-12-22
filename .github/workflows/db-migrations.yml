@@ -243,7 +243,8 @@ jobs:
           psql -h 127.0.0.1 -U "$MANAGED_ADMIN" -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE ci_managed'
           python -m db.bootstrap_roles
           psql -h 127.0.0.1 -U postgres -d ci_managed -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner' \
-            -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA ext' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext'
+            -c 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA ext' -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext' \
+            -c 'CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA ext'
           python -m db.migrate
           psql -h 127.0.0.1 -U postgres -d ci_managed -v ON_ERROR_STOP=1 -tA -c 'SELECT count(*) FROM kernel.rls_violations' | grep -qx 0
           # nothing but the server's own superuser holds an attribute that reaches around row security

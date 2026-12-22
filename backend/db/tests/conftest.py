@@ -29,6 +29,8 @@ from .rls_fixture import FIXTURE_SQL, SEED_SQL, OrgDb, start_pgbouncer
 BACKEND = Path(__file__).resolve().parents[2]
 VETTED: list[str] = ["retrieval"]
 EXTENSIONS = ["vector", "pg_trgm"]      # pgvector (the retrieval module) and the baseline pg_trgm; the administrator installs them
+# a managed service installs btree_gin too, which the migrations would otherwise create (Cloud SQL and AlloyDB let only it create extensions)
+MANAGED_EXTENSIONS = [*EXTENSIONS, "btree_gin"]
 MANAGED_ADMIN = os.environ.get("MIGRATE_TEST_MANAGED_ADMIN", "")
 SURFACE_DIR = Path(__file__).parent
 UPDATE_SURFACE = os.environ.get("UPDATE_SURFACE") == "1"
@@ -114,7 +116,7 @@ def bootstrap_database(cluster: "Cluster", name: str, vetted: list[str]) -> None
         bootstrap_roles.bootstrap(c, vetted)
     with cluster.admin(name) as su:                       # the service's step: the extensions, in the layout's schema
         su.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
-        for e in EXTENSIONS:
+        for e in MANAGED_EXTENSIONS:
             su.execute(f"CREATE EXTENSION IF NOT EXISTS {e} WITH SCHEMA ext")
 
 
