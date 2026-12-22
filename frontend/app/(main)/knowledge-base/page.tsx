@@ -1,5 +1,6 @@
 'use client';
 
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 import type { KbPreviewOptions } from './utils/kb-table-item-actions';
 import React, { useEffect, useCallback, useState, useMemo, useRef, Suspense, useReducer } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -29,7 +30,8 @@ import { CollectionStatsPanel } from './components/collection-stats-panel';
 import type { UploadFileItem } from './components';
 import { SelectionActionBar, useKbUploadExtras, useListingExtraKeys, normalizeListingExtras, interpretExtraListing } from '@/config';
 import { extrasKey, pickExtras, usableExtraKeys } from './listing-extras';
-import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
+import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
+import { SETUP_REQUIRED, missingSetupOf } from '@/lib/api/setup-required';
 import { notifyUploadFailures } from '@/lib/utils/upload-failure-feedback';
 import { useUploadLimits } from '@/lib/hooks/use-upload-limits';
 import { FileRejectionReason, parseFileRejectionReason } from '@/lib/constants/file-rejection-reason';
@@ -2017,6 +2019,7 @@ function KnowledgeBasePageContent() {
                 const id = findStoreId(data);
                 if (id) completeUpload(id);
                 anySuccess = true;
+                recordStep('upload');
                 if (typeof data?.recordId === 'string') onFileSucceeded?.(data.recordId);
               } else if (evt.event === 'file:failed') {
                 const id = findStoreId(data);
@@ -2048,6 +2051,11 @@ function KnowledgeBasePageContent() {
             },
           },
         );
+
+        if ((streamError as { code?: string } | null)?.code === SETUP_REQUIRED) {
+          dropRefusedUpload(uploadId, batch.map((e) => e.storeId));
+          return;
+        }
 
         // Resolve any row whose terminal event was missed. NEVER mark a row
         // completed unless the server confirmed the batch finished (`done`) and
@@ -3083,6 +3091,11 @@ function KnowledgeBasePageContent() {
         await refreshData();
       } catch (error: unknown) {
         console.error('Failed to replace file:', error);
+        // An open dialog blocks every click on the setup card.
+        if (missingSetupOf(error)) {
+          setIsReplaceDialogOpen(false);
+          setItemToReplace(null);
+        }
 
         toastApiFailure(error, 'Failed to replace file', "We couldn't replace the file. Please try again in a moment.");
       } finally {

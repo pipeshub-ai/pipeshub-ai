@@ -1,7 +1,8 @@
 # Logging
 
 Goal: from the logs alone, tell **what** happened, **why**, and **with whom**. This page is the contract every logging change
-follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names.
+follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names, except
+the order of the fields after ` | ` (see "Text" below).
 
 ## Configuration (Python)
 
@@ -11,6 +12,10 @@ follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors t
 | `LOG_LEVELS` | `name=LEVEL,name=LEVEL` | empty | Per-logger levels, applied last. Any logger can be named, `root` included. `LOG_LEVELS=app.services.graph_db=DEBUG,aiokafka=WARNING`. `LOG_LEVELS=root=DEBUG` opens third-party debug output on purpose. |
 | `LOG_FORMAT` | `text`, `json` | `text` | Both runtimes: Node reads it at start-up (`Logger.applyEnv`) with the same line shape. |
 | `DB_SLOW_QUERY_MS` | milliseconds, `0` = off | `500` | A database client call (ArangoDB, Neo4j) or Postgres statement that succeeds after at least this long writes `db.query.slow` at WARNING. An unusable value means `500`. |
+| `DB_SLOW_QUERY_LEVEL` | `INFO`, `WARNING` | unset | The level of every `db.query.slow` record. Unset: WARNING for the graph and Postgres clients, INFO for the vector store's. Set `INFO` once slow calls are counted by statement (`fingerprint`) and no longer read one by one. |
+| `DB_SLOW_QUERY_STATEMENT` | `template`, `off` | `template` | `off` leaves `statement` out of `db.query.slow` and `db.query.failed` and keeps `fingerprint`. |
+| `DB_SLOW_QUERY_PARAMETERS` | `true`, `false` | `false` | `true` adds `parameters`, the bound values of the statement (each cut to 200 characters). They are the deployment's data: leave it off unless a statement cannot be understood without them. |
+| `VECTOR_SLOW_SEARCH_MS`, `VECTOR_SLOW_WRITE_MS` | milliseconds, `0` = off | `1000`, `2000` | A vector store call that takes at least this long writes `db.query.slow`: the first for reads, the second for writes (an upsert is allowed it once per 500 points). |
 
 A bad value never stops a service: an unknown `LOG_LEVEL` (or `notset`) means `info`, a malformed `LOG_LEVELS` entry is skipped,
 an unknown `LOG_FORMAT` means `text`; each logs one warning. Values are read at import and again whenever they change before a
@@ -45,8 +50,10 @@ Text (default):
 ```
 
 The `[req:…]` part appears only while a request, message or job context is bound. Fields come after ` | ` as `key=value`,
-separated by single spaces, in the order they were passed. A field whose value is `None` is left out. A traceback follows on
-the next lines.
+separated by single spaces: first the line's own fields in the order they were passed, then the bound context (org, user,
+topic, message and record ids), so a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+That order is Python's; Node still prints the bound identity first. A field whose value is `None` is left out. A traceback
+follows on the next lines.
 
 JSON (`LOG_FORMAT=json`): one object per line.
 
@@ -389,6 +396,11 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 `skipped` with `reason=<code>` (the connector declined, e.g. `DESKTOP_OFFLINE`); `failure` with `error_class=cancelled` and
 `reason` = `requested`, `shutdown`, `cancelled` or `lease_lost` for a stop; `failure` with the exception's class otherwise. A
 failed run's exception is logged once there; `SyncTaskManager` then logs it at DEBUG (`task.failed`).
+A run that went on past parts of the source it could not read fails with the class of what it skipped: the source's
+(a Graph 403 is `forbidden`; a part given only a reason, such as "unreadable", takes the class of the error behind it
+when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
+or `internal` once a part failed in our own code or was given a reason with neither. Only
+`internal` is an ERROR. SharePoint's `SyncHealth` does this.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.
@@ -472,12 +484,20 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it); a retried `internal` or `misconfigured` failure is ERROR; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
+| `message.end` | INFO for `success` and `skipped`; WARNING when the message will be retried; ERROR when it is dead-lettered (acknowledged or committed and dropped: nothing else records it), whatever the class: a retried failure is a WARNING until the last attempt fails; a cancelled delivery INFO | `outcome`, `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `code`, `attempt`, `duration_ms`, `size_bytes`; when an exception ended it, `error_class` and `error_type`, and `error_message` except for an unparseable message or a failure the handler already logged |
 
-- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision. A
-  delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry stays
-  pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
-  window after the XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
+- A consume loop (Kafka, Redis Streams and its broadcast reader, PostgreSQL) that fails outside a delivery (a read, a drain,
+  a claim, the broker or store down) sleeps briefly and reads again. Each
+  failure is `consumer.loop_failed` at WARNING with `consecutive` and `retry_in_s`, and every 30th in a row (half a minute
+  of a broker that stays down) is ERROR; a pause of 10 s without a failure starts the count again
+  (`message_log.LoopFailures`). A loop that ends on an error writes `consumer.loop_stopped` at ERROR. An entry the Redis
+  indexing loop could not start stays pending and is recovered later: `consumer.message_failed` at WARNING.
+- Exactly one `message.end` per delivery, written after the broker call (XACK, commit, seek) that carries out the decision,
+  except a dead-letter: Kafka writes it before the commit (a failed commit counts as settled there), Redis Streams right after
+  the XACK and before the retry count is cleared, so a stop while settling never leaves a dropped message without its ERROR.
+  A delivery that ends any other way (an error in the ack, a stop mid-handler) is `failure` with `disposition=retry`: the entry
+  stays pending, the offset is read again. A redelivery is a new delivery with its own line. One exception: a stop in the short
+  window after an ack's XACK or commit, while the retry count is cleared, also says `retry` for a message already settled.
 - `attempt` is the number of this delivery: 1 for a new message; after failures, the failure count with a retry tracker, or Redis's
   delivery count (`times_delivered`) without one.
 - Kafka with no retry tracker commits a failed message: `disposition=dead_letter`. Redis with none leaves it pending: `retry`.
@@ -486,8 +506,13 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   message), `envelope_rejected` with `code` (`bad_signature`, `stale`, `malformed`, `org_mismatch`, `no_key`, …),
   `attempts_exhausted` (dead-lettered before running again), `no_handler`, `cancelled`. A rejected envelope is ERROR with no stack:
   most codes are our own configuration (a key rotation, a backlog older than the age limit), and each drops every message on the topic.
-- A handler logs its own failure once (`entity_event.failed`, `entity_event.step_failed` with `step`, `message.handler_failed`,
-  `ai_config.refresh_failed`) and raises; `message.end` does not repeat its text. A handler returns true when done or when the
+- A handler logs its own failure once (`entity_event.failed`, `message.handler_failed`, `ai_config.refresh_failed`, and
+  `entity_event.step_failed` with `step` for a step whose failure the handler raises and a redelivery redoes) at WARNING,
+  as the message will be read again; `message.end` does not repeat its text, except on the dead-letter line, which is the ERROR and carries it. A
+  step the handler logs and gets past (the message is acknowledged, as `send_sync_event` is under `appEnabled`), or that a
+  redelivery cannot finish (`erase_skill_author`: the records go before the files), keeps its class's level: no later line
+  records it. PostgreSQL's `message.handler_failed` keeps its
+  class's level on the last attempt and for a failure that is never retried. A handler returns true when done or when the
   message is not for it (skipped at DEBUG), false only to ask for it again, and raises on failure, so the consumer's classifier
   decides: a terminal error (4xx, validation, `NonRetryableError` for a malformed message) is dead-lettered on its first delivery,
   a transient one is retried. The sync handler's connector build (an init event, or the lazy init that start, resync and
@@ -512,7 +537,7 @@ or the one minted for an envelope without one), binds its org and notes `record_
 
 | Event | Level | Fields |
 | --- | --- | --- |
-| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
+| `index.end` | see below | `outcome` (`success`, `skipped`, `failure`), `disposition` (`ack`, `retry`, `dead_letter`), `reason`, `attempt`, `tier`, `duration_ms`, `record_id`, `event_type`; timings `wait_slot_ms`, `held_ms`, `pre_parse_ms`, `parse_wait_ms`, `parse_ms`, `post_parse_ms`, `stages` (busy time per step, largest first, steps under 50 ms left out), `slow_steps`, graph totals (when the record made a graph call) `graph_calls`, `graph_ms`, `graph_server_ms`, `graph_pool_ms`, `graph_loop_late_ms`, `graph_client_ms`, `record_reads` (milliseconds to 0.01; `GRAPH_CALL_METRICS=off` omits them); what was learned on the way: `extension`, `mime_type` (as the file-type registry knows them, else `unknown`: never the text of a name or a MIME parameter), `size_bytes`, `blocks`, `chunks`, `failed_batches`, `page` (an OCR page), `block_group` (the block group a failure was in), `duplicate_of` (the shared virtual record id; absent while the twin is still being indexed), `timeout_s`, `phase` (`enrichment`, `after_indexing_complete`), `code` (a hand-back's type), `late_seconds` (Redis: the message's age when it ran past the envelope's signature age because it had only waited in the stream, see `docs/org-context.md`), `pool` (the slot a parse-slot wait ran out on), and for a stage job `stage`, `job`, `stage_outcome` (`completed`, `retry`, `paused`, `failed`), `stage_attempt` and, for a superseded run, `owner_attempt` (the attempt that owns the state now), and for a state a newer release owns, `foreign_status` (the status it wrote); for an exception, the `log_failure` fields and `cause_type` |
 
 Levels and outcome:
 - `ack`: `success`, or `skipped` when the handler noted a skip (`reason`: `duplicate`, `already_indexed`, `replayed` (an exact
@@ -528,7 +553,7 @@ Levels and outcome:
 - Put back in line until its source's rate limit resets (a content fetch answered 429 with `Retry-After`): `skipped`, `ack`,
   `reason=rate_limited`, INFO; DEBUG for a record of a connector its source paused, which is not fetched at all (the pause itself
   is one INFO line when it starts, and one with the count once the worker next sees it has ended).
-- A failure that will be retried: `failure`, `retry`, at WARNING, or ERROR for `internal`/`misconfigured`.
+- A failure that will be retried: `failure`, `retry`, at WARNING whatever its class. The dead-letter line is the ERROR.
 - Dead-lettered: `reason=terminal` (the content: a corrupt, password-protected or unsupported file) at the class's level, WARNING for
   a user's file; `attempts_exhausted`, `backstop` (handed back too many times) and `unfinished_attempts` (a crash loop) are ERROR:
   a human reindexes the record. Kafka with no retry tracker commits the failure: `dead_letter`, `reason=no_retry_tracker`.
@@ -640,7 +665,14 @@ One chat turn is reconstructable from these lines; each carries the bound `org_i
 - `llm_calls` and the token totals sum the request's usage ledger: every model call through the request's transports plus tool-made
   calls that report usage (grep generation, entity linking). Failed calls report no usage, so `llm_calls` need not equal the number
   of `llm_call.end` lines.
-- A provider 401/403 on a model call is `misconfigured` (the deployment's key was refused), not `auth_expired`.
+- A provider 401/403 on a model call is `misconfigured` (the key was refused), not `auth_expired`. In SaaS the key is mostly the
+  customer's own, so every `log_failure` line whose exception chain holds a provider's refusal of the key (an OpenAI- or
+  Anthropic-style 401/403, LiteLLM's included, or the agent transport's `TransportError` 401/403) and that passes no
+  `level` is ERROR the first time for the org within an hour and WARNING after (`error_class.model_key_level`), whichever
+  call site writes it: `llm_call.failed`, `structured_llm.failed`, the parser, OCR, extraction and search lines alike. That is
+  one alert per org and hour in each process (the gate is `log_once`'s, process-local; each service worker and replica keeps
+  its own), which still catches a key of ours. A `misconfigured` failure that is not a model key (a refused service token)
+  keeps its ERROR every time.
 - `duration_ms` on a bridge's `agent_turn.end` counts from the bridge start; on a route exit (agent route) it counts from the request.
 
 ## Tool calls and MCP (Python)
@@ -805,7 +837,7 @@ are not written: the handler above logs it once. An answer that does not fit the
 | `docling.parse_failed` | `log_failure` policy, no text; WARNING with `reason=abandoned` for a conversion that failed after its caller left | the Docling service's `/parse-pdf` catch-all. No record name and no error text: Docling's errors quote the file and the document. A lane wait answered 429 is not a failure line |
 | `docling.health_check_failed` | `log_failure` policy | `DoclingService.health_check` raised (docling_main's `/health` then answers unhealthy) |
 | `docling.start_failed` | `log_failure` policy, with the masked text | DoclingService could not start (docling_main's lifespan); uvicorn then prints its own startup-failure traceback and the process exits |
-| `title_lookup.failed` | `log_failure` policy | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
+| `title_lookup.failed` | `log_failure` policy (`EntitySearchTimedOut` is `timeout`, a WARNING) | the lookup of records by name beside a search (route and knowledge-graph tool); the search answers without it |
 
 ## Credential refresh
 
@@ -872,7 +904,7 @@ which every Postgres graph provider runs through) write one record per call that
 | Event | Level | Fields |
 | --- | --- | --- |
 | `db.query.failed` | `level_for(error_class)`: WARNING, except `internal` and `misconfigured` (ERROR), and DEBUG for a code the caller declared expected with `db_query_log.expecting` (claiming an existing stage state: unique-constraint violation; Neo4j's wait for the replacement indexes at start, `_await_indexes_online`: a failed procedure call, an index still populating) | `backend` (`arango`, `neo4j`, `postgres`), `op` (the client method, or `fetch`/`execute`/... and `begin`, `prologue`, `check_alive`, `commit`, `copy`, `rollback_to` on Postgres), `site` (Postgres `/* pipeshub:<site> */` tag), `caller`, `code` (ArangoDB errorNum, Neo4j code, SQLSTATE), `status` (ArangoDB HTTP status), `error_class`, `error_type`, `duration_ms`, `outcome`; Neo4j memory limit adds `bulk`, `size`; Postgres adds `db_request_id` |
-| `db.query.slow` | WARNING | `backend`, `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id` |
+| `db.query.slow` | WARNING, or `DB_SLOW_QUERY_LEVEL` | `backend`, `db_system` (the store as every slow record names it: `neo4j`, `arangodb`, `postgresql`, `qdrant`), `op`, `site`, `caller`, `duration_ms`, `threshold_ms`; Postgres `db_request_id`; Neo4j `server_ms` and the statement fields below |
 | `db.query.retry` | WARNING | `backend=neo4j`, `op`, `reason=connection_lost`, `error_type` |
 | `db.connect.failed`, `db.disconnect.failed`, `db.schema.failed`, `db.edge.failed` | `log_failure` | `backend`, `op` (schema or edge) |
 | `db.schema.read_timed_out`, `db.schema.no_time_left` | WARNING | `collection`, `timeout_s`: an ArangoDB schema update whose live-schema read did not finish within its timeout, or left no time for the write; no write was sent |
@@ -880,6 +912,28 @@ which every Postgres graph provider runs through) write one record per call that
 | `graph.provider.failed` | `log_failure` with `include_error_text=False`; DEBUG for Neo4j's edition read (`op=_supports_existence_constraints`: an edition that cannot be read is tried as Enterprise) | `op` (the provider method that answered its default instead of raising), and the id fields its old message named (`connector_id`, `record_id`, `agent_id`, `kb_id`, `collection`); `service_type` on ArangoDB `update_user_sync_state` |
 | `graph.provider.duplicates_removed` | WARNING | `op=ensure_pipeline_schema`, `removed` (stage states removed so their unique constraint could be created) |
 
+- **A graph record names its statement, never a value.** `fingerprint` is sixteen hex characters of the SHA-256 of the
+  statement's template and `statement` is the template, cut to 2000 characters: the Cypher as the code wrote it, `$name`
+  parameters as written, every quoted string and number replaced by `?`, a bracketed list of them by `[?..]`, white space
+  single (`db_query_log.statement_template`). One statement has one fingerprint whatever it was run with, in every service, so
+  slow calls are counted by statement. With them: `rows` (returned), `query_type` (`r`, `w`, `rw`, `s`), `database`,
+  `available_ms` (the server's time to the first row: planning and the work before it); after a retry inside the call they
+  are those of the run the server spent longest on. `server_ms`
+  against `duration_ms` tells a heavy statement from a wait for a pooled connection or the event loop. `db.query.failed`
+  carries `fingerprint` and `statement` too, and so does an ArangoDB record (its AQL, `@name` bind variables as written). Comments are left out of the template, a name in backticks is kept as written, and
+  only the first 20,000 characters of a statement are read (a quote still open there takes the rest with it). It is a text rule, not a parser: a value the code writes into
+  a label or property name is not a literal and stays. `DB_SLOW_QUERY_STATEMENT=off` keeps the fingerprint
+  alone; `DB_SLOW_QUERY_PARAMETERS=true` adds the bound values as `parameters` and is off by default. Neo4j Community
+  writes no query log and has no metrics endpoint, so this record is the statement-level view of it: lock wait, CPU,
+  page hits and the plan are not in it, and are read with `PROFILE` when a statement is analysed.
+- **A slow vector store call writes the same record.** `app/services/vector_db/slow_log.py`, from the traffic lanes
+  (`traffic.py`), for every governed call whose duration says something about the store (not index builds): `backend` and
+  `db_system` are the provider (`qdrant`), `op` the provider method, `collection`, `caller`, `duration_ms` (the store call,
+  without the wait for a lane permit), `loop_held_ms`, `threshold_ms`, `outcome` (`success`, `failure`, `cancelled`), and
+  `statement`: the op and the fields its filter names, such as `scroll scroll_filter=must(metadata.orgId)
+  should(connectorIds[])` (`[]` marks a field matched against a list), with its `fingerprint`. Flags and sizes are
+  `arg_<name>`: `arg_limit`, `arg_with_payload`, `arg_points` (how many points an upsert carried), `arg_requests` (searches
+  in a batch). No filter value, id, payload or vector is written. INFO unless `DB_SLOW_QUERY_LEVEL` says otherwise.
 - **A graph provider that re-raises writes nothing.** A Neo4j, ArangoDB or PostgreSQL provider method whose handler re-raises
   (as is, or `raise … from e`) has no log line of its own: `db.query.failed` (with `caller`, the provider method) and the handler
   that catches the exception are the record of that failure. A Neo4j knowledge-hub listing that ran out of transaction memory
@@ -938,11 +992,14 @@ which every Postgres graph provider runs through) write one record per call that
   Neo4j transaction timeouts and Postgres 57014/55P03 are `timeout`; Postgres 22xxx, 54xxx, 23502 and 23514, and Neo4j data
   exceptions (GQL status 22xxx), are `bad_request` (a value or a size a caller handles), even when our own parameter caused them.
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
-  app-lock head, the write-conflict retry loops, `execute_query`): a provider method such as `batch_create_edges`, never
-  `_run_under_app_lock`, or the service code that called `execute_query`. The per-statement graph metrics use the same name, so a
+  app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
+  provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
+  knowledge-hub statement whose plan this process has not made yet runs in a task of its own, with `caller=unknown` unless its
+  context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`.
+  unit's own `begin` and `prologue` there have `caller=unknown`. The first run of a Knowledge Hub listing statement on Neo4j is
+  a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
 
@@ -1542,6 +1599,18 @@ At start-up the Node services read their broker, cache and database settings fro
 cannot be read or decrypted, the environment's defaults are used, as before, and one WARNING `Stored config unreadable; using
 the environment defaults` names the `path`. An unreadable deployment record is rewritten with the Node-owned keys only, with one
 WARNING. Neither line logs the error's message for a parse failure: it would quote the decrypted value.
+
+## Configuration store and graph transactions (Python)
+
+- A config read that fails writes one `config.read_failed` (`log_failure` with `config_path`, no error text): WARNING when
+  the store could not answer, ERROR otherwise. An encrypted store that answers `None` writes it; with `raise_on_error=True`
+  the store raises without logging and `ConfigurationService.get_config` writes it before raising, so a caller that logs the
+  raised error again with `log_failure` gets DEBUG.
+- A feature-flag read that fails answers the flags' defaults and writes `feature_flags.read_failed` with `flags` and
+  `fallback`: `log_failure`, or, when the store already wrote `config.read_failed` for the same error, a WARNING
+  `log_event` with the class and type and no text.
+- A connector graph transaction that fails is rolled back with one line naming the error's type and store code, never its
+  text: WARNING for a write conflict or an outage (the caller retries or reports it), ERROR for anything else.
 
 ## Redaction
 

@@ -56,6 +56,12 @@ const stubAiService = (failing: string): void => {
   })
 }
 
+// The AI models and web search documents are stored encrypted; plain JSON under the AI models key is refused as unreadable.
+const cipher = {
+  encrypt: (v: string): string => `aa:bb:${Buffer.from(v).toString('hex')}`,
+  decrypt: (v: string): string => Buffer.from(v.split(':')[2] ?? '', 'hex').toString(),
+}
+
 const mockRes = (): any => {
   const res: any = { status: sinon.stub(), json: sinon.stub(), setHeader: sinon.stub(), headersSent: false }
   res.status.returns(res)
@@ -65,7 +71,7 @@ const mockRes = (): any => {
 
 const mockKvs = (): any => ({
   get: sinon.stub().callsFake(async (key: string) =>
-    key === configPaths.aiModels ? JSON.stringify(aiModels) : key === configPaths.webSearch ? JSON.stringify(webSearch) : null,
+    key === configPaths.aiModels ? cipher.encrypt(JSON.stringify(aiModels)) : key === configPaths.webSearch ? cipher.encrypt(JSON.stringify(webSearch)) : null,
   ),
   set: sinon.stub().resolves(),
   compareAndSet: sinon.stub().resolves(true),
@@ -120,7 +126,7 @@ const RELAYS: Array<[string, Handler, any, string]> = [
 describe('Configuration manager: a health check the AI service refused at sign-in is relayed as its 503', () => {
   beforeEach(() => {
     sinon.stub(cmConfig, 'loadConfigurationManagerConfig').returns({ algorithm: 'aes-256-gcm', secretKey: 'a'.repeat(64) } as any)
-    sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns({ encrypt: (v: string) => v, decrypt: (v: string) => v } as any)
+    sinon.stub(encryptorModule.EncryptionService, 'getInstance').returns(cipher as any)
   })
   afterEach(() => sinon.restore())
 

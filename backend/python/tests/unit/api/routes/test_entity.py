@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import logging
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -1448,7 +1449,13 @@ def _applied_lines(logger: MagicMock) -> list[str]:
 
 
 def _transaction_errors(logger: MagicMock) -> list[str]:
-    return [str(c.args[0]) for c in logger.error.call_args_list if "Transaction error" in str(c.args[0])]
+    # GraphDataStore logs a rollback at its error class's level through logger.log.
+    return [str(c.args[1]) for c in logger.log.call_args_list
+            if c.args[0] >= logging.ERROR and "Transaction failed" in str(c.args[1])]
+
+
+def _error_lines(logger: MagicMock) -> list[object]:
+    return [*logger.error.call_args_list, *(c for c in logger.log.call_args_list if c.args[0] >= logging.ERROR)]
 
 
 class TestUpdateTeamIsAllOrNothing:
@@ -1504,7 +1511,7 @@ class TestUpdateTeamIsAllOrNothing:
         assert (exc.value.status_code, exc.value.detail) == (500, detail)
         assert (graph.team["name"], graph.perms) == ("Old", _OWNER_AND_READERS)
         # Logged once, by the transaction that rolled back.
-        assert len(_logger(req).error.call_args_list) == 1
+        assert len(_error_lines(_logger(req))) == 1
         assert len(_transaction_errors(_logger(req))) == 1
         assert _applied_lines(_logger(req)) == []      # nothing reported as done for the attempt that rolled back
 

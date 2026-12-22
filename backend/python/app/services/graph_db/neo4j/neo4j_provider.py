@@ -85,7 +85,7 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
-from app.utils.db_query_log import expecting
+from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -275,6 +275,7 @@ from app.services.graph_db.common.utils import (
     TRASHED_EXTERNAL_ID_PREFIX,
     EntityCandidateRows,
     PermittedEntityRows,
+    agent_refs_by_id,
     build_connector_stats_response,
     check_records_matching_ids,
     check_window_mode,
@@ -456,6 +457,7 @@ from app.services.graph_db.vector_membership_queries import (
     can_use_membership_cleanup,
 )
 from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_config import env_int, env_seconds
 from app.utils.env_utils import env_bool
 from app.utils.logging_fields import log_event, shown_id
@@ -621,10 +623,26 @@ def _cypher_kh_date(v: str, source: str, ingest: str) -> str:
 
 
 _APP_CHECK_CHUNK = 2000  # records of an app-level app handed to check_access at once, as on PostgreSQL
-# check_access's open-app-member arm (``_kh_v3_accessible_rows``) for a record ``r`` of the app ``$connectorId`` with the request's orgId, which
-# the user passes the gate of: live, not deleted at the source, not a placeholder, and filed under the app. Such a record needs no check.
-_CYPHER_APP_MEMBER = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
-                      " AND coalesce(r.isPlaceholder, false) = false AND EXISTS { (r)-[:BELONGS_TO]->(:App {id: $connectorId}) })")
+# The non-members a whole read of an app-level app holds before it reads the app's hierarchy as one set (``app_reach``); fewer are asked of
+# check_access in one call, which costs less than reading the hierarchy.
+_APP_REACH_MIN = _APP_CHECK_CHUNK
+# A record ``r`` of the request's orgId that check_access may admit (``_kh_v3_accessible_rows``): live, not deleted at the source, not a placeholder.
+_CYPHER_APP_PLAIN = ("(coalesce(r.isDeleted, false) = false AND coalesce(r.isDeletedAtSource, false) = false"
+                     " AND coalesce(r.isPlaceholder, false) = false)")
+# check_access's open-app-member arm for such a record of the app ``$connectorId``, which the user passes the gate of: filed under the app.
+# Such a record needs no check.
+_CYPHER_APP_MEMBER = f"({_CYPHER_APP_PLAIN} AND EXISTS {{ (r)-[:BELONGS_TO]->(:App {{id: $connectorId}}) }})"
+# The same with the App read once for a whole page (``kh_app``, null when it is gone: then no record is a member): looked up for each record,
+# the App took about a sixth of the page.
+_CYPHER_APP_MEMBER_OF_KH_APP = f"({_CYPHER_APP_PLAIN} AND kh_app IS NOT NULL AND EXISTS {{ (r)-[:BELONGS_TO]->(kh_app) }})"
+# Of a non-member (``kh_member`` in scope; null for a member, computed for non-members alone): its element id, its hierarchy parents (the
+# walk from the App reaches the record when one of them is in ``app_reach``), whether check_access may admit it at all (``_CYPHER_APP_PLAIN``)
+# and whether it belongs to a record group. No arm of check_access but the seed starts from a record with no hierarchy parent that belongs to no
+# record group (the walk from the App, a declared group and below a seed all do), so only a grant on such a record could admit it.
+_CYPHER_APP_NON_MEMBER = (
+    "CASE WHEN kh_member THEN null ELSE [elementId(r), [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN "
+    f"['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)], {_CYPHER_APP_PLAIN}, EXISTS {{ (r)-[:BELONGS_TO]->(:RecordGroup) }}] END"
+)
 _CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
 
 
@@ -1223,6 +1241,22 @@ _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
 _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
+# Keyset pages of ``get_documents_paginated`` whose index holds only some of the equality filters:
+# (label, filter fields in order) -> (index, hint, the index's properties before id). The ORDER BY names those properties and id, the order the
+# seek reads in, so a page stops at its limit and nothing is sorted; the filters left out of it are equalities, so the rows come in the same
+# order, and they are checked on the rows the seek reads. A page then costs the rows it reads up to its limit, at most the connector's records,
+# where the planner, left alone, took Record(orgId, id), read every record of the org and sorted the matches. With the index missing the page
+# is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
+_KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
+_KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
+    # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
+    # every match of the status on each page.
+    ("Record", ("connectorId", "indexingStatus", "orgId")): (
+        _UNSUPPORTED_PAGE_INDEX, _PARKED_BACKFILL_HINT, ("connectorId", "indexingStatus")),
+    # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
+    ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+}
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -1396,6 +1430,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    _CONNECTOR_KEY_INDEX: ("Record", ("connectorId", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -3202,6 +3237,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
                 filters = {("parkedWhileOff" if k == "reason" else k): (True if k == "reason" else v) for k, v in filters.items()}
                 order_filters = {k: v for k, v in filters.items() if k != "orgId"}
+            partial_seek = _KEYSET_PARTIAL_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if partial_seek is not None:
+                order_filters = dict.fromkeys(partial_seek[2])
 
             where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
@@ -3229,7 +3267,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
-                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
+                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS; for a pair in _KEYSET_PARTIAL_SEEKS the names are that entry's constant property names)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
@@ -3246,11 +3284,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return f"""
             MATCH (n:{label  # vocabulary: closed (label and every property name in this statement matched _PAGED_NAME above: letters, digits and underscores)
             })
-            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
+            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS or _KEYSET_PARTIAL_SEEKS)
             }
             {where_cypher  # vocabulary: closed (where_cypher is 'WHERE ' followed by n.<key> = $fv_<key> for each filter key, and n.id > $after_key when after_key is set. The filter keys are property names the callers write as literals; every value is passed as a parameter, none reaches the text.)
             }
-            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
+            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key, or for each constant property name of the pair's entry in _KEYSET_PARTIAL_SEEKS, and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
             }
             SKIP $skip LIMIT $limit
             RETURN {return_expr  # vocabulary: closed (return_expr is 'n', or 'n.<field> AS <field>' for each return field; every name matched _PAGED_NAME above, every call site passes a literal list or a module constant, and an override of this method only forwards its own argument)
@@ -3265,6 +3303,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
                     statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
+            elif partial_seek is not None and await self._index_ready(partial_seek[0], unknown_ready=False):
+                # A read that must answer. The hint is sent only while its index is known to be ONLINE (a store that will not say counts
+                # as not ready), so with the index missing or populating the page is one unhinted read, as before (the branch below),
+                # not a hinted one answered twice or refused inside the caller's transaction. Should the server lose the index after
+                # that answer, ``_execute_hinted`` falls back and forgets the answer, so the next page asks again.
+                results = await self._execute_hinted(
+                    statement(partial_seek[1]), statement(""), parameters, transaction, index=partial_seek[0])
             else:
                 results = await self.client.execute_query(
                     statement(""),
@@ -10486,17 +10531,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return max(1000, cap // self._UNCOUNTED_KEY_BYTES) if cap else DEFAULT_CHUNK
 
 
-    def _admitted_payloads(self, user_key: str | None, org_id: str) -> Callable[[Sequence[Sequence[Any]]], Awaitable[list[Any]]]:
+    def _admitted_payloads(self, user_key: str | None, org_id: str,
+                           held: dict[str, Any] | None = None) -> Callable[[Sequence[Sequence[Any]]], Awaitable[list[Any]]]:
         """Of rows whose second column is a record id, those ``check_access`` admits ``user_key`` (a placeholder is not admitted),
-        asked in chunks; the user's grants are read once."""
-        access: dict[str, Any] | None = None
+        asked in chunks; the user's grants are read once, into ``held["access"]`` (shared with the caller)."""
+        held = {} if held is None else held
 
         async def decide(rows: Sequence[Sequence[Any]]) -> list[Any]:
-            nonlocal access
             if not rows or not user_key:
                 return []
-            if access is None:
-                access = await self.get_knowledge_hub_access_v3(user_key, org_id)
+            if "access" not in held:
+                held["access"] = await self.get_knowledge_hub_access_v3(user_key, org_id)
+            access = held["access"]
             kept: list[Any] = []
             for start in range(0, len(rows), _APP_CHECK_CHUNK):
                 chunk = rows[start:start + _APP_CHECK_CHUNK]
@@ -10537,7 +10583,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         Of an app-level App the user passes the gate of, exactly the records ``check_access``
         admits: its records of the request's orgId, each decided by the check (it admits one
         that belongs to the App, or sits under it by the hierarchy with no deleted hop or under
-        a group that declares its scope, and never a placeholder).
+        a group that declares its scope, and never a placeholder). A member, and read whole a record
+        the walk down the hierarchy from the App reaches, is admitted as read: what the check's own arms admit.
 
         Args:
             user_id: The userId field value
@@ -10678,7 +10725,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # hierarchy or under a group that declares its own scope (RULE-K01, RULE-K02). Of such an app, the candidates are its
             # records of the request's orgId, and ``check_access`` decides each, so the read is what the check admits.
             app_wide = bool(seed_rows and seed_rows[0].get("appWide"))
-            decide = self._admitted_payloads(seed_rows[0].get("userKey") if app_wide else None, org_id) if app_wide else None
+            user_key = seed_rows[0].get("userKey") if app_wide else None
+            held: dict[str, Any] = {}      # the user's access context, read once for check_access and the grants below
+            decide = self._admitted_payloads(user_key, org_id, held) if app_wide else None
             if virtual_record_ids is not None:
                 if not seeds:
                     return {}
@@ -10712,39 +10761,133 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # Read in pages, as the walk reads a parent with many children: one statement over a large app would hold every row.
                 # Each row says whether the record is a member (check_access's open-app-member arm, decided here); only the others
                 # are asked of check_access, and with a row limit at most that many of them (the read's budget).
+                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                # Read whole, the row of a non-member carries its hierarchy parents and whether only a grant on it could admit it
+                # (``_CYPHER_APP_NON_MEMBER``): one only a grant could admit is left out unless the user holds that grant, and the records
+                # the walk from the App reaches (check_access's from-app arm, ``app_reach``) are admitted as one set, read once
+                # ``_APP_REACH_MIN`` non-members are left to ask. A bounded read, or an app whose members must each be checked, asks
+                # check_access of every non-member.
+                by_reach = trusted and limit is None
+                non_member = _CYPHER_APP_NON_MEMBER if by_reach else "null"
+
                 async def read_app_page(after: str, page: int) -> Read:
                     return await read(
+                        "OPTIONAL MATCH (kh_app:App {id: $connectorId}) WITH kh_app LIMIT 1 "
                         f"MATCH (r:Record {{connectorId: $connectorId}}) WHERE elementId(r) > $after AND r.orgId = $orgId AND {matches} "
-                        "WITH r ORDER BY elementId(r) LIMIT $page "
-                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([{_CYPHER_APP_MEMBER}, {carried}]) AS leaves",
+                        f"WITH r, kh_app ORDER BY elementId(r) LIMIT $page WITH r, {_CYPHER_APP_MEMBER_OF_KH_APP} AS kh_member "
+                        f"RETURN count(r) AS count, max(elementId(r)) AS last, collect([kh_member, {non_member}, {carried}]) AS leaves",
                         {"after": after, "page": page},
                     )
+
+                # The walk from the App as check_access's from-app arm takes it for an app that opens everything: down the hierarchy edges,
+                # never into a deleted node, never on below a declared group of the app (the check never walks up through one). The nodes it
+                # carries on from within ``ACCESS_WALK_MAX_DEPTH - 1`` hops (the App included) are those a child of is reached within the
+                # check's ``ACCESS_WALK_MAX_DEPTH``.
+                reach_out = (
+                    "WITH r, COUNT { (r)-[:NODE_RELATION]->() } AS d RETURN [] AS leaves, collect(CASE WHEN d > 0 AND NOT (r:RecordGroup"
+                    " AND coalesce(r.permissionModel, '') = 'RECORD_GROUP_LEVEL' AND coalesce(r.connectorId, '') = $connectorId)"
+                    " THEN [elementId(r), true, d, elementId(r)] END) AS inner"
+                )
+                reach_below = ("UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid MATCH (p)-[kh_rh:NODE_RELATION]->(r) "
+                               "WHERE kh_rh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT'] AND NOT coalesce(r.isDeleted, false) ")
+
+                async def reach_app(_ids: Sequence[str]) -> Read:
+                    return await read(f"MATCH (r:App {{id: $connectorId}}) WITH r LIMIT 1 {reach_out}", {})
+
+                async def reach_children(ids: Sequence[str], after: str, page: int | None) -> Read:
+                    if page is None:
+                        return await read(reach_below + reach_out, {"ids": list(ids)})
+                    return await read(
+                        reach_below + "AND elementId(r) > $after WITH r ORDER BY elementId(r) LIMIT $page "
+                        + reach_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
+                        {"ids": list(ids), "after": after, "page": page},
+                    )
+
+                async def app_reach() -> set[str]:
+                    walked = await walk_inheritance(["app"], reach_app, reach_children, depth=ACCESS_WALK_MAX_DEPTH - 1,
+                                                    bounds=await self._walk_bounds())
+                    return {str(p[0]) for p in walked}
 
                 found: list[Any] = []
                 pending: list[Any] = []
                 budget = {"verified": 0, "over": False}
-                trusted = await self._app_members_need_no_check(org_id, connector_id)
+                reach: set[str] | None = None
+                granted: list[set[str] | None] = []
 
-                async def ask() -> None:
-                    found.extend(await decide(pending))
-                    pending.clear()
+                def in_reach(row: Sequence[Any]) -> bool:
+                    return reach is not None and bool(row[1]) and row[1][2] and any(p in reach for p in row[1][1])
+
+                # A record the set admits was read with its parents and the set in other statements, so a move in between could leave it
+                # admitted under a parent it no longer has: each is confirmed, in one statement a chunk, by check_access's own from-app walk
+                # over the hierarchy as it is now. One the walk no longer takes is asked of check_access with the rest.
+                check_hop = self._kh_v3_check_hop("kh_cc", "kh_pc", "kh_hc", grant_once=False)
+                from_app = self._kh_v3_reached("r", check_hop, "rc", child="kh_cc", parent="kh_pc", rel="kh_hc")
+                confirm = (
+                    "UNWIND $ids AS kh_id MATCH (r) WHERE elementId(r) = kh_id MATCH (app:App {id: $connectorId}) "
+                    f"WITH r, app, true AS appOpensEverything WHERE {_CYPHER_APP_PLAIN} AND r.orgId = $orgId AND r.connectorId = $connectorId "
+                    f"AND app IN {from_app} RETURN elementId(r) AS id"  # vocabulary: closed (built from constants by the check's own walk helpers)
+                )
+
+                tried: set[str] = set()      # confirmed once: one the walk refused is asked, never confirmed again
+
+                async def confirmed(rows: Sequence[Sequence[Any]]) -> set[str]:
+                    ids = [str(r[1][0]) for r in rows]
+                    tried.update(ids)
+                    out: set[str] = set()
+                    for start in range(0, len(ids), _APP_CHECK_CHUNK):
+                        got = await self.client.execute_query(
+                            confirm, parameters={**parameters, "ids": ids[start:start + _APP_CHECK_CHUNK], "grantedIds": []}, plain=True)
+                        out.update(str(g["id"]) for g in got or [])
+                    return out
+
+                def only_by_grant(row: Sequence[Any]) -> bool:
+                    return bool(row[1]) and (not row[1][2] or (not row[1][1] and not row[1][3]))
+
+                async def grants() -> set[str] | None:
+                    """The ids the user is granted, as check_access reads them; None where it reads them from the nodes (``probe``)."""
+                    if not granted:
+                        if "access" not in held:
+                            held["access"] = await self.get_knowledge_hub_access_v3(user_key, org_id)
+                        access = held["access"]
+                        granted.append(None if access.get("probe") else {str(g) for ids in access["by_connector"].values() for g in ids})
+                    return granted[0]
+
+                async def ask(*, final: bool = False) -> None:
+                    nonlocal reach
+                    full = len(pending) >= _APP_CHECK_CHUNK
+                    if by_reach and pending:
+                        if user_key and any(only_by_grant(r) for r in pending) and (held_ids := await grants()) is not None:
+                            pending[:] = [r for r in pending if not only_by_grant(r) or str(r[3]) in held_ids]
+                        # A chunk full on entry reads the walk even if the grant filter shrank it, or one such record per chunk
+                        # would keep the set from ever running.
+                        if reach is None and pending and (full or len(pending) >= _APP_REACH_MIN):
+                            reach = await app_reach()
+                        if reach is not None and (candidates := [r for r in pending if in_reach(r) and str(r[1][0]) not in tried]):
+                            sure = await confirmed(candidates)
+                            found.extend(r[2:] for r in candidates if str(r[1][0]) in sure)
+                            pending[:] = [r for r in pending if not (bool(r[1]) and str(r[1][0]) in sure)]
+                    # A chunk full on entry goes now even if the set shrank it, or each new reached record would refill it and be
+                    # confirmed alone.
+                    if pending and (final or full):
+                        found.extend(await decide([r[2:] for r in pending]))
+                        pending.clear()
 
                 async def keep(got: Read) -> None:
                     for row in got.leaves:
-                        if row[0] and trusted:
-                            found.append(row[1:])
+                        if trusted and row[0]:
+                            found.append(row[2:])
                         elif limit is not None and budget["verified"] >= limit:
                             budget["over"] = True      # a record left to ask once the budget is spent
                         else:
-                            pending.append(row[1:])
+                            pending.append(row)
                             budget["verified"] += 1
-                            if len(pending) >= _APP_CHECK_CHUNK:
+                            if len(pending) >= min(_APP_REACH_MIN, _APP_CHECK_CHUNK):
                                 await ask()
 
                 bounds = await self._walk_bounds()
                 await read_pages(read_app_page, bounds.child_page if limit is None else min(bounds.child_page, max(1, int(limit))),
                                  keep, done=lambda: limit is not None and (budget["over"] or len(found) >= limit))
-                await ask()
+                await ask(final=True)
                 if budget["over"] and len(found) < limit:
                     raise ReadBudgetExceeded()
             else:
@@ -11216,8 +11359,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         return _virtual_id_map(results)
 
     async def _app_members_need_no_check(self, org_id: str, connector_id: str) -> bool:
-        """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``) is admitted as read, without asking check_access.
-        Extension point: a subclass may require every candidate of a connector to be checked."""
+        """Whether a member of this app-level connector (``_CYPHER_APP_MEMBER``), and a record the walk down the hierarchy from the App
+        reaches, is admitted as read, without asking check_access. Extension point: a subclass may require every candidate of a connector to be checked."""
         return True
 
     async def _get_connector_virtual_ids_cached(
@@ -14086,23 +14229,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         results = await self.client.execute_query(
             query, parameters={"user_id": user_id, "connector_id": connector_id}, txn_id=transaction
         )
-        return int((results or [{}])[0].get("removed") or 0)
-
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when the user has no USER_APP_RELATION edge to the connector, checked in the same statement."""
-        query = """
-        MATCH (u:User)-[p:PERMISSION]->(n)
-        WHERE (n:Record OR n:RecordGroup OR n:Group OR n:Role) AND n.connectorId = $connector_id
-          AND NOT EXISTS { MATCH (u)-[:USER_APP_RELATION]->(:App {id: $connector_id}) }
-        DELETE p
-        RETURN count(p) AS removed
-        """
-        results = await self.client.execute_query(query, parameters={"connector_id": connector_id}, txn_id=transaction)
         return int((results or [{}])[0].get("removed") or 0)
 
     @staticmethod
@@ -18325,9 +18451,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A deadlock with a sync that links a record here: Neo4j aborted this side.
             raise GraphLockUnavailableError("The purge lost a lock race and will try again") from exc
 
-    async def _index_ready(self, index: str) -> bool:
+    async def _index_ready(self, index: str, *, unknown_ready: bool = True) -> bool:
         """Whether the named index is ONLINE. An ONLINE answer is remembered until a notification says otherwise; any other answer is asked again
-        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards."""
+        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards.
+        ``unknown_ready`` false: such a store is taken as not ready, for a read that would rather go unhinted than risk the hint."""
         if index in self._index_online:
             return True
         definition = _HINTED_INDEX_DEFINITIONS.get(index)
@@ -18340,7 +18467,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "WHERE type = 'RANGE' AND entityType = 'NODE' AND labelsOrTypes = [$label] AND properties = $properties RETURN state",
                     parameters={"label": definition[0], "properties": list(definition[1])})
         except Exception:
-            return True
+            return unknown_ready
         ready = any(row.get("state") == "ONLINE" for row in rows or [])
         if ready:
             self._index_online.add(index)
@@ -18380,6 +18507,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # missing or building index is a notification and the plan goes without it.
             if exc.code != _INDEX_NOT_FOUND:
                 raise
+            self._index_online.discard(index)          # no longer known to be online: the next read asks again before it hints
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
@@ -24223,10 +24351,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         while key not in planned:
             task = planning.get(key)
             if task is None or task.done():
-                task = spawn_in_request(
-                    self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
-                    name="kh-plan",
-                )
+                # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
+                caller = CALLER_FRAME.set(caller_origin(()))
+                try:
+                    task = spawn_in_request(
+                        self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
+                        name="kh-plan",
+                    )
+                finally:
+                    CALLER_FRAME.reset(caller)
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                 # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
@@ -24971,6 +25104,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self._kh_state_next_check = now + 60
         try:
             flag = await self.config_service.get_config(KH_LISTING_STATE_FLAG, raise_on_error=True)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="_kh_listing_state_ready")
@@ -30778,13 +30913,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND (v.orgId = $org_id)
               AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + dated + """
 
+            // Two records can link each other both ways (an issue and its project): one row per neighbour and type.
+            WITH DISTINCT v, e.relationshipType AS relationshipType
             RETURN {
                 id: v.id,
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
                 webUrl: v.webUrl,
-                relationshipType: e.relationshipType,
+                relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,
                 userRole: null
             } AS item
@@ -32392,6 +32529,29 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
         except Exception:
             raise
+
+    async def get_agents_using_mcp_instance(
+        self, instance_id: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, str]]:
+        """The live agents of ``org_id`` with this MCP server instance attached; an agent's org is its creator's."""
+        if not org_id:
+            raise ValueError("org_id is required")
+        mcp_server_label = collection_to_label(CollectionNames.AGENT_MCP_SERVERS.value)
+        agent_label = collection_to_label(CollectionNames.AGENT_INSTANCES.value)
+        user_label = collection_to_label(CollectionNames.USERS.value)
+        agent_has_mcp_server_rel = edge_collection_to_relationship(CollectionNames.AGENT_HAS_MCP_SERVER.value)
+        query = f"""
+        MATCH (server:{mcp_server_label} {{instanceId: $instance_id}})
+        MATCH (agent:{agent_label})-[:{agent_has_mcp_server_rel}]->(server)
+        WHERE (agent.isDeleted IS NULL OR agent.isDeleted = false)
+        MATCH (creator:{user_label} {{id: agent.createdBy}})
+        WHERE creator.orgId = $org_id
+        RETURN DISTINCT agent.id AS agentId, agent.name AS agentName
+        """
+        rows = await self.client.execute_query(
+            query, parameters={"instance_id": instance_id, "org_id": org_id}, txn_id=transaction,
+        )
+        return agent_refs_by_id(rows)
 
     async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
         """

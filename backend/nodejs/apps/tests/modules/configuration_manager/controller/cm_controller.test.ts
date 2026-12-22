@@ -1,3 +1,5 @@
+import { bridgeCas } from '../../../helpers/mock-kv-store'
+import { LEGACY_REENCRYPT_FLAG } from '../../../../src/libs/secrets/updateConfig'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -158,13 +160,23 @@ function createMockNext(): sinon.SinonStub {
 }
 
 function createMockKeyValueStore(overrides: Record<string, any> = {}): any {
-  return {
+  const kv = {
     get: sinon.stub().resolves(null),
     set: sinon.stub().resolves(),
     delete: sinon.stub().resolves(),
-    compareAndSet: sinon.stub().resolves(true),
     ...overrides,
   }
+  if (overrides.get) {
+    // The startup re-encryption has not run in these tests: its marker is absent, whatever else get() answers.
+    const answer = overrides.get
+    kv.get = sinon
+      .stub()
+      .callsFake((key: string, ...rest: unknown[]) =>
+        key === LEGACY_REENCRYPT_FLAG ? Promise.resolve(null) : answer(key, ...rest),
+      )
+  }
+  // Writes go through updateConfig (a compare-and-set); an override that models its own compareAndSet is kept.
+  return 'compareAndSet' in overrides ? kv : bridgeCas(kv)
 }
 
 function createMockEncryptionService(): any {
@@ -586,21 +598,43 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('should omit storage credentials when the caller is an authenticated user', async () => {
+    it("shows an admin where files go but never the storage keys", async () => {
       const s3Data = JSON.stringify({ accessKeyId: 'AK', secretAccessKey: 'SK', region: 'us-east-1', bucketName: 'b' })
       mockEncService.decrypt.returns(s3Data)
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({ storageType: 's3', s3: 'encrypted:data' })),
       })
-      const handler = getStorageConfig(kvs)
-      const req = createMockRequest()
       const res = createMockResponse()
-      const next = createMockNext()
 
-      await handler(req, res, next)
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
 
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal({})
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 's3',
+        useIamRole: false,
+        region: 'us-east-1',
+        bucketName: 'b',
+      })
+    })
+
+    it('shows an admin the Azure account and container but never the account key', async () => {
+      mockEncService.decrypt.returns(JSON.stringify({
+        endpointProtocol: 'https', accountName: 'acct', accountKey: 'KEY', endpointSuffix: 'core.windows.net', containerName: 'files',
+      }))
+      const kvs = createMockKeyValueStore({
+        get: sinon.stub().resolves(JSON.stringify({ storageType: 'azureBlob', azureBlob: 'encrypted:data' })),
+      })
+      const res = createMockResponse()
+
+      await getStorageConfig(kvs)(createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0]).to.deep.equal({
+        storageType: 'azureBlob',
+        endpointProtocol: 'https',
+        accountName: 'acct',
+        endpointSuffix: 'core.windows.net',
+        containerName: 'files',
+      })
     })
 
     it('should call next with error when storageType is missing', async () => {
@@ -810,9 +844,9 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       // UX2: a compare-and-set against what was read (nothing stored yet), never a blind set.
+      // (The double's compareAndSet records through its own set, so only that one call is expected of it.)
       expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(kvs.compareAndSet.firstCall.args[1]).to.equal(null)
-      expect(kvs.set.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
       expect(res.json.firstCall.args[0].message).to.equal('Platform settings saved')
     })
@@ -1762,7 +1796,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
 
@@ -1777,7 +1811,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.called).to.be.false
+      expect(kvs.compareAndSet.called).to.be.false
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2047,7 +2081,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2064,7 +2098,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(kvs.set.calledOnce).to.be.true
+      expect(kvs.compareAndSet.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
     })
   })
@@ -2426,12 +2460,12 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(compareAndSetStub.calledOnce).to.be.true
+      // Every attempt compares against the bytes it just read, and every one loses: the save is a 409 (nothing written).
+      expect(compareAndSetStub.callCount).to.be.greaterThan(1)
       expect(compareAndSetStub.firstCall.args[1]).to.equal(encryptedInitial)
-      expect(res.status.calledWith(409)).to.be.true
-      const response = res.json.firstCall.args[0]
-      expect(response.status).to.equal('error')
-      expect(response.message).to.equal('Unable to save changes. Please retry.')
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]).to.have.property('statusCode', 409)
+      expect(next.firstCall.args[0]).to.have.property('code', 'CONFIG_CONFLICT')
       // The concurrent writer's data must survive untouched -- this is the
       // lost-update bug the CAS check exists to prevent.
       expect(storeValue).to.equal(encryptedAfterConcurrentWrite)
@@ -4387,9 +4421,8 @@ describe('ConfigurationManager Controller', () => {
       return createMockKeyValueStore({ get: sinon.stub().resolves('encrypted:data') })
     }
 
-    // AI model writes go through compare-and-set; count both so a refusal proves nothing was saved.
-    const storeWrites = (kvs: ReturnType<typeof storedModels>): number =>
-      kvs.set.callCount + kvs.compareAndSet.callCount
+    // Every save is a compare-and-set (the double's set() only records what it wrote), so this counts saves.
+    const storeWrites = (kvs: ReturnType<typeof storedModels>): number => kvs.compareAndSet.callCount
 
     const openai: StoredModel = { modelKey: 'k1', isDefault: true, provider: 'openai', configuration: { model: 'text-embedding-3-small' } }
     const local: StoredModel = { modelKey: 'k2', isDefault: false, provider: 'sentenceTransformers', configuration: { model: 'BAAI/bge-small-en-v1.5' } }
@@ -5691,7 +5724,7 @@ describe('ConfigurationManager Controller', () => {
       })
     })
 
-    it('stores the body as sent when it has no placeholders', async () => {
+    it('reads the stored settings even with no placeholders (an unreadable value is never saved over), and merges nothing', async () => {
       const kvs = createMockKeyValueStore()
       nock('http://comm-backend:3002').post('/api/v1/mail/updateSmtpConfig').reply(200, {})
 
@@ -5704,6 +5737,7 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
+      expect(kvs.get.calledOnce).to.be.true
       expect(res.status.calledWith(200)).to.be.true
       const stored = JSON.parse(mockEncService.encrypt.firstCall.args[0])
       expect(stored).to.deep.equal({
@@ -5771,7 +5805,7 @@ describe('ConfigurationManager Controller', () => {
       expect(saved).to.include({ host: 'smtp.new.com', enabled: false })
     })
 
-    it('saves a complete new config even when the stored one cannot be read', async () => {
+    it('does not save over a stored config that cannot be read: 503, nothing written (the replacement is the explicit, audited recovery)', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves('encrypted:not-json'),
       })
@@ -5784,9 +5818,9 @@ describe('ConfigurationManager Controller', () => {
 
       await handler(req, res, next)
 
-      expect(next.called).to.be.false
-      expect(res.status.calledWith(200)).to.be.true
-      expect(JSON.parse(mockEncService.encrypt.firstCall.args[0])).to.deep.equal(stored)
+      expect(next.calledOnce).to.be.true
+      expect(next.firstCall.args[0]?.code).to.equal('CONFIG_UNREADABLE')
+      expect(kvs.set.called).to.be.false
     })
 
     it('turns email off without dropping the settings, and reloads the mail service', async () => {
@@ -9088,6 +9122,24 @@ describe('ConfigurationManager Controller', () => {
       await handler(req, res, next)
 
       expect(res.status.calledWith(200)).to.be.true
+    })
+  })
+
+  describe('getStorageConfig (Azure connection string)', () => {
+    it('gives a signed-in person the type alone, never the string', async () => {
+      const kvs = createMockKeyValueStore()
+      kvs.get = sinon.stub().resolves(JSON.stringify({
+        storageType: 'azureBlob',
+        azureBlob: mockEncService.encrypt('DefaultEndpointsProtocol=https;AccountName=a;AccountKey=k'),
+      }))
+      const req = createMockRequest({ user: { userId: 'u1', orgId: 'o1' } })
+      const res = createMockResponse()
+      const next = createMockNext()
+
+      await getStorageConfig(kvs)(req, res, next)
+
+      expect(next.called).to.be.false
+      expect(res.json.firstCall.args[0]).to.deep.equal({ storageType: 'azureBlob' })
     })
   })
 
