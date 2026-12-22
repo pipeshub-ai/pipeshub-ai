@@ -88,9 +88,12 @@ _FILE_NAME = re.compile(
     r"^[\w.-]+\.(?:py|md|txt|csv|json|ya?ml|toml|ini|cfg|log|sql|sh|html?|xml|"
     r"pdf|docx?|xlsx?|pptx?|go|rs|java|rb|php)$",
 )
-# Ticket keys and document numbers end in three or more digits ("PA-2404",
-# "LMS-MSA-2025-006"); model names such as "GPT-4" or "F-35" do not.
-_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3,}$")
+# Ticket keys and document numbers: three or more digits after any prefix
+# ("PA-2404", "LMS-MSA-2025-006"), or any number after a key of two or more
+# characters, as issue trackers write them ("ABC-16", "ENG-7"). A one-letter
+# prefix with a short number is still a name ("G-20", "I-95"). Model names such
+# as "GPT-4" or "F-35" are products, which this check does not apply to.
+_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3,}$|^[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)*-\d+$")
 
 
 def _is_file_name(text: str) -> bool:
