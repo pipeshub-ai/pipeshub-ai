@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import random
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -159,6 +160,15 @@ async def test_4_stale_failed_is_refused_when_newer_run_completed(w: World) -> N
     await t1
     assert w.status("recev-r1") == C, "stale FAILED must be refused"
     assert w.index == {"vr-recev-r1": "B"}
+
+
+async def test_4_failed_is_written_when_an_earlier_completion_has_a_later_clock(w: World) -> None:
+    """An earlier run completed the record on a pod whose clock is ahead of this one's: nothing completed the record during
+    this run, so its genuine failure is written. The guard compares the stamp this run saw, not the two pods' clocks."""
+    w.put("recev-r1", "A", lastIndexTimestamp=int(time.time() * 1000) + 60_000)
+    w.fails["u1"] = RuntimeError("a genuine failure")
+    assert await w.call(UPDATE, w.payload("recev-r1", "u1", forceReindex=True), final=True) != "ok"
+    assert w.status("recev-r1") == F
 
 
 async def test_4b_opposite_order_failed_then_completed(w: World) -> None:

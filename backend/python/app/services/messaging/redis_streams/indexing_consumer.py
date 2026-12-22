@@ -980,13 +980,25 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             await run_retention_loop(
                 StreamRetention(self.redis, self.logger, lock, no_group_maxlen=self.config.max_len),  # type: ignore[arg-type]
-                # The configured streams and every lane this consumer has started reading since.
-                lambda: list(dict.fromkeys([*retained_streams(), *self.config.topics])),
+                self.__retained_streams,
                 max_age_ms=self._stream_ages or external_streams(),
             )
         finally:
             await lock.release()
             await lock.close()
+
+    async def __retained_streams(self) -> list[str]:
+        """The configured streams, every lane this consumer reads, and every lane an org has opened: the leader may be
+        a consumer (priority, a stage) that does not read the record lanes, and it must trim them all the same."""
+        streams = [*retained_streams(), *self.config.topics]
+        for topic in messaging_env.fair_scheduling_laned_topics:
+            try:
+                raw = await self.redis.hget(lane_meta_key(topic), "laneCount")  # type: ignore[union-attr,misc]
+            except Exception as e:
+                self.logger.warning("Could not read the lane count of %s for retention: %s", topic, type(e).__name__)
+                continue
+            streams += [f"{topic}.{n}" for n in range(messaging_env.fair_scheduling_lane_count, int(raw or 0))]
+        return list(dict.fromkeys(streams))
 
     async def stop(  # type: ignore[override]
         self,
