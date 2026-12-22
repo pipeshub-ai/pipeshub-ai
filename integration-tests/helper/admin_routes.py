@@ -345,17 +345,30 @@ def _route_decorator(fn: ast.AST) -> tuple[str, str] | None:
     return None
 
 
-# The text of each decorator list: from a line that starts with ``@`` to the def or class it decorates. A decorator may
-# span lines (``@(\n router.get(...)\n)``) or space its dots (``@router. get(...)``), so the whole list is searched.
-_PY_DECORATORS = re.compile(r"^[ \t]*@(.*?)^[ \t]*(?:async[ \t]+)?(?:def|class)\b", re.M | re.S)
-# An attribute call of an HTTP method, as _route_decorator reads one; whitespace and line continuations may sit between.
-_PY_METHOD_CALL = re.compile(r"\.(?:\s|\\\n)*(?:get|post|put|patch|delete)(?:\s|\\\n)*\(")
+# A line that starts a decorator, and the line that starts the def or class a decorator list ends at.
+_PY_DECORATOR_START = re.compile(r"[ \t\f]*@")
+_PY_DEF_START = re.compile(r"[ \t\f]*(?:async\s+)?(?:def|class)\b")
+# An attribute call of an HTTP method, as _route_decorator reads one. Whitespace, line continuations, comments and the
+# parenthesis that closes ``@(router.get)(...)`` may sit between the parts. Possessive, so a failed try never backtracks.
+_PY_METHOD_CALL = re.compile(r"\.(?:\s|\\|#[^\n]*+)*+(?:get|post|put|patch|delete)(?:\s|\\|#[^\n]*+|\))*+\(")
 
 
 def _may_declare_route(text: str) -> bool:
     """False only for a file whose decorators call no HTTP method: such a file has no route. Text that merely looks like
-    a decorator (an ``@`` at a line start inside a string) only makes the file parsed."""
-    return any(_PY_METHOD_CALL.search(m.group(1)) for m in _PY_DECORATORS.finditer(text))
+    a decorator (an ``@`` at a line start inside a string) only makes the file parsed.
+
+    One pass over the lines: each decorator list, from its first ``@`` line to its def or class (or the end of the
+    file), is searched once, so lines that look like decorators but lead nowhere are not rescanned.
+    """
+    block: list[str] = []
+    for line in text.split("\n"):  # not splitlines(): a form feed would split a line
+        if block and _PY_DEF_START.match(line):
+            if _PY_METHOD_CALL.search("\n".join(block)):
+                return True
+            block = []
+        elif block or _PY_DECORATOR_START.match(line):
+            block.append(line)
+    return bool(_PY_METHOD_CALL.search("\n".join(block)))
 
 
 def discover_python_routes(app_root: Path = PYTHON_APP, prefilter: bool = True) -> dict[str, str]:
