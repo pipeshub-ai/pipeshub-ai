@@ -10,6 +10,7 @@ from app.services.llm_gateway import gateway as gateway_module
 from app.services.llm_gateway.gateway import (
     LLMGateway,
     ProviderUnavailableError,
+    RateLimited,
     provider_key,
 )
 from app.services.llm_gateway.wire import FAIL, WireOutcome
@@ -127,11 +128,15 @@ async def test_a_used_up_balance_is_not_sent_again(monkeypatch: pytest.MonkeyPat
         slept.append(seconds)
 
     monkeypatch.setattr(gateway_module.asyncio, "sleep", no_sleep)
-    model = _Model(openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"}))
-    with pytest.raises(ProviderUnavailableError):
-        # What the caller got before, only without the retries in the call: indexing pauses the record without spending
-        # an attempt, and it finishes once the balance is topped up.
+    model = _Model(openai_error(
+        429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"},
+        headers={"retry-after": "30"},
+    ))
+    with pytest.raises(RateLimited) as raised:
+        # What the caller got before, only without the retries in the call: indexing pauses the record for the
+        # provider's wait without spending an attempt, and it finishes once the balance is topped up.
         await LLMGateway(1).invoke(model, [], provider="p")
+    assert raised.value.retry_after == 30.0
     assert model.calls == 1 and slept == []
 
 
