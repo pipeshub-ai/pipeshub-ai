@@ -63,7 +63,13 @@ def _without_fragment(parts: SplitResult) -> str:
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, parts.query, ""))
 
 
-def _read(url: str) -> tuple[AddressScheme | None, LinkTarget | None]:
+def read_address(url: str, *, generic_only: bool = False) -> tuple[AddressScheme | None, LinkTarget | None]:
+    """The scheme that reads ``url`` (None for a generic address) and its target. ``generic_only`` reads it as a
+    generic address whatever scheme would read it."""
+    return _read(url, generic_only=generic_only)
+
+
+def _read(url: str, *, generic_only: bool = False) -> tuple[AddressScheme | None, LinkTarget | None]:
     """The scheme that reads ``url`` (None for a generic address) and its target."""
     if not isinstance(url, str):
         return None, None
@@ -71,7 +77,7 @@ def _read(url: str) -> tuple[AddressScheme | None, LinkTarget | None]:
     parts = address_parts(raw)
     if parts is None:
         return None, None
-    found = REGISTRY.target(parts)
+    found = None if generic_only else REGISTRY.target(parts)
     if found is not None:
         return found
 

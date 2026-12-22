@@ -1657,6 +1657,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a node by relationship types.
@@ -1669,6 +1670,8 @@ class IGraphDBProvider(ABC):
             transaction (Optional[Any]): Optional transaction context
             raise_on_error (bool): Raise a failure instead of answering 0, which also means
                 "nothing to delete"; a caller that writes replacements next needs to tell them apart
+            keep_address_matched (bool): Leave the edges that carry ``matchedBy`` (derived from link keys after
+                the commit, and owned by that derivation alone)
 
         Returns:
             int: Number of edges deleted
@@ -4076,6 +4079,107 @@ class IGraphDBProvider(ABC):
             Exception: on a query failure.
         """
         pass
+
+    # ---- Link keys: references and targets that meet at a key node, whatever order they are saved in. ----
+    # A holder record stores ``REFERS_TO`` each key its text names; a target record ``LIVES_AT`` each key it can be found
+    # at while it can be a target (live, not a placeholder, not a ``LINK`` record), and ``LIVED_AT`` while it is in the
+    # trash. A holder's link state object (one per holder, never the record itself) carries the holder's owed work and
+    # is the lock its materialise takes; a key node carries the target side's owed work (``token``) and the overflow
+    # cursor of a probe of its referrers. Only the address-matched ``LINKED_TO`` edges (``matchedBy`` url or key) are
+    # derived from these facts; every reader reads those edges, never a key or a reference.
+
+    @abstractmethod
+    async def replace_record_refs(
+        self, org_id: str, rows: list[dict], token: str, now_ms: int, transaction: str | None = None,
+    ) -> list[str]:
+        """Phase 1, holder side, one statement for all ``rows``.
+
+        Each row is ``{"id", "part", "refs": [{"key", "relation", "matchedBy"}], "ensureState": bool, "digest"}``.
+        Merges the key nodes (ascending key order), replaces the holder's ``REFERS_TO`` edges of that part with
+        ``refs``, writes ``digest`` as the record's ``linkRefsDigest`` in the same statement (so the digest and the
+        facts it describes commit together, with or without a real transaction), creates the holder's link state
+        object when it has a reference or ``ensureState`` is set, and sets its ``work`` to ``token`` and ``workAt`` to
+        ``now_ms``. Reads no other record's link facts.
+
+        Returns the holder ids whose work was set. Raises on a failure."""
+
+    @abstractmethod
+    async def attach_link_keys(
+        self, org_id: str, rows: list[dict], token: str, now_ms: int, transaction: str | None = None,
+    ) -> dict[str, list[str]]:
+        """Phase 1, target side, one statement for all ``rows``.
+
+        Each row is ``{"id", "keys": [{"key", "origin"}], "dependent": bool, "origin": str | None, "digest"}``.
+        Re-points the record's ``LIVES_AT``/``LIVED_AT`` edges to exactly ``keys`` and writes ``digest`` as its
+        ``linkKeysDigest`` in the same statement. The kind of an edge it writes is decided in the
+        statement from the stored record: ``LIVES_AT`` while it is live, ``LIVED_AT`` while it is in the trash; a
+        placeholder or ``LINK`` record gets none. Sets ``token`` on every key whose ``LIVES_AT`` it adds, removes or
+        changes (``dependent``, ``origin``), and clears that key's cursor. Writes ``origin`` on the record's link state
+        object when it has one, and sets its ``work`` to ``token`` when its keys or origin changed.
+
+        Returns ``{"keys": [...], "holders": [...]}``: the keys given a token and the holders given work."""
+
+    @abstractmethod
+    async def set_link_eligibility(
+        self, org_id: str, record_ids: list[str], token: str, now_ms: int, *, live: bool,
+        transaction: str | None = None,
+    ) -> list[str]:
+        """Moves the records' ``LIVES_AT`` edges to ``LIVED_AT`` (``live`` false) or back (``live`` true), keeping
+        their properties, and sets ``token`` on each key whose ``LIVES_AT`` changed. A record moved back only when it
+        is stored live. The same fragment runs inside every soft delete and restore statement; this method runs it
+        alone. Returns the keys given a token."""
+
+    @abstractmethod
+    async def materialise_links(
+        self, org_id: str, holders: dict[str, str | None], transaction: str | None = None,
+    ) -> dict[str, int]:
+        """Phase 2 for these holders (id -> the work token it was started for, or None), one unit.
+
+        Takes each holder's link state lock in ascending id order (a write of ``rev``), and only then reads the
+        holder's ``REFERS_TO`` keys and, per key, the best target: at most two ``LIVES_AT`` rows in best-target order
+        (address key: not dependent first, then id; bare key: the row on the holder's own origin, else the one row
+        when exactly one is not dependent), live, not a placeholder, not ``LINK``, never the holder itself. Upserts the
+        missing address-matched ``LINKED_TO`` edges, deletes the address-matched edges no reference gives (never an
+        edge without ``matchedBy``), clears ``work`` where it still equals the token given, and removes the state
+        object of a holder left with no reference, no address-matched edge and no work. A holder whose state object is
+        gone is skipped. Writes no field of a record.
+
+        Returns counts: ``locked``, ``written``, ``removed``, ``cleared``."""
+
+    @abstractmethod
+    async def link_referrers(
+        self, org_id: str, key: str, after: str | None, limit: int, transaction: str | None = None,
+    ) -> list[str]:
+        """Ids of the holders that refer to ``key``, ascending, after ``after``: one page."""
+
+    @abstractmethod
+    async def link_key_states(self, org_id: str, keys: list[str], transaction: str | None = None) -> dict[str, dict]:
+        """``{key: {"token", "cursor"}}`` for the key nodes that exist."""
+
+    @abstractmethod
+    async def finish_key_probe(
+        self, org_id: str, key: str, token: str | None, cursor: str | None, transaction: str | None = None,
+    ) -> bool:
+        """End one probe of ``key`` started when its token was ``token``. With ``cursor`` None (the last page was
+        read), clears the token, the cursor and the targets' join-pending flag, only while the token is still
+        ``token``; otherwise writes ``cursor`` and sets the flag on the key's targets, only while the token is still
+        ``token``. Returns whether it wrote."""
+
+    @abstractmethod
+    async def owed_link_holders(self, before_ms: int, limit: int) -> list[dict]:
+        """Across orgs, the oldest holders with work set before ``before_ms``: ``[{"orgId", "id", "work"}]``, by
+        ``workAt`` then id. For the reconciler, which repairs each inside its org."""
+
+    @abstractmethod
+    async def owed_link_keys(self, before_ms: int, limit: int) -> list[dict]:
+        """Across orgs, the oldest keys with a token set before ``before_ms`` or with a cursor (any age):
+        ``[{"orgId", "key", "token", "cursor"}]``, by ``tokenAt`` then key."""
+
+    @abstractmethod
+    async def link_backfill_page(self, org_id: str, after: str | None, limit: int) -> list[dict]:
+        """One page of the org's records by id, for the link backfill: ``id``, ``webUrl``, ``recordType``,
+        ``isDependentNode``, ``isPlaceholder``, ``isDeleted``, ``linkKeysDigest``, ``linkRefsDigest`` and, for a
+        ``LINK`` record, ``holderId`` (its parent record)."""
 
     @abstractmethod
     async def get_records_by_parent(

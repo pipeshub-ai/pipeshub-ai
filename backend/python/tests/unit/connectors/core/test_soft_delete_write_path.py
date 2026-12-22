@@ -457,6 +457,8 @@ class _MoveStore(AsyncMock):
         super().__init__()
         self.docs = {r.id: r for r in records}
         self.get_edges_from_node = AsyncMock(return_value=[])
+        self.replace_record_refs = AsyncMock(return_value=[])
+        self.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
 
     def _get_child_mock(self, **kwargs: object) -> AsyncMock:
         return AsyncMock(**kwargs)

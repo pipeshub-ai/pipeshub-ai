@@ -444,6 +444,10 @@ class Record(StampedOnce):
     is_internal: bool = Field(default=False, description="Flag indicating if record is internal")
     is_placeholder: bool = Field(default=False, description="Stub parent created for a not-yet-synced or out-of-scope ancestor; reconciled when the real record syncs")
     push_origin: bool = Field(default=False, description="Created by an API push; indexing never fetches a remote image for it")
+    # Digests of where the record lives and what it refers to (record_refs); a save whose digests did not change writes
+    # no link fact. Internal: never returned by an API.
+    link_keys_digest: str | None = Field(default=None, description="Digest of the link keys the record lives at")
+    link_refs_digest: str | None = Field(default=None, description="Digest of the references the record stores")
 
     # Processing flags
     is_vlm_ocr_processed: bool | None = Field(default=False, description="Flag indicating if VLM OCR processing has been used to process the record")
@@ -653,6 +657,11 @@ class Record(StampedOnce):
         # Written only when set: an older Arango schema rejects the key, even as false.
         if self.push_origin:
             base[PUSH_ORIGIN_FIELD] = True
+        # Omitted when unset, so a writer that never read them leaves the stored digests (Neo4j `SET n +=`).
+        if self.link_keys_digest is not None:
+            base["linkKeysDigest"] = self.link_keys_digest
+        if self.link_refs_digest is not None:
+            base["linkRefsDigest"] = self.link_refs_digest
         # None leaves what is stored (the writer did not read the source's fields); an empty mapping clears it.
         if SOURCE_ATTRIBUTES_WRITE and self.source_attributes is not None:
             base["sourceAttributes"] = json.dumps(self.source_attributes, sort_keys=True) if self.source_attributes else None
@@ -751,6 +760,8 @@ class Record(StampedOnce):
             uploaded_by=arango_base_record.get("uploadedBy"),
             source_timestamp_origin=arango_base_record.get(SOURCE_TIMESTAMP_ORIGIN_FIELD),
             push_origin=arango_base_record.get(PUSH_ORIGIN_FIELD) is True,
+            link_keys_digest=arango_base_record.get("linkKeysDigest"),
+            link_refs_digest=arango_base_record.get("linkRefsDigest"),
             **Record.delete_state_from_arango(arango_base_record),
         )
         parsed._stored_run = {

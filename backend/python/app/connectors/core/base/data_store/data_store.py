@@ -524,6 +524,7 @@ class BaseDataStore(ABC):
         relationship_types: list[str],
         *,
         raise_on_error: bool = False,
+        keep_address_matched: bool = False,
     ) -> int:
         """
         Delete edges from a record by relationship types.
@@ -610,6 +611,16 @@ class BaseDataStore(ABC):
     @abstractmethod
     async def get_records_by_weburls(self, weburls: list[str], org_id: str) -> list[dict]:
         """Records of the org stored under any of ``weburls``; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        """Store what the records refer to, in this transaction; see IGraphDBProvider."""
+        pass
+
+    @abstractmethod
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict[str, list[str]]:
+        """Store where the records can be found, in this transaction; see IGraphDBProvider."""
         pass
 
     @abstractmethod

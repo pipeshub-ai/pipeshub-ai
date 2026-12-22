@@ -322,6 +322,11 @@ class CollectionNames(Enum):
     # Storage mappings
     VIRTUAL_RECORD_TO_DOC_ID_MAPPING = "virtualRecordToDocIdMapping"
     STAGE_STATES = "stageStates"
+    # Link keys: the key nodes references and targets meet at, each holder's link state, and the edges between
+    # records and key nodes (kinds REFERS_TO, LIVES_AT, LIVED_AT). Written and read by the connectors service only.
+    LINK_KEYS = "linkKeys"
+    LINK_STATES = "linkStates"
+    LINK_REFS = "linkRefs"
     # Agent Builder collections
     AGENT_TEMPLATES = "agentTemplates"
     AGENT_INSTANCES = "agentInstances"

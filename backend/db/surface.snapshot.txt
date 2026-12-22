@@ -2301,6 +2301,8 @@ funcacl graph.records_updated_since(text,numeric,text,bigint,text,integer) pipes
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_page(text,text,text,integer) pipeshub_indexing EXECUTE
 func graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=c7130453d8f5aa6853bf03144c1290f8 ext=-
+func graph.system_owed_link_keys(jsonb,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=e31be0db74b2b851198b6c45b8b7a979 ext=-
+func graph.system_owed_link_states(jsonb,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on body=65c4e7c36dbd8e26e6dee2b8e8efa290 ext=-
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_connectors EXECUTE
 funcacl graph.records_waiting_split(text,text,text,numeric,numeric,text,integer) pipeshub_indexing EXECUTE
 funcacl graph.ref_links(text[],text,text,integer) pipeshub_connectors EXECUTE
@@ -2337,6 +2339,8 @@ funcacl graph.value_mentions_by_records(text[]) pipeshub_query EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_connectors EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_indexing EXECUTE
 funcacl graph.virtual_record_ids_in_use(text[],integer) pipeshub_query EXECUTE
+funcacl graph.system_owed_link_keys(jsonb,integer) pipeshub_connectors EXECUTE
+funcacl graph.system_owed_link_states(jsonb,integer) pipeshub_connectors EXECUTE
 funcacl identity.copied_org_slug_claim(text,text) pipeshub_import EXECUTE
 funcacl identity.deleted_orgs(text,integer) pipeshub_node EXECUTE
 funcacl identity.gauge_auth_configs() pipeshub_jobs EXECUTE
@@ -2595,6 +2599,8 @@ index graph.stats_records_app on graph.stats_records unique=false exclusion=fals
 index graph.stats_records_pkey on graph.stats_records unique=true exclusion=false valid=true def=35dc0d0c5c7079f82c7a9fbdf5c38a96
 index graph.stats_records_sid on graph.stats_records unique=false exclusion=false valid=true def=aabcd20a1acae58445bf5ba7c26456ef
 index graph.stats_sweeps_pkey on graph.stats_sweeps unique=true exclusion=false valid=true def=6161c0dce0aa9ca4954108d3fd3b55ff
+index graph.nodes_link_key_owed on graph.nodes unique=false exclusion=false valid=true def=90419a895611e2cd1ffdd1047e1f14e8
+index graph.nodes_link_state_owed on graph.nodes unique=false exclusion=false valid=true def=d2c554a6af030081487610f335a71e64
 index harness.admission_quotas_pkey on harness.admission_quotas unique=true exclusion=false valid=true def=599a6243a8cb92eee8ba68839280bfb1
 index harness.admission_receipts_by_age on harness.admission_receipts unique=false exclusion=false valid=true def=a139248204751735c2ce2ce876db0d08
 index harness.admission_receipts_by_session on harness.admission_receipts unique=false exclusion=false valid=true def=9e4d528b22fe993ba8215491d8ab3d99

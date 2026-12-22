@@ -323,7 +323,25 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction(["records"], ["records", "extraEdge"]) == "txn-1"
 
-        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge"], ["records", "extraEdge"])
+        links = list(module._LINK_COLLECTIONS)
+        client.begin_transaction.assert_awaited_once_with(["records", "extraEdge", *links], ["records", "extraEdge", *links])
+
+    @pytest.mark.asyncio
+    async def test_a_transaction_that_writes_records_declares_the_link_collections(self, connected_provider, monkeypatch) -> None:
+        """A soft delete, restore or hard delete of a record moves its link key edges in the same transaction."""
+        import app.services.graph_db.arango.arango_http_provider as module
+
+        monkeypatch.setattr(module, "ADDED_EDGE_COLLECTIONS", {})
+        client = connected_provider.http_client
+        client.begin_transaction = AsyncMock(return_value="txn-1")
+
+        await connected_provider.begin_transaction(["records"], ["records"])
+        await connected_provider.begin_transaction(["records"], ["users"])
+
+        links = list(module._LINK_COLLECTIONS)
+        assert [c.args for c in client.begin_transaction.await_args_list] == [
+            (["records", *links], ["records", *links]), (["records"], ["users"]),
+        ]
 
     @pytest.mark.asyncio
     async def test_begin_transaction_declares_exactly_the_given_collections_when_none_are_added(self, connected_provider, monkeypatch) -> None:
@@ -360,7 +378,8 @@ class TestTransactionManagement:
 
         assert await connected_provider.begin_transaction([], ["records"]) == "txn-1"
 
-        assert client.begin_transaction.await_args.args == ([], ["records"])
+        links = list(module._LINK_COLLECTIONS)
+        assert client.begin_transaction.await_args.args == (links, ["records", *links])
         assert client.begin_transaction.await_count == 3  # the first begin, the failed one, the retry
 
     @pytest.mark.asyncio
@@ -3227,6 +3246,7 @@ class TestDeleteAllEdgesForNodes:
     @pytest.mark.asyncio
     async def test_partial_failure(self, connected_provider):
         connected_provider.http_client.execute_aql.side_effect = [
+            [],  # the record's link key edges, and a token on each key it lived at
             [1],  # first collection
             Exception("fail"),  # second collection
         ]
@@ -5524,7 +5544,7 @@ class TestDeleteRecordsAndRelationsWithTransaction:
         connected_provider.http_client.get_document.return_value = {"_key": "r1"}
         connected_provider._edge_collections_of_graph = AsyncMock(return_value=["permission"])
         async def execute_aql(query, bind_vars=None, txn_id=None) -> list:
-            if "@isOfType" in query:
+            if "@isOfType" in query or "linkKeys" in query:
                 return []
             raise RuntimeError("edge sweep failed")
 
@@ -5535,7 +5555,7 @@ class TestDeleteRecordsAndRelationsWithTransaction:
             c.kwargs.get("query", c.args[0] if c.args else "")
             for c in connected_provider.http_client.execute_aql.await_args_list
         ]
-        removes = [q for q in queries if "@isOfType" not in q]
+        removes = [q for q in queries if "@isOfType" not in q and "linkKeys" not in q]
         assert removes and all("REMOVE edge" in q for q in removes)
 
 

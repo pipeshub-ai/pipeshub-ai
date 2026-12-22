@@ -121,6 +121,8 @@ def _make_record(**overrides):
 def _make_tx_store():
     """Create a fully mocked transaction store."""
     tx_store = AsyncMock()
+    tx_store.replace_record_refs = AsyncMock(return_value=[])
+    tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     tx_store.get_record_by_external_id = AsyncMock(return_value=None)
     tx_store.batch_upsert_records = AsyncMock()
     tx_store.batch_create_edges = AsyncMock()
@@ -9830,9 +9832,12 @@ class TestMovesAgainstTheTransactionCache:
                 processing_started_at=None, reason=None, is_vlm_ocr_processed=False,
                 md5_hash=None, size_in_bytes=None, storage_document_id=None,
                 parent_external_record_id=None, record_group_id=None,
+                link_keys_digest=None, link_refs_digest=None,
             )
             for rid, ext in rows.items()
         }
+        graph.replace_record_refs = AsyncMock(return_value=[])
+        graph.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
 
         async def get_record_by_external_id(connector_id, external_id, transaction=None, visibility=None):
             for row in graph.rows.values():

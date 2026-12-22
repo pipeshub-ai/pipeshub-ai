@@ -275,6 +275,7 @@ REGISTRY: dict[str, tuple[Rule, str]] = {
     "delete_records_recursive": (Rule.WRITE, ""),
     "delete_single_record": (Rule.WRITE, ""),
     "soft_delete_records": (Rule.WRITE, "marks live records only"),
+    "replace_record_refs": (Rule.WRITE, "stores what a saved record refers to; a trashed holder's references stay for its restore"),
     "restore_records": (Rule.WRITE, "all or nothing: only records still in the trash under the batch named"),
     "purge_trashed_records": (Rule.WRITE, "removes only records still in the trash and due, checked in the delete"),
     "record_purge_failure": (Rule.WRITE, "counts only on records still in the trash"),

@@ -147,6 +147,8 @@ def _with_record_property_keys(schema: dict | None) -> dict | None:
 NODE_SCHEMA_REGISTRY: dict[str, dict | None] = {
     CollectionNames.RECORDS.value: _with_record_property_keys(adapt_schema(record_schema)),
     CollectionNames.STAGE_STATES.value: adapt_schema(stage_state_schema),
+    CollectionNames.LINK_KEYS.value: None,  # link keys: written only by the link statements
+    CollectionNames.LINK_STATES.value: None,
     CollectionNames.DRIVES.value: None,  # No schema
     CollectionNames.FILES.value: adapt_schema(file_record_schema),
     CollectionNames.LINKS.value: adapt_schema(link_record_schema),

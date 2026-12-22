@@ -264,6 +264,8 @@ def _sync_store(existing: Record) -> AsyncMock:
     store.get_record_by_external_id = AsyncMock(return_value=existing)
     store.get_record_group_by_external_id = AsyncMock(return_value=None)
     store.restore_records = AsyncMock(return_value=[existing.id])
+    store.replace_record_refs = AsyncMock(return_value=[])
+    store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     return store
 
 

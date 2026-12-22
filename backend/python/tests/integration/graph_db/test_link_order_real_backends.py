@@ -1,0 +1,137 @@
+"""Order-independent links on Neo4j and ArangoDB: the cases of ``link_order_support`` on each store."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import uuid
+from typing import TYPE_CHECKING
+
+import pytest
+
+from tests.integration.graph_db import link_order_support as cases
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Awaitable, Callable
+
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
+
+log = logging.getLogger("link-order-it")
+
+
+def _neo4j_hooks(graph: object) -> tuple:
+    async def edges(org_id: str, ids: list[str]) -> list[tuple[str, str]]:
+        rows = await graph.client.execute_query(
+            "MATCH (f:Record)-[e:RECORD_LINK]->(t:Record) WHERE f.id IN $ids AND f.orgId = $org "
+            "AND e.matchedBy IN ['url', 'key'] AND e.relationshipType = $rel RETURN f.id AS f, t.id AS t",
+            parameters={"ids": ids, "org": org_id, "rel": cases.LINKED_TO},
+        )
+        return [(r["f"], r["t"]) for r in rows]
+
+    async def purge(org_id: str, ids: list[str]) -> None:
+        await graph.client.execute_query(
+            "MATCH (n) WHERE (n:Record OR n:File OR n:LinkState) AND n.id IN $ids DETACH DELETE n",
+            parameters={"ids": ids},
+        )
+        await graph.client.execute_query(
+            "MATCH (k:LinkKey) WHERE k.orgId = $org DETACH DELETE k", parameters={"org": org_id},
+        )
+
+    return edges, purge
+
+
+def _arango_hooks(graph: object) -> tuple:
+    async def edges(org_id: str, ids: list[str]) -> list[tuple[str, str]]:
+        rows = await graph.http_client.execute_aql(
+            "FOR e IN recordLinks FILTER e.matchedBy IN ['url', 'key'] AND e.relationshipType == @rel "
+            "LET f = PARSE_IDENTIFIER(e._from).key FILTER f IN @ids "
+            "RETURN [f, PARSE_IDENTIFIER(e._to).key]",
+            {"ids": ids, "rel": cases.LINKED_TO},
+        )
+        return [tuple(r) for r in rows]
+
+    async def purge(org_id: str, ids: list[str]) -> None:
+        for coll in ("records", "files", "linkStates"):
+            await graph.http_client.execute_aql(f"FOR d IN {coll} FILTER d._key IN @ids REMOVE d IN {coll}",
+                                                {"ids": ids})
+        await graph.http_client.execute_aql("FOR d IN linkKeys FILTER d.orgId == @org REMOVE d IN linkKeys",
+                                            {"org": org_id})
+        for coll in ("linkRefs", "recordLinks", "isOfType"):
+            await graph.http_client.execute_aql(
+                f"FOR e IN {coll} FILTER PARSE_IDENTIFIER(e._from).key IN @ids REMOVE e IN {coll}", {"ids": ids})
+
+    return edges, purge
+
+
+@pytest.fixture(params=["neo4j", "arango"])
+async def make_store(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[Callable[[], Awaitable[cases.LinkStore]]]:
+    from tests.integration.real_graph import (
+        backend_unavailable,
+        connect_arango,
+        connect_neo4j,
+    )
+
+    try:
+        graph = await (connect_neo4j(log, monkeypatch) if request.param == "neo4j"
+                       else connect_arango(log, "link_order_qa"))
+    except Exception as exc:
+        backend_unavailable(request.param, exc)
+    edges, purge = (_neo4j_hooks if request.param == "neo4j" else _arango_hooks)(graph)
+    made: list[cases.LinkStore] = []
+
+    async def make() -> cases.LinkStore:
+        store = cases.LinkStore(graph, f"org-lo-{uuid.uuid4().hex[:10]}", edges, purge)
+        made.append(store)
+        return store
+
+    try:
+        yield make
+    finally:
+        for store in made:
+            await store.remove()
+        if (disconnect := getattr(graph, "disconnect", None)) is not None:
+            with contextlib.suppress(Exception):
+                await disconnect()
+
+
+async def test_an_issue_and_the_page_it_pastes_join_in_either_order(make_store) -> None:
+    await cases.case_both_orders_join(await make_store())
+
+
+@pytest.mark.neo4j_only
+async def test_saves_that_auto_commit_each_statement_join_too(make_store) -> None:
+    await cases.case_both_orders_join(await make_store(), explicit=False)
+
+
+async def test_each_phase_two_reading_before_the_other_save_commits_still_joins(make_store) -> None:
+    await cases.case_forced_worst_case(await make_store())
+
+
+async def test_a_trashed_target_hands_over_to_the_next_and_a_restore_takes_it_back(make_store) -> None:
+    await cases.case_soft_delete_hands_over_and_restore_rejoins(await make_store())
+
+
+async def test_saves_whose_phase_two_never_ran_are_repaired_by_the_lanes(make_store) -> None:
+    await cases.case_crash_is_repaired_by_the_lanes(await make_store())
+
+
+async def test_a_save_waiting_on_a_materialise_that_removes_the_state_keeps_its_reference(make_store) -> None:
+    await cases.case_state_removal_races_a_save_that_recreates_it(await make_store())
+
+
+async def test_a_probe_finishing_while_a_soft_delete_holds_its_key_keeps_the_new_token(make_store) -> None:
+    await cases.case_probe_finish_keeps_a_token_set_while_it_waited(await make_store())
+
+
+async def test_a_target_joining_a_holder_writes_no_field_of_the_holder(make_store) -> None:
+    await cases.case_probe_materialise_writes_no_record_field(await make_store())
+
+
+async def test_every_form_of_a_page_address_joins_the_page(make_store) -> None:
+    await cases.case_every_form_of_a_page_address_joins(await make_store())
+
+
+async def test_two_hundred_overlapping_worlds_all_join(make_store) -> None:
+    await cases.case_concurrent_worlds(make_store)

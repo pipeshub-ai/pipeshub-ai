@@ -6,6 +6,7 @@ Every method resolves the ambient org before anything else (and before any ``try
 from __future__ import annotations
 
 import json
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
@@ -34,6 +35,7 @@ from app.services.graph_db.postgres.base import _VALIDATOR, PgBase, _doc, _j
 from app.services.graph_db.postgres.hierarchy import _EDGE_COLLS, _remove_records
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import trash as kg_trash
+from app.services.graph_db.postgres.link_keys import _move_eligibility
 from app.services.graph_db.postgres.records import _rec, _uniq
 from app.services.graph_db.push_claim import (
     KB_DELETING_STATUS,
@@ -94,6 +96,8 @@ class TrashMixin(PgBase):
                 WHERE v.org_id = $1 AND v.coll = 'records' AND v.id = ANY($2::text[]) AND coalesce((v.doc->>'isDeleted')::boolean, false) = false
                 RETURNING v.id, v.doc->>'recordName' AS name, v.doc->>'virtualRecordId' AS vrid, v.doc->>'orgId' AS oid""",
                                     org, list(docs), get_epoch_timestamp_in_ms(), delete_source, batch_id, deleted_by_user_id)
+            # In the same unit: a trashed record is no link target, and each key it lived at owes a probe.
+            await _move_eligibility(tx, org, [m["id"] for m in marked], live=False, token=uuid.uuid4().hex, now=get_epoch_timestamp_in_ms())
             return {"root_keys": roots, "marked": [{"id": m["id"], "name": m["name"], "vrid": m["vrid"], "orgId": m["oid"]} for m in marked]}
 
         try:
@@ -140,6 +144,7 @@ class TrashMixin(PgBase):
                 FROM jsonb_to_recordset($2::jsonb) x(id text, set jsonb),
                   LATERAL (SELECT coalesce(array_agg(k.key), '{}'::text[]) AS cleared FROM jsonb_each(x.set) k WHERE k.value = 'null'::jsonb) z WHERE n.org_id = $1 AND n.coll = 'records' AND n.id = x.id RETURNING n.id""",
                                   org, _j(items), list(TRASH_STATE_FIELDS), get_epoch_timestamp_in_ms())
+            await _move_eligibility(tx, org, [r["id"] for r in rows], live=True, token=uuid.uuid4().hex, now=get_epoch_timestamp_in_ms())
             return [r["id"] for r in rows]
         return await self._q(go, transaction, write=True)
 

@@ -334,6 +334,12 @@ class MockTransactionStore:
     ) -> list[str]:
         return []
 
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        return []
+
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict:
+        return {"keys": [], "holders": []}
+
     async def batch_upsert_records(
         self, records: List[Record], *, release_trashed_external_ids: bool = False
     ) -> None:

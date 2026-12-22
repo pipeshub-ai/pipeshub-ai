@@ -1,0 +1,307 @@
+"""The link reconciler: finishes owed link work from stored state alone, and keys records stored before link keys.
+
+Phase 2 runs inline after each save (``link_phase2``); what it did not finish (a crash, a failure, the time cap, a
+writer outside the processor) stays marked in the store: ``work`` on a holder's link state object, ``token`` (and an
+overflow ``cursor``) on a key node. One leader per deployment reads the oldest marks across orgs and repairs each
+inside its org:
+
+- ``holder`` lane: holders whose work is older than ``LINK_WORK_GRACE_MS``, materialised;
+- ``key`` lane: keys whose token is older than the grace, or that carry a cursor (an overflow continues at once),
+  probed from their cursor.
+
+The backfill attaches the keys of every record stored before link keys existed, and turns each link record a
+connector kept under a message into the message's stored references, one page per org per tick. Budgets are per tick
+for the whole deployment. Never on the save path; never reads through the query side.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+import uuid
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any
+
+from app.connectors.core.base.data_processor import link_events
+from app.connectors.core.base.data_processor.link_phase2 import (
+    MAX_MATERIALISE_BATCH,
+    LinkRunner,
+)
+from app.connectors.core.base.data_processor.record_refs import (
+    LINK_KEYS_VERSION,
+    SYNC_PART,
+    keys_digest,
+    keys_of,
+    references_of,
+    refs_digest,
+)
+from app.core.org_context import for_org, system
+from app.models.entities import Record, RecordType, RelatedExternalRecord
+from app.utils import error_class
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+if TYPE_CHECKING:
+    import logging
+    from collections.abc import Awaitable, Callable
+
+    from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+
+LEADER_KEY = "link_reconcile:leader"
+# Owed work younger than this is the inline phase 2's: the lane leaves it alone.
+LINK_WORK_GRACE_MS = 120_000
+LINK_HOLDER_PER_TICK = 500
+LINK_KEY_PAGES_PER_TICK = 50
+LINK_RECONCILE_TICK_S = 60
+LINK_RECONCILE_TICK_BUDGET_S = 20
+LINK_BACKFILL_PAGE = 500
+LINK_BACKFILL_PAGES_PER_TICK = 4
+LEASE_TTL_SECONDS = 5 * 60
+STARTUP_GRACE_SECONDS = 90.0
+_MAX_BACKOFF_MULTIPLIER = 8
+# The per-org backfill cursor lives in a link state object of this kind, never read as a holder.
+CURSOR_KIND = "cursor"
+
+
+def cursor_id(org_id: str) -> str:
+    return f"reconcile:{org_id}"
+
+
+class LinkReconciler:
+    """One tick of the ``holder`` and ``key`` lanes and of the backfill."""
+
+    def __init__(
+        self,
+        provider: IGraphDBProvider,
+        logger: logging.Logger,
+        *,
+        clock_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
+        monotonic: Callable[[], float] = time.monotonic,
+        transaction: Callable[[], Any] | None = None,
+    ) -> None:
+        self.provider = provider
+        self.logger = logger
+        self.clock_ms = clock_ms
+        self.monotonic = monotonic
+        # A real transaction for one backfill page: its facts and digests commit together.
+        self.transaction = transaction
+        self.runner = LinkRunner(provider, logger, clock=monotonic)
+
+    async def holder_lane(self, *, grace_ms: int = LINK_WORK_GRACE_MS, deadline: float | None = None) -> int:
+        now = self.clock_ms()
+        with system("link_reconcile"):
+            rows = await self.provider.owed_link_holders(now - grace_ms, LINK_HOLDER_PER_TICK)
+        by_org: dict[str, dict[str, str | None]] = defaultdict(dict)
+        for row in rows or []:
+            by_org[str(row["orgId"])][str(row["id"])] = row.get("work")
+            if row.get("workAt") is not None:
+                link_events.emit(link_events.RECONCILE_LAG, lane="holder", bucket=link_events.lag_bucket(now - int(row["workAt"])))
+        done = 0
+        for org_id, holders in sorted(by_org.items()):
+            ids = sorted(holders)
+            for start in range(0, len(ids), MAX_MATERIALISE_BATCH):
+                if deadline is not None and self.monotonic() >= deadline:
+                    return done
+                batch = {h: holders[h] for h in ids[start:start + MAX_MATERIALISE_BATCH]}
+                outcome = await self._repair("holder", org_id, self.runner.materialise(org_id, batch, trigger="lane_holder"))
+                done += len(batch) if outcome != "failed" else 0
+        return done
+
+    async def key_lane(self, *, grace_ms: int = LINK_WORK_GRACE_MS, deadline: float | None = None) -> int:
+        now = self.clock_ms()
+        with system("link_reconcile"):
+            rows = await self.provider.owed_link_keys(now - grace_ms, LINK_KEY_PAGES_PER_TICK)
+        pages_left = LINK_KEY_PAGES_PER_TICK
+        done = 0
+        for row in rows or []:
+            if pages_left <= 0 or (deadline is not None and self.monotonic() >= deadline):
+                break
+            if row.get("tokenAt") is not None:
+                link_events.emit(link_events.RECONCILE_LAG, lane="key", bucket=link_events.lag_bucket(now - int(row["tokenAt"])))
+            org_id, key = str(row["orgId"]), str(row["key"])
+            outcome = await self._repair("key", org_id, self.runner.probe(
+                org_id, key, max_pages=min(pages_left, LINK_KEY_PAGES_PER_TICK), deadline=deadline, trigger="lane_key",
+            ))
+            pages_left -= 1
+            done += outcome != "failed"
+        return done
+
+    async def _repair(self, lane: str, org_id: str, step: Awaitable[Any]) -> str:
+        try:
+            with for_org(org_id, job="link_reconcile"):
+                result = await step
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            error_class.log_failure(self.logger, "link_reconcile.item_failed", exc, include_error_text=False, lane=lane)
+            link_events.emit(link_events.RECONCILE_ITEM, lane=lane, outcome="failed")
+            return "failed"
+        if isinstance(result, dict):
+            outcome = "repaired" if result.get("written") or result.get("removed") or result.get("cleared") else "unchanged"
+        else:
+            outcome = "repaired"
+        link_events.emit(link_events.RECONCILE_ITEM, lane=lane, outcome=outcome)
+        return outcome
+
+    async def run_dirty_lanes_once(self, *, grace_ms: int = LINK_WORK_GRACE_MS, deadline: float | None = None) -> int:
+        """One pass of both lanes; returns how many items they took."""
+        return await self.holder_lane(grace_ms=grace_ms, deadline=deadline) + await self.key_lane(
+            grace_ms=grace_ms, deadline=deadline)
+
+    # -- backfill ---------------------------------------------------------------------------------------------------------
+    async def backfill_org(self, org_id: str, *, pages: int = LINK_BACKFILL_PAGES_PER_TICK) -> bool:
+        """Key up to ``pages`` pages of the org's records; returns whether the org is done. Inside ``for_org``."""
+        marker = await self.provider.get_document(cursor_id(org_id), "linkStates")
+        if marker and marker.get("linkKeysVersion") == LINK_KEYS_VERSION and marker.get("linkKeysBackfilledAt"):
+            return True
+        after = (marker or {}).get("backfillAfter") if (marker or {}).get("linkKeysVersion") == LINK_KEYS_VERSION else None
+        for _ in range(pages):
+            rows = await self.provider.link_backfill_page(org_id, after, LINK_BACKFILL_PAGE)
+            if rows:
+                await self._backfill_page(org_id, rows)
+                after = str(rows[-1]["id"])
+            done = len(rows or []) < LINK_BACKFILL_PAGE
+            state = {"_key": cursor_id(org_id), "id": cursor_id(org_id), "orgId": org_id, "kind": CURSOR_KIND,
+                     "linkKeysVersion": LINK_KEYS_VERSION, "backfillAfter": after}
+            if done:
+                state["linkKeysBackfilledAt"] = self.clock_ms()
+            await self.provider.batch_upsert_nodes([state], "linkStates")
+            if done:
+                return True
+        return False
+
+    async def _backfill_page(self, org_id: str, rows: list[dict]) -> None:
+        attach, refs = [], {}
+        holders: dict[str, list[str]] = defaultdict(list)
+        holder_digest: dict[str, str | None] = {}
+        for row in rows:
+            if row.get("recordType") == RecordType.LINK.value:
+                if row.get("holderId") and row.get("webUrl"):
+                    holders[str(row["holderId"])].append(str(row["webUrl"]))
+                    holder_digest[str(row["holderId"])] = row.get("holderRefsDigest")
+                continue
+            record = Record.model_construct(
+                id=str(row["id"]), org_id=org_id, weburl=row.get("webUrl"), record_type=row.get("recordType"),
+                is_dependent_node=bool(row.get("isDependentNode")), is_placeholder=bool(row.get("isPlaceholder")),
+            )
+            keys = keys_of(org_id, record)
+            digest = keys_digest(keys)
+            if digest != row.get("linkKeysDigest"):
+                attach.append({"id": record.id, "keys": [k.as_row() for k in keys.keys], "dependent": keys.dependent,
+                               "origin": keys.origin, "digest": digest})
+        for holder_id, urls in holders.items():
+            if holder_digest.get(holder_id) is not None:
+                continue
+            found = references_of(org_id, [
+                RelatedExternalRecord(external_record_id=u, record_type=RecordType.WEBPAGE, weburl=u) for u in urls
+            ], count_generic=False)
+            refs[holder_id] = {"id": holder_id, "part": SYNC_PART, "refs": [r.as_row() for r in found],
+                               "ensureState": True, "digest": refs_digest(found)}
+        if not (attach or refs):
+            return
+        token, now = uuid.uuid4().hex, self.clock_ms()
+        # The marks these writes set are the lanes' after the grace: a backfill of a large org probes no key inline.
+        async with self._unit() as tx:
+            if refs:
+                await tx.replace_record_refs(org_id, list(refs.values()), token, now)
+            if attach:
+                await tx.attach_link_keys(org_id, attach, token, now)
+
+    @contextlib.asynccontextmanager
+    async def _unit(self):  # noqa: ANN202
+        if self.transaction is None:
+            yield _Direct(self.provider)
+            return
+        async with self.transaction() as tx:
+            yield tx
+
+    async def tick(self, orgs: Callable[[], Awaitable[list[str]]] | None = None) -> dict[str, int]:
+        deadline = self.monotonic() + LINK_RECONCILE_TICK_BUDGET_S
+        out = {"holder": await self.holder_lane(deadline=deadline), "key": await self.key_lane(deadline=deadline)}
+        if orgs is not None:
+            backfilled = 0
+            for org_id in await orgs():
+                if self.monotonic() >= deadline:
+                    break
+                try:
+                    with for_org(org_id, job="link_backfill"):
+                        backfilled += bool(await self.backfill_org(org_id))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    error_class.log_failure(self.logger, "link_backfill.page_failed", exc, include_error_text=False)
+            out["backfilled"] = backfilled
+        return out
+
+
+class _Direct:
+    """The provider's link writes outside a transaction (a store that commits each statement)."""
+
+    def __init__(self, provider: IGraphDBProvider) -> None:
+        self.provider = provider
+
+    async def replace_record_refs(self, *args: Any) -> list[str]:  # noqa: ANN401
+        return await self.provider.replace_record_refs(*args)
+
+    async def attach_link_keys(self, *args: Any) -> dict:  # noqa: ANN401
+        return await self.provider.attach_link_keys(*args)
+
+
+
+async def run_link_reconcile_loop(
+    app_container: Any,  # noqa: ANN401
+    graph_provider: IGraphDBProvider,
+    *,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> None:
+    """The leader-leased loop in the connectors service."""
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.connectors.core.sync.sync_coordinator import leader_owner_identity
+    from app.core.org_jobs import for_each_org
+    from app.modules.indexing.vector_membership_backfill import (
+        VectorMembershipBackfillLeaderLock,
+    )
+    from app.services.messaging.utils import MessagingUtils
+
+    logger = app_container.logger()
+    await sleep(STARTUP_GRACE_SECONDS)
+    owner = f"link-reconcile:{leader_owner_identity()}"
+    lock: VectorMembershipBackfillLeaderLock | None = None
+    store = GraphDataStore(logger, graph_provider)
+    reconciler = LinkReconciler(graph_provider, logger, transaction=lambda: store.transaction(explicit=True))
+
+    async def orgs() -> list[str]:
+        found: list[str] = []
+
+        async def note(org_id: str) -> None:
+            found.append(org_id)
+
+        await for_each_org(graph_provider, "link_backfill", note, logger)
+        return found
+
+    backoff = 1
+    try:
+        while True:
+            try:
+                if lock is None:
+                    lock = VectorMembershipBackfillLeaderLock(
+                        logger, await MessagingUtils._get_redis_config(app_container), owner,
+                        ttl_seconds=LEASE_TTL_SECONDS, key=LEADER_KEY,
+                    )
+                if await lock.try_acquire():
+                    await reconciler.tick(orgs)
+                backoff = 1
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                error_class.log_failure(logger, "link_reconcile.tick_failed", exc, include_error_text=False)
+                if lock is not None:
+                    await lock.close()
+                    lock = None
+                backoff = min(backoff * 2, _MAX_BACKOFF_MULTIPLIER)
+            await sleep(LINK_RECONCILE_TICK_S * backoff)
+    finally:
+        if lock is not None:
+            await lock.release()
+            await lock.close()
+
