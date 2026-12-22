@@ -591,7 +591,7 @@ async def run_vector_membership_backfill_loop(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_failure(logger, "vector_membership_backfill.tick_failed", e)
+                log_failure(logger, "vector_membership_backfill.tick_failed", e, include_error_text=False)
                 if lock is not None:
                     await lock.close()
                     lock = None

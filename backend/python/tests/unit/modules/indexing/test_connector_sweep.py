@@ -13,7 +13,7 @@ from app.modules.indexing.connector_sweep import (
     SweepFields,
     run_connector_sweep_loop,
 )
-from tests.support.log_capture import failure_line
+from tests.support.log_capture import assert_text_free, failure_line
 
 
 class _Lock:
@@ -219,3 +219,4 @@ async def test_an_org_the_graph_cannot_reach_is_one_warning_not_an_alert(caplog:
     assert [(r.levelno, r.error_class) for r in caplog.records if r.getMessage() == "connector_sweep.tick_failed"] == [
         (logging.DEBUG, "unavailable"),
     ]
+    assert_text_free(caplog.records, "graph down")

@@ -723,7 +723,7 @@ async def run_property_projection_sweep_loop(
             log.info("Property projection sweep idle: this graph store does not support it")
             return
         except Exception as e:
-            log_failure(log, "property_projection_sweep.pass_failed", e)
+            log_failure(log, "property_projection_sweep.pass_failed", e, include_error_text=False)
         await asyncio.sleep(interval)
 
 

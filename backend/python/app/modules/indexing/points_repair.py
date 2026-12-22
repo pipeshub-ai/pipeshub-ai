@@ -170,9 +170,8 @@ async def repair_completed_without_points(
     )
     tried = state.get("tried")
     tried = {str(k): str(v) for k, v in tried.items()} if isinstance(tried, dict) else {}
-    stored = state.get("reported")
-    stored = {str(k): str(v) for k, v in stored.items()} if isinstance(stored, dict) else {}
-    reported = {k: v for k, v in {**stored, **_unsaved_reported.get(org_id, {})}.items() if tried.get(k) == v}
+    # Each source filtered before they are merged: a stale in-memory marker must not replace a stored one that still counts.
+    reported = {**_matching(_unsaved_reported.get(org_id), tried), **_matching(state.get("reported"), tried)}
     result = RepairResult()
     if not apps:
         await _save(config_service, org_id, None, None, now, tried, reported)
@@ -361,16 +360,27 @@ async def _save(
     config_service: ConfigurationService, org_id: str, connector_id: str | None, after: str | None, now: int,
     tried: dict[str, str], reported: dict[str, str],
 ) -> None:
-    kept = {k: v for k, v in reported.items() if tried.get(k) == v}
+    kept = _matching(reported, tried)
     # Remembered until a write lands: a failed one (raised) must not make the next pass report these again. All of them, not
     # only those still in tried: the stored tried map, unchanged by the failed write, may still hold one this pass evicted.
     _unsaved_reported[org_id] = dict(reported)
-    await config_service.update_config(
-        state_key(org_id), lambda _current: {
-            "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried, "reported": kept,
-        },
-    )
+    def mutate(current: object) -> dict[str, Any]:
+        # A pass that overlapped this one (no concurrency manager) may have reported records too: keep those that still count.
+        stored = current.get("reported") if isinstance(current, dict) else None
+        return {
+            "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried,
+            "reported": {**_matching(stored, tried), **kept},
+        }
+
+    await config_service.update_config(state_key(org_id), mutate)
     _unsaved_reported.pop(org_id, None)
+
+
+def _matching(reported: object, tried: dict[str, str]) -> dict[str, str]:
+    """The markers of ``reported`` (record key to the revision reported) that name the revision ``tried`` holds."""
+    if not isinstance(reported, dict):
+        return {}
+    return {str(k): str(v) for k, v in reported.items() if tried.get(str(k)) == str(v)}
 
 
 __all__ = [

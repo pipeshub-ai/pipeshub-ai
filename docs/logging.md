@@ -656,15 +656,17 @@ line is then DEBUG, as it is raised from that org's error.
 
 | Event | Level | When |
 | --- | --- | --- |
-| `named_entity_sweep.pass_failed`, `named_entity_completion.pass_failed`, `entity_index_rebuild.tick_failed`, `vector_membership_backfill.tick_failed`, `property_projection_sweep.pass_failed`, `code_edge_reconcile.sweep_failed`, `connector_sweep.tick_failed` (`sweep`), `connector_sweep.org_failed` (`sweep`), `janitor.tick_failed` (`janitor_task`), `janitor.batch_failed` (`janitor_task`, `consecutive`; it resumes from its cursor after a backoff), `record_title.flush_failed` | its class's | a pass failed; the next one runs as planned |
+| `named_entity_sweep.pass_failed`, `named_entity_completion.pass_failed`, `entity_index_rebuild.tick_failed`, `vector_membership_backfill.tick_failed`, `property_projection_sweep.pass_failed`, `code_edge_reconcile.sweep_failed`, `connector_sweep.tick_failed` (`sweep`), `connector_sweep.org_failed` (`sweep`), `janitor.tick_failed` (`janitor_task`), `janitor.batch_failed` (`janitor_task`, `consecutive`; it resumes from its cursor after a backoff), `record_title.flush_failed` | its class's | a pass failed; the next one runs as planned (no text: a driver's message can carry a host, a query or content) |
 | `index.abandoned_release_failed` | its class's | a copy this run no longer needs could not be released; its mapping row stays for the orphan sweep (no text) |
 | `membership.repair_request_failed` | its class's | a connector walk could not be asked for after a membership write failed; the stale marker is redone anyway (no text) |
 | `blob.metadata_read_failed` | its class's | reconciliation metadata could not be read, and the caller goes on without it (no text: it can carry the signed URL) |
-| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`) |
+| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`; no text: the prompt holds cell values) |
 
 A record a repair gave up on is one WARNING, not an alert: it is healed when the record is next indexed.
 `points_repair.given_up` (still no vector points after its re-index; reported once per content revision, remembered with the
-repair's state so a restart does not report it again, and kept in the process until that state write lands), and
+repair's state so a restart does not report it again, and kept in the process until that state write lands; the marker is
+kept as long as the record's revision is among the last 5,000 the repair tried (`TRIED_CAP`), so a record dropped from
+that list and later found without points again is reported again), and
 `giving up on record` from `named_entity_completion`, `named_entity_persist_retry` and `duplicate_reconcile`. A points repair
 pass that newly gives up on `POINTS_REPAIR_ALERT_GIVEN_UP` (20) records or more writes one ERROR,
 `points_repair.given_up_surge` (org and count): that is a loss of vector data, not one record's content.

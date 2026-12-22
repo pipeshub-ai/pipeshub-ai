@@ -1298,7 +1298,7 @@ async def run_entity_index_rebuild_loop(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_failure(logger, "entity_index_rebuild.tick_failed", e)
+                log_failure(logger, "entity_index_rebuild.tick_failed", e, include_error_text=False)
                 if lock is not None:
                     await lock.close()
                     lock = None

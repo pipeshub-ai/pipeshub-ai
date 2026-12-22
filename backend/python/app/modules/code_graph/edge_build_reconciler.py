@@ -178,5 +178,5 @@ async def reconcile_forever(
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            log_failure(log, "code_edge_reconcile.sweep_failed", e)
+            log_failure(log, "code_edge_reconcile.sweep_failed", e, include_error_text=False)
         await asyncio.sleep(interval_s * (1 + random.uniform(0, _JITTER_FRACTION)))

@@ -619,6 +619,42 @@ async def test_an_unsaved_report_does_not_hide_a_newer_revision_another_replica_
     assert sweep.state()["reported"] == {"r1": "rev-2"}
 
 
+async def test_an_unsaved_report_does_not_replace_a_stored_one_for_a_newer_revision(
+    sweep: Sweep, caplog: pytest.LogCaptureFixture,
+) -> None:
+    sweep.graph.records["r1"] = record("r1", "v1")
+    await sweep.run()
+    sweep.graph.records["r1"]["indexingStatus"] = "COMPLETED"
+    sweep.kv.refuse_writes = True
+    with pytest.raises(ConfigStoreUnavailable):
+        await sweep.run(now=NOW + HOUR_MS)  # this replica reports rev-1; its state write fails
+    sweep.kv.refuse_writes = False
+
+    # Meanwhile another replica tried rev-2, found it still without points, reported it and saved that.
+    sweep.graph.records["r1"]["contentRev"] = "rev-2"
+    sweep.kv.data[state_key(ORG)] = {**sweep.state(), "tried": {"r1": "rev-2"}, "reported": {"r1": "rev-2"}}
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="repair"):
+        again = await sweep.run(now=NOW + 2 * HOUR_MS)
+
+    assert again.newly_given_up == 0
+    assert not [r for r in caplog.records if "points_repair.given_up" in r.getMessage()]
+    assert sweep.state()["reported"] == {"r1": "rev-2"}
+
+
+async def test_a_save_keeps_the_reports_an_overlapping_pass_saved(sweep: Sweep) -> None:
+    # Without a concurrency manager two passes can overlap: the one saving last must not drop the other's reports.
+    sweep.kv.data[state_key(ORG)] = {
+        "tried": {"r1": "rev-1", "r2": "rev-1", "r3": "rev-1"}, "reported": {"r2": "rev-1", "r3": "rev-0"},
+    }
+    await points_repair._save(
+        sweep.kv, ORG, CONN, None, NOW, {"r1": "rev-1", "r2": "rev-1", "r3": "rev-1"}, {"r1": "rev-1"},
+    )
+    # r3's stored marker named an older revision than the one tried, so it no longer counts.
+    assert sweep.state()["reported"] == {"r1": "rev-1", "r2": "rev-1"}
+
+
 async def test_a_pass_that_fails_after_its_give_ups_still_alerts(
     sweep: Sweep, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

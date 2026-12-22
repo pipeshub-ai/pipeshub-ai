@@ -18,6 +18,7 @@ from app.services.janitor.runner import JanitorRunner, Outcome
 from app.services.janitor.state import state_key
 from app.services.janitor.task import BatchResult, JanitorContext
 from tests.support.config_double import bridge_cas_class
+from tests.support.log_capture import assert_text_free
 from tests.support.platform_event_capture import replace_event_listener
 
 NOW_S = 1_800_000_000.0
@@ -298,6 +299,7 @@ async def test_a_failed_batch_is_logged_at_its_class(lock, metrics, caplog, fail
         assert await runner.tick(task) == Outcome.FAILED
     (line,) = [r for r in caplog.records if r.getMessage() == "janitor.batch_failed"]
     assert (line.levelno, line.error_class, line.janitor_task) == (level, error_class, "fakeTask")
+    assert_text_free(caplog.records, "boom")
 
 
 async def test_settings_unreadable_runs_nothing(lock, metrics) -> None:

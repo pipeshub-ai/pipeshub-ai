@@ -1648,7 +1648,7 @@ Respond with ONLY a JSON object with EXACTLY {column_count} headers:
             raise
         except Exception as e:
             # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
-            log_failure(self.logger, "excel.header_generation_failed", e, fallback="generic_headers",
+            log_failure(self.logger, "excel.header_generation_failed", e, include_error_text=False, fallback="generic_headers",
                         columns=column_count)
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 

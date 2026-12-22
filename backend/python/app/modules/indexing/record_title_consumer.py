@@ -201,7 +201,7 @@ class RecordTitleWriter:
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_failure(self.logger, "record_title.flush_failed", e)
+                log_failure(self.logger, "record_title.flush_failed", e, include_error_text=False)
 
     # ------------------------------------------------------------------
     # Writing

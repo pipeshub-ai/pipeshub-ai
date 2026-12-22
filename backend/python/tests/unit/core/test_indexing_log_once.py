@@ -294,3 +294,33 @@ def n():
         "a:x.failed", "b:x", "e:f", "f:f", "h:h.failed", "j:j.failed", "k:k.inner_failed",  # k's outer block is not counted again
         "m:m.status_failed %s",  # a status check that logs the answer and raises it; n's branches each only log or only raise
     ]
+
+
+# A background pass's failure line, written for a graph, vector-store or storage outage: the driver's message can carry a
+# host, a query or record content, so the line keeps the error's type and class and drops its text (AGENTS.md).
+TEXT_FREE_EVENTS = {
+    "app/modules/indexing/named_entity_sweep.py": ["named_entity_sweep.pass_failed"],
+    "app/modules/indexing/named_entity_completion.py": ["named_entity_completion.pass_failed"],
+    "app/modules/indexing/entity_index_rebuild.py": ["entity_index_rebuild.tick_failed"],
+    "app/modules/indexing/vector_membership_backfill.py": ["vector_membership_backfill.tick_failed"],
+    "app/modules/indexing/property_projection_sweep.py": ["property_projection_sweep.pass_failed"],
+    "app/modules/code_graph/edge_build_reconciler.py": ["code_edge_reconcile.sweep_failed"],
+    "app/modules/indexing/connector_sweep.py": ["connector_sweep.org_failed", "connector_sweep.tick_failed"],
+    "app/services/janitor/runner.py": ["janitor.batch_failed", "janitor.tick_failed"],
+    "app/modules/indexing/record_title_consumer.py": ["record_title.flush_failed"],
+    "app/modules/parsers/excel/excel_parser.py": ["excel.header_generation_failed"],  # the prompt holds cell values
+}
+
+
+@pytest.mark.parametrize("relative", sorted(TEXT_FREE_EVENTS))
+def test_background_failure_lines_leave_the_error_text_out(relative: str) -> None:
+    found: dict[str, bool] = {}
+    for node in ast.walk(ast.parse((ROOT / relative).read_text())):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "log_failure" and len(node.args) >= 2:
+            event = node.args[1]
+            if isinstance(event, ast.Constant) and event.value in TEXT_FREE_EVENTS[relative]:
+                found[event.value] = any(
+                    k.arg == "include_error_text" and isinstance(k.value, ast.Constant) and k.value.value is False
+                    for k in node.keywords
+                )
+    assert found == dict.fromkeys(TEXT_FREE_EVENTS[relative], True)

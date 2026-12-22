@@ -282,7 +282,7 @@ async def run_connector_sweep_loop(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_failure(logger, "connector_sweep.tick_failed", e, sweep=name)
+                log_failure(logger, "connector_sweep.tick_failed", e, include_error_text=False, sweep=name)
                 if lock is not None:
                     await lock.close()
                     lock = None

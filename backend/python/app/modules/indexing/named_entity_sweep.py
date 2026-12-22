@@ -78,7 +78,7 @@ async def run_named_entity_sweep_loop(
             except asyncio.CancelledError:
                 raise
             except Exception as e:
-                log_failure(logger, "named_entity_sweep.pass_failed", e)
+                log_failure(logger, "named_entity_sweep.pass_failed", e, include_error_text=False)
             await asyncio.sleep(interval)
     finally:
         if lock is not None:
