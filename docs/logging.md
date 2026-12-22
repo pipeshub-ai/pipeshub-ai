@@ -643,8 +643,36 @@ sink's `Discarded an unparseable message` ERROR, and on Kafka also `Dead-lettere
 entry that is no longer ours, a record already claimed in this process (DEBUG). PostgreSQL opens the timeline before it decodes the
 message, so an unparseable message there is one `index.end` (`dead_letter`, `reason=unparseable`); the sink's line is DEBUG.
 
-Known limitation: failures raised inside `blob_storage.py`, the parsers and `docling_processor` can still log their own lines
-before `index.end` (P6b). docling's own loggers can print the file name.
+`blob_storage.py`, the Excel parser, the parse pool and VLM OCR are on that list too: they raise without logging, and log only on a
+branch that carries on (a retry attempt, a fallback, a `None` for a caller that can do without). The guard reads both `except`
+blocks and `if` branches, so a status check that logs the answer and then raises it is caught too. A storage answer's body is
+carried on the raised error (`StorageRequestRejectedError.detail`) or written at DEBUG, never logged at ERROR before the raise.
+Still written before the raise, as the parse pool's own events at INFO and WARNING, not the record's: a worker replaced for its
+memory or time limit (INFO), and one that died or used up its CPU time (WARNING). VLM OCR notes a document none of whose pages it
+could read at INFO. Known limitation: the other parsers and `docling_processor` can still log their own lines before `index.end`.
+docling's own loggers can print the file name.
+
+The background passes below write their failure through `log_failure`, at its class's level: an outage of the graph, the vector
+store or storage is a WARNING on each pass, our own bug an ERROR with its stack. Other background loops keep their own lines.
+The connector sweeps write one line per failed org (`connector_sweep.org_failed`, bound to the org, no text); the tick's own
+line is then DEBUG, as it is raised from that org's error.
+
+| Event | Level | When |
+| --- | --- | --- |
+| `named_entity_sweep.pass_failed`, `named_entity_completion.pass_failed`, `entity_index_rebuild.tick_failed`, `vector_membership_backfill.tick_failed`, `property_projection_sweep.pass_failed`, `code_edge_reconcile.sweep_failed`, `connector_sweep.tick_failed` (`sweep`), `connector_sweep.org_failed` (`sweep`), `janitor.tick_failed` (`janitor_task`), `janitor.batch_failed` (`janitor_task`, `consecutive`; it resumes from its cursor after a backoff), `record_title.flush_failed` | its class's | a pass failed; the next one runs as planned (no text: a driver's message can carry a host, a query or content) |
+| `index.abandoned_release_failed` | its class's | a copy this run no longer needs could not be released; its mapping row stays for the orphan sweep (no text) |
+| `membership.repair_request_failed` | its class's | a connector walk could not be asked for after a membership write failed; the stale marker is redone anyway (no text) |
+| `blob.metadata_read_failed` | its class's | reconciliation metadata could not be read, and the caller goes on without it (no text: it can carry the signed URL) |
+| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`; no text: the prompt holds cell values) |
+
+A record a repair gave up on is one WARNING, not an alert: it is healed when the record is next indexed.
+`points_repair.given_up` (still no vector points after its re-index; reported once per content revision, remembered with the
+repair's state so a restart does not report it again, and kept in the process until that state write lands; the marker is
+kept as long as the record's revision is among the last 5,000 the repair tried (`TRIED_CAP`), so a record dropped from
+that list and later found without points again is reported again), and
+`giving up on record` from `named_entity_completion`, `named_entity_persist_retry` and `duplicate_reconcile`. A points repair
+pass that newly gives up on `POINTS_REPAIR_ALERT_GIVEN_UP` (20) records or more writes one ERROR,
+`points_repair.given_up_surge` (org and count): that is a loss of vector data, not one record's content.
 
 ## Agent loop events (Python)
 
