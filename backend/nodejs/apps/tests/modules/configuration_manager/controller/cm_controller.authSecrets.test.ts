@@ -160,7 +160,7 @@ describe('sign-in provider secrets', () => {
     it('serves the Azure AD settings while Microsoft has none', async () => {
       const res = response()
       const kvs = storeByPath({ [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' } })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({ clientId: 'az-id', tenantId: 't' })
     })
 
@@ -170,7 +170,7 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { tenantId: 'common' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'az-id' })
     })
 
@@ -180,14 +180,14 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { clientId: 'ms-id', tenantId: 't' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'ms-id' })
       expect(kvs.get.calledWith(configPaths.auth.azureAD)).to.equal(false)
     })
 
     it('answers an empty object when neither is set up', async () => {
       const res = response()
-      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({})
     })
 
