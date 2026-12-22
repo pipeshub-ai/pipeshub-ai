@@ -156,7 +156,11 @@ export function ModelSelectorPanel({
   // 404 for which models are limited.
   const limitsNotServed = useFeatureFlagsStore((s) => selectFeatureFlagsKnown(s) && !selectAgentHarnessOn(s));
   useEffect(() => {
-    if (limitsNotServed) return;
+    if (limitsNotServed) {
+      // Turned off while the picker was open: what an earlier read blocked no longer applies.
+      setUnavailable({ group: new Set(), reasons: new Map() });
+      return;
+    }
     let cancelled = false;
     void ChatApi.fetchUnavailableModels(modelUnavailableReasons).then((blocked) => {
       if (!cancelled) setUnavailable(blocked);

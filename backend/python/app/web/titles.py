@@ -2,33 +2,45 @@
 
 import re
 
-_ATTRIBUTES = r"(?:\s+[\w:-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*"
 # Formatting inside a run of text: removed without a space, so "H<sub>2</sub>O" stays "H2O".
-_INLINE = "b|strong|i|em|u|span|sub|sup|small|mark|font|content"
-# A wrapper with its closing tag. Alone, "<b>" may be the title's subject: "HTML <b> vs <strong>".
-_WRAPPER = re.compile(rf"<({_INLINE}|p){_ATTRIBUTES}\s*>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
-_LINE_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
-# What is markup whatever surrounds it: a closing or self-closing tag, or one with an attribute.
-_TAG = re.compile(
-    rf"</([a-z][\w:-]*)\s*>|<([a-z][\w:-]*)\s*/>|<([a-z][\w:-]*)(?:\s+[\w:-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))+\s*/?>",
-    re.IGNORECASE,
-)
-_INLINE_NAMES = frozenset(_INLINE.split("|"))
+_INLINE = frozenset("b strong i em u span sub sup small mark font content".split())
+# Tags that wrap text and go only with their closing tag. Alone, "<b>" may be the title's subject: "HTML <b> vs <strong>".
+_WRAPPERS = _INLINE | {"p"}
+_TAG = re.compile(r"<(/?)([a-z][\w:-]*)((?:\s+[\w:-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*(/?)>", re.IGNORECASE)
 
 
-def _unwrapped(match: re.Match[str]) -> str:
-    inner = _WRAPPER.sub(_unwrapped, match.group(2))
-    return inner if match.group(1).lower() in _INLINE_NAMES else f" {inner} "
-
-
-def _tag_gone(match: re.Match[str]) -> str:
-    name = next(group for group in match.groups() if group)
-    return "" if name.lower() in _INLINE_NAMES else " "
+def _gap(name: str) -> str:
+    return "" if name in _INLINE else " "
 
 
 def plain_title(title: str) -> str:
     """A title on one line without the markup some sources put in it (``<content styleCode="bold">…<br/>``).
-    Only a known shape of tag goes, so "List<String>" and "p < 0.05" stay."""
-    text = _WRAPPER.sub(_unwrapped, title)
-    text = _TAG.sub(_tag_gone, _LINE_BREAK.sub(" ", text))
-    return " ".join(text.split())
+    Only a known shape of tag goes, so "List<String>" and "p < 0.05" stay.
+
+    One pass: a closing tag pairs with the latest opening of its name, so ``<b>a <b>b</b> c</b>`` loses both pairs.
+    """
+    pieces: list[str] = []
+    unclosed: dict[str, list[int]] = {}
+    pos = 0
+    for tag in _TAG.finditer(title):
+        pieces.append(title[pos:tag.start()])
+        pos = tag.end()
+        closing, name, attributes, self_closing = tag.group(1), tag.group(2).lower(), tag.group(3), tag.group(4)
+        if closing:
+            if attributes or self_closing:
+                pieces.append(tag.group(0))
+                continue
+            openings = unclosed.get(name)
+            if openings:
+                pieces[openings.pop()] = _gap(name)
+            pieces.append(_gap(name))
+        elif self_closing or name == "br":
+            pieces.append(" " if name == "br" else _gap(name))
+        elif attributes or name in _WRAPPERS:
+            # An opening with attributes is markup whether or not it is closed; a bare one only once it is.
+            unclosed.setdefault(name, []).append(len(pieces))
+            pieces.append(_gap(name) if attributes else tag.group(0))
+        else:
+            pieces.append(tag.group(0))
+    pieces.append(title[pos:])
+    return " ".join("".join(pieces).split())

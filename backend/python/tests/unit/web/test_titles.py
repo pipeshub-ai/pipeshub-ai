@@ -22,11 +22,18 @@ PLAIN = "METFORMIN tablets, for oral use Initial U.S. Approval: 1995"
         ("HTML <b> vs <strong>", "HTML <b> vs <strong>"),
         ("<p>First</p><p>Second</p> line<br>two<br />three", "First Second line two three"),
         ("<b>Bold <i>and</i> more</b>", "Bold and more"),
+        ("<b>Outer <b>inner</b> tail</b>", "Outer inner tail"),
+        ("<b>Kept</b> and a <b> left open", "Kept and a <b> left open"),
         ("", ""),
     ],
 )
 def test_markup_goes_and_text_stays(title: str, shown: str) -> None:
     assert plain_title(title) == shown
+
+
+def test_a_long_run_of_open_tags_is_read_once() -> None:
+    title = "<b> " * 20_000
+    assert plain_title(title) == " ".join(["<b>"] * 20_000)
 
 
 def test_search_hits_and_fetched_pages_have_plain_titles() -> None:
