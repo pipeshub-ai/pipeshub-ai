@@ -3462,6 +3462,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/agents/adapter/test_langchain_transport_accumulation.py` unit
 - `backend/python/tests/unit/agents/adapter/test_langchain_transport_merge.py` unit
 - `backend/python/tests/unit/agents/adapter/test_lazy_tools_wiring.py` unit
+- `backend/python/tests/unit/agents/adapter/test_llm_error_class.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_access.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_factory_wiring.py` unit
 - `backend/python/tests/unit/agents/adapter/test_mcp_live_digests.py` unit
