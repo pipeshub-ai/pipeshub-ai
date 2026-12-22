@@ -2632,7 +2632,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
 
     async def _await_indexes_online(self, seconds: int = 20) -> None:
         """Give the replacements a moment to come online, so a retirement can follow in the same start on a small store. A large label takes
-        longer: the retirement then waits for the next start."""
+        longer: the retirement then waits for the next start. A start with nothing to retire does not call this."""
         try:
             # An index still populating when the wait ends is an answer this step expects (the server fails the procedure call):
             # the client's record is debug, and the INFO line below is the one that says it. Any other failure keeps its level.
@@ -2938,7 +2938,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             retiring = await allowed_by_fleet(self.fleet_verdict, self.logger)
             await self._apply_schema(without_retired(self._generate_performance_indexes(), retiring), "performance indexes")
             await self._apply_schema(self._generate_replacement_indexes(), "replacement indexes")
-            await self._await_indexes_online()
+            if retiring:        # only a drop needs the replacements online; with nothing to retire the wait would only delay the start
+                await self._await_indexes_online()
             await drop_retired(self.client, retiring, self.logger, self.fleet_verdict)
             await self._apply_schema(
                 self._generate_fulltext_indexes(), "full-text indexes", failure_level=logging.DEBUG,
