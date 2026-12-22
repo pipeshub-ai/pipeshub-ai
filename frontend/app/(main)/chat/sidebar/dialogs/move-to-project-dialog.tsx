@@ -68,7 +68,7 @@ export function MoveToProjectDialog({
 
   return (
     <Dialog.Root open={open} onOpenChange={(v) => !isMoving && onOpenChange(v)}>
-      <Dialog.Content {...focusReturn} style={{ maxWidth: '26rem', width: '100%', padding: 'var(--space-5)' }}>
+      <Dialog.Content {...focusReturn} style={{ maxWidth: 'min(26rem, calc(100vw - 2 * var(--space-4)))', width: '100%', padding: 'var(--space-5)' }}>
         <VisuallyHidden>
           <Dialog.Title>{t('chat.projects.moveDialog.title')}</Dialog.Title>
         </VisuallyHidden>
