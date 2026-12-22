@@ -411,7 +411,9 @@ class FakePgTx:
     async def fetchval(self, sql: str, *args: Any) -> None:  # noqa: ANN401
         self.world.statements.append(["lock", self.world.sql_name(sql), list(args)])
 
-    async def fetch(self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str) -> list[dict]:
+    async def fetch(
+        self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str, *_turn: int
+    ) -> list[dict]:
         self.world.statements.append(["claim", self.world.sql_name(sql), [group, topics, limit, visibility, consumer]])
         rows = self.world.rows
         out: list[dict] = []
