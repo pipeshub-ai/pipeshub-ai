@@ -21,7 +21,7 @@ describe('secret key registry', () => {
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
 
   it('has the same lists as the shared registry (and so as Python)', () => {
-    // plus the plain keys this build adds through its edition seam
+    // plus the plain keys this build adds through its extension point
     expect([...UNENCRYPTED_KEYS].sort()).to.deep.equal([...data.unencryptedKeys, ...EXTRA_UNENCRYPTED_KEYS].sort());
     expect([...UNENCRYPTED_PREFIXES].sort()).to.deep.equal([...data.unencryptedPrefixes].sort());
     expect([...LEGACY_PLAINTEXT_KEYS].sort()).to.deep.equal([...data.legacyPlaintextKeys].sort());
@@ -30,7 +30,7 @@ describe('secret key registry', () => {
     expect([...RECOVERY_DELETABLE_KEYS]).to.deep.equal(data.recoveryDeletableKeys);
   });
 
-  it('adds a plain key from the edition seam only when the shared registry does not classify it', () => {
+  it('adds a plain key from the extension point only when the shared registry does not classify it', () => {
     expect(mergedUnencryptedKeys(['/services/added/key'])).to.deep.equal([...data.unencryptedKeys, '/services/added/key']);
     for (const key of [
       data.unencryptedKeys[0],

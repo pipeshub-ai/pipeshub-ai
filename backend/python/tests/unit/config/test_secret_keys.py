@@ -6,7 +6,6 @@ from unittest.mock import patch
 
 import pytest
 
-from app import edition
 from app.config.configuration_service import ConfigurationService, PlainWriteRefused
 from app.config.constants.service import config_node_constants
 from app.config.providers.encrypted_store import EncryptedKeyValueStore
@@ -22,6 +21,7 @@ from app.config.secret_keys import (
     is_unencrypted_key,
     merged_unencrypted_keys,
 )
+from app.edition import extra_unencrypted_keys
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 
 log = logging.getLogger("secret-keys")
@@ -54,7 +54,7 @@ def test_a_key_is_secret_bearing_exactly_when_the_encrypted_store_encrypts_it() 
         "/services/vectordb/collection_strategy",  # a layout name, no secret: readable whatever key a process holds
         config_node_constants.PRECISION_VERDICT.value,  # the weight-precision verdict the Node health route reads
         "/system/dataEdition",  # the edition stamp: an edition name, read at boot whatever key a process holds
-    } | set(edition.extra_unencrypted_keys())  # the plain keys this build adds through its edition seam
+    } | set(extra_unencrypted_keys())  # the plain keys this build adds through its extension point
 
 
 def test_a_build_adds_a_plain_key_only_when_the_shared_registry_does_not_classify_it() -> None:

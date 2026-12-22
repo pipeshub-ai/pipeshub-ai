@@ -46,8 +46,8 @@ export const SECRET_KEY_REGISTRY = JSON.parse(
 ) as SecretKeyRegistry;
 
 /**
- * The shared registry's `unencryptedKeys` plus the plain keys this build adds (`EXTRA_UNENCRYPTED_KEYS` in
- * `edition.ts`). An extra key must be an unscoped path the shared registry does not already classify (plain,
+ * The shared registry's `unencryptedKeys` plus the plain keys this build adds (`EXTRA_UNENCRYPTED_KEYS`, an
+ * extension point). An extra key must be an unscoped path the shared registry does not already classify (plain,
  * legacy-plaintext or component-sealed): one key has one class, listed in one place. Python's
  * `merged_unencrypted_keys` is the same rule.
  */
