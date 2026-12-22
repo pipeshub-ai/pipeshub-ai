@@ -2714,7 +2714,7 @@ class TestRunSync:
         c._pass_site_ids_filters = MagicMock(return_value=True)
         c._get_site_permissions = AsyncMock(return_value=[])
         c._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
-        # Never confirmed, so past the freshness bound: the site that failed is withdrawn (SEC-81).
+        # Never confirmed, so past the freshness bound: the site that failed is withdrawn.
         c.data_entities_processor.on_record_group_deleted = AsyncMock()
         c._forget_site = AsyncMock()
 

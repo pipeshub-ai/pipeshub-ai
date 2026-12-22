@@ -1095,7 +1095,7 @@ class TestRunIncrementalSync:
         connector._get_all_sites = AsyncMock(return_value=[mock_site])
         connector._get_site_permissions = AsyncMock(return_value=[])
         connector.notify = AsyncMock()
-        # Never confirmed, so past the freshness bound: a site that failed is withdrawn (SEC-81).
+        # Never confirmed, so past the freshness bound: a site that failed is withdrawn.
         connector.data_entities_processor.on_record_group_deleted = AsyncMock()
         connector._forget_site = AsyncMock()
         connector.drive_delta_sync_point = MagicMock()

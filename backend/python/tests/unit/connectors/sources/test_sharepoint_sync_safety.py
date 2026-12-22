@@ -801,7 +801,7 @@ def _selected_sites_connector(granted: dict[str, object], *chosen: str) -> objec
 
 
 class TestFreshnessBound:
-    """SEC-81 (1): stored access not confirmed within two re-scan intervals is withdrawn until read again."""
+    """Stored access not confirmed within two re-scan intervals is withdrawn until read again."""
 
     @pytest.mark.parametrize(("env", "minutes_ago", "stale"), [
         ("", None, True), ("", 119, False), ("", 120, True), ("6", 700, False), ("6", 720, True), ("0", 0, True),
@@ -1022,7 +1022,7 @@ class TestFilteredOutContainers:
 
 
 class TestAnItemWhosePermissionsCannotBeRead:
-    """SEC-81 (1), item level: inside the bound it keeps its stored access; past it, it loses it until read again."""
+    """Item level: inside the bound it keeps its stored access; past it, it loses it until read again."""
 
     @staticmethod
     def _connector(*, stale: bool, existing: object) -> tuple[object, object]:

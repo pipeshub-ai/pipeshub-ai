@@ -650,7 +650,7 @@ class TestASiteFilterEntryThatNamesNoSite:
     async def test_an_excluded_site_that_can_no_longer_be_read_goes_even_while_the_filter_holds(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
-        """SEC-81: a held filter keeps an excluded site syncing only while it reads; kept unread, its records would
+        """A held filter keeps an excluded site syncing only while it reads; kept unread, its records would
         hold the access it had when last read."""
         api.on("GET", "/v1.0/sites", page([]))
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))

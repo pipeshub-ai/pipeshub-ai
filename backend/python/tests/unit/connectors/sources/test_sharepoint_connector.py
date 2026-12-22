@@ -355,7 +355,7 @@ def _stub_run_sync_parts(c) -> None:
     c._remove_deleted_sites = AsyncMock(return_value=[])
     c._get_site_permissions = AsyncMock(return_value=[])
     c.notify = AsyncMock()
-    # Never confirmed, so past the freshness bound: a site that failed is withdrawn (SEC-81).
+    # Never confirmed, so past the freshness bound: a site that failed is withdrawn.
     c.data_entities_processor.on_record_group_deleted = AsyncMock()
     c._forget_site = AsyncMock()
 

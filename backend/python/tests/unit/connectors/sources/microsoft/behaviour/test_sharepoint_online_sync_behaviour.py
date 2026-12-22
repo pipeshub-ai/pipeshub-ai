@@ -2352,7 +2352,7 @@ class TestIndexingSwitchesReachUnchangedRecords:
 
 
 class TestTheFreshnessBound:
-    """SEC-81 (1): a site PipesHub cannot read keeps its access only inside two re-scan intervals from the start of
+    """A site PipesHub cannot read keeps its access only inside two re-scan intervals from the start of
     the last run that confirmed every item; a chosen site Graph answers 403 or 404 for is withdrawn at once. The
     first sync stores Eng and Ops and confirms them."""
 
