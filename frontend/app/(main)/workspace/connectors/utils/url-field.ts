@@ -7,9 +7,11 @@ const HAS_HTTP_SCHEME = /^https?:\/\//i;
 
 /**
  * A bare host with a port (`jira.example.com:8443`, `localhost:8080/path`). The URL parser reads the
- * text before the colon as a scheme, so this is checked before the scheme test below.
+ * text before the colon as a scheme, so this is checked before the scheme test below. Schemes that can
+ * be followed by digits (`tel:12345`, `data:1`) are not hosts.
  */
-const HOST_WITH_PORT = /^[a-z0-9.-]+:\d+(?:[/?#]|$)/i;
+const HOST_WITH_PORT =
+  /^(?!(?:javascript|vbscript|data|blob|file|ftp|mailto|tel|sms|urn|about):)[a-z0-9.-]+:\d+(?:[/?#]|$)/i;
 
 /** `ftp:`, `javascript:`, etc. — must not prepend `https://` on blur. */
 function hasNonHttpAbsoluteScheme(s: string): boolean {

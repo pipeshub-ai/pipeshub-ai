@@ -56,4 +56,11 @@ describe('getUrlValidationError', () => {
     assert.equal(getUrlValidationError('data:text/html,hi'), 'urlProtocol');
     assert.equal(getUrlValidationError('ftp://example.com/'), 'urlProtocol');
   });
+
+  it('rejects schemes whose body starts with digits', () => {
+    for (const value of ['javascript:1', 'data:123', 'mailto:123/x', 'urn:123', 'tel:12345']) {
+      assert.equal(normalizeUrlInputOnBlur(value), value);
+      assert.equal(getUrlValidationError(value), 'urlProtocol');
+    }
+  });
 });
