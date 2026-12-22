@@ -702,7 +702,7 @@ class TestWebConnectorCheckIndexFilter:
         assert connector._check_index_filter(record) is True
 
     @pytest.mark.parametrize("mime", [MimeTypes.BMP, MimeTypes.TIFF, MimeTypes.GIF, MimeTypes.WEBP])
-    def test_every_image_type_the_indexer_reads_follows_the_images_switch(self, mime):
+    def test_every_image_type_the_indexer_reads_follows_the_images_switch(self, mime: str) -> None:
         from app.connectors.core.registry.filters import IndexingFilterKey
 
         connector = _make_connector()
@@ -713,7 +713,7 @@ class TestWebConnectorCheckIndexFilter:
         record.mime_type = mime.value
         assert connector._check_index_filter(record) is True
 
-    def test_the_file_type_filter_offers_every_image_type_a_crawl_can_store(self):
+    def test_the_file_type_filter_offers_every_image_type_a_crawl_can_store(self) -> None:
         from app.connectors.sources.web.connector import WEB_FILE_TYPES
 
         offered = {e.value for e in WEB_FILE_TYPES}

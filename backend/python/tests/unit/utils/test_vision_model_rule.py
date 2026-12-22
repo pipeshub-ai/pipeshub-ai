@@ -91,7 +91,13 @@ async def test_vision_llm_outage_is_not_read_as_no_model() -> None:
 
 
 def _picture_record() -> Any:  # noqa: ANN401
-    from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat, ImageMetadata
+    from app.models.blocks import (
+        Block,
+        BlocksContainer,
+        BlockType,
+        DataFormat,
+        ImageMetadata,
+    )
 
     block = Block(
         index=0, type=BlockType.IMAGE, format=DataFormat.BASE64, data={"uri": "data:image/png;base64,AA"},
@@ -113,7 +119,10 @@ async def test_a_fallback_reader_a_placement_rule_refuses_leaves_the_record_inde
 
 
 async def test_descriptions_turned_off_resolve_no_model() -> None:
-    from app.modules.transformers.image_description import MAX_IMAGES_ENV_VAR, ImageDescriber
+    from app.modules.transformers.image_description import (
+        MAX_IMAGES_ENV_VAR,
+        ImageDescriber,
+    )
 
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=ConnectionError("store down"))
