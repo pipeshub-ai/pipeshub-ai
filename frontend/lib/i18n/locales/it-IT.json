@@ -4544,6 +4544,7 @@
       },
       "disabledSearchNotice": "I record di questo connettore restano ricercabili, con gli accessi che avevano quando l'hai disattivato. Le modifiche alla condivisione in {{source}} non raggiungeranno PipesHub finché non lo riattivi. Per rimuovere i record, elimina il connettore.",
       "disabledHiddenNotice": "I record di questo connettore saranno nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
+      "disabledForSaveHiddenNotice": "I record di questo connettore restano ricercabili per 30 minuti mentre salvi. Se dopo è ancora disattivato, vengono nascosti da ricerca, chat, Knowledge Hub e API finché non lo riattivi. Non viene eliminato nulla.",
       "fullSync": {
         "disabledTooltip": "Interrompi la sincronizzazione in corso prima di avviare una sincronizzazione completa"
       },

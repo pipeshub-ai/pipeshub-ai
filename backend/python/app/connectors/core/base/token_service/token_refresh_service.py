@@ -211,6 +211,9 @@ class TokenRefreshService:
         # reconnect notice of its own, so the owner gets one notice, not two.
         self._told_switched_off: dict[str, float] = {}
         self._switch_off_tasks: set[asyncio.Task] = set()  # held so a running one is not collected
+        # A strike's own revoked mark whose take-back failed, by connector, with the time it wrote. Nothing else clears a
+        # mark on a connector that stays signed in (a refresh does not), so each scan tries again until the store answers.
+        self._marks_to_take_back: dict[str, int] = {}
         # Per-connector lock: Atlassian-style rotating RTs are single-use.
         # refresh_now / delayed / immediate must not POST the same RT twice.
         self._connector_refresh_locks: dict[str, asyncio.Lock] = {}
@@ -397,6 +400,8 @@ class TokenRefreshService:
         authenticated_connectors = await self._filter_authenticated_oauth_connectors(connectors)
 
         self.logger.debug(f"Found {len(authenticated_connectors)} authenticated OAuth connectors to refresh")
+
+        await self._retry_mark_take_backs(connectors)
 
         # 3. Process each connector for refresh
         await self._process_connectors_for_refresh(authenticated_connectors)
@@ -841,23 +846,25 @@ class TokenRefreshService:
     ) -> bool:
         """Flip the connector to unauthenticated so refresh scans stop until re-auth.
         Returns whether its owner was told."""
-        # Cancelling our own task here would abort the state update below.
-        existing_task = self._refresh_tasks.get(connector_id)
-        if existing_task is not None and existing_task is not asyncio.current_task():
-            self._cancel_existing_refresh_task(connector_id)
-        self._scheduled_at.pop(connector_id, None)
+        # Stopped only once the switch-off is written (a skipped one keeps a signed-in connector's timer), and only this one:
+        # a sign-in meanwhile arms a new timer for its credential.
+        timer = self._refresh_tasks.get(connector_id)
+        in_timer = timer is not None and timer is asyncio.current_task()
 
         # appDisabled stops a sync of this connector, and this may be running inside that sync; the stop can
         # land while the event is still being published. Cancelling it must not cut off the event, the state
         # write or the owner's notice: nothing tells them once it is off.
         switch_off = spawn_in_request(
-            self._switch_off(connector_id, reason=reason, rejected=rejected), name=f"switch-off-{connector_id}"
+            self._switch_off(connector_id, reason=reason, rejected=rejected, timer=timer, in_timer=in_timer), name=f"switch-off-{connector_id}"
         )
         self._switch_off_tasks.add(switch_off)
         switch_off.add_done_callback(self._switch_off_tasks.discard)
         return await asyncio.shield(switch_off)
 
-    async def _switch_off(self, connector_id: str, *, reason: str, rejected: RejectedCredential | None = None) -> bool:
+    async def _switch_off(
+        self, connector_id: str, *, reason: str, rejected: RejectedCredential | None = None,
+        timer: asyncio.Task | None = None, in_timer: bool = False,
+    ) -> bool:
         now = get_epoch_timestamp_in_ms()
         # The revoked mark first: a failed mark leaves the connector signed in, so the next refresh scan strikes again
         # instead of skipping a switched-off connector that its hide-when-off setting never hides.
@@ -901,6 +908,8 @@ class TokenRefreshService:
                 log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.ERROR, outcome="failure", reason="not_updated")
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_DEAUTHENTICATE_FAILED, e, level=logging.ERROR)
+        if updated:
+            self._stop_timer(connector_id, timer, in_timer=in_timer)
         if marked or updated:
             await notify_connector_permissions_changed(connector_id, await self._org_of_connector(connector_id))
         told = bool(event_sent or updated) and await self._notify_switched_off(connector_id)
@@ -917,14 +926,39 @@ class TokenRefreshService:
             connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: now}, {CREDENTIALS_REVOKED_AT: None},
         )
 
-    async def _unmark_credentials_revoked(self, connector_id: str, marked_at: int) -> None:
-        """Take back this strike's own mark, only while it is still the stored one; a failure leaves it for the sign-in to clear."""
+    def _stop_timer(self, connector_id: str, timer: asyncio.Task | None, *, in_timer: bool) -> None:
+        """Stop the refresh timer the switched-off credential had, unless another has replaced it since. A switch-off running
+        inside that timer leaves it to end on its own: cancelling it would abort the caller awaiting this switch-off."""
+        if self._refresh_tasks.get(connector_id) is not timer:
+            return
+        if timer is not None and not in_timer:
+            self._cancel_existing_refresh_task(connector_id)
+        self._scheduled_at.pop(connector_id, None)
+
+    async def _unmark_credentials_revoked(self, connector_id: str, marked_at: int) -> bool:
+        """Take back this strike's own mark, only while it is still the stored one. A failed take-back is kept for the next
+        scan to try again: the sign-in that replaced the credential has already run, and nothing else clears it.
+        Returns whether it removed the mark."""
         try:
-            await self.graph_provider.update_node_fields_if_match(
+            return await self.graph_provider.update_node_fields_if_match(
                 connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: None}, {CREDENTIALS_REVOKED_AT: marked_at},
             )
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_REVOKED_MARK_FAILED, e, level=logging.WARNING)
+            self._marks_to_take_back[connector_id] = marked_at
+            return False
+
+    async def _retry_mark_take_backs(self, connectors: list[dict[str, Any]]) -> None:
+        """Try again each failed take-back among one org's connectors. The time it wrote still guards the write, so a mark
+        a later strike wrote, or one a sign-in cleared, is left alone, and either ends the retry."""
+        for connector in connectors:
+            connector_id = connector.get('_key')
+            marked_at = self._marks_to_take_back.get(connector_id)
+            if marked_at is None:
+                continue
+            self._marks_to_take_back.pop(connector_id, None)
+            if await self._unmark_credentials_revoked(connector_id, marked_at):
+                await notify_connector_permissions_changed(connector_id, org_of(connector))
 
     async def _still_stored(self, connector_id: str, rejected: RejectedCredential) -> bool:
         """Whether the credential that was rejected is still the stored one. A failed read answers True: the strikes were

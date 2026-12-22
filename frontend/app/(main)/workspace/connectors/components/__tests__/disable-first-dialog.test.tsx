@@ -28,6 +28,7 @@ function renderDialog(
     connectorName?: string;
     disabledNoticeSource?: string;
     forConfigSave?: boolean;
+    recordsWhenOff?: 'keep' | 'hide';
     onProceed?: () => void | Promise<void>;
   } = {}
 ) {
@@ -42,6 +43,7 @@ function renderDialog(
       actionLabel="remove this connector instance"
       disabledNoticeSource={props.disabledNoticeSource}
       forConfigSave={props.forConfigSave}
+      recordsWhenOff={props.recordsWhenOff}
       onProceed={onProceed}
     />
   );
@@ -80,6 +82,17 @@ describe('DisableFirstDialog', () => {
   it('says the records stay searchable when the connector stays disabled', () => {
     renderDialog({ disabledNoticeSource: 'Jira' });
     expect(screen.getByText("Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in Jira won't reach PipesHub until you enable it again. To remove the records, delete the connector.")).toBeTruthy();
+  });
+
+  it('says a hide connector turned off to save is hidden after 30 minutes, not that it stays searchable', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'hide' });
+    expect(screen.getByText(/stay searchable for 30 minutes while you save/)).toBeTruthy();
+    expect(screen.queryByText(/with the access they had when you disabled it/)).toBeNull();
+  });
+
+  it('keeps the searchable notice for a keep connector turned off to save', () => {
+    renderDialog({ disabledNoticeSource: 'Jira', forConfigSave: true, recordsWhenOff: 'keep' });
+    expect(screen.getByText(/with the access they had when you disabled it/)).toBeTruthy();
   });
 
   it('leaves the searchable-records notice out unless asked for', () => {

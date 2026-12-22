@@ -97,7 +97,7 @@ async def test_a_retried_enable_does_not_turn_the_connector_back_off() -> None:
     """The case a flip gets wrong: the first enable landed, and its retry finds the connector on."""
     first, request, _ = await _toggle({"type": "sync", "enabled": True}, isActive=False)
     assert first["changed"] is True and first["enabled"] is True
-    update = request.app.state.connector_registry.update_connector_instance.await_args
+    update = request.app.state.connector_registry.update_connector_instance.await_args_list[0]   # the flip; the handoff writes follow
     assert update.kwargs["updates"]["isActive"] is True
 
     retry, request, graph = await _toggle({"type": "sync", "enabled": True}, isActive=True)

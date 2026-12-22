@@ -252,6 +252,8 @@ app_schema = {
             "enabledAtTimestamp": {"type": ["number", "null"]},
             # Moves with every sync toggle, whose events carry the value (_handle_app_disabled). Incremented in AQL, which computes in doubles.
             "toggleSeq": {"type": ["number", "null"]},
+            # The toggleSeq of the last turn-on whose appEnabled was published (toggle_connector_instance).
+            "handedOffSeq": {"type": ["number", "null"]},
             # app.services.graph_db.common.app_visibility: what an off connector's records do ("keep" served, "hide" not; absent:
             # made before the setting, kept), when an admin turned it off, when its credentials were found revoked, and when it
             # was turned off for a configuration save.
@@ -387,9 +389,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow; 12: + recordsWhenOff, adminOffAt, credentialsRevokedAt, configSaveOffAt; 13: + handedOffSeq); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 12
+APP_SCHEMA_GENERATION = 13
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB

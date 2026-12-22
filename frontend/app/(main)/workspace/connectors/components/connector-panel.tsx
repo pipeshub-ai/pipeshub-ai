@@ -1175,6 +1175,7 @@ export function ConnectorPanel() {
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveConfig')}
         disabledNoticeSource={connectorType}
         forConfigSave
+        recordsWhenOff={panelConnector?.recordsWhenOff}
         onProceed={performSaveConfig}
         container={connectorPanelNestedModalHost}
       />
@@ -1190,6 +1191,7 @@ export function ConnectorPanel() {
         actionLabel={t('workspace.connectors.disableFirstDialog.actions.saveAuth')}
         disabledNoticeSource={connectorType}
         forConfigSave
+        recordsWhenOff={panelConnector?.recordsWhenOff}
         onProceed={() => saveEditedAuth(shownAuthAwaitingDisable.connectorId, shownAuthAwaitingDisable.auth)}
         container={connectorPanelNestedModalHost}
       />

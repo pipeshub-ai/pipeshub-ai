@@ -4609,6 +4609,7 @@
       },
       "disabledSearchNotice": "Záznamy z tohoto konektoru zůstanou prohledávatelné s přístupem, jaký měly v okamžiku zakázání. Změny sdílení v {{source}} se do PipesHub nedostanou, dokud jej znovu nepovolíte. Chcete-li záznamy odstranit, smažte konektor.",
       "disabledHiddenNotice": "Záznamy tohoto konektoru budou skryty ve vyhledávání, chatu, Knowledge Hubu a API, dokud ho znovu nezapnete. Nic se nemaže.",
+      "disabledForSaveHiddenNotice": "Záznamy tohoto konektoru zůstanou při ukládání 30 minut vyhledatelné. Pokud bude potom stále vypnutý, skryjí se ve vyhledávání, chatu, Knowledge Hubu a API, dokud ho znovu nezapnete. Nic se nesmaže.",
       "fullSync": {
         "disabledTooltip": "Před spuštěním úplné synchronizace zastavte běžící synchronizaci"
       },

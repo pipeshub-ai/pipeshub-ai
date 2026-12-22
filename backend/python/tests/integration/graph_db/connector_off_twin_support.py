@@ -220,6 +220,21 @@ class _FailsOnce:
         return call
 
 
+class _FailsTakeBack:
+    """The store, except that a write setting the revoked mark to None raises (refused while reads and other writes work)."""
+
+    def __init__(self, graph: Any) -> None:  # noqa: ANN401
+        self._g = graph
+
+    def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
+        return getattr(self._g, attr)
+
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, *a: Any, **k: Any) -> bool:  # noqa: ANN401
+        if REVOKED in updates and updates[REVOKED] is None:
+            raise ConnectionError("store refused the write")
+        return await self._g.update_node_fields_if_match(key, collection, updates, expected, *a, **k)
+
+
 def _refresh_service(graph: Any) -> Any:  # noqa: ANN401
     from app.connectors.core.base.token_service.token_refresh_service import (
         TokenRefreshService,
@@ -228,6 +243,7 @@ def _refresh_service(graph: Any) -> Any:  # noqa: ANN401
     service = TokenRefreshService.__new__(TokenRefreshService)
     service.logger, service.graph_provider = logging.getLogger("connector-off-twin"), graph
     service._messaging_producer, service._told_switched_off = None, {}     # no event bus: the switch-off writes isActive itself
+    service._refresh_tasks, service._scheduled_at, service._marks_to_take_back = {}, {}, {}
     return service
 
 
@@ -325,3 +341,75 @@ async def check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in(world: 
     await service._switch_off(app, reason="refresh_token_invalid")
     stored = await world.graph.get_document(app, CollectionNames.APPS.value)
     assert (stored.get("isAuthenticated"), stored.get("isActive"), stored.get(REVOKED)) == (True, True, None), stored
+
+
+async def check_a_failed_take_back_is_retried_by_the_scan(world: World) -> None:
+    """A sign-in replaced the rejected credential, and the strike's take-back of its own mark failed while reads work. The next scan
+    takes the mark back with the time it wrote, so the signed-in connector's records are not hidden a day later; a mark another
+    strike wrote since is left alone."""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True})
+    for later_strike in (False, True):
+        service = _refresh_service(_FailsTakeBack(world.graph))              # the mark lands; the take-back fails
+        service.configuration_service = MagicMock()
+        service.configuration_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "new"}})
+        with patch("app.connectors.core.base.token_service.token_refresh_service.get_epoch_timestamp_in_ms",
+                   return_value=world.now - 25 * HOUR_MS):
+            await service._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="old"))
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        assert (stored.get("isAuthenticated"), stored.get(REVOKED)) == (True, world.now - 25 * HOUR_MS), stored
+        if later_strike:
+            await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: world.now - HOUR_MS})
+        service.graph_provider = world.graph
+        service._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+        with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed",
+                   new_callable=AsyncMock):
+            await service._refresh_org_tokens(world.org)                     # the next scan
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        assert stored.get(REVOKED) == (world.now - HOUR_MS if later_strike else None), stored
+        assert service._marks_to_take_back == {}
+        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: None})
+
+
+async def check_a_retried_on_clears_only_after_a_recorded_handoff(world: World) -> None:
+    """The writes of toggle_connector_instance's turn-on, as the store runs them: the flip takes the next toggleSeq (an AQL
+    double on ArangoDB), and a retried on clears the off marker only once that on recorded its handoff
+    (``_clear_off_markers_of_a_handed_off_on``). Before the record the clear is refused and the records stay hidden; after it,
+    the clear lands and the connector is served."""
+    from app.connectors.api.router import _clear_off_markers_of_a_handed_off_on
+    from app.connectors.core.constants import ConnectorStateKeys
+    from app.services.graph_db.conditions import EQ, IS_TRUE, Cond
+
+    class _Registry:                                        # the registry's conditional write, which is the store's
+        async def update_connector_instance(self, *, connector_id: str, updates: dict, conditions: list, **_k: Any) -> bool:  # noqa: ANN401
+            return await world.graph.update_node_fields_if(connector_id, CollectionNames.APPS.value, updates, conditions)
+
+    app = world.apps["off"]
+    await world.set_off({POLICY: "hide", ADMIN_OFF: world.now})
+    seq = await world.graph.increment_node_field(app, CollectionNames.APPS.value, ConnectorStateKeys.TOGGLE_SEQ)
+    assert await world.graph.update_node(app, CollectionNames.APPS.value, {"isActive": True})      # the flip, still publishing
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    import unittest.mock as mock
+    with mock.patch("app.connectors.api.router.notify_connector_permissions_changed", new_callable=mock.AsyncMock):
+        await _clear_off_markers_of_a_handed_off_on(_Registry(), app, stored, "u", world.org, is_admin=True)
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        assert stored.get(ADMIN_OFF) == world.now, stored
+        hidden = await world.paths()
+        assert hidden == dict.fromkeys(hidden, {"on"}), hidden
+
+        kept_on = [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, seq), Cond("isActive", IS_TRUE)]
+        assert await _Registry().update_connector_instance(
+            connector_id=app, updates={ConnectorStateKeys.HANDED_OFF_SEQ: seq}, conditions=kept_on,
+        )                                                   # the publish returned: the on records its handoff
+        stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+        await _clear_off_markers_of_a_handed_off_on(_Registry(), app, stored, "u", world.org, is_admin=True)
+    stored = await world.graph.get_document(app, CollectionNames.APPS.value)
+    assert stored.get(ADMIN_OFF) is None, stored
+    served = await world.paths()
+    assert served == dict.fromkeys(served, {"on", "off"}), served

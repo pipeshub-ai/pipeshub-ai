@@ -2,6 +2,7 @@
 revoked credentials, and the default of a new connector. Every change of the gate's inputs drops the caches keyed on the connector."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 from typing import Any
@@ -57,7 +58,8 @@ async def test_an_admin_turning_sync_off_marks_the_off_as_theirs_and_drops_the_c
 
 
 async def _toggle_traced(
-    body: dict[str, Any], *, publish_fails: bool = False, clear_fails: bool = False, **instance: object,
+    body: dict[str, Any], *, publish_fails: bool = False, clear_fails: bool = False, record_fails: bool = False,
+    **instance: object,
 ) -> tuple[list[tuple[str, Any]], Any]:
     """The toggle with its writes, its event and its cache drops in the order they happened. Answers the trace and the
     toggle's answer (or the HTTPException it raised)."""
@@ -72,6 +74,8 @@ async def _toggle_traced(
     async def write(**kwargs: Any) -> dict[str, Any]:  # noqa: ANN401
         trace.append(("write", kwargs))
         if clear_fails and ADMIN_OFF_AT in kwargs["updates"] and "isActive" not in kwargs["updates"]:
+            raise ConnectionError("store blip")
+        if record_fails and ConnectorStateKeys.HANDED_OFF_SEQ in kwargs["updates"]:
             raise ConnectionError("store blip")
         return {"updatedAtTimestamp": 1000}
 
@@ -108,20 +112,24 @@ async def test_turning_sync_on_publishes_app_enabled_before_it_clears_the_marker
     trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False, **{marker: 5})
     assert answer["changed"] is True
     steps = [step for step, _ in trace]
-    assert steps == ["write", "publish", "write", "notify"], steps
-    flip, clear = trace[0][1], trace[2][1]
+    assert steps == ["write", "publish", "write", "write", "notify"], steps
+    flip, handoff, clear = trace[0][1], trace[2][1], trace[3][1]
     assert flip["updates"]["isActive"] is True
     assert ADMIN_OFF_AT not in flip["updates"] and CONFIG_SAVE_OFF_AT not in flip["updates"]
-    assert clear["updates"] == {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}
-    assert clear["conditions"] == [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond("isActive", IS_TRUE)]
+    kept_on = [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond("isActive", IS_TRUE)]
+    assert (handoff["updates"], handoff["conditions"]) == ({ConnectorStateKeys.HANDED_OFF_SEQ: 7}, kept_on)
+    assert (clear["updates"], clear["conditions"]) == ({ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}, kept_on)
 
 
 @pytest.mark.asyncio
-async def test_turning_sync_on_without_a_marker_writes_none() -> None:
+async def test_an_on_that_read_no_marker_still_clears_one_written_while_it_started_the_connector() -> None:
+    """The on read the connector with no marker; an admin's off of the still-off connector marked it while the on waited to
+    start it. The on's clear runs anyway, under the same conditions, so the connector it turned on is not left hidden."""
     trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=False)
     assert answer["changed"] is True
-    assert _marker_writes(trace) == []
-    assert [step for step, _ in trace] == ["write", "publish"]
+    assert [step for step, _ in trace] == ["write", "publish", "write", "write", "notify"]
+    assert trace[3][1]["updates"] == {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}
+    assert trace[3][1]["conditions"] == [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond("isActive", IS_TRUE)]
 
 
 @pytest.mark.asyncio
@@ -142,11 +150,41 @@ async def test_a_failed_clear_after_the_publish_answers_an_error_and_a_retried_o
     assert "on" in answer.detail.lower()
     assert not [step for step, _ in trace if step == "notify"]
 
-    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, isActive=True, isLocked=True, adminOffAt=5)
+    assert [step for step, _ in trace][:4] == ["write", "publish", "write", "write"]   # the handoff was recorded
+
+    trace, answer = await _toggle_traced(
+        {"type": "sync", "enabled": True}, isActive=True, isLocked=True, adminOffAt=5, toggleSeq=7, handedOffSeq=7,
+    )
     assert answer["changed"] is False
     assert [step for step, _ in trace] == ["write", "notify"]
     assert trace[0][1]["updates"] == {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}
-    assert trace[0][1]["conditions"] == [Cond("isActive", IS_TRUE)]
+    assert trace[0][1]["conditions"] == [
+        Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond(ConnectorStateKeys.HANDED_OFF_SEQ, EQ, 7), Cond("isActive", IS_TRUE),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handed_off", [None, 6])
+async def test_an_on_retried_while_the_first_ons_publish_is_still_out_leaves_the_marker(handed_off: int | None) -> None:
+    """The first on flipped the connector (toggle 7) and is still publishing its appEnabled; a second on finds it on with its
+    marker. The handoff of toggle 7 is not recorded, so the retry writes nothing: the records stay hidden, and if the first
+    publish fails its revert (matched on the flip's write) still turns the connector off with the marker it had."""
+    trace, answer = await _toggle_traced(
+        {"type": "sync", "enabled": True}, isActive=True, adminOffAt=5, toggleSeq=7, handedOffSeq=handed_off,
+    )
+    assert answer["changed"] is False
+    assert trace == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_handoff_record_answers_a_500_that_is_not_retried_and_clears_nothing() -> None:
+    """The appEnabled went out, but recording the handoff failed: a retried on could not tell it from one still being
+    published, so the answer says to turn the connector off and on again, and stays a 500 even for a store outage."""
+    trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, record_fails=True, isActive=False, adminOffAt=5)
+    assert isinstance(answer, HTTPException) and answer.status_code == 500
+    assert answer.retry_safe is False and "off and on" in answer.detail
+    assert _marker_writes(trace) == []
+    assert not [step for step, _ in trace if step == "notify"]
 
 
 @pytest.mark.asyncio
@@ -301,6 +339,8 @@ def _refresh_service(graph: object) -> MagicMock:
     service._send_app_disabled_event = AsyncMock(return_value=False)   # the direct write: isActive goes with the switch-off
     service._notify_switched_off = AsyncMock(return_value=False)
     service._is_connector_authenticated = AsyncMock(return_value=True)  # it holds a refresh token
+    service._refresh_tasks, service._scheduled_at, service._switch_off_tasks = {}, {}, set()
+    service._marks_to_take_back = {}
     return service
 
 
@@ -665,3 +705,136 @@ async def test_the_last_refresh_strike_passes_the_rejected_token_to_the_switch_o
     service._mark_connector_unauthenticated = AsyncMock()
     await service._handle_refresh_token_invalid("c1", RefreshTokenInvalidError("invalid_grant"), "old")
     service._mark_connector_unauthenticated.assert_awaited_once_with("c1", rejected=RejectedCredential(refresh_token="old"))
+
+
+async def _armed_timer(service: MagicMock) -> asyncio.Task:
+    timer = asyncio.create_task(asyncio.sleep(3600))
+    service._refresh_tasks["c1"] = timer
+    service._scheduled_at["c1"] = "next"
+    return timer
+
+
+@pytest.mark.asyncio
+async def test_a_switch_off_skipped_for_a_new_sign_in_keeps_its_refresh_timer() -> None:
+    """The old token's last strike lands after a sign-in stored a new one and armed its refresh timer. The switch-off is
+    skipped, and the timer stays: cancelling it would leave the signed-in connector with no refresh until the next scan."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    service = _with_stored_credentials(_refresh_service(_StoredApp()), refresh_token="new")
+    timer = await _armed_timer(service)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._mark_connector_unauthenticated("c1", rejected=RejectedCredential(refresh_token="old"))
+    await asyncio.sleep(0)
+    assert not timer.cancelled() and service._refresh_tasks["c1"] is timer and service._scheduled_at["c1"] == "next"
+    timer.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_written_switch_off_stops_the_rejected_credentials_timer_but_not_a_newer_one() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    service = _with_stored_credentials(_refresh_service(_StoredApp()), refresh_token="old")
+    timer = await _armed_timer(service)
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._mark_connector_unauthenticated("c1", rejected=RejectedCredential(refresh_token="old"))
+    await asyncio.sleep(0)
+    assert timer.cancelled() and "c1" not in service._scheduled_at
+
+    graph = _StoredApp()
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="old")
+    old = await _armed_timer(service)
+    update = graph.update_node_fields_if
+
+    async def sign_in_arms_a_timer_meanwhile(*a: object, **k: object) -> bool:
+        service._refresh_tasks["c1"] = newer
+        return await update(*a, **k)
+
+    newer = asyncio.create_task(asyncio.sleep(3600))
+    graph.update_node_fields_if = sign_in_arms_a_timer_meanwhile
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._mark_connector_unauthenticated("c1", rejected=RejectedCredential(refresh_token="old"))
+    await asyncio.sleep(0)
+    assert not newer.cancelled() and service._refresh_tasks["c1"] is newer
+    old.cancel()
+    newer.cancel()
+
+
+def _take_back_fails(graph: _StoredApp) -> None:
+    """The strike's mark is written; taking it back (the write that sets the mark to None) fails while the store is down."""
+    write = graph.update_node_fields_if_match
+
+    async def failing_take_back(key: str, collection: str, updates: dict, expected: dict, *a: object, **k: object) -> bool:
+        if updates.get(CREDENTIALS_REVOKED_AT, 0) is None and graph.down:
+            graph.calls.append("take_back_failed")
+            raise ConnectionError("store blip")
+        return await write(key, collection, updates, expected, *a, **k)
+
+    graph.down = True
+    graph.update_node_fields_if_match = failing_take_back
+
+
+async def _scan(service: MagicMock, graph: _StoredApp) -> AsyncMock:
+    graph.get_nodes_by_filters = AsyncMock(side_effect=lambda _c, f: [dict(graph.doc)] if f["authType"] == "OAUTH" else [])
+    service._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
+    service._process_connectors_for_refresh = AsyncMock()
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock) as notify:
+        await service._refresh_org_tokens("o1")
+    return notify
+
+
+@pytest.mark.asyncio
+async def test_a_failed_take_back_of_a_strikes_mark_is_retried_by_the_next_scan() -> None:
+    """A sign-in replaced the rejected credential, and the strike's take-back of its own mark failed. The sign-in has already
+    run and refreshes never clear a mark, so the next scan takes it back, with the time it wrote, and drops the caches."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    _take_back_fails(graph)
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), \
+         patch(f"{_REFRESH}.log_refresh_failure") as logged:
+        assert await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old")) is False
+    marked_at = graph.doc[CREDENTIALS_REVOKED_AT]
+    assert isinstance(marked_at, int) and graph.doc["isAuthenticated"] is True
+    assert logged.call_args.args[1] == "credential_refresh.revoked_mark_failed"
+
+    with patch(f"{_REFRESH}.log_refresh_failure"):
+        await _scan(service, graph)                      # still down: kept for the scan after
+    assert graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
+
+    graph.down = False
+    notify = await _scan(service, graph)
+    assert graph.doc[CREDENTIALS_REVOKED_AT] is None
+    notify.assert_awaited_once_with("c1", "o1")
+    assert graph.calls.count("take_back_failed") == 2
+
+    graph.calls.clear()
+    await _scan(service, graph)                          # done: nothing more is written
+    assert "update_node_fields_if_match" not in graph.calls
+
+
+@pytest.mark.asyncio
+async def test_a_retried_take_back_leaves_a_mark_a_later_strike_wrote() -> None:
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    _take_back_fails(graph)
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{_REFRESH}.log_refresh_failure"):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    graph.doc[CREDENTIALS_REVOKED_AT] = 1                # a sign-in cleared it, and a strike on the new credential wrote its own
+    graph.down = False
+    notify = await _scan(service, graph)
+    assert graph.doc[CREDENTIALS_REVOKED_AT] == 1
+    notify.assert_not_awaited()
+    graph.calls.clear()
+    await _scan(service, graph)
+    assert "update_node_fields_if_match" not in graph.calls

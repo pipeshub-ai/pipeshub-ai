@@ -4442,6 +4442,7 @@
       },
       "disabledSearchNotice": "此連接器中的記錄仍可搜尋，存取權限維持停用時的狀態。在 {{source}} 中對共用設定所做的變更，在重新啟用之前不會同步到 PipesHub。若要移除這些記錄，請刪除該連接器。",
       "disabledHiddenNotice": "在您重新啟用此連接器之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
+      "disabledForSaveHiddenNotice": "儲存期間，此連接器的記錄在 30 分鐘內仍可搜尋。如果之後仍處於關閉狀態，在您重新啟用之前，其記錄將從搜尋、聊天、Knowledge Hub 和 API 中隱藏。不會刪除任何內容。",
       "fullSync": {
         "disabledTooltip": "請先停止進行中的同步，再開始完整同步"
       },

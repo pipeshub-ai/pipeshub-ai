@@ -364,12 +364,10 @@ the auth middleware bound.
   instance is missing from the connector list but still holds its name: `DELETE /api/v1/connectors/<connector_id>` with the
   logged id starts its removal. The request's failure is on its own line.
   The same event, without `step`, is a connector or OAuth app route's catch-all (`op=create`, `auth_config`, `filters_sync`,
-  `config`, `rename`, `toggle`, `toggle_unhide`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
+  `config`, `rename`, `toggle`, `toggle_handoff`, `toggle_unhide`, `oauth_app_create`, `oauth_app_update`, `oauth_app_delete`, with `connector_id` or
   `connector_type`/`config_id`): `unavailable` (or `timeout` for a store that timed out) at WARNING for a store outage, and
   the request answers 503, except an `op=config` save that signs the connector out or tried to write an OAuth app, which answers
-  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text. `op=toggle_unhide`: a
-  turn on whose `appEnabled` was published but whose off markers could not be cleared, so the connector syncs with its
-  records still hidden; it answers 500, and turning the connector on again clears them.
+  500 (a retry would skip the sign-out); `internal` at ERROR for a bug; never the store's error text. `op=toggle_handoff`: a turn on whose `appEnabled` was published but whose record of it (`handedOffSeq`) could not be written, so a retried on cannot tell it from one still being published; it answers 500 even for a store outage, and turning the connector off and on again shows the records. `op=toggle_unhide`: a turn on whose `appEnabled` was published and recorded but whose off markers could not be cleared, so the connector syncs with its records still hidden; it answers 503 with `Retry-After` when the store could not answer and 500 otherwise, and turning the connector on again clears them (a retried on clears only after a recorded handoff of the connector's last toggle, so one that lands while another on is still publishing leaves the markers).
 
 ## Connector sync runs
 
@@ -822,7 +820,7 @@ refresh of one credential reads the same everywhere:
 | `credential_refresh.check_failed` | the failure's level; DEBUG when the attempt's `end` already logged it | as a failed `end` |
 | `credential_refresh.strike` | INFO | `strike` (`2/3`), `counted` (false: the rejected token was already rotated; MCP adds `reason`: `rotated`, `within_window`, `not_saved`), the cause's `error_class` and `oauth_error` |
 | `credential_refresh.deauthenticated` | WARNING | `reason` (`refresh_token_invalid`; MCP also `oauth_client_rejected`), `strikes`, `app_disabled_event` (connectors: `sent`, `direct_write`) |
-| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed`, `.revoked_mark_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone, and is a WARNING with `outcome=skipped reason=signed_in_again` when a sign-in cleared the revoked mark before the switch-off (the strike was for the old token); after `revoked_mark_failed` the connector is left signed in, so the next refresh scan strikes again; MCP adds `strike` |
+| `credential_refresh.not_scheduled`, `.deauthenticate_failed`, `.app_disabled_event_failed`, `.revoked_mark_failed` | WARNING, ERROR, by class | `reason` / failure fields; `deauthenticate_failed` has `reason=not_updated` when the write changed nothing, `not_found` when the record is gone, and is a WARNING with `outcome=skipped reason=signed_in_again` when a sign-in cleared the revoked mark before the switch-off (the strike was for the old token); `revoked_mark_failed` has two causes: when writing the strike's mark fails, the connector is left signed in, so the next refresh scan strikes again; when taking back the strike's own mark fails (a sign-in had replaced the rejected credential, also `deauthenticate_failed` `reason=signed_in_again`), no strike follows and a refresh never clears a mark, so each refresh scan of that process retries the take-back, only while the stored mark is still the one it wrote; a restart before one succeeds leaves the mark, and with `recordsWhenOff=hide` the records hide a day after it until a sign-in or a connection test clears it; MCP adds `strike` |
 | `credential_refresh.skipped` | WARNING | `outcome=skipped`, `reason` (`lock_wait_timeout`: another refresh of the same credential holds its lock) |
 | `oauth_token.field_ignored` | WARNING, at most once an hour per process | `field` (`refresh_token_expires_in`): a value that is not a number of seconds was dropped to none. Nothing reads it, so the token still works |
 

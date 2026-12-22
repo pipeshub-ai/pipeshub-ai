@@ -4365,6 +4365,7 @@
       },
       "disabledSearchNotice": "Datensätze aus diesem Konnektor bleiben durchsuchbar, mit den Zugriffsrechten, die sie beim Deaktivieren hatten. Änderungen an der Freigabe in {{source}} erreichen PipesHub erst, wenn Sie ihn wieder aktivieren. Um die Datensätze zu entfernen, löschen Sie den Konnektor.",
       "disabledHiddenNotice": "Datensätze dieses Connectors werden in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
+      "disabledForSaveHiddenNotice": "Datensätze dieses Connectors bleiben 30 Minuten lang durchsuchbar, während Sie speichern. Ist er danach noch deaktiviert, werden sie in Suche, Chat, Knowledge Hub und API ausgeblendet, bis Sie ihn wieder aktivieren. Es wird nichts gelöscht.",
       "fullSync": {
         "disabledTooltip": "Stoppen Sie die laufende Synchronisierung, bevor Sie eine vollständige Synchronisierung starten"
       },

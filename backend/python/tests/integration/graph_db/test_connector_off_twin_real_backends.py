@@ -16,6 +16,8 @@ from tests.integration.graph_db.connector_off_twin_support import (
     World,
     check_a_failed_mark_sends_no_app_disabled_event,
     check_a_failed_revoked_mark_is_struck_again,
+    check_a_failed_take_back_is_retried_by_the_scan,
+    check_a_retried_on_clears_only_after_a_recorded_handoff,
     check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in,
     check_admin_off_mark_is_compare_and_set,
     check_admin_off_then_policy_change,
@@ -100,3 +102,11 @@ async def test_a_failed_mark_sends_no_app_disabled_event(world: World) -> None:
 
 async def test_a_sign_in_between_the_mark_and_the_switch_off_keeps_it_signed_in(world: World) -> None:
     await check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in(world)
+
+
+async def test_a_failed_take_back_of_a_strikes_mark_is_retried_by_the_scan(world: World) -> None:
+    await check_a_failed_take_back_is_retried_by_the_scan(world)
+
+
+async def test_a_retried_on_clears_the_marker_only_after_a_recorded_handoff(world: World) -> None:
+    await check_a_retried_on_clears_only_after_a_recorded_handoff(world)

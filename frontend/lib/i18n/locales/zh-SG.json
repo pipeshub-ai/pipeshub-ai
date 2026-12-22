@@ -4442,6 +4442,7 @@
       },
       "disabledSearchNotice": "此连接器中的记录仍可搜索，访问权限保持禁用时的状态。在 {{source}} 中对共享设置所做的更改，在重新启用之前不会同步到 PipesHub。若要移除这些记录，请删除该连接器。",
       "disabledHiddenNotice": "在您重新启用此连接器之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
+      "disabledForSaveHiddenNotice": "保存期间，此连接器的记录在 30 分钟内仍可搜索。如果之后仍处于关闭状态，在您重新启用之前，其记录将从搜索、聊天、Knowledge Hub 和 API 中隐藏。不会删除任何内容。",
       "fullSync": {
         "disabledTooltip": "请先停止正在进行的同步，再开始完整同步"
       },

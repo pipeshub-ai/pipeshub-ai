@@ -9544,8 +9544,11 @@ async def _revert_toggle(
 ) -> bool:
     """Restore the pre-toggle state unless a newer write has landed since.
 
-    Given the number the toggle took, the revert takes the next one, so the
-    appDisabled the caller sends for it is not mistaken for a superseded one.
+    Given the number the toggle took, the revert takes the next one. A reverted on's
+    appDisabled, sent under it, is then not mistaken for a superseded one; a reverted
+    off's own appDisabled, which the broker may have taken before the publish raised,
+    is: applied late, it would stop the sync of a connector the revert put back on
+    and removed the off marker from.
 
     ``stored`` is the connector as stored before the toggle, not the API view,
     which leaves out fields the toggle writes (the admin-off marker).
@@ -9860,6 +9863,25 @@ async def _clear_off_markers(
         await notify_connector_permissions_changed(connector_id, org_id)
 
 
+async def _clear_off_markers_of_a_handed_off_on(
+    connector_registry: ConnectorRegistry, connector_id: str, stored: dict[str, Any], user_id: str, org_id: str, *,
+    is_admin: bool,
+) -> None:
+    """A turn-on of a connector already on, with an off marker left: the retry after an on whose appEnabled was published
+    but whose clear failed. Clears only when that handoff was recorded for the connector's last toggle, in the write's own
+    statement: an on whose publish is still out has not recorded it, and clearing then would show the records of a
+    connector its failed publish turns back off, and stamp a write its revert no longer matches. Not refused by the lock:
+    the sync that on started holds it, and clearing the markers changes nothing it reads."""
+    seq = stored.get(ConnectorStateKeys.TOGGLE_SEQ)
+    if seq is None or stored.get(ConnectorStateKeys.HANDED_OFF_SEQ) != seq:
+        return
+    await _clear_off_markers(
+        connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=[
+            Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, seq), Cond(ConnectorStateKeys.HANDED_OFF_SEQ, EQ, seq), Cond("isActive", IS_TRUE),
+        ],
+    )
+
+
 # The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
 @router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
 async def update_connector_records_when_off(
@@ -10062,11 +10084,7 @@ async def toggle_connector_instance(
                 _check_connector_not_locked(instance)
                 await _mark_admin_off(connector_registry, connector_id, user_id, org_id, is_admin=is_admin)
             if toggle_type == "sync" and target_status and _has_off_marker(stored):
-                # On already, with a marker left: the clear after an earlier on's event failed, and this is the admin's retry.
-                # Not refused by the lock: the sync that on started holds it, and clearing the markers changes nothing it reads.
-                await _clear_off_markers(
-                    connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=[Cond("isActive", IS_TRUE)],
-                )
+                await _clear_off_markers_of_a_handed_off_on(connector_registry, connector_id, stored, user_id, org_id, is_admin=is_admin)
             # Already in the requested state, e.g. a retry of a request that landed:
             # no write, no event, so no second sync or cleanup.
             logger.info(
@@ -10274,7 +10292,7 @@ async def toggle_connector_instance(
                     previous=not target_status,
                     written_at=success.get("updatedAtTimestamp") if isinstance(success, dict) else None,
                     logger=logger,
-                    toggle_seq=toggle_seq if target_status else None,
+                    toggle_seq=toggle_seq,
                 )
                 if reverted and any(marker in owner_updates for marker in _OFF_MARKERS):
                     await notify_connector_permissions_changed(connector_id, org_id)  # the marker is back as it was
@@ -10290,12 +10308,28 @@ async def toggle_connector_instance(
             # cleanup waits for a sync still running here, which appDisabled stops.
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
-            elif _has_off_marker(stored):
+            else:
                 # The handoff is published, so the records come back now and not before: a failed publish above left them
-                # hidden. Only while this on is the connector's last toggle, so a later off's marker is never cleared.
+                # hidden. Every on clears, not only one that read a marker: an off may have marked the connector while this
+                # on waited to start it. Only while this on is the connector's last toggle, so a later off's marker is never
+                # cleared.
                 kept_on = [Cond("isActive", IS_TRUE)]
                 if toggle_seq is not None:
                     kept_on.insert(0, Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, toggle_seq))
+                    try:
+                        # Recorded first, so a retried on can tell this finished handoff from one still being published.
+                        await connector_registry.update_connector_instance(
+                            connector_id=connector_id, updates={ConnectorStateKeys.HANDED_OFF_SEQ: toggle_seq}, user_id=user_id,
+                            org_id=org_id, is_admin=is_admin, raise_on_error=True, conditions=kept_on,
+                        )
+                    except Exception as e:
+                        log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_handoff", connector_id=connector_id)
+                        error = HTTPException(
+                            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                            detail="The connector is on, but its records are still hidden. Turn it off and on again to show them.",
+                        )
+                        error.retry_safe = False  # type: ignore[attr-defined]  # a retried on cannot clear them: it stays a 500
+                        raise error from e
                 try:
                     await _clear_off_markers(
                         connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=kept_on,

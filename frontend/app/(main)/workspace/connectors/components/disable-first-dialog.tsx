@@ -9,6 +9,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { useConnectorsStore } from '../store';
 import { ConnectorsApi } from '../api';
+import type { RecordsWhenOff } from '../types';
 import { localFsDesktopToast, readDesktopRefusal } from '../utils/local-fs-helpers';
 
 // ========================================
@@ -59,6 +60,9 @@ export interface DisableFirstDialogProps {
   /** The off is only to save a configuration change: the backend hides the connector's records only after 30 minutes. */
   forConfigSave?: boolean;
 
+  /** What the connector's records do while it is off. With `hide` and `forConfigSave`, the notice says they hide after 30 minutes. */
+  recordsWhenOff?: RecordsWhenOff;
+
   /**
    * Called immediately after the connector has been successfully disabled.
    * The parent is responsible for handling errors from this callback; any
@@ -95,6 +99,7 @@ export function DisableFirstDialog({
   actionLabel,
   disabledNoticeSource,
   forConfigSave = false,
+  recordsWhenOff,
   onProceed,
   container,
 }: DisableFirstDialogProps) {
@@ -194,7 +199,9 @@ export function DisableFirstDialog({
             size="2"
             style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-3)' }}
           >
-            {t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
+            {forConfigSave && recordsWhenOff === 'hide'
+              ? t('workspace.connectors.disabledForSaveHiddenNotice')
+              : t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
           </Text>
         ) : null}
 

@@ -4351,6 +4351,7 @@
       },
       "disabledSearchNotice": "Records from this connector stay searchable, with the access they had when you disabled it. Changes to sharing in {{source}} won't reach PipesHub until you enable it again. To remove the records, delete the connector.",
       "disabledHiddenNotice": "Records from this connector will be hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
+      "disabledForSaveHiddenNotice": "Records from this connector stay searchable for 30 minutes while you save. If it is still off after that, they are hidden from search, chat, the Knowledge Hub and the API until you enable it again. Nothing is deleted.",
       "fullSync": {
         "disabledTooltip": "Stop the running sync before starting a full sync"
       },
