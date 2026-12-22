@@ -13,7 +13,9 @@ A stream with no consumer group yet has nothing to be behind, so it is capped at
 whose every group is unread (no consumer has joined and the cursor is still ``0-0``), such as
 a group made only so another pool's backlog can be measured. A stream longer than
 ``alert_length``, or a group with no live consumer, logs a warning naming the
-group, so a stuck backlog is visible instead of lost. A stream read by a reader outside
+group, so a stuck backlog is visible instead of lost (a group that has read is named only once passes have found it
+without consumers for ``EMPTY_GROUP_GRACE_SECONDS``: a consumer that stops deletes itself, and a restart leaves the
+group empty for a moment). A stream read by a reader outside
 PipesHub may also carry an age limit (``external_stream_max_age_ms``): while no group reads
 it, entries older than the limit go as well. Groups are never deleted here (the janitor's
 ``streamGroups`` task removes abandoned ones).
@@ -46,6 +48,10 @@ DEFAULT_INTERVAL_SECONDS = 60.0
 DEFAULT_ALERT_LENGTH = 500_000
 LEADER_KEY = "redis_streams:retention:leader"
 _WARN_EVERY_SECONDS = 600.0
+# A group that has read is reported as having no consumers only once passes have found it empty for this long. A
+# consumer deletes itself when it stops, and a replica removes one that sat idle; a restart, a rolling update or a
+# consumer that reads again puts one back within seconds, so one empty pass says nothing about the group.
+EMPTY_GROUP_GRACE_SECONDS = DEFAULT_INTERVAL_SECONDS
 # One ``XTRIM ~`` removes at most its LIMIT, and a pass used to make one call per stream, so a stream acked faster than
 # LIMIT per interval grew without bound. A pass now repeats a stream's trim while it keeps hitting the cap.
 TRIM_LIMIT = 10_000
@@ -290,6 +296,9 @@ class StreamRetention:
         self._limit_unsupported = False
         self._minid_unsupported = False
         self._last_warned: dict[str, float] = {}
+        # (stream, group) -> when a pass first found the group without consumers, for the groups the last audit
+        # found so. Dropped at the start of every pass and rebuilt by its audit (see ``trim_once``).
+        self._empty_since: dict[tuple[str, str], float] = {}
 
     def _warn(self, key: str, message: str, *args: object, level: int = logging.WARNING) -> None:
         """Log at most once per ``_WARN_EVERY_SECONDS`` per key: a pass runs every minute."""
@@ -602,9 +611,14 @@ class StreamRetention:
         trim point only moves forward, ``XTRIM`` removes only entries below it and is idempotent, and every
         command the pass uses is still allowed at the cap. The lease is taken again once memory is freed."""
         self._behind = False
+        # Only the groups this pass finds empty are carried to the next one: a group that has a consumer again, or
+        # whose stream could not be read, starts over. Taken before anything can fail or return, so a pass that does
+        # not lead or that raises carries nothing.
+        empty_before, self._empty_since = self._empty_since, {}
         if await self._outcome() not in (LeaseOutcome.HELD, LeaseOutcome.MEMORY_CAPPED):
             return {}
         trimmed: dict[str, int] = {}
+        read_at = self._monotonic()  # when the groups are read: the audit runs after the trims, which may take long
         works = await self._round_one(list(streams), max_age_ms)
         await self._round(works, trimmed)
         # Round one is whole: a stream that ended its main trim on its own also gets its age trim (and the exact call
@@ -623,10 +637,20 @@ class StreamRetention:
             if isinstance(length, Exception):
                 self._skip(work.stream, length)
                 continue
-            self._audit(work.stream, work.plan.groups, work.plan.floors, int(length))
+            self._audit(work.stream, work.plan.groups, work.plan.floors, int(length), read_at, empty_before)
         return trimmed
 
-    def _audit(self, stream: str, groups: list[dict], floors: dict[str, str], length: int) -> None:
+    def _audit(
+        self,
+        stream: str,
+        groups: list[dict],
+        floors: dict[str, str],
+        length: int,
+        read_at: float,
+        empty_before: "Mapping[tuple[str, str], float]",
+    ) -> None:
+        """Warnings about one stream, from the reads of this pass. ``read_at``: when this pass read the groups.
+        ``empty_before``: when each group the pass before found without consumers was first found so."""
         over = length > self._alert_length
         if over:
             self._warn(
@@ -647,12 +671,19 @@ class StreamRetention:
                     name, stream, self._no_group_maxlen,
                 )
             elif int(_field(group, "consumers") or 0) == 0:
-                self._warn(
-                    f"dead:{stream}:{name}",
-                    "Consumer group %s on stream %s has no consumers; it holds back trimming "
-                    "(delete it manually if it is abandoned)",
-                    name, stream,
-                )
+                # The reads are one moment a minute. A consumer that stopped (it deletes itself) or was removed for
+                # being idle leaves the group empty until one reads again, so the group is named only when the pass
+                # before found it empty too, ``EMPTY_GROUP_GRACE_SECONDS`` or more ago. A group that never read had no
+                # consumer to lose, so it is named at once.
+                since = empty_before.get((stream, name), read_at)
+                self._empty_since[(stream, name)] = since
+                if self._unread(group, floors) or read_at - since >= EMPTY_GROUP_GRACE_SECONDS:
+                    self._warn(
+                        f"dead:{stream}:{name}",
+                        "Consumer group %s on stream %s has no consumers; it holds back trimming "
+                        "(delete it manually if it is abandoned)",
+                        name, stream,
+                    )
             elif over and floors[name] == lowest:
                 self._warn(
                     f"slow:{stream}:{name}",
