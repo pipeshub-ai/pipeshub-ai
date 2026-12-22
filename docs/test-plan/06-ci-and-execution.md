@@ -152,6 +152,7 @@ Lanes that call a real model run only where an operator supplies a key and opts 
 
 - Every lane uploads junit XML; the nightly summary lists failures by component (path → component via
   `data/components.json`).
-- `generated/inventory.md` is regenerated in the PR that adds or moves tests; `--check` fails a stale one (QA-35).
+- `generated/inventory.md` is regenerated in the PR that adds, moves or re-marks a test file; `--check` fails a stale one (QA-35).
+  It holds no counts, so adding a test to an existing file leaves it unchanged; `--check` prints the totals in the CI log.
 - The e2e lanes write one line per row: row id, stack, oracle expectation, observed route, card, outcome, effects,
   pass or fail, so a red row shows which factor combination broke.
