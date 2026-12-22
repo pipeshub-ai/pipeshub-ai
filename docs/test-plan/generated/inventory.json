@@ -8175,6 +8175,11 @@
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
      "level": "unit",
      "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
+     "level": "unit",
+     "markers": []
     }
    ]
   },
@@ -22186,6 +22191,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/components/message-area/__tests__/use-stream-fade.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/components/message-area/__tests__/ux1-approval-card.test.tsx",
      "level": "unit",
      "markers": []
@@ -22382,6 +22392,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -24098,6 +24113,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/drop-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/flow-layout.test.ts",
      "level": "unit",
      "markers": []
@@ -24124,6 +24144,11 @@
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/__tests__/model-display-name.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/__tests__/palette-resize.test.tsx",
      "level": "unit",
      "markers": []
     },
@@ -24918,6 +24943,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/workspace/connectors/components/__tests__/setup-form-skeletons.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/workspace/connectors/components/__tests__/vector-store-actions.test.tsx",
      "level": "unit",
      "markers": []
@@ -24989,11 +25019,6 @@
     },
     {
      "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/code-graph-status.test.tsx",
-     "level": "unit",
-     "markers": []
-    },
-    {
-     "path": "frontend/app/(main)/workspace/connectors/components/instance-panel/__tests__/last-run-summary.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -25884,6 +25909,11 @@
     },
     {
      "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/skill-resources-tab.test.tsx",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/workspace/skills/personal/components/__tests__/version-when.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -27115,6 +27145,11 @@
     },
     {
      "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-position.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/app/(main)/chat/components/message-area/response-tabs/citations/__tests__/citation-source-icon.test.tsx",
      "level": "unit",
      "markers": []
     },
