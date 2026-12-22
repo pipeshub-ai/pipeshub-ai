@@ -711,6 +711,19 @@ describe('MEM-V2-CIT-3b parked records and the switched-off group', () => {
     expect([...kv.map.keys()].some((k) => k.includes('/old/'))).to.equal(false);
   });
 
+  it('a failed retry keeps the latest park time, so a record parked again for newer content keeps its full TTL', async () => {
+    const kv = new MemKv();
+    const day = 86_400_000;
+    let now = 1_000;
+    const lot = new KeyValueParkedRecords(kv as never, () => now);
+    await lot.park('o1', 'r1');
+    now += 6 * day;
+    await lot.park('o1', 'r1'); // newer content indexed; its check failed and parked the record again
+    await lot.attempted('o1', (await lot.parked('o1', 10))[0]!);
+    now += day + 1; // past the first park's TTL, one day after the newer park
+    expect((await lot.parked('o1', 10)).map((r) => [r.recordId, r.parkedAt])).to.deep.equal([['r1', 1_000 + 6 * day]]);
+  });
+
   it('switched off, the citation-verify group is dropped on PostgreSQL, where it would keep collecting deliveries', async () => {
     const dropIdleGroup = sinon.stub().resolves(true);
     expect(await dropCitationVerifyGroup(MessageBrokerType.POSTGRES, () => ({ dropIdleGroup }))).to.equal(true);

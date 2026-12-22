@@ -72,7 +72,6 @@ export const PARKED_PER_PASS = 20;
 type CitedMemories = Pick<MemoryStore, 'citing' | 'citationsByIds'>;
 type OrgPredicate = (orgId: string) => Promise<boolean>;
 
-/** Records whose `recordIndexed` check kept failing, kept for the sweep to check again (never lost). */
 /** One parked record as read: the keys read for it, so a later park (a key of its own) is never taken with them. */
 export interface ParkedRecord {
   recordId: string;
@@ -81,6 +80,7 @@ export interface ParkedRecord {
   attemptedAt: number;
 }
 
+/** Records whose `recordIndexed` check kept failing, kept for the sweep to check again until `PARKED_TTL_MS` after the latest park. */
 export interface ParkedRecords {
   park(orgId: string, recordId: string): Promise<void>;
   /** The org's parked records, least recently attempted first (a record that keeps failing goes to the back). */
@@ -725,7 +725,8 @@ export class KeyValueParkedRecords implements ParkedRecords {
         attemptedAt,
       };
       record.keys.push(key);
-      record.parkedAt = Math.min(record.parkedAt, parkedAt);
+      // The latest park: a record parked again for newer content keeps its full TTL after a failed retry collapses its keys.
+      record.parkedAt = Math.max(record.parkedAt, parkedAt);
       record.attemptedAt = Math.max(record.attemptedAt, attemptedAt);
       records.set(recordId, record);
     }
