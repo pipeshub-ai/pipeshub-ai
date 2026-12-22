@@ -1887,7 +1887,7 @@ class QdrantService(IVectorDBService):
                 collection_name=collection_name,
                 payload=part,
                 key=parent,
-                points=FilterSelector(filter=qdrant_filter),
+                points=FilterSelector(filter=qdrant_filter if parent else QdrantUtils.payload_write_filter(qdrant_filter, part)),
                 wait=True,
             ))
 
