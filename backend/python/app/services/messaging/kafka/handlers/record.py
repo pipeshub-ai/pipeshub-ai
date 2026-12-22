@@ -877,9 +877,9 @@ class RecordEventHandler(BaseEventService):
             # FAILED is terminal, so this may have been the repo's last file:
             # without asking here, the repo waits for an unrelated change.
             await self._request_code_edge_build_if_repo_drained(record_id, record)
-            if orphaned:
-                # Its queued copies were parked behind it; the next one gets its turn.
-                await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
+            # Its queued copies were parked behind it, whether it was in flight or handed back QUEUED (a hand-back that
+            # reached the backstop): FAILED is terminal, so the next one gets its turn.
+            await self._trigger_next_queued_duplicate(record_id, record.get("virtualRecordId"))
         except Exception as e:
             self.logger.error(
                 "Error while marking record %s FAILED after its message was "

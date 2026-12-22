@@ -645,9 +645,12 @@ class PgMessagingConsumer(IMessagingConsumer):
                     # a parse slot, is given up on here with the reason the other brokers use, so what handles an abandoned
                     # message can tell it apart (a busy server, not a failing file).
                     timing.note(reason="backstop")
+                    # Dead-lettered first, on this claim: the handler released the record lease when it handed the message
+                    # back, so a claim that lapsed meanwhile may have handed the row to a consumer now running the record,
+                    # and the sink must not mark it FAILED under that consumer.
                     await self._abandon(
                         d, await self._parse_for_sink(d), backstop_give_up_reason(e, n, _handback_limit()),
-                        user_reason=getattr(e, "give_up_user_reason", None),
+                        claim_first=True, user_reason=getattr(e, "give_up_user_reason", None),
                     )
                     self._handbacks.pop(key, None)  # only once the message is settled: a failed settle keeps its count
                     return "failed"
@@ -930,10 +933,14 @@ class PgMessagingConsumer(IMessagingConsumer):
     ) -> None:
         _note_settled("dead_letter")
         if claim_first:
-            if not await self.queue.dead(self.config.group_id, d, reason):
+            with _queue_write("dead_letter_failed"):
+                dead = await self.queue.dead(self.config.group_id, d, reason)
+            if not dead:
+                timing.note(disposition="retry", reason="claim_lost")
                 self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
                 self.logger.info("Claim on %s was lost before it was dead-lettered; it belongs to another consumer", d.message_id)
                 return
+            timing.note(disposition="dead_letter")
             await notify_abandoned(
                 self.disposition_sink, self.logger, parsed, reason=reason, attempts=d.attempts, user_reason=user_reason
             )

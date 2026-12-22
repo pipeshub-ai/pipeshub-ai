@@ -267,6 +267,52 @@ async def test_a_give_up_queues_one_membership_repair_only_for_a_same_bytes_hand
     assert consumer.queue.dead.await_count == repairs_queued
 
 
+@pytest.mark.parametrize("still_claimed", [True, False])
+async def test_a_stall_given_up_at_the_backstop_is_dead_lettered_on_its_claim_before_the_record_is_marked(
+    monkeypatch: pytest.MonkeyPatch, still_claimed: bool
+) -> None:
+    """The handler released the record lease when it handed the download back, so a claim that lapsed may have handed
+    the row to a consumer now running the record: the dead-letter write is made first, on this claim, and only a
+    consumer that still held it tells the sink to mark the record FAILED."""
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.services.messaging.config import StreamMessage
+    from app.services.messaging.download_stall import DownloadStalledRequeue
+    from app.services.messaging.postgres.queue import Delivery
+
+    monkeypatch.setenv("PG_QUEUE_HANDBACK_LIMIT", "1")
+    order: list[str] = []
+
+    async def handler(_msg) -> bool:
+        raise DownloadStalledRequeue("r1: the download from the connector stalled")
+
+    async def dead(*_a, **_k) -> bool:
+        order.append("dead")
+        return still_claimed
+
+    async def marked(*_a, **_k) -> None:
+        order.append("sink")
+
+    consumer = PgMessagingConsumer(MagicMock(), CFG)
+    consumer.message_handler = handler
+    consumer.disposition_sink = MagicMock(on_message_abandoned=AsyncMock(side_effect=marked))
+    consumer._parse_for_sink = AsyncMock(
+        return_value=StreamMessage(eventType="newRecord", payload={"recordId": "r1", "orgId": "org-1"})
+    )
+    consumer.queue = MagicMock(dead=AsyncMock(side_effect=dead), ack=AsyncMock(), nack=AsyncMock())
+    value = json.dumps({"eventType": "newRecord", "payload": {"recordId": "r1"}, "requestId": "req-1", "orgId": "org-1"})
+    delivery = Delivery(topic="t", message_id=1, attempts=1, value=value, key=None)
+
+    await consumer._settle(delivery)  # the first hand-back: below the limit
+    assert order == []
+    await consumer._settle(delivery)  # the second: past it
+
+    assert order == (["dead", "sink"] if still_claimed else ["dead"])
+    if still_claimed:
+        assert consumer.disposition_sink.on_message_abandoned.await_args.kwargs["user_reason"] is not None
+
+
 async def test_a_delivery_whose_record_lease_is_not_renewed_is_cancelled_and_redone() -> None:
     """The heartbeat used to ignore the result of renewing: a delivery whose lease lapsed went on writing."""
     from app.services.messaging.postgres.consumer import RecordHeld
