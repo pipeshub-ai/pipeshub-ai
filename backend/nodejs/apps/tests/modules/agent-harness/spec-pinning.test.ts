@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import { runInputSchema } from '../../../src/modules/agent-harness/transport/schemas';
 import sinon from 'sinon';
 import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapters/in-memory-execution-store';
 import { InMemoryPayloadStore } from '../../../src/modules/agent-harness/adapters/in-memory-journal-store';
@@ -174,6 +175,29 @@ describe('RunSpec resolution (P1.2)', () => {
       const narrowed = subject({ input: { tools: ['mcp_github_list_prs'] } });
       expect(toolIds(narrowed)).to.deep.equal(['mcp@mcp-9/list_prs']);
       expect(pipeshub(narrowed)['mcp']).to.have.length(1);
+    });
+
+    it('the Actions and MCP servers switches leave out their tools, whatever tools names', () => {
+      const caps = (actions: boolean, mcpServers: boolean) => ({
+        internalSearch: true,
+        webSearch: true,
+        actions,
+        mcpServers,
+      });
+      const named = ['jira.search_issues', 'mcp_github_list_prs', 'web_search'];
+      expect(
+        toolIds(subject({ input: { agentCapabilities: caps(false, true) } })),
+      ).to.deep.equal(['mcp@mcp-9/list_prs', 'web@serper/web_search']);
+      expect(
+        toolIds(subject({ input: { tools: named, agentCapabilities: caps(false, true) } })),
+      ).to.deep.equal(['mcp@mcp-9/list_prs', 'web@serper/web_search']);
+      const mcpOff = subject({ input: { tools: named, agentCapabilities: caps(true, false) } });
+      expect(toolIds(mcpOff)).to.deep.equal(['jira@inst-42/search_issues', 'web@serper/web_search']);
+      expect(pipeshub(mcpOff)['mcp']).to.deep.equal([]);
+      // On is the default, never a grant: the definition still bounds what a run gets.
+      expect(toolIds(subject({ input: { agentCapabilities: caps(true, true) } }))).to.deep.equal(
+        toolIds(subject()),
+      );
     });
 
     it('web search follows tools and agentCapabilities, never the other way', () => {
@@ -728,5 +752,21 @@ describe('spec pinning through ExecutionService', () => {
       expect(error).to.be.instanceOf(HarnessForbiddenError);
     }
     expect(store.dispatches).to.have.length(0);
+  });
+});
+
+describe('agentCapabilities on a durable run input', () => {
+  const base = { query: 'q' };
+  it('carries the Actions and MCP servers switches', () => {
+    const caps = { internalSearch: true, webSearch: true, actions: false, mcpServers: false };
+    const parsed = runInputSchema.safeParse({ ...base, agentCapabilities: caps });
+    expect(parsed.success).to.equal(true);
+    if (parsed.success) expect(parsed.data.agentCapabilities).to.deep.equal(caps);
+  });
+
+  it('still refuses a key it does not know, and a switch that is not a boolean', () => {
+    const caps = { internalSearch: true, webSearch: true };
+    expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, extraTools: true } }).success).to.equal(false);
+    expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, actions: 'off' } }).success).to.equal(false);
   });
 });

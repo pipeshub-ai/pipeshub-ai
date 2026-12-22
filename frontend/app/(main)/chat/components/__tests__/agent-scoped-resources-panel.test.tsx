@@ -134,3 +134,19 @@ describe('Agent chat MCP tab', () => {
     expect(screen.getAllByRole('img', { name: 'atlassian icon' })).toHaveLength(2);
   });
 });
+
+describe('Agent chat Actions and MCP tabs follow the "+" menu switches', () => {
+  it('turns a tab off while its group is switched off for this agent', () => {
+    useChatStore.setState({ scopedAgentCapabilities: { 'agent-1': { internalSearch: true, webSearch: true, mcpServers: false } } });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(false);
+  });
+
+  it('keeps both tabs on by default', () => {
+    useChatStore.setState({ scopedAgentCapabilities: {} });
+    renderPanel();
+    expect(screen.getByRole('tab', { name: 'MCP' }).hasAttribute('disabled')).toBe(false);
+    expect(screen.getByRole('tab', { name: 'Actions' }).hasAttribute('disabled')).toBe(false);
+  });
+});

@@ -1841,7 +1841,11 @@
       "newHarnessAgentNeeds": "此代理程式需要新版代理程式執行框架",
       "newHarnessNewChats": "適用於新聊天",
       "newHarnessPaused": "你的組織已暫停新的 agent harness 執行。恢復之前，聊天使用經典聊天。",
-      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天"
+      "newHarnessPausedHint": "暫時暫停：聊天使用經典聊天",
+      "actions": "動作",
+      "actionsTooltip": "動作：允許智慧代理在已連線的應用程式中執行動作",
+      "mcpServers": "MCP 伺服器",
+      "mcpServersTooltip": "MCP 伺服器：允許智慧代理使用其 MCP 伺服器中的工具"
     },
     "resizePanels": "調整對話與預覽面板大小",
     "steering": {

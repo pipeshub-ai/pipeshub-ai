@@ -10,13 +10,17 @@ import { DEFAULT_AGENT_CAPABILITIES } from '@/chat/types';
 import type { HarnessSwitchLock } from '@/chat/assistant-harness';
 import type { TurnGateKey, TurnGatesChoice } from '@/chat/run-gates';
 
+/** Whether the "+" menu holds a filter the person chose: a search switch off, or actions or MCP servers off. */
 export function hasNonDefaultSearchCapabilities(
   internalSearch: boolean,
   webSearch: boolean,
+  tools?: { actions?: boolean; mcpServers?: boolean },
 ): boolean {
   return (
     internalSearch !== DEFAULT_AGENT_CAPABILITIES.internalSearch ||
-    webSearch !== DEFAULT_AGENT_CAPABILITIES.webSearch
+    webSearch !== DEFAULT_AGENT_CAPABILITIES.webSearch ||
+    tools?.actions === false ||
+    tools?.mcpServers === false
   );
 }
 
@@ -68,12 +72,28 @@ export interface PlusMenuCapabilities {
    * person chose, so it does not mark the + button as filtered.
    */
   webSearchNotSetUp?: boolean;
+  /**
+   * The Actions and MCP servers switches: shown only where the chat can use the agent's tools. `available: false`
+   * means the agent has none attached, so the switch is disabled.
+   */
+  tools?: ToolSwitches;
   /** The "New agent harness" switch (CTL-7); absent where the org's agent harness is off. */
   harness?: HarnessSwitch;
   /** "Work on a repository" (WP-26); absent where the chat is not on the agent harness or not the viewer's. */
   repository?: RepositoryMenuEntry;
   /** This message's run gates (G-03..G-05); absent where the chat is not on the agent harness or not the viewer's. */
   gates?: GatesMenuEntry;
+}
+
+export interface ToolSwitch {
+  on: boolean;
+  available: boolean;
+  onToggle: (on: boolean) => void;
+}
+
+export interface ToolSwitches {
+  actions: ToolSwitch;
+  mcpServers: ToolSwitch;
 }
 
 export interface GatesMenuEntry {
@@ -311,6 +331,7 @@ export function PlusMenuContent({
   onToggleWebSearch,
   agentHasInternalSearch,
   agentHasWebSearch,
+  tools,
   harness,
   repository,
   gates,
@@ -348,6 +369,30 @@ export function PlusMenuContent({
         disabledTooltip={notConfiguredLabel}
         onCheckedChange={onToggleWebSearch}
       />
+      {tools ? (
+        <>
+          <PlusMenuToggleRow
+            label={t('chat.agentCapabilities.actions', { defaultValue: 'Actions' })}
+            checked={tools.actions.on}
+            disabled={!tools.actions.available}
+            disabledTooltip={notConfiguredLabel}
+            tooltip={t('chat.agentCapabilities.actionsTooltip', {
+              defaultValue: 'Actions: let the agent act in its connected apps',
+            })}
+            onCheckedChange={tools.actions.onToggle}
+          />
+          <PlusMenuToggleRow
+            label={t('chat.agentCapabilities.mcpServers', { defaultValue: 'MCP servers' })}
+            checked={tools.mcpServers.on}
+            disabled={!tools.mcpServers.available}
+            disabledTooltip={notConfiguredLabel}
+            tooltip={t('chat.agentCapabilities.mcpServersTooltip', {
+              defaultValue: 'MCP servers: let the agent use tools from its MCP servers',
+            })}
+            onCheckedChange={tools.mcpServers.onToggle}
+          />
+        </>
+      ) : null}
       {gates ? <GatesRows {...gates} /> : null}
       {harness ? <HarnessSwitchRow {...harness} /> : null}
     </Flex>
@@ -406,6 +451,10 @@ export function PlusMenuButton({
   const showFilterBadge = hasNonDefaultSearchCapabilities(
     capabilities.internalSearch,
     capabilities.webSearch || Boolean(capabilities.webSearchNotSetUp),
+    capabilities.tools && {
+      actions: capabilities.tools.actions.on || !capabilities.tools.actions.available,
+      mcpServers: capabilities.tools.mcpServers.on || !capabilities.tools.mcpServers.available,
+    },
   );
   return (
     <Popover.Root open={open} onOpenChange={onOpenChange}>

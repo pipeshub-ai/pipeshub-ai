@@ -1895,7 +1895,11 @@
       "newHarnessAgentNeeds": "Tento agent potřebuje nový harness agenta",
       "newHarnessNewChats": "Platí pro nové chaty",
       "newHarnessPaused": "Nové běhy agent harness jsou pro vaši organizaci pozastaveny. Do jejich obnovení chaty používají klasický chat.",
-      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat"
+      "newHarnessPausedHint": "Zatím pozastaveno: chaty používají klasický chat",
+      "actions": "Akce",
+      "actionsTooltip": "Akce: agent může jednat v připojených aplikacích",
+      "mcpServers": "MCP servery",
+      "mcpServersTooltip": "MCP servery: agent může používat nástroje ze svých MCP serverů"
     },
     "resizePanels": "Změnit velikost panelů chatu a náhledu",
     "sendMessage": "Odeslat zprávu",

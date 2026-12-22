@@ -344,7 +344,41 @@ def _parse_agent_capabilities(raw: dict[str, Any] | None) -> AgentCapabilities:
         internal_search=bool(raw.get("internalSearch", True)),
         web_search=bool(raw.get("webSearch", True)),
         deep_search=bool(raw.get("deepSearch", False)),
+        actions=bool(raw.get("actions", True)),
+        mcp_servers=bool(raw.get("mcpServers", True)),
     )
+
+
+def _turn_tool_attachments(
+    agent: dict[str, Any],
+    caps: AgentCapabilities,
+    *,
+    actions_enabled: bool,
+    mcp_enabled: bool,
+    tools: list[str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """The toolsets, MCP servers and API toolset operations a turn may load.
+
+    Each source passes three gates, and every gate only removes: the org's flag
+    (`ENABLE_ACTIONS`, `ENABLE_MCP`), the turn's switch (`agentCapabilities.actions`,
+    `.mcpServers`), then the turn's `tools` selection (None keeps everything attached).
+    Nothing a request sends can add a tool the agent does not have attached.
+    """
+    use_actions = actions_enabled and caps.actions
+    toolsets = agent.get("toolsets", []) if use_actions else []
+    if tools is not None:
+        wanted = set(tools)
+        narrowed = []
+        for toolset in toolsets:
+            kept = [tool for tool in toolset.get("tools", []) if tool.get("fullName") in wanted]
+            if kept:
+                narrowed.append({**toolset, "tools": kept})
+        toolsets = narrowed
+    mcp_servers = _mcp_servers_for_chat(
+        agent.get("mcpServers") or [], set(tools) if tools is not None else None,
+    ) if mcp_enabled and caps.mcp_servers else []
+    api_tools = _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], tools) if use_actions else []
+    return toolsets, mcp_servers, api_tools
 
 # ============================================================================
 # Request Models
@@ -3630,40 +3664,16 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
 
                     actions_enabled = await is_actions_enabled(config_service)
-                agent_toolsets = agent.get("toolsets", []) if actions_enabled else []
-
-                # `agent_toolsets` was already resolved above behind the ENABLE_ACTIONS
-                # gate — do not re-read it from the agent here, or the gate is lost.
-                if chat_query.tools is not None:
-                    enabled_tools_set = set(chat_query.tools)
-                    filtered_toolsets = []
-                    for toolset in agent_toolsets:
-                        toolset_copy = dict(toolset)
-                        filtered_tools = [
-                            tool for tool in toolset.get("tools", [])
-                            if tool.get("fullName") in enabled_tools_set
-                        ]
-                        if filtered_tools:
-                            toolset_copy["tools"] = filtered_tools
-                            filtered_toolsets.append(toolset_copy)
-                    agent_toolsets = filtered_toolsets
-
-                # Get and filter attached MCP servers — same `chat_query.tools` filter,
-                # applied to MCP tool `fullName`s (mirrors the toolset filter above).
-                # Runs for BOTH custom agents (`agent.mcpServers` from the graph) and the
-                # assistant/placeholder agent (`agent.mcpServers` from
-                # `get_authenticated_mcp_servers`, populated in `get_assistant_agent`).
-                # Gated on the `ENABLE_MCP` platform flag: when disabled, this is forced
-                # empty so the "LOAD MCP SERVER CONFIGS" block below becomes a no-op and
-                # no MCP tool ever reaches the agent loop, regardless of what's attached.
                 if mcp_enabled is None:
                     from app.agents.mcp.service import is_mcp_enabled
 
                     mcp_enabled = await is_mcp_enabled(config_service)
-                agent_mcp_servers = _mcp_servers_for_chat(
-                    agent.get("mcpServers") or [],
-                    set(chat_query.tools) if chat_query.tools is not None else None,
-                ) if mcp_enabled else []
+                # The org's flags, this turn's Actions / MCP servers switches and its `tools`
+                # selection, in that order; the loaders below only see what passes all three.
+                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
+                agent_toolsets, agent_mcp_servers, turn_api_toolset_tools = _turn_tool_attachments(
+                    agent, caps, actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, tools=chat_query.tools,
+                )
 
                 # ============================================================================
                 # LOAD TOOLSET CONFIGS (SECURITY-CRITICAL)
@@ -3769,7 +3779,6 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     )
                     yield _stream_error_frame(protocol, SCOPE_NOT_READY_MESSAGE, code="code_vector_scope_not_ready")
                     return
-                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 try:
                     filters = await _resolve_turn_filters(
                         agent_id=agent_id,
@@ -3967,7 +3976,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "toolsets": agent_toolsets,
                     "mcpServers": agent_mcp_servers,
                     "mcpServerConfigs": mcp_server_configs,
-                    "apiToolsetTools": _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], chat_query.tools),
+                    "apiToolsetTools": turn_api_toolset_tools,
                     "knowledge": agent_knowledge,
                     # What the request itself picked: in a turn others read, the only sources a prompt may name.
                     "pickedSourceIds": picked_source_ids(chat_query.filters, filters),

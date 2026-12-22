@@ -13659,6 +13659,20 @@ components:
           type: boolean
           default: false
           description: Whether the agent may use deeper, higher-latency retrieval for this turn.
+        actions:
+          type: boolean
+          default: true
+          description: |
+            Whether the agent may use its attached actions (toolsets, including API toolsets) for
+            this turn. `false` leaves out every action tool, whatever `tools` lists. `true` only
+            keeps what the agent has attached and the organization allows; it never adds a tool.
+        mcpServers:
+          type: boolean
+          default: true
+          description: |
+            Whether the agent may use tools from its attached MCP servers for this turn. `false`
+            leaves out every MCP tool, whatever `tools` lists. `true` only keeps what the agent has
+            attached and the organization allows; it never adds a tool.
     Filters:
       type: object
       nullable: true
@@ -14320,6 +14334,8 @@ components:
             request. When omitted the agent may use any configured tool. Applicable
             only when `chatMode` is `agent`. Web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
+            `agentCapabilities.actions` and `agentCapabilities.mcpServers` set to
+            `false` leave out every action or MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string
@@ -15083,7 +15099,9 @@ components:
             Regenerating a named agent's message (`AgentRegenerateRequest`),
             a list that leaves out `web_search` turns off the agent's web
             search for the turn, even when `agentCapabilities.webSearch` is
-            true.
+            true. `agentCapabilities.actions` and `agentCapabilities.mcpServers`
+            set to `false` leave out every action or MCP tool, whatever this
+            list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string

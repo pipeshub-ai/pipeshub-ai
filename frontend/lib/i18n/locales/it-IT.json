@@ -1869,7 +1869,11 @@
       "newHarnessAgentNeeds": "Questo agente richiede il nuovo harness degli agenti",
       "newHarnessNewChats": "Si applica alle nuove chat",
       "newHarnessPaused": "Le esecuzioni del nuovo harness degli agenti sono sospese per la tua organizzazione. Le chat usano la chat classica finché non riprendono.",
-      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica"
+      "newHarnessPausedHint": "Sospeso per ora: le chat usano la chat classica",
+      "actions": "Azioni",
+      "actionsTooltip": "Azioni: l'agente può agire nelle sue app collegate",
+      "mcpServers": "Server MCP",
+      "mcpServersTooltip": "Server MCP: l'agente può usare gli strumenti dei suoi server MCP"
     },
     "resizePanels": "Ridimensiona i pannelli di chat e anteprima",
     "sendMessage": "Invia messaggio",

@@ -1841,7 +1841,11 @@
       "newHarnessAgentNeeds": "이 에이전트에는 새 에이전트 하네스가 필요합니다",
       "newHarnessNewChats": "새 채팅에 적용됩니다",
       "newHarnessPaused": "조직의 새 agent harness 실행이 일시 중지되었습니다. 재개될 때까지 채팅은 클래식 채팅을 사용합니다.",
-      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다"
+      "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다",
+      "actions": "액션",
+      "actionsTooltip": "액션: 에이전트가 연결된 앱에서 작업을 수행할 수 있습니다",
+      "mcpServers": "MCP 서버",
+      "mcpServersTooltip": "MCP 서버: 에이전트가 MCP 서버의 도구를 사용할 수 있습니다"
     },
     "resizePanels": "채팅 및 미리보기 패널 크기 조정",
     "steering": {

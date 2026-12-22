@@ -542,6 +542,81 @@ class TestChatStreamMcpServers:
         assert error["details"]["agentId"] == "sa"
 
 
+class TestChatStreamToolSwitches:
+    """The composer's Actions and MCP servers switches (`agentCapabilities.actions`, `.mcpServers`):
+    off keeps that source away from the run, whatever `tools` names; on never adds one the org or agent lacks."""
+
+    def _with_both(self, graph: InMemoryGraph, agent: str) -> None:
+        TestChatStreamToolsets()._with_toolset(graph, agent)
+        TestChatStreamMcpServers()._attach(graph, agent)
+
+    @staticmethod
+    def _config(*, actions: bool = True, mcp: bool = True, toolset_connected: bool = True) -> FakeConfigService:
+        from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+
+        records: dict[str, Any] = {
+            "/services/mcp/instances/inst-m": TestChatStreamMcpServers._instance(),
+            "/services/mcp/credentials/inst-m/u-alice": {"isAuthenticated": True},
+        }
+        if toolset_connected:
+            records["/services/toolsets/inst-1/u-alice"] = {"isAuthenticated": True}
+        records = owned_toolsets(records, org_id="org") if toolset_connected else records
+        return FakeConfigService({
+            PLATFORM_SETTINGS_KEY: {"featureFlags": {"ENABLE_ACTIONS": actions, "ENABLE_MCP": mcp}}, **records,
+        })
+
+    def _run(self, graph: InMemoryGraph, loop: FakeLoop, body: dict, **config: bool) -> dict:
+        self._with_both(graph, "private")
+        c, _ = make_client(graph, self._config(**config))
+        response = _stream(c, "private", "alice", {"query": "hi", **body})
+        assert response.status_code == 200
+        (call,) = loop.calls
+        return call["query_info"]
+
+    def test_both_on_by_default_keeps_both(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {})
+        assert [t["instanceId"] for t in query_info["toolsets"]] == ["inst-1"]
+        assert [s["instanceId"] for s in query_info["mcpServers"]] == ["inst-m"]
+
+    def test_actions_off_drops_the_toolsets_and_their_credentials_only(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {"agentCapabilities": {"actions": False}})
+        assert query_info["toolsets"] == []
+        assert query_info["toolsetConfigs"] == {}
+        assert query_info["apiToolsetTools"] == []
+        assert [s["instanceId"] for s in query_info["mcpServers"]] == ["inst-m"]
+
+    def test_actions_off_wins_over_a_tool_list_that_names_them(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {"tools": ["jira.search"], "agentCapabilities": {"actions": False}})
+        assert query_info["toolsets"] == []
+
+    def test_mcp_off_drops_the_servers_and_their_credentials_only(self, graph, loop) -> None:
+        query_info = self._run(graph, loop, {"agentCapabilities": {"mcpServers": False}})
+        assert query_info["mcpServers"] == []
+        assert query_info["mcpServerConfigs"] == {}
+        assert [t["instanceId"] for t in query_info["toolsets"]] == ["inst-1"]
+
+    def test_a_toolset_switched_off_does_not_stop_the_run_for_missing_credentials(self, graph, loop) -> None:
+        # Not connected: with Actions on this run would stop (`toolset_config_missing`).
+        query_info = self._run(graph, loop, {"agentCapabilities": {"actions": False}}, toolset_connected=False)
+        assert query_info["toolsets"] == []
+
+    def test_switches_on_cannot_turn_on_what_the_org_switched_off(self, graph, loop) -> None:
+        query_info = self._run(
+            graph, loop, {"agentCapabilities": {"actions": True, "mcpServers": True}}, actions=False, mcp=False,
+        )
+        assert query_info["toolsets"] == []
+        assert query_info["mcpServers"] == []
+
+    def test_a_tool_list_naming_tools_the_agent_lacks_adds_nothing(self, graph, loop) -> None:
+        # Guessed names: another toolset instance's tool, and an MCP tool of a server this agent doesn't have.
+        query_info = self._run(graph, loop, {
+            "tools": ["inst-other.jira.search", "mcp_slack_post_message"],
+            "agentCapabilities": {"actions": True, "mcpServers": True},
+        })
+        assert query_info["toolsets"] == []
+        assert query_info["mcpServers"] == []
+
+
 class TestChatStreamProject:
     def test_the_project_its_instructions_came_from_reaches_the_run(self, graph, loop) -> None:
         c, _ = make_client(graph)

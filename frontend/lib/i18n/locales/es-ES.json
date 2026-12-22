@@ -1851,7 +1851,11 @@
       "newHarnessAgentNeeds": "Este agente necesita el nuevo harness de agentes",
       "newHarnessNewChats": "Se aplica a los chats nuevos",
       "newHarnessPaused": "Las nuevas ejecuciones del agent harness están en pausa para tu organización. Los chats usan el chat clásico hasta que se reanuden.",
-      "newHarnessPausedHint": "En pausa por ahora: los chats usan el chat clásico"
+      "newHarnessPausedHint": "En pausa por ahora: los chats usan el chat clásico",
+      "actions": "Acciones",
+      "actionsTooltip": "Acciones: el agente puede actuar en sus aplicaciones conectadas",
+      "mcpServers": "Servidores MCP",
+      "mcpServersTooltip": "Servidores MCP: el agente puede usar herramientas de sus servidores MCP"
     },
     "resizePanels": "Redimensionar los paneles de chat y vista previa",
     "steering": {

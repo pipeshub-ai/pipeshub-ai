@@ -57,6 +57,9 @@ function lsGetAgentCapabilities(agentId?: string): AgentCapabilities {
     return {
       internalSearch: typeof parsed.internalSearch === 'boolean' ? parsed.internalSearch : true,
       webSearch: typeof parsed.webSearch === 'boolean' ? parsed.webSearch : true,
+      // Saved before these switches existed: absent, so on.
+      ...(typeof parsed.actions === 'boolean' ? { actions: parsed.actions } : {}),
+      ...(typeof parsed.mcpServers === 'boolean' ? { mcpServers: parsed.mcpServers } : {}),
     };
   } catch {
     return { ...DEFAULT_AGENT_CAPABILITIES };

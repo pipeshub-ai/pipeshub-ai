@@ -463,6 +463,10 @@ export interface ChatCollectionAttachment {
 export interface AgentCapabilities {
   internalSearch: boolean;
   webSearch: boolean;
+  /** The agent's attached actions (toolsets) for this chat; absent means on. The server enforces it. */
+  actions?: boolean;
+  /** The agent's attached MCP servers for this chat; absent means on. The server enforces it. */
+  mcpServers?: boolean;
 }
 
 /** Default capabilities — both search modes enabled. */
@@ -1402,7 +1406,7 @@ export interface SandboxCommandRequest {
   modelProvider?: string;
   modelFriendlyName?: string;
   tools?: string[];
-  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean };
+  agentCapabilities?: { internalSearch: boolean; webSearch: boolean; deepSearch?: boolean; actions?: boolean; mcpServers?: boolean };
 }
 
 /** What `/sandbox` shows (SLASH3 §3.6): composed by the server without starting a sandbox. */

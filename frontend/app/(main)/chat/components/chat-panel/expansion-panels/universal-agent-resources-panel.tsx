@@ -529,9 +529,16 @@ export function UniversalAgentResourcesPanel({
 
   // When internalSearch is turned off, snap tab to 'actions' if currently on a disabled tab.
   const internalSearchEnabled = agentCapabilities.internalSearch;
+  // The "+" menu's Actions / MCP servers switches turn their tab off the same way.
+  const actionsOn = agentCapabilities.actions !== false;
+  const mcpServersOn = agentCapabilities.mcpServers !== false;
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections', 'extra'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections', 'extra'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions'] as TabValue[]) : []),
+      ...(!mcpServersOn ? (['mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn, mcpServersOn]
   );
   const hasExtraTab = extraTab !== null;
   const hiddenTabs = useMemo<TabValue[]>(

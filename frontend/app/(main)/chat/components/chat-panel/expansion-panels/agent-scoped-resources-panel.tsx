@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ConnectorIcon, resolveConnectorType } from '@/app/components/ui/ConnectorIcon';
-import { useChatStore, type ScopedRowSource } from '@/chat/store';
+import { projectCapabilitiesKey, useChatStore, type ScopedRowSource } from '@/chat/store';
 import { bareToolFullName } from '@/chat/tool-groups';
 import { McpServerIcon } from '@/app/(main)/workspace/mcp-servers/components';
 import {
@@ -38,7 +38,7 @@ import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
 import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
 import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
-import type { ChatKnowledgeFilters } from '@/chat/types';
+import type { AgentCapabilities, ChatKnowledgeFilters } from '@/chat/types';
 
 type ExpansionViewMode = 'inline' | 'overlay';
 
@@ -203,7 +203,7 @@ function connectorIconHint(row: { connectorKind?: string; label: string }): stri
 }
 
 /** Stable fallback so the Zustand selector always returns the same reference when no scoped caps exist. */
-const DEFAULT_AGENT_CAPS = { internalSearch: true, webSearch: true } as const;
+const DEFAULT_AGENT_CAPS: AgentCapabilities = { internalSearch: true, webSearch: true };
 const EMPTY_STRINGS: string[] = [];
 const EMPTY_ROWS: never[] = [];
 const EMPTY_KNOWLEDGE = { apps: EMPTY_STRINGS, kb: EMPTY_STRINGS };
@@ -240,6 +240,9 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
   );
 
   const projectScope = useChatStore((s) => s.projectScope);
+  const projectCaps = useChatStore((s) =>
+    s.projectScope ? s.scopedAgentCapabilities[projectCapabilitiesKey(s.projectScope.projectId)] : undefined
+  );
   const projectKnowledgeScope = useChatStore((s) => s.projectKnowledgeScope);
   const projectSelectedTools = useChatStore((s) => s.projectStreamTools);
   const setProjectKnowledgeScope = useChatStore((s) => s.setProjectKnowledgeScope);
@@ -265,6 +268,8 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
       setTools: setProjectStreamTools,
       getToolCatalog: getProjectToolCatalog,
       internalSearchEnabled: hasAnyFilter(defaults) || Boolean(projectScope?.linkedKnowledgeBaseId),
+      actionsOn: projectCaps?.actions !== false,
+      mcpServersOn: projectCaps?.mcpServers !== false,
     };
   }
 
@@ -281,6 +286,8 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
     setTools: setAgentStreamTools,
     getToolCatalog: getAgentToolCatalog,
     internalSearchEnabled: agentHasInternalSearch ? scopedCaps.internalSearch : false,
+    actionsOn: scopedCaps.actions !== false,
+    mcpServersOn: scopedCaps.mcpServers !== false,
   };
 }
 
@@ -430,6 +437,8 @@ export function AgentScopedResourcesPanel({
     setTools,
     getToolCatalog,
     internalSearchEnabled,
+    actionsOn,
+    mcpServersOn,
   } = useScopedResourceSource(source);
 
   const copy = useMemo(
@@ -585,9 +594,14 @@ export function AgentScopedResourcesPanel({
     setTools(null);
   }, [setScope, setTools]);
 
+  // The "+" menu's Actions / MCP servers switches turn their tab off the same way.
   const disabledTabs = useMemo<TabValue[]>(
-    () => (!internalSearchEnabled ? ['connectors', 'collections'] : []),
-    [internalSearchEnabled]
+    () => [
+      ...(!internalSearchEnabled ? (['connectors', 'collections'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions'] as TabValue[]) : []),
+      ...(!mcpServersOn ? (['mcp'] as TabValue[]) : []),
+    ],
+    [internalSearchEnabled, actionsOn, mcpServersOn]
   );
   const hiddenTabs = useMemo<TabValue[]>(
     () => [
