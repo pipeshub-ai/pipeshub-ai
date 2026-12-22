@@ -753,6 +753,15 @@ def logger():
 
 
 @pytest.fixture
+def container_filter_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches may take the container filter, as with ``SEARCH_CONTAINER_FILTER=on``: what the tests of that
+    path describe. It is off by default, and read once at import, so the module constant is patched."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", True)
+
+
+@pytest.fixture
 def mock_graph_provider():
     """Mock IGraphDBProvider with common async methods."""
     from app.services.graph_db.interface.graph_db_provider import (

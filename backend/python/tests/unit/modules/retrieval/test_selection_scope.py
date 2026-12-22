@@ -425,6 +425,7 @@ def _select(graph, *, readable=(), groups=(), records=(), apps=None) -> None:
 
 
 class TestSearchInsideASelection:
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_the_permission_query_sees_only_the_apps_the_selection_touches(
         self, retrieval_service, mock_graph_provider, mock_vector_db_service,
@@ -518,6 +519,7 @@ class TestSearchInsideASelection:
 
         assert result["status"] == Status.SELECTION_NOT_READY.value
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_app_only_request_asks_nothing_about_a_selection(
         self, retrieval_service, mock_graph_provider,

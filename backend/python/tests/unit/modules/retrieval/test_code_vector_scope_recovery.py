@@ -67,6 +67,7 @@ async def test_a_not_ready_record_id_retry_refuses_the_search_instead_of_keeping
     assert response["status"] == "code_vector_scope_not_ready" and response["status_code"] == 422 and response["searchResults"] == []
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.parametrize("kind", ["backfilling", "field missing"])
 async def test_a_not_ready_wider_requery_refuses_the_search_instead_of_keeping_the_first_attempt(kind: str) -> None:
     corpus = _corpus(5, records=40)

@@ -38,6 +38,9 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
 )
 
+# These tests describe the container path, which a deployment turns on.
+pytestmark = pytest.mark.usefixtures("container_filter_on")
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 

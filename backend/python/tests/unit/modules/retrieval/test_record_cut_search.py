@@ -349,6 +349,7 @@ class TestPermissions:
             assert set(response["virtual_to_record_map"]) <= _READERS[(user, org)]
             assert all(req.filter["must"]["orgId"] == org for req in store.requests)
 
+    @pytest.mark.usefixtures("container_filter_on")
     async def test_an_unreadable_record_ranked_first_does_not_cost_a_reader_slots(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -414,6 +415,7 @@ class TestTheContainerPath:
         assert service._execute_parallel_searches.await_args_list[1].args[2] == 60
         assert "record_cut" not in service._execute_parallel_searches.await_args_list[1].kwargs
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.parametrize("enabled", ["false", "true"])
     async def test_unreadable_records_ranked_after_a_readable_one_cost_it_nothing(
         self, monkeypatch: pytest.MonkeyPatch, enabled: str
@@ -437,6 +439,7 @@ class TestTheContainerPath:
         assert _shown(response) == [f"mine#{i}" for i in range(20)]
         assert [req.limit for req in store.requests] == ([81] if enabled == "true" else [27])
 
+    @pytest.mark.usefixtures("container_filter_on")
     async def test_a_retry_cannot_ask_past_the_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """At the fused depth the first fetch is already at the cap, so a
         shortfall does not trigger a second fetch of the same points."""

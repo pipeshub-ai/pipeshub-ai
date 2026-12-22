@@ -1,0 +1,92 @@
+"""``SEARCH_CONTAINER_FILTER``: search takes the record-scoped path unless the deployment sets it to ``on``.
+
+The container filter ranks candidates from whole connectors and collections, readable or not, and the access
+check drops the unreadable ones afterwards; so the scores and order of what a user may open can depend on
+records they cannot. The record-scoped path ranks only what the user may open. Anything but an explicit
+``on`` (unset, a typo, a failed read) keeps the record-scoped path.
+"""
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import app.modules.retrieval.retrieval_service as mod
+from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
+
+
+@pytest.mark.parametrize("raw", ["on", "ON", " on "])
+def test_on_turns_the_container_filter_on(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("SEARCH_CONTAINER_FILTER", raw)
+    assert mod._container_filter_enabled() is True
+
+
+def test_unset_keeps_the_record_scoped_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
+    assert mod._container_filter_enabled() is False
+
+
+@pytest.mark.parametrize("raw", ["", "off", "true", "1", "yes", "enabled", "onn", "o n", "on,off"])
+def test_any_other_value_keeps_the_record_scoped_path(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    monkeypatch.setenv("SEARCH_CONTAINER_FILTER", raw)
+    assert mod._container_filter_enabled() is False
+
+
+def test_a_failed_read_keeps_the_record_scoped_path() -> None:
+    with patch.object(mod.os, "getenv", side_effect=RuntimeError("environment unreadable")):
+        assert mod._container_filter_enabled() is False
+
+
+def test_the_shipped_default_is_the_record_scoped_path() -> None:
+    """The test process does not set the variable, so the value read at import is the shipped default."""
+    assert mod.SEARCH_CONTAINER_FILTER is False
+
+
+def _service(graph: MagicMock) -> mod.RetrievalService:
+    service = mod.RetrievalService.__new__(mod.RetrievalService)
+    service.graph_provider = graph
+    service.logger = MagicMock()
+    service._excluded_demo_apps = AsyncMock(return_value=[])
+    service._get_user_cached = AsyncMock(return_value={"_key": "user-key"})
+    service._get_accessible_virtual_ids_task = AsyncMock(return_value={"v1": "r1"})
+    return service
+
+
+def _graph_that_serves_containers() -> MagicMock:
+    graph = MagicMock()
+    graph.get_accessible_containers = AsyncMock(
+        return_value=AccessibleContainers(app_ids=frozenset({"app-1"}), scope_connector_ids=None)
+    )
+    return graph
+
+
+@pytest.mark.asyncio
+async def test_switch_off_never_asks_for_containers_even_when_the_store_serves_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", False)
+    graph = _graph_that_serves_containers()
+    service = _service(graph)
+
+    containers, accessible, user = await service._resolve_search_scope("u1", "o1", {}, None)
+
+    assert containers is None
+    assert accessible == {"v1": "r1"}
+    assert user == {"_key": "user-key"}
+    graph.get_accessible_containers.assert_not_awaited()
+    service._get_accessible_virtual_ids_task.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_switch_on_takes_the_container_path_when_the_store_serves_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mod, "SEARCH_CONTAINER_FILTER", True)
+    graph = _graph_that_serves_containers()
+    service = _service(graph)
+
+    containers, _accessible, _user = await service._resolve_search_scope("u1", "o1", {}, None)
+
+    assert containers is not None
+    assert containers.app_ids == frozenset({"app-1"})
+    graph.get_accessible_containers.assert_awaited_once()
+    service._get_accessible_virtual_ids_task.assert_not_awaited()

@@ -76,6 +76,7 @@ def test_a_narrowing_has_no_alternatives_by_default() -> None:
     assert VectorNarrowing(key="k", values=["a"], chunks=[["a"]]).alternatives == []
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_each_alternative_is_one_search_under_the_same_filter_with_its_own_condition(service) -> None:
     with patch("app.edition_services.extra_vector_narrowing", AsyncMock(return_value=_either(APPS, RECORDS))) as hook:
@@ -119,6 +120,7 @@ async def test_the_records_the_alternatives_found_are_ranked_together_by_one_fin
     assert [h["metadata"]["point_id"] for h in out["searchResults"]] == ["pf3", "pf1"], "the final search's own order"
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_a_narrowing_flagged_as_a_whole_flags_the_answer_even_when_its_alternatives_are_not(service) -> None:
     plan = dataclasses.replace(_either(APPS, RECORDS), incomplete=True)
@@ -161,6 +163,7 @@ async def test_alternatives_that_find_nothing_give_the_answer_of_a_search_that_f
     assert out["status"] == Status.EMPTY_RESPONSE.value and out["searchResults"] == []
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_a_flagged_narrowing_whose_first_alternative_names_nothing_never_searches_without_a_condition(service) -> None:
     plan = dataclasses.replace(_either(VectorNarrowing(key="connectorIds", values=[]), RECORDS), incomplete=True)

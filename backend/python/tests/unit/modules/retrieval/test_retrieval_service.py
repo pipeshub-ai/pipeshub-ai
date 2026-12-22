@@ -3703,6 +3703,7 @@ class TestPeopleAndTypeFilters:
             assert inputs == []
             mock_graph_provider.get_accessible_virtual_record_ids.assert_awaited()
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_without_people_the_containers_still_serve(self, retrieval_service, mock_graph_provider) -> None:
         """The control for the test above: the same request without them takes the container path."""

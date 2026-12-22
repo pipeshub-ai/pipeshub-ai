@@ -346,6 +346,23 @@ def _fanout_concurrency() -> int:
 SEARCH_FANOUT_CONCURRENCY = _fanout_concurrency()
 
 
+def _container_filter_enabled() -> bool:
+    """``SEARCH_CONTAINER_FILTER``: the container filter is used only when this is ``on``.
+
+    Read once at import, from the deployment's environment. Unset, any other value or a failed read keeps
+    the record-scoped path: it ranks only records the user can open, so results do not depend on records
+    they cannot. The container filter is faster at very large scale, but ranks candidates that the access
+    check then drops.
+    """
+    try:
+        return os.getenv("SEARCH_CONTAINER_FILTER", "").strip().lower() == "on"
+    except Exception:  # any failure keeps the record-scoped path
+        return False
+
+
+SEARCH_CONTAINER_FILTER = _container_filter_enabled()
+
+
 # One retry. A shortfall the first over-fetch did not cover is rare by design;
 # a user who can see a sliver of a huge record-level group would never converge,
 # and an uncapped loop turns a recall problem into a latency one as well.
@@ -3052,8 +3069,9 @@ class RetrievalService:
         # A container scope cannot leave one app out, so an exclusion keeps the
         # record-id path. So does a scope the container filter recently could
         # not serve (``narrow_access_memo``): the record-id path is the exact
-        # one, so preferring it never widens what a search may return.
-        if excluded or prefer_record_ids:
+        # one, so preferring it never widens what a search may return. Unless
+        # the deployment turned the container filter on, every search takes it.
+        if excluded or prefer_record_ids or not SEARCH_CONTAINER_FILTER:
             return None, await _legacy(), user
 
         # Recognised locally, without asking the graph: no container expresses a
