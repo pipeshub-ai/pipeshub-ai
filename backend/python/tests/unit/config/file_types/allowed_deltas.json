@@ -5503,6 +5503,28 @@
     "text/plain",
     "text/tab-separated-values"
   ],
+  "WEB_FILE_TYPES": [
+    "html",
+    "pdf",
+    "docx",
+    "doc",
+    "pptx",
+    "ppt",
+    "xlsx",
+    "xls",
+    "csv",
+    "txt",
+    "md",
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "svg",
+    "gif",
+    "bmp",
+    "tiff",
+    "tif"
+  ],
   "file_extension_filter": [
     "pdf",
     "docx",

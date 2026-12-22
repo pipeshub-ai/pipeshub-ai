@@ -165,6 +165,11 @@ describe('which model reads images', () => {
       expect(screen.getByTestId('image-reader-other').textContent).toContain('workspace.aiModels.roles.imageReaderOther');
     });
 
+    it('warns when no llm model is configured and only an older bucket reads images, none assigned to indexing', async () => {
+      await renderSection({ configuredModels: { llm: [], multiModal: [{ ...legacy, isDefault: true }] } });
+      expect(screen.getByTestId('image-reader-missing').textContent).toContain('workspace.aiModels.roles.noImageReader');
+    });
+
     it('says nothing when the indexing model reads images', async () => {
       await renderSection({ configuredModels: { llm: [{ ...vision, isDefault: true }, text] } });
       expect(screen.queryByTestId('image-reader-missing')).toBeNull();

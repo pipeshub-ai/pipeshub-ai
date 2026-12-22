@@ -88,3 +88,40 @@ async def test_vision_llm_outage_is_not_read_as_no_model() -> None:
         pytest.raises(AISettingsUnavailableError),
     ):
         await get_vision_llm(service)
+
+
+def _picture_record() -> Any:  # noqa: ANN401
+    from app.models.blocks import Block, BlocksContainer, BlockType, DataFormat, ImageMetadata
+
+    block = Block(
+        index=0, type=BlockType.IMAGE, format=DataFormat.BASE64, data={"uri": "data:image/png;base64,AA"},
+        image_metadata=ImageMetadata(image_size={"width": 800, "height": 600}),
+    )
+    return BlocksContainer(blocks=[block], block_groups=[])
+
+
+async def test_a_fallback_reader_a_placement_rule_refuses_leaves_the_record_indexable() -> None:
+    from app.modules.transformers.image_description import ImageDescriber
+    from app.utils.llm import ModelNotAllowedError
+
+    with (
+        patch("app.utils.llm.get_llm_for_role", new=AsyncMock(return_value=(MagicMock(), TEXT))),
+        patch("app.utils.llm.build_chat_model", new=AsyncMock(side_effect=ModelNotAllowedError("refused"))),
+    ):
+        written = await ImageDescriber(logging.getLogger("t"), _config_service([TEXT, VISION])).annotate(_picture_record())
+    assert written == 0
+
+
+async def test_descriptions_turned_off_resolve_no_model() -> None:
+    from app.modules.transformers.image_description import MAX_IMAGES_ENV_VAR, ImageDescriber
+
+    service = MagicMock()
+    service.get_config = AsyncMock(side_effect=ConnectionError("store down"))
+    resolve = AsyncMock(side_effect=AssertionError("resolved a model"))
+    with (
+        patch.dict("os.environ", {MAX_IMAGES_ENV_VAR: "0"}),
+        patch("app.utils.llm.get_llm_for_role", new=resolve),
+    ):
+        written = await ImageDescriber(logging.getLogger("t"), service).annotate(_picture_record())
+    assert written == 0
+    resolve.assert_not_awaited()

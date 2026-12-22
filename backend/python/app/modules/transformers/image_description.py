@@ -32,7 +32,7 @@ import asyncio
 import hashlib
 from typing import TYPE_CHECKING, Any
 
-from app.exceptions.indexing_exceptions import IndexingError
+from app.exceptions.indexing_exceptions import AISettingsUnavailableError
 from app.models.blocks import BlockType, ImageMetadata
 from app.utils.env_utils import env_int
 from app.utils.image_utils import is_decorative_image, read_image_dimensions
@@ -126,15 +126,16 @@ class ImageDescriber:
         """Describe the image blocks that need it. Returns how many were written.
 
         A record that cannot be described is still a record worth indexing, and
-        the query side degrades to whatever text it does have. An ``IndexingError``
+        the query side degrades to whatever text it does have. An ``AISettingsUnavailableError``
         (the AI settings could not be read) is raised: the record is retried, never
-        stored as complete without its image text.
+        stored as complete without its image text. A model a placement rule refuses reads no images; the record is
+        indexed without their descriptions, as before.
         With *budget_s*, descriptions not finished that many seconds after the
         first vision call starts are skipped.
         """
         try:
             return await self._annotate(block_containers, inherited or {}, budget_s)
-        except IndexingError:
+        except AISettingsUnavailableError:
             raise
         except Exception:
             self.logger.warning(
@@ -176,16 +177,16 @@ class ImageDescriber:
                 self.logger.debug("Reused %d image description(s) from the previous version", reused)
             return reused
 
+        # Descriptions turned off: no model is resolved, so an unreadable AI settings store does not fail the record.
+        cap = self.max_images_per_record
+        if cap <= 0:
+            return reused
         vlm = await self._vision_model()
         if vlm is None:
             self.logger.debug(
                 "No configured model reads images; %d image(s) keep whatever "
                 "captions the parser found", len(pending),
             )
-            return reused
-
-        cap = self.max_images_per_record
-        if cap <= 0:
             return reused
         if len(pending) > cap:
             self.logger.info(
@@ -314,9 +315,11 @@ class ImageDescriber:
             found = await get_vision_llm(
                 self.config_service, reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
             )
-        except IndexingError:
+        except AISettingsUnavailableError:
             raise
         except Exception:
+            # A placement refusal (``ModelNotAllowedError``) is an IndexingError too, but it refuses only this optional
+            # reader: the record's text is still indexed.
             self.logger.warning("Could not resolve the model that reads images", exc_info=True)
             return None
         return found[0] if found else None

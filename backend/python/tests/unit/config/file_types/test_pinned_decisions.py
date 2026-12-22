@@ -125,6 +125,8 @@ def test_the_changed_lists_change_only_by_the_new_types() -> None:
                for e in grown(x)]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
+    # A crawl stores every image the image route reads, so its file-type filter offers them.
+    assert now["WEB_FILE_TYPES"] == [*pinned["WEB_FILE_TYPES"], *raster]
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now
 
 

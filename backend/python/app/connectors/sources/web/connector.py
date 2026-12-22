@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from PIL import Image
 from yarl import URL
 
+from app.config import file_types
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
     FILE_MIME_TYPES,
@@ -230,12 +231,14 @@ MAX_DEPTH_LIMIT = 10
 MIN_IMAGE_SIDE_PX = 64
 MAX_IMAGES_PER_PAGE = 10
 MAX_SIZE_MB_LIMIT = 100
+# Every image type the indexer reads, from the registry, so a newly readable one is offered and switched too.
+_IMAGE_TYPES = tuple(ft for ft in file_types.FILE_TYPES if ft.route == file_types.Route.IMAGE)
 # What a crawl can store, for the file-type filter.
 WEB_FILE_TYPES = [
     ExtensionTypes.HTML, ExtensionTypes.PDF, ExtensionTypes.DOCX, ExtensionTypes.DOC, ExtensionTypes.PPTX,
     ExtensionTypes.PPT, ExtensionTypes.XLSX, ExtensionTypes.XLS, ExtensionTypes.CSV, ExtensionTypes.TXT,
-    ExtensionTypes.MD, ExtensionTypes.PNG, ExtensionTypes.JPG, ExtensionTypes.JPEG, ExtensionTypes.WEBP,
-    ExtensionTypes.SVG,
+    ExtensionTypes.MD,
+    *(ExtensionTypes(ext) for ft in _IMAGE_TYPES for ext in ft.extensions),
 ]
 # Where sitemaps usually are when robots.txt names none.
 DEFAULT_SITEMAP_PATHS = ("/sitemap.xml", "/sitemap_index.xml")
@@ -303,12 +306,7 @@ DOCUMENT_MIME_TYPES = {
     MimeTypes.YAML.value,
 }
 
-IMAGE_MIME_TYPES = {
-    MimeTypes.PNG.value,
-    MimeTypes.JPEG.value,
-    MimeTypes.JPG.value,
-    MimeTypes.GIF.value,
-}
+IMAGE_MIME_TYPES = frozenset(mime for ft in _IMAGE_TYPES for mime in ft.mimes)
 
 
 def _is_crawler_file(path: str) -> bool:

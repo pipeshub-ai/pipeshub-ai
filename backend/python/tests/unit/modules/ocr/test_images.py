@@ -110,6 +110,20 @@ async def test_every_frame_of_a_multi_page_tiff_is_a_page() -> None:
     assert read.texts == ("first page", "second page")
 
 
+async def test_an_animated_gif_is_read_by_its_first_frame() -> None:
+    provider = FakeProvider({1: "first frame"})
+    out = io.BytesIO()
+    frames = [Image.new("RGB", (64, 64), colour) for colour in ("white", "black", "white")]
+    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:], duration=100)
+
+    read = await images.read_image(out.getvalue(), provider, OcrLimits(), LOG)
+
+    assert provider.asked == [[1]]
+    assert _page_count(provider.pdfs[0]) == 1
+    assert read.texts == ("first frame",)
+    assert read.skipped == {}
+
+
 async def test_a_frame_over_the_pixel_cap_is_not_decoded_or_read() -> None:
     provider = FakeProvider()
     limits = OcrLimits(max_page_mpixels=1.0)

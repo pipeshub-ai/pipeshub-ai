@@ -98,7 +98,8 @@ def frames_as_pdf(
     over_budget = resident_budget(memory_bytes)
     try:
         with Image.open(io.BytesIO(image)) as picture:
-            count = getattr(picture, "n_frames", 1)
+            # A GIF's frames are an animation, read by its first as the image parser reads it: its text would repeat.
+            count = 1 if picture.format == "GIF" else getattr(picture, "n_frames", 1)
             # The frames of an animated PNG or WebP share one canvas (a TIFF's pages each have their own size), so one
             # frame over a cap means all are; reading on would decode each to composite the next.
             one_canvas = picture.format in ("PNG", "WEBP")

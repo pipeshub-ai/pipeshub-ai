@@ -549,14 +549,15 @@ def eight_bit_on_white(frame: Any) -> Any:  # noqa: ANN401 - PIL images
 
     A plain 8-bit conversion clips wide greys (16- or 32-bit integers, floats) to white or black, and turns
     transparent pixels black, so text on them is lost. Integers up to 16 bits and floats up to 1.0 keep their
-    scale; larger values are scaled by the frame's brightest."""
+    scale; larger values are scaled by the frame's brightest. Floats have no fixed range: past 1.0 they are always
+    scaled by their brightest, as a 16-bit scale would turn floats of a few hundred black."""
     from PIL import Image
 
     if frame.mode.startswith("I;16") or frame.mode in ("I", "F"):
         wide = frame.convert("F") if frame.mode == "F" else frame.convert("I").convert("F")
         brightest = wide.getextrema()[1]
-        if frame.mode == "F" and brightest <= 1.0:
-            scale = 255.0
+        if frame.mode == "F":
+            scale = 255.0 if brightest <= 1.0 else 255.0 / brightest
         else:
             scale = 1 / 257 if brightest <= 65535 else 255.0 / brightest
         return wide.point(lambda v: v * scale).convert("L")

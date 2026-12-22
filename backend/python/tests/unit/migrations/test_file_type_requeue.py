@@ -273,6 +273,24 @@ async def test_a_raster_image_refused_at_registry_version_6_is_requeued_once() -
     assert again.events == []
 
 
+async def test_a_type_held_back_before_a_version_bump_is_still_taken_back_once_turned_on() -> None:
+    """A run the bump alone asked for looks only at the raster types: the docm records a version-6 run held back, with
+    docm still off, stay in the flag, so turning docm on later takes them back."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.tif", ext="tif")])
+    config = FakeConfig({
+        FLAG_KEY: {"version": 6, "skipped_disabled": ["docm"], "skipped_disabled_by_org": {"org-1": ["docm"]}},
+        file_types.FILE_TYPES_CONFIG_KEY: {"disabled": ["docm"]},
+    })
+
+    _, config, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert config.values[FLAG_KEY]["skipped_disabled_by_org"] == {"org-1": ["docm"]}
+
+    config.values[file_types.FILE_TYPES_CONFIG_KEY] = {"disabled": []}
+    _, _, again = await _run(graph, config=config)
+    assert again.ids() == ["r1"]
+
+
 async def test_a_signed_envelope_refused_at_registry_version_5_is_requeued_once() -> None:
     """A .p7m is judged as the file it holds from version 6: the ones that hold a readable file are taken back."""
     graph = FakeGraph([DRIVE], [

@@ -701,6 +701,24 @@ class TestWebConnectorCheckIndexFilter:
         record.mime_type = MimeTypes.PNG.value
         assert connector._check_index_filter(record) is True
 
+    @pytest.mark.parametrize("mime", [MimeTypes.BMP, MimeTypes.TIFF, MimeTypes.GIF, MimeTypes.WEBP])
+    def test_every_image_type_the_indexer_reads_follows_the_images_switch(self, mime):
+        from app.connectors.core.registry.filters import IndexingFilterKey
+
+        connector = _make_connector()
+        connector.indexing_filters = MagicMock()
+        connector.indexing_filters.is_enabled = MagicMock(side_effect=lambda key, default=True: key != IndexingFilterKey.IMAGES)
+        record = MagicMock()
+        record.indexing_status = "QUEUED"
+        record.mime_type = mime.value
+        assert connector._check_index_filter(record) is True
+
+    def test_the_file_type_filter_offers_every_image_type_a_crawl_can_store(self):
+        from app.connectors.sources.web.connector import WEB_FILE_TYPES
+
+        offered = {e.value for e in WEB_FILE_TYPES}
+        assert {"gif", "bmp", "tiff", "tif"} <= offered
+
 
 # ===================================================================
 # Handle record updates

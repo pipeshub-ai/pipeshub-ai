@@ -69,6 +69,7 @@ GLOBAL_REASONS: dict[str, str] = {
     "FILE_MIME_TYPES": "markdown-extension, raster-images", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "gitlab.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
     "RECONCILIATION_ENABLED_EXTENSIONS": "sheets-reconciled", "RECONCILIATION_ENABLED_MIME_TYPES": "sheets-reconciled",
+    "WEB_FILE_TYPES": "raster-images",
 }
 
 # The only cells main already indexed (gate ok, a handler reached) whose decision may change, each

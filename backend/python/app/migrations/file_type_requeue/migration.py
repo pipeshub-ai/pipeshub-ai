@@ -206,13 +206,25 @@ def _flag_wants_run(flag: object, disabled: dict[str, frozenset[str]]) -> bool:
     return _reenabled(flag, disabled)
 
 
-def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
+def _held_back_by_org(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> dict[str, set[str]]:
     by_org = flag.get("skipped_disabled_by_org")
     if not isinstance(by_org, dict):  # written before the types were held back per org
         by_org = dict.fromkeys(disabled, flag.get("skipped_disabled"))
-    return any(
-        {k for k in by_org.get(org_id) or [] if isinstance(k, str)} - off for org_id, off in disabled.items()
-    )
+    return {str(org_id): {k for k in types or [] if isinstance(k, str)} for org_id, types in by_org.items()}
+
+
+def _carry_held_back(flag: dict[str, Any], disabled: dict[str, frozenset[str]], result: RequeueResult) -> None:
+    """A run limited to what a version bump changed never reads the records a type still turned off held back: the
+    flag keeps those types, so turning one on still takes its records back."""
+    for org_id, held in _held_back_by_org(flag, disabled).items():
+        still = held & disabled.get(org_id, frozenset())
+        if still:
+            result.skipped_disabled.setdefault(org_id, set()).update(still)
+
+
+def _reenabled(flag: dict[str, Any], disabled: dict[str, frozenset[str]]) -> bool:
+    by_org = _held_back_by_org(flag, disabled)
+    return any(by_org.get(org_id, set()) - off for org_id, off in disabled.items())
 
 
 def _org_of(app: dict[str, Any]) -> str | None:
@@ -585,6 +597,8 @@ async def run_file_type_requeue(
             ) and complete
             result.complete = complete
             if complete:
+                if result.scope is not None and isinstance(flag, dict):
+                    _carry_held_back(flag, disabled, result)
                 # Before the lease goes: a replica that takes it next must find the run done.
                 await _save_flag(config_service, result, logger)
                 await _log_left(graph_provider, disabled, logger)

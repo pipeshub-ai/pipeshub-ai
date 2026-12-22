@@ -169,6 +169,15 @@ def test_a_float_scan_brighter_than_one_is_scaled_by_its_brightest(parser: Image
     assert _png_pixel(result.blocks[0].data["uri"]) == (127, 127, 127)
 
 
+def test_a_float_scan_of_a_few_hundred_is_scaled_by_its_brightest_not_turned_black(parser: ImageParser) -> None:
+    """Floats have no fixed range: the 16-bit scale would turn 100.0 and 200.0 into 0."""
+    frame = Image.new("F", (40, 30), 200.0)
+    frame.putpixel((0, 0), 100.0)
+    result = parser.parse_image(_encoded("TIFF", [frame]), "tiff")
+
+    assert _png_pixel(result.blocks[0].data["uri"]) == (127, 127, 127)
+
+
 @pytest.mark.parametrize(("fmt", "extension"), [("GIF", "gif"), ("TIFF", "tiff")])
 def test_a_transparent_picture_is_read_on_white(parser: ImageParser, fmt: str, extension: str) -> None:
     """Transparent pixels became black, so dark text drawn on them was lost; they are put on white, as on the OCR route."""

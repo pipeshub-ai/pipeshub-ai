@@ -112,8 +112,11 @@ export function ModelRolesSection({
     ? indexingCandidates.find((m) => m.modelKey === indexingAssignment.modelKey)
     : undefined;
 
-  const effectiveIndexingModel = assignedIndexingModel ?? defaultLlm;
-  const imageReader = imageReadingModel(indexingCandidates, effectiveIndexingModel?.modelKey);
+  // Unassigned, indexing falls back to the `llm` bucket's default only (`get_llm`): an older bucket's model is the
+  // indexing model only when the role names it.
+  const llmModels = indexingCandidates.filter((m) => m.modelType === 'llm');
+  const indexingModelForImages = assignedIndexingModel ?? llmModels.find((m) => m.isDefault) ?? llmModels[0];
+  const imageReader = imageReadingModel(indexingCandidates, indexingModelForImages?.modelKey);
   const imageNotice =
     indexingCandidates.length === 0 ? null : !imageReader ? (
       <Flex align="start" gap="1" data-testid="image-reader-missing">
@@ -122,7 +125,7 @@ export function ModelRolesSection({
           {t('workspace.aiModels.roles.noImageReader')}
         </Text>
       </Flex>
-    ) : imageReader.modelKey !== effectiveIndexingModel?.modelKey ? (
+    ) : imageReader.modelKey !== indexingModelForImages?.modelKey ? (
       <Text size="1" data-testid="image-reader-other" style={{ color: 'var(--gray-11)', lineHeight: '1.5' }}>
         {t('workspace.aiModels.roles.imageReaderOther', { model: modelLabel(imageReader) })}
       </Text>
