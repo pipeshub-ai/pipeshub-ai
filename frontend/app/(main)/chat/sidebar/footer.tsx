@@ -10,6 +10,7 @@ import { SIDEBAR_FOCUS_CLASS } from '@/app/components/sidebar/sidebar-focus-styl
 import { WorkspaceMenu } from '@/config';
 import type { OrgInfo } from '@/app/components/workspace-menu';
 import { useOrg, useOrgLogo } from '@/app/(main)/workspace/general/use-org';
+import { SetupList } from '@/app/(main)/components/setup-list/setup-list';
 
 /**
  * Sidebar footer — organisation selector button + popup menu.
@@ -48,6 +49,8 @@ export function ChatSidebarFooter() {
   const triggerWords = t('workspaceMenu.triggerLabelNoName');
 
   return (
+    <>
+    <SetupList />
     <Box style={{ padding: 'var(--space-2)', position: 'relative' }}>
       <WorkspaceMenu
         isOpen={isMenuOpen}
@@ -111,5 +114,6 @@ export function ChatSidebarFooter() {
         }
       />
     </Box>
+    </>
   );
 }
