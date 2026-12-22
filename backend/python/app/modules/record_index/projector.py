@@ -400,7 +400,10 @@ class RecordIndexProjector:
         cursor_rev = {str(r["_key"]): _rev(r.get("attrRev")) for r in rows}
         keys = list(cursor_rev)
         nodes = await self._graph.get_nodes_by_field_in("records", "_key", keys, raise_on_error=True)
-        same = [n for n in nodes if _rev(n.get(attr_rev.ATTR_REV)) == cursor_rev.get(str(n.get("_key")))]
+        # A record that moved to another connector since its key was read is that connector's to write: written here, it
+        # would take the document back under this connector.
+        same = [n for n in nodes if _rev(n.get(attr_rev.ATTR_REV)) == cursor_rev.get(str(n.get("_key")))
+                and str(n.get("connectorId") or connector_id) == connector_id]
         report.moved += len(nodes) - len(same)
         if not same:
             return
@@ -530,9 +533,12 @@ class RecordIndexProjector:
                 connector = str(row.get("connectorId") or "")
                 by_connector.setdefault(connector, []).append(str(row["nodeId"]))
                 deleted_at[connector] = max(deleted_at.get(connector, 0), int(row["deletedAt"]))
-            elif row.get("scope") in (SCOPE_CONNECTOR, SCOPE_ORG):
+            elif row.get("scope") in (SCOPE_CONNECTOR, SCOPE_ORG) or (
+                    row.get("scope") == SCOPE_NODE and row.get("coll") == "apps" and row.get("connectorId")):
+                # An app removed on its own (a legacy KB hub app after the migration) leaves a node row named by its id:
+                # whatever its connector still holds is purged as a connector purge's would be.
                 await self._flush_deletes(org_id, by_connector, deleted_at)
-                connector = row.get("connectorId") if row.get("scope") == SCOPE_CONNECTOR else None
+                connector = None if row.get("scope") == SCOPE_ORG else row.get("connectorId")
                 await self._purge(org_id, connector)
                 held.setdefault("second", []).append(
                     {"connector": connector, "due_ms": self._clock_ms() + PURGE_SECOND_PASS_S * 1000})

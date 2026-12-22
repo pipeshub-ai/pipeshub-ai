@@ -66,6 +66,11 @@ class ProjectionGraph:
         self.log.append({"orgId": self.org_id, "scope": "connector", "coll": None, "connectorId": connector_id,
                          "nodeId": None, "deletedAt": at, "rowId": str(len(self.log) + 1)})
 
+    def delete_app(self, connector_id: str) -> None:
+        """Remove an app node alone, as a statement deleting it does: one node row of ``apps``, named by the app's id."""
+        self.log.append({"orgId": self.org_id, "scope": "node", "coll": "apps", "connectorId": connector_id,
+                         "nodeId": connector_id, "deletedAt": self._tick(), "rowId": str(len(self.log) + 1)})
+
     # the provider methods the projector calls ----------------------------------------------------------------------
 
     async def get_records_changed_since(self, org_id: str, connector_id: str, *, since_ms: int,

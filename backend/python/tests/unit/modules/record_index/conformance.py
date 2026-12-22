@@ -188,6 +188,30 @@ async def every_write_sets_the_whole_attribute_part(writer: IndexWriterV2, write
     assert set(ATTRIBUTE_PART_FIELDS) <= set(stored)
 
 
+async def a_write_for_another_connector_moves_the_document_there(writer: IndexWriterV2, write_scope: WriteScope) -> None:
+    """A record that moved to another connector (a legacy KB rewritten onto the KB app): the new connector's write takes
+    the document over at its fence or a later one, with that connector's insert scope, as an insert would."""
+    org = _org()
+    await writer.upsert_attributes_fenced([doc(org, "r1", rev=3, kw=["a=1"]), doc(org, "gone", rev=1)],
+                                          insert_scope=stale_marker_scope)
+    await write_scope(writer, org, ["r1"], {"scopeFence": 7, "scopeToken": "t7"})
+    await writer.delete_fenced(org, CONNECTOR, ["gone"], deleted_at_ms=1)
+    stale = await writer.upsert_attributes_fenced([doc(org, "r1", rev=2, connector=OTHER_CONNECTOR)],
+                                                  insert_scope=stale_marker_scope)
+    assert stale.superseded == {"r1"} and (await _one(writer, org, "r1"))["connectorId"] == CONNECTOR
+    moved = await writer.upsert_attributes_fenced(
+        [doc(org, "r1", rev=3, kw=["a=1"], connector=OTHER_CONNECTOR), doc(org, "gone", rev=2, connector=OTHER_CONNECTOR)],
+        insert_scope=stale_marker_scope)
+    assert moved.written == {"r1"} and moved.inserted == {"r1"} and moved.superseded == {"gone"}
+    stored = await _one(writer, org, "r1")
+    assert stored["connectorId"] == OTHER_CONNECTOR and stored["attr_kw"] == ["a=1"]
+    assert "scopeToken" not in stored, "the old connector's scope stamp does not travel with the document"
+    marker = (await stale_marker_scope(org, OTHER_CONNECTOR, ["r1"]))["r1"]
+    assert all(stored.get(k) == v for k, v in marker.items())
+    assert await writer.holds_any(org, OTHER_CONNECTOR)
+    assert [v.record_id for v in await writer.versions(org, CONNECTOR, after=None, limit=10)] == ["gone"]
+
+
 def conformance_cases() -> list[Case]:
     return [
         an_absent_document_is_inserted_with_its_scope_part,
@@ -202,4 +226,5 @@ def conformance_cases() -> list[Case]:
         an_id_the_insert_scope_leaves_out_is_not_inserted,
         versions_page_by_record_id,
         every_write_sets_the_whole_attribute_part,
+        a_write_for_another_connector_moves_the_document_there,
     ]

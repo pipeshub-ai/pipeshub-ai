@@ -43,7 +43,7 @@ class InMemoryIndexWriter(IndexWriterV2):
     async def upsert_attributes_fenced(self, docs: Sequence[IndexDocumentV2], *, insert_scope: InsertScope,
                                        repair: bool = False) -> FencedWriteOutcome:
         out = FencedWriteOutcome()
-        absent = [d for d in docs if (d.org_id, d.record_id) not in self._docs]
+        absent = [d for d in docs if self._inserts(d)]
         scopes: dict[str, Mapping[str, Any]] = {}
         by_connector: dict[tuple[str, str], list[str]] = {}
         for d in absent:
@@ -53,7 +53,7 @@ class InMemoryIndexWriter(IndexWriterV2):
                            for rid, part in (await insert_scope(org_id, connector_id, ids)).items()})
         for d in docs:
             stored = self._docs.get((d.org_id, d.record_id))
-            if stored is None:
+            if stored is None or self._inserts(d):
                 scope = scopes.get(f"{d.org_id}\x00{d.record_id}")
                 if scope is None:
                     out.unproven.add(d.record_id)
@@ -70,6 +70,12 @@ class InMemoryIndexWriter(IndexWriterV2):
             else:
                 out.superseded.add(d.record_id)
         return out
+
+    def _inserts(self, d: IndexDocumentV2) -> bool:
+        """No document, or one of another connector that this write takes over (see ``IndexWriterV2``)."""
+        stored = self._docs.get((d.org_id, d.record_id))
+        return stored is None or (stored.get("connectorId") != d.connector_id
+                                  and int(stored[FENCE_FIELD]) != MAX_FENCE and int(stored[FENCE_FIELD]) <= d.fence)
 
     async def delete_fenced(self, org_id: str, connector_id: str, record_ids: Sequence[str], *,
                             deleted_at_ms: int) -> FencedWriteOutcome:
