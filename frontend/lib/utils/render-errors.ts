@@ -9,7 +9,7 @@ const listeners = new Set<RenderErrorListener>();
 const announced = new WeakSet<object>();
 // A thrown string or number has no identity: the same value again this soon is the same failure.
 const SAME_FAILURE_MS = 1_000;
-let lastPrimitive: { value: unknown; at: number } | null = null;
+const recentPrimitives = new Map<unknown, number>();
 
 /** Returns the function that stops listening. */
 export function onRenderError(listener: RenderErrorListener): () => void {
@@ -26,9 +26,10 @@ export function announceRenderError(error: unknown): void {
     if (announced.has(error)) return;
     announced.add(error);
   } else {
-    const at = Date.now();
-    if (lastPrimitive && Object.is(lastPrimitive.value, error) && at - lastPrimitive.at < SAME_FAILURE_MS) return;
-    lastPrimitive = { value: error, at };
+    const now = Date.now();
+    for (const [value, at] of recentPrimitives) if (now - at >= SAME_FAILURE_MS) recentPrimitives.delete(value);
+    if (recentPrimitives.has(error)) return;
+    recentPrimitives.set(error, now);
   }
   for (const listener of [...listeners]) {
     try {

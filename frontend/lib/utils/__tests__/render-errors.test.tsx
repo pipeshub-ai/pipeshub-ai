@@ -59,6 +59,13 @@ describe('render errors', () => {
     expect(heard).toHaveBeenCalledTimes(2);
   });
 
+  it('two strings thrown side by side are announced once each', () => {
+    const heard = vi.fn();
+    stop = onRenderError(heard);
+    for (const thrown of ['left', 'right', 'left', 'right']) announceRenderError(thrown);
+    expect(heard.mock.calls).toEqual([['left'], ['right']]);
+  });
+
   it('the page-level fallback Next renders announces it', () => {
     const heard = vi.fn();
     stop = onRenderError(heard);
