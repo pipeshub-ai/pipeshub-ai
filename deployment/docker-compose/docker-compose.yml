@@ -698,6 +698,11 @@ services:
       # is erased (only traces written by this version or later); nothing else sent is deleted by PipesHub.
       - OPIK_API_KEY=${OPIK_API_KEY:-}
       - OPIK_WORKSPACE=${OPIK_WORKSPACE:-}
+      # A self-hosted Opik's address, and the Opik project traces go to (unset: Opik's "Default Project").
+      # Bare names: passed only when set in .env, so the container never gets an empty one (the Opik SDK
+      # reads these itself).
+      - OPIK_URL_OVERRIDE
+      - OPIK_PROJECT_NAME
 
       # Custom (non-catalog) STDIO MCP servers run an admin-entered command on this
       # host as the app user, with its network access. Off unless "true"; catalog
