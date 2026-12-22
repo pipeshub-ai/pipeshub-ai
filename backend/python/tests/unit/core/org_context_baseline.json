@@ -256,6 +256,7 @@
   "app/services/messaging/kafka/handlers/entity.py": 34,
   "app/services/messaging/kafka/handlers/record.py": 21,
   "app/services/messaging/kafka/utils/utils.py": 1,
+  "app/services/messaging/postgres/producer.py": 1,
   "app/services/model_identity/boundary.py": 1,
   "app/services/model_identity/principal.py": 2,
   "app/services/model_identity/propagation.py": 2,

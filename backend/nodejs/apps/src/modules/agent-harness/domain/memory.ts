@@ -289,7 +289,7 @@ export function recallCandidates(
     currentRecallable(entries, subject, policy),
     query,
   );
-  // The admission store decides whether the audience is shared, and memoryPin then drops every `user` memory: the
+  // The admission store decides whether the audience is shared, and the shared pin drops every `user` memory: the
   // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
   let shareable = 0;
   return ranked.filter((entry, rank) => {
@@ -392,6 +392,26 @@ export function memoryPin(
   const write = MEMORY_SCOPES.filter((scope) => scopes.has(scope));
   if (recalled.length === 0 && write.length === 0) return null;
   return { recalled, writeScopes: write };
+}
+
+/**
+ * The run's pin for each audience its context may turn out to have. Whether a context is shared is read inside the
+ * admission store's transaction (it can change up to the commit), so the memory module decides both pins and the
+ * store keeps the one for the audience it reads; it never computes one.
+ */
+export interface MemoryPins {
+  personal: MemoryPin | null;
+  shared: MemoryPin | null;
+}
+
+export function memoryPins(
+  admission: MemoryAdmission | undefined,
+): MemoryPins | undefined {
+  if (admission === undefined) return undefined;
+  return {
+    personal: memoryPin(admission, false),
+    shared: memoryPin(admission, true),
+  };
 }
 
 export const newestFirst = (a: MemoryEntry, b: MemoryEntry): number => {

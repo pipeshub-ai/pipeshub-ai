@@ -7,7 +7,7 @@ import type { RunNotice } from './execution';
 import type { Heads, ResolvedRunConfig } from '../../control-plane';
 import { HarnessConflictError } from './errors';
 import { workerCommand } from './commands';
-import type { MemoryAdmission, MemoryPin } from './memory';
+import type { MemoryPin, MemoryPins } from './memory';
 import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
@@ -169,10 +169,10 @@ export interface AdmitRunCommand {
   /**
    * The memories the actor may be given and the scopes the run may propose
    * to (P7.3), decided with the actor's own credential just before the
-   * store; the store narrows it to the run's context and pins it. Absent:
-   * memory off.
+   * store, as one pin per audience; the store pins the one for the context
+   * it reads. Absent: memory off.
    */
-  memory?: MemoryAdmission;
+  memory?: MemoryPins;
   /**
    * An agent loop run admitted while the deployment proved a code sandbox
    * (P5.11): it requires `agent_code`, and its claim pins `agent-code` if
