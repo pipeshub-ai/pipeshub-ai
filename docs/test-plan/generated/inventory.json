@@ -26286,6 +26286,11 @@
      "markers": []
     },
     {
+     "path": "deployment/docker-compose/tests/docstore_move_scripts_test.sh",
+     "level": "deployment",
+     "markers": []
+    },
+    {
      "path": "deployment/docker-compose/tests/engines_installer_test.sh",
      "level": "deployment",
      "markers": []
