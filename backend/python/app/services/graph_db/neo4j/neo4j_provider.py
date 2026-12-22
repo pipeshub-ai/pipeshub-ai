@@ -30781,13 +30781,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND (v.orgId = $org_id)
               AND (v.isDeleted IS NULL OR v.isDeleted = false)""" + dated + """
 
+            // Two records can link each other both ways (an issue and its project): one row per neighbour and type.
+            WITH DISTINCT v, e.relationshipType AS relationshipType
             RETURN {
                 id: v.id,
                 name: v.recordName,
                 recordType: v.recordType,
                 connectorName: v.connectorName,
                 webUrl: v.webUrl,
-                relationshipType: e.relationshipType,
+                relationshipType: relationshipType,
                 indexingStatus: v.indexingStatus,
                 userRole: null
             } AS item

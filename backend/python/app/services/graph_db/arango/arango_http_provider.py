@@ -27981,15 +27981,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
                     AND e.relationshipType NOT IN ["PARENT_CHILD", "ATTACHMENT"]
                 FILTER IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
                     AND v.orgId == @org_id AND v.isDeleted != true{dated}
+                // Two records can link each other both ways (an issue and its project): one row per neighbour and type.
+                COLLECT id = v._key, relationshipType = e.relationshipType INTO found = v
                 LIMIT 500
+                LET doc = FIRST(found)
                 RETURN {{
-                    id: v._key,
-                    name: v.recordName,
-                    recordType: v.recordType,
-                    connectorName: v.connectorName,
-                    webUrl: v.webUrl,
-                    relationshipType: e.relationshipType,
-                    indexingStatus: v.indexingStatus,
+                    id: id,
+                    name: doc.recordName,
+                    recordType: doc.recordType,
+                    connectorName: doc.connectorName,
+                    webUrl: doc.webUrl,
+                    relationshipType: relationshipType,
+                    indexingStatus: doc.indexingStatus,
                     userRole: null
                 }}
         """
