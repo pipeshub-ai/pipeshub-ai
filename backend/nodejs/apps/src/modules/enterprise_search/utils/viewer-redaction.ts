@@ -50,6 +50,10 @@ import {
 } from '../../../libs/context/request-context';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
+import {
+  partsWithoutToolResults,
+  redactedCitationMetadata,
+} from '../../../libs/repositories/conversation/record-redaction';
 import { conversationExtensions } from '../services/conversation/conversation-extensions';
 import {
   cardStubsOf,
@@ -1350,6 +1354,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
+  // Turns whose asker keeps an answer only because what it lost was deleted (`askerKeepsDeleted`).
+  const keptDeleted = new Set<number>();
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
@@ -1366,10 +1372,13 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
     const keepsDeleted = opts.askerKeepsDeleted === true && !isOthers(m);
+    const unreadable = (id: string): boolean =>
+      readable.asked.has(`i:${id}`) && !ok(id);
+    const deleted = (id: string): boolean => readable.deleted?.has(id) === true;
     const lost = (id: string): boolean =>
-      readable.asked.has(`i:${id}`) &&
-      !ok(id) &&
-      !(keepsDeleted && readable.deleted?.has(id) === true);
+      unreadable(id) && !(keepsDeleted && deleted(id));
+    if (keepsDeleted && ids.some((id) => unreadable(id) && deleted(id)))
+      keptDeleted.add(t);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -1410,6 +1419,39 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     turnVerdict.set(0, ANSWER_UNCONFIRMED);
   if (opts.trailUnknown === true && !turnVerdict.has(turn))
     turnVerdict.set(turn, ANSWER_UNCONFIRMED);
+  /**
+   * A kept answer as the deleted records' cleanup leaves it (`redactRecordText`), before that cleanup has run or while
+   * it waits to retry: their citations keep their place but no passage or name, and the turn's tool results go, as a
+   * preview cannot be split by record. The answer's own text stays.
+   */
+  const withoutDeletedText = (m: M): M => {
+    const view: Record<string, unknown> = { ...(m as object) };
+    if (m.citations)
+      view.citations = m.citations.map((c) => {
+        const id = recordIdOf(c);
+        const doc = citedDocOrData(c) as
+          | (Record<string, unknown> & { metadata?: unknown })
+          | undefined;
+        if (
+          c === null ||
+          id === undefined ||
+          readable.deleted?.has(id) !== true ||
+          doc === undefined
+        )
+          return c;
+        const blank = {
+          ...doc,
+          content: '',
+          metadata: redactedCitationMetadata(doc.metadata),
+        };
+        return typeof c.citationData === 'object' && c.citationData !== null
+          ? { ...c, citationData: blank }
+          : { ...c, citationId: blank };
+      });
+    const parts = partsWithoutToolResults(m.parts);
+    if (parts !== null) view.parts = parts as M['parts'];
+    return view as M;
+  };
   // Another person's row, hidden or shown, names none of their runs.
   const hiddenFor = (m: M, v: HiddenMarker): M =>
     (isOthers(m) ? withoutRunIds(hiddenAnswer(m, v)) : hiddenAnswer(m, v)) as M;
@@ -1422,8 +1464,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
-      if (!m.citations) return m;
-      return Object.assign({}, m, { citations: addProvenance(m.citations) });
+      const own = keptDeleted.has(turnOf[i] ?? 0) ? withoutDeletedText(m) : m;
+      if (!own.citations) return own;
+      return Object.assign({}, own, { citations: addProvenance(own.citations) });
     }
     const view: Record<string, unknown> = { ...(m as object) };
     if (m.citations)

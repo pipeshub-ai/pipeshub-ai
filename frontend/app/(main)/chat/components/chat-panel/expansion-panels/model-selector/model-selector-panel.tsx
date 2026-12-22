@@ -157,8 +157,9 @@ export function ModelSelectorPanel({
   const limitsNotServed = useFeatureFlagsStore((s) => selectFeatureFlagsKnown(s) && !selectAgentHarnessOn(s));
   useEffect(() => {
     if (limitsNotServed) {
-      // Turned off while the picker was open: what an earlier read blocked no longer applies.
-      setUnavailable({ group: new Set(), reasons: new Map() });
+      // Turned off while the picker was open: the harness's own reasons go, but the classic route still refuses a
+      // model the person's groups do not allow (G-41), so what the earlier read said about groups stays.
+      setUnavailable((known) => (known.reasons.size === 0 ? known : { group: known.group, reasons: new Map() }));
       return;
     }
     let cancelled = false;

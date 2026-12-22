@@ -61,6 +61,37 @@ describe('an answer whose cited source was deleted', () => {
     expect(shown.content).to.equal(TEXT)
   })
 
+  it("keeps none of the deleted source's text: its passage, name and the turn's tool results go, as cleanup leaves them", async () => {
+    const OPEN = 'rec-open'
+    const messages = rows([])
+    Object.assign(messages[1] as object, {
+      citations: [
+        { citationData: { content: 'Hotels: 180 EUR.', chunkIndex: 1, metadata: { recordId: DELETED, recordName: 'policy.md', blockText: 'Hotels' } } },
+        { citationData: { content: 'Trains: 2nd class.', chunkIndex: 2, metadata: { recordId: OPEN, recordName: 'trains.md' } } },
+      ],
+      parts: [{ type: 'tool', resultPreview: 'Hotels: 180 EUR.', resultSummary: 'policy.md' }, { type: 'text', text: TEXT }],
+    })
+    const readable = known()
+    readable.asked.add(`i:${OPEN}`)
+    readable.ids.add(OPEN)
+    const shown = (await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), messages, ownerOf, {
+      known: readable,
+      askerKeepsDeleted: true,
+    }))[1] as ViewerMessage & { answerHidden?: unknown; citations: Array<{ citationData: Record<string, any> }>; parts: Array<Record<string, unknown>> }
+
+    expect(shown.answerHidden).to.equal(undefined)
+    expect(shown.content).to.equal(TEXT)
+    const [gone, kept] = shown.citations.map((c) => c.citationData)
+    expect(gone.content).to.equal('')
+    expect(gone.chunkIndex).to.equal(1)
+    expect(gone.metadata).to.include({ recordId: DELETED, recordName: '', recordDeleted: true })
+    expect(gone.metadata).to.not.have.property('blockText')
+    expect(kept.content).to.equal('Trains: 2nd class.')
+    expect(kept.metadata.recordName).to.equal('trains.md')
+    expect(shown.parts[0]).to.deep.equal({ type: 'tool' })
+    expect(shown.parts[1]).to.deep.equal({ type: 'text', text: TEXT })
+  })
+
   it('stays when the deleted file was attached to the question', async () => {
     const shown = await read(rows([], { attachments: [{ recordId: DELETED, recordName: 'policy.md' }] }))
 
