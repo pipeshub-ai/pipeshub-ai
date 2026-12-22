@@ -41,7 +41,8 @@ def slow_query_ms() -> int:
 
 
 CALLER_FRAME: ContextVar[FrameType | None] = ContextVar("db_query_caller_frame", default=None)
-"""The caller of a call that runs in another task (a Postgres provider transaction): found while that caller's stack was live."""
+"""The caller of a call that runs in another task (a Postgres provider transaction, the first run of a Knowledge Hub listing
+statement on Neo4j): found while that caller's stack was live."""
 
 EXPECTED_CODES: ContextVar[frozenset[str | int]] = ContextVar("db_query_expected_codes", default=frozenset())
 """Driver codes the caller expects as an ordinary answer (an insert that finds the row already there)."""
@@ -65,7 +66,8 @@ _GRAPH_PROVIDERS = "app.services.graph_db."
 # Graph-provider methods that only pass a statement on (the app-lock head, retry loops, generic query entry points): a call is named
 # after whoever called them. Matched on module and name, so a same-named method elsewhere (a connector's execute_query) is a caller.
 FORWARDERS = frozenset({
-    "execute_query", "_execute_hinted", "execute_aql", "_kh_query", "_run_under_app_lock",
+    "execute_query", "_execute_hinted", "execute_aql", "_run_under_app_lock",
+    "_kh_query", "_kh_run", "_kh_timed", "_kh_until_deadline",
     "_retry_write_conflicts", "_retry_clashes", "_run_idempotent_write", "_retry_idempotent_write",
 })
 

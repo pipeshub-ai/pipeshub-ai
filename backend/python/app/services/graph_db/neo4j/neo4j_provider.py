@@ -85,7 +85,7 @@ from app.services.graph_db.common.utils import (
     record_status_field,
 )
 from app.services.graph_db.record_choice import merge_smallest, smallest_per_virtual_id
-from app.utils.db_query_log import expecting
+from app.utils.db_query_log import CALLER_FRAME, caller_origin, expecting
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -24222,10 +24222,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         while key not in planned:
             task = planning.get(key)
             if task is None or task.done():
-                task = spawn_in_request(
-                    self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
-                    name="kh-plan",
-                )
+                # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
+                caller = CALLER_FRAME.set(caller_origin(()))
+                try:
+                    task = spawn_in_request(
+                        self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
+                        name="kh-plan",
+                    )
+                finally:
+                    CALLER_FRAME.reset(caller)
                 planning[key] = task
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                 # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
