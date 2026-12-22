@@ -127,6 +127,7 @@ from app.ee.permission_sync.jira_issue_security import (
     levels_after_walk,
     pre_walk_marker,
     read_security_level,
+    shared_emails,
     unreadable_reason,
 )
 from app.connectors.sources.atlassian.core.oauth import (
@@ -585,6 +586,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # full: a restricted comment names its role by name, and may name its group by name alone.
         self._role_ids: dict[str, str] = {}
         self._group_ids_by_name: dict[str, str] = {}
+        # True once this sync read the whole group list, so a group name that does not resolve names no group.
+        self._group_names_read: bool = False
         # True when /applicationrole returned 403 (sync user is not a Jira admin)
         self._app_roles_forbidden: bool = False
         # True when /applicationrole could not be read for a reason that may pass (401, 429,
@@ -3792,8 +3795,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._load_issue_security(project_key), project_key
         )
         self._issue_security[project_id] = security
-        security.level_readers = self._level_readers(
-            security, project_key, self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id}))
+        directory = self._grant_directory({u.source_user_id: u for u in jira_users if u.source_user_id})
+        security.level_readers = self._level_readers(security, project_key, directory)
+        security.shared_emails = shared_emails(directory)
         self._issue_build_failures = 0
         self._issue_search_cut_short = False
         self._parents_to_retry = set()
@@ -3840,6 +3844,13 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 # As an issue's own grants: the synced directory, and the linked accounts a list cut short did not show.
                 self._grant_directory({user.source_user_id: user for user in jira_users if user.source_user_id}),
             )
+        if stored_levels is not None and not security.defer_checkpoint:
+            # A level whose members were not read writes its issues without the grants of those who read them alone. Saved before
+            # the walk with the retry marker, as the markers below: a walk that fails leaves the next sync a pass over the leveled
+            # issues, whether or not the members are read by then. The save after a clean walk clears the marker.
+            unread = {lid: v for lid, v in levels_to_save.items() if v.endswith(":?") and stored_levels.get(lid) != v}
+            if unread:
+                await self._record_security_levels(project_key, pre_walk_marker({**stored_levels, **unread}), force=True)
         # A changed level's issues are read again even when its group's write holds the change: a sub-task holds a copy of
         # its level's holders, and an OPEN issue a grant to a user holder who reads it alone (``_reads_alone``).
         unreadable = not readable and security.knowledge != SchemeKnowledge.NONE
@@ -5089,6 +5100,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # Create accountId -> AppUser lookup for matching issue creators/assignees. A user list not read in full
         # leaves out linked accounts, whose grants (a level holder named by account id alone) would be dropped.
         user_by_account_id = {u.source_user_id: u for u in [*self._linked_not_read(), *users] if u.source_user_id}
+        if (security := self._issue_security.get(project_id)) is not None:
+            # Once per batch, from the directory its issues resolve against (``_reads_alone``).
+            security.shared_emails = shared_emails(self._grant_directory(user_by_account_id))
 
         # A story's place depends on its epic's level, which the story does not carry.
         self._remember_parent_levels(issues)
