@@ -1251,8 +1251,7 @@ REMOVE = "drop_authenticator_link_if_listed"
 CONNECTOR_SOURCES = Path(__file__).resolve().parents[4] / "app" / "connectors" / "sources"
 # A personal connector's account is its user's own: there is no listing to prove anything with.
 PERSONAL = frozenset({
-    "BoxPersonalConnector", "DropboxIndividualConnector", "GoogleDriveIndividualConnector",
-    "GoogleGmailIndividualConnector",
+    "DropboxIndividualConnector", "GoogleDriveIndividualConnector", "GoogleGmailIndividualConnector",
 })
 # Connector class -> the test file that covers it, from tests/unit/connectors. Both go in the docstring too.
 NOT_COVERED: dict[str, str] = {}

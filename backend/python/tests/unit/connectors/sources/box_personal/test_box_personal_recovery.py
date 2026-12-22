@@ -5,12 +5,29 @@ account removes the earlier account's records, and a 401 is matched against the 
 from __future__ import annotations
 
 import logging
+from unittest.mock import AsyncMock
 
 import pytest
-from box_personal_fakes import LOGIN, USER_ID, FakeBox, World, extension_filter, filters
+from box_personal_fakes import (
+    CONFIG_PATH,
+    LOGIN,
+    USER_ID,
+    FakeBox,
+    World,
+    extension_filter,
+    filters,
+)
 
 from app.connectors.core.base.connector.failure_notices import SyncIncompleteError
-from app.connectors.sources.box_personal.connector import PENDING_KEY, POSITION_KEY
+from app.connectors.core.registry.filters import (
+    FilterSettingsUnavailableError,
+    load_connector_filters,
+)
+from app.connectors.sources.box_personal.connector import (
+    PENDING_KEY,
+    POSITION_KEY,
+    AccountChangedError,
+)
 from app.models.entities import AppUser
 from app.sources.client.box.box import BoxResponse
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -372,3 +389,128 @@ async def test_reindex_logs_a_read_that_failed_and_keeps_the_record(
     assert "f1" in world.store.records
     assert world.store.reindexed == []
     logged_line(caplog.records, logging.WARNING, "box_personal.reindex.read_failed", "503")
+
+
+# ---- filters that cannot be read ----
+
+
+@pytest.fixture
+def unreadable_filters(world: World, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    """The connector's own filter loader, over a settings store that has started to fail."""
+    monkeypatch.setattr(f"{CONNECTOR}.load_connector_filters", load_connector_filters)
+    monkeypatch.setattr(world.config, "get_config", AsyncMock(side_effect=ConnectionError("the store is down")))
+    return monkeypatch
+
+
+async def test_a_sync_whose_filters_cannot_be_read_stops_before_it_reads_box(
+    world: World, unreadable_filters: pytest.MonkeyPatch,
+) -> None:
+    """Read as "no filters", it would bring in everything they leave out."""
+    _account(world)
+
+    with pytest.raises(FilterSettingsUnavailableError):
+        await world.sync()
+
+    assert world.box.calls == []
+    assert world.store.records == {}
+
+
+async def test_a_reindex_whose_filters_cannot_be_read_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
+) -> None:
+    _account(world)
+    world.sync_filters = filters(extension_filter(["pdf"]))
+    await world.sync()
+    before, record = dict(world.store.records), world.store.records["f1"]
+    world.box.items["f1"]["name"] = "now left out.docx"
+    request.getfixturevalue("unreadable_filters")
+    world.box.calls.clear()
+
+    with pytest.raises(FilterSettingsUnavailableError):
+        await world.connector.reindex_records([record])
+
+    assert world.box.calls == []
+    assert world.store.records == before
+    assert world.store.reindexed == []
+
+
+# ---- signed in as another Box account while a sync runs ----
+
+
+def _switch_account_on(world: World, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the next call of ``name`` Box stops taking the token, and the stored sign-in is another account's, whose Box
+    holds one file."""
+    answer = getattr(world.box, name)
+
+    async def switched(*args: object, **kwargs: object) -> BoxResponse:
+        monkeypatch.setattr(world.box, name, answer)
+        config = await world.config.get_config(CONFIG_PATH)
+        config["credentials"].update(access_token="other-1", refresh_token="other-refresh-1")
+        await world.config.set_config(CONFIG_PATH, config)
+        world.box.accepted_tokens = {"other-1"}
+        world.box.other_accounts["other-1"] = ("u-other", "other@example.com")
+        for item_id in [i for i in world.box.items if i != "0"]:
+            del world.box.items[item_id]
+        world.box.add("other-file", "file", "other.pdf")
+        return await answer(*args, **kwargs)
+
+    monkeypatch.setattr(world.box, name, switched)
+
+
+@pytest.mark.parametrize("synced_before", [True, False], ids=["a-later-sync", "the-first-sync"])
+async def test_a_sync_stops_when_the_sign_in_becomes_another_box_account(
+    world: World, monkeypatch: pytest.MonkeyPatch, synced_before: bool,
+) -> None:
+    _account(world)
+    if synced_before:
+        await world.sync()
+    _switch_account_on(world, "events_get_events", monkeypatch)
+    before = dict(world.store.records)
+
+    with pytest.raises(AccountChangedError, match="another Box account"):
+        await world.sync()
+
+    # Nothing of the first account went as if deleted, and nothing of the second was written in its drive.
+    assert world.store.records == before
+
+    await world.sync()
+
+    assert set(world.store.records) == {"other-file"}
+    assert world.store.records["other-file"].external_record_group_id == "u-other"
+    assert [g.external_group_id for g in world.store.groups] == ["u-other"]
+
+
+async def test_a_reindex_stops_when_the_sign_in_is_now_another_box_account(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _account(world)
+    await world.sync()
+    before = dict(world.store.records)
+    _switch_account_on(world, "files_get_file_by_id", monkeypatch)
+
+    with pytest.raises(AccountChangedError):
+        await world.connector.reindex_records([before["f1"]])
+
+    assert world.store.records == before
+
+
+async def test_a_token_renewed_for_the_same_account_goes_on(world: World) -> None:
+    """The control: an ordinary renewal in the middle of a sync asks once who is signed in, and finishes."""
+    _account(world)
+    await world.sync()
+    listing = world.box.events_get_events
+    refused = False
+
+    async def expires_once(**kwargs: object) -> BoxResponse:
+        nonlocal refused
+        if not refused:
+            refused, world.box.accepted_tokens = True, set()
+        return await listing(**kwargs)
+
+    world.box.events_get_events = expires_once
+    world.box.calls.clear()
+
+    await world.sync()
+
+    assert world.refresher.calls == ["refresh-1"]
+    assert len(world.box.called("users_get_user_me")) == 2

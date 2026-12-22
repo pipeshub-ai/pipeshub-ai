@@ -41,7 +41,8 @@ async def test_a_401_renews_the_token_once_and_repeats_the_call(world: World, ca
     assert await _stored_token(world) == "access-2"
     assert "f1" in world.store.records
     me_calls = world.box.called("users_get_user_me")
-    assert len(me_calls) == 2  # refused once, then sent again with the new token
+    # Refused once, sent again with the new token, and asked once more before anything else is read with that token.
+    assert len(me_calls) == 3
     assert_not_logged(caplog.records, "access-1", "access-2", "refresh-1", "refresh-2", LOGIN)
 
 
@@ -156,3 +157,31 @@ async def test_a_refresh_that_fails_for_a_passing_reason_is_not_a_sign_in_failur
 
     assert not isinstance(raised.value, ReconnectRequiredError)
     assert "api.box.com" not in str(raised.value)
+
+
+async def test_a_read_begun_before_a_renewal_does_not_put_the_old_token_back(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A sync loads its token while a reindex renews it: the older read must not undo the renewal."""
+    await world.sign_in()
+    tokens, read = world.connector.tokens, world.config.get_config
+    started, held = asyncio.Event(), asyncio.Event()
+
+    async def slow_first_read(*args: object, **kwargs: object) -> object:
+        monkeypatch.setattr(world.config, "get_config", read)
+        value = await read(*args, **kwargs)
+        started.set()
+        await held.wait()
+        return value
+
+    monkeypatch.setattr(world.config, "get_config", slow_first_read)
+    load = asyncio.create_task(tokens.load())
+    await started.wait()
+    renewal = asyncio.create_task(tokens.renew("access-1"))
+    for _ in range(50):  # long enough for a renewal that does not wait for the read to finish first
+        await asyncio.sleep(0)
+    held.set()
+
+    await load
+    assert await renewal == "access-2"
+    assert world.box.token == tokens.access_token == "access-2"

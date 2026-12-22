@@ -200,6 +200,13 @@ def _kind(record: Record) -> str:
 
 # Outcomes of the folder filter for an item it does not sync.
 _LEFT_OUT = (ScopeOutcome.SKIP, ScopeOutcome.UNKNOWN)
+WHO_IS_SIGNED_IN = "users_get_user_me"
+ACCOUNT_CHANGED = ("The connector was signed in to another Box account while it was syncing, so the sync stopped. The "
+                   "next sync reads the new account")
+
+
+class AccountChangedError(SyncIncompleteError):
+    """The token a run renewed belongs to another Box account than the one the run began with."""
 
 
 def _outermost_first(items: Mapping[str, tuple[str, str | None]]) -> dict[str, str]:
@@ -365,6 +372,10 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         self._scope = FolderIdScope()
         self._file_filters = FileFilters()
         self.box_user_id: str | None = None
+        # While a run goes: the Box account it reads, and the token last seen to be that account's (``_confirm_account``).
+        self._run_user: str | None = None
+        self._confirmed_token: str | None = None
+        self._confirming = asyncio.Lock()
         # Set when part of Box could not be read this run: the run is not complete, and nothing it did not see goes.
         self._incomplete = False
         # Set only once this run walked all of Box to the end. A run that read the change stream wrote only what
@@ -450,22 +461,48 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         the sign-in, not an expired token: ``ReconnectRequiredError``."""
         if self.data_source is None or self.tokens is None:
             raise connector_not_ready(self.display_name)
+        if name != WHO_IS_SIGNED_IN:
+            await self._confirm_account()
         sent = self._sent_token()
         response: BoxResponse = await getattr(self.data_source, name)(*args, **kwargs)
         if response.success or response.status != 401:
             return response
         await self.tokens.renew(sent)
+        if name != WHO_IS_SIGNED_IN:
+            await self._confirm_account()
         response = await getattr(self.data_source, name)(*args, **kwargs)
         if not response.success and response.status == 401:
             raise ReconnectRequiredError(SIGN_IN_AGAIN)
         return response
+
+    async def _confirm_account(self) -> None:
+        """Stop the run when the token it now sends belongs to another Box account than the one it began with.
+
+        The user may sign in again, as someone else, while a run is going. Read with that account, what this run knows
+        of the first one would look gone, and what the second one sees would be written in the first one's drive. Asked
+        once for each new token, before anything else is read with it."""
+        if self._run_user is None:
+            return
+        async with self._confirming:
+            while (token := self._sent_token()) != self._confirmed_token:
+                me = await self._call(WHO_IS_SIGNED_IN)
+                if not me.success:
+                    raise RuntimeError(f"Box did not answer who is signed in (HTTP {me.status})")
+                if str(_as_dict(me.data).get("id") or "") != self._run_user:
+                    self.logger.warning("box_personal.account.changed_during_run")
+                    # A run that never finished saved no position to name this account by, so its drive is owed here.
+                    owed = set(await self._stored_list(OWED_GROUPS_KEY, "groups"))
+                    await self.sync_point.update_sync_point(OWED_GROUPS_KEY, {"groups": sorted(owed | {self._run_user})})
+                    self._note(ACCOUNT_CHANGED)
+                    raise AccountChangedError(ACCOUNT_CHANGED)
+                self._confirmed_token = token
 
     async def test_connection_and_access(self) -> bool:
         if self.data_source is None:
             return False
         try:
             with call_class(CallClass.INTERACTIVE):
-                response = await self._call("users_get_user_me")
+                response = await self._call(WHO_IS_SIGNED_IN)
         except ReconnectRequiredError as e:
             raise ConnectorInitError(str(e)) from e
         if response.success:
@@ -481,6 +518,13 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
 
     @reports_failed_sync("Box")
     async def run_sync(self) -> None:
+        self._run_user = None
+        try:
+            await self._sync()
+        finally:
+            self._run_user = None
+
+    async def _sync(self) -> None:
         self._incomplete = False
         self._walked_all = False
         self._unlisted, self._unsettled = set(), {}
@@ -493,6 +537,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         await self.tokens.load()
 
         user = await self._signed_in_user()
+        self._run_user = self.box_user_id
         await self._grant_creator(user)
         await self._write_drive(user)
 
@@ -536,27 +581,33 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         self.run_state.note(problem)
 
     async def _load_filters(self) -> None:
+        """This run's filters. Ones that cannot be read stop the run (``FilterSettingsUnavailableError``): read as
+        none, they would let in what they leave out."""
         self.sync_filters, self.indexing_filters = await load_connector_filters(
-            self.config_service, FILTERS_KEY, self.connector_id, self.logger,
+            self.config_service, FILTERS_KEY, self.connector_id, self.logger, strict=True,
         )
         self._scope = self.folder_scope(self.sync_filters)
         self._file_filters = FileFilters.from_filters(self.sync_filters)
 
     async def _signed_in_user(self) -> dict[str, Any]:
-        me = await self._call("users_get_user_me")
+        sent = self._sent_token()
+        me = await self._call(WHO_IS_SIGNED_IN)
         if not me.success:
             raise RuntimeError(f"Box did not answer who is signed in (HTTP {me.status})")
         user = _as_dict(me.data)
         self.box_user_id = str(user.get("id") or "")
         if not self.box_user_id:
             raise RuntimeError("Box did not name the signed-in user")
+        self._confirmed_token = sent
         return user
 
     async def _grant_creator(self, user: Mapping[str, Any]) -> None:
         """Let the connector's creator, and nobody else, reach the records.
 
         The Box login may be another PipesHub user's address; linking it would hand that person the whole account,
-        so the Box user is saved as the connector's user only when the login is the creator's own.
+        so the Box user is saved as the connector's user only when the login is the creator's own. For the same reason
+        the login is not registered as the connector's source account (``register_authenticated_source_user``), which
+        gives an existing user with that address a relation to the app. The creator needs neither.
         """
         await self._load_creator_email()
         creator = (self.creator_email or "").lower()
@@ -571,7 +622,6 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
                 is_active=True,
             )])
         await self.ensure_creator_user_app_relation()
-        await self.register_authenticated_source_user(login or None, str(user.get("id") or "") or None)
         if creator:
             stored = await self.data_entities_processor.get_all_app_users(self.connector_id, raise_on_error=True)
             others = [u for u in stored if (u.email or "").lower() != creator]
@@ -728,7 +778,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
                 if stored and not await self._is_stored(item_id):
                     continue
                 done = await self._settle_item(item_id, item_type, relist=item_id in relist)
-            except (ReconnectRequiredError, RenewalUnavailableError):
+            except (ReconnectRequiredError, RenewalUnavailableError, AccountChangedError):
                 # No later call of this run can succeed.
                 raise
             except Exception as e:
@@ -1345,7 +1395,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         reindex = self._beside_sync()
         await reindex._reindex(records)
         if not self.box_user_id:
-            self.box_user_id = reindex.box_user_id
+            self.box_user_id, self._confirmed_token = reindex.box_user_id, reindex._confirmed_token
 
     def _beside_sync(self) -> BoxPersonalConnector:
         """A copy for work that may run while a sync runs on this instance (a reindex): it shares the Box client, the
@@ -1357,6 +1407,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         other._walked_all = False
         other._unlisted, other._unsettled, other._previous_users = set(), {}, set()
         other._pending, other._pending_saved = {}, {}
+        other._run_user = None
         other._refusals = self._reindex_refusals
         return other
 
@@ -1364,6 +1415,7 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         await self._load_filters()
         if not self.box_user_id:
             await self._signed_in_user()
+        self._run_user = self.box_user_id
         self._scope = await self._located(self._scope)
         unchanged: list[Record] = []
         for record in records:

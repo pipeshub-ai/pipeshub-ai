@@ -46,6 +46,8 @@ class FakeBox:
         self.refused_positions: set[str] = set()
         self.accepted_tokens: set[str] = {"access-1"}
         self.token: str | None = None
+        # Tokens of a sign-in as another Box account, with that account's (id, login).
+        self.other_accounts: dict[str, tuple[str, str]] = {}
         self.calls: list[tuple[str, tuple, dict]] = []
         # Item ids whose read fails with this status (not 404): an outage for that item.
         self.failing_reads: dict[str, int] = {}
@@ -176,7 +178,8 @@ class FakeBox:
         self.calls.append(("users_get_user_me", (), kwargs))
         if refused := self._refused():
             return refused
-        return BoxResponse(success=True, data={"type": "user", "id": USER_ID, "name": "Owner", "login": LOGIN})
+        user_id, login = self.other_accounts.get(self.token or "", (USER_ID, LOGIN))
+        return BoxResponse(success=True, data={"type": "user", "id": user_id, "name": "Owner", "login": login})
 
     async def events_get_events(self, **kwargs: object) -> BoxResponse:
         self.calls.append(("events_get_events", (), kwargs))

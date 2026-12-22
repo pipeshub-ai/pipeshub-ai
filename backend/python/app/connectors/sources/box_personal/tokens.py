@@ -83,11 +83,13 @@ class BoxTokens:
 
     async def load(self) -> str:
         """Install the stored access token, renewing it first when it has expired. Run before each sync."""
-        credentials = await self._stored_credentials()
-        access_token = credentials.get("access_token")
-        if not access_token:
-            raise ReconnectRequiredError(NOT_SIGNED_IN)
-        self._adopt(access_token)
+        # Under the renewal's lock: a read that began before a renewal must not put the older token back after it.
+        async with self._lock:
+            credentials = await self._stored_credentials()
+            access_token = credentials.get("access_token")
+            if not access_token:
+                raise ReconnectRequiredError(NOT_SIGNED_IN)
+            self._adopt(access_token)
         if _expired(credentials):
             return await self.renew(access_token)
         return access_token

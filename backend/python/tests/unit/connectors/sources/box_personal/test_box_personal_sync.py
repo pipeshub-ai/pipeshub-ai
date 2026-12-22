@@ -101,7 +101,6 @@ async def test_the_creator_is_linked_as_the_account_user(world: World) -> None:
     world.store.on_new_app_users.assert_awaited_once()
     [user] = world.store.on_new_app_users.await_args.args[0]
     assert (user.source_user_id, user.email) == (USER_ID, LOGIN)
-    world.connector.register_authenticated_source_user.assert_awaited_once_with(LOGIN, USER_ID)
 
 
 async def test_a_login_that_is_not_the_creators_syncs_in_full_and_is_not_linked(world: World) -> None:
@@ -112,6 +111,8 @@ async def test_a_login_that_is_not_the_creators_syncs_in_full_and_is_not_linked(
 
     world.store.on_new_app_users.assert_not_awaited()
     world.connector.ensure_creator_user_app_relation.assert_awaited_once()
+    # Registering the login as the source account would relate whoever has that address in PipesHub to the app.
+    world.connector.register_authenticated_source_user.assert_not_awaited()
     assert set(world.store.records) == {"11", "f1", "12", "f2", "f3", "21", "f4"}
 
 
