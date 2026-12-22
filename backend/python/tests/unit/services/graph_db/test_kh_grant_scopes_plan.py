@@ -14,6 +14,11 @@ from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 ROW = {"granted": [["r1", "s1"], ["g1", None], ["r1", "s2"], [None, None]], "stampedAt": 5, "generation": 2, "fresh": True}
 
 
+@pytest.fixture(autouse=True)
+def _keeps_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
+
+
 class Client:
     """Holds every statement until ``release`` is set, and keeps what it was sent."""
 

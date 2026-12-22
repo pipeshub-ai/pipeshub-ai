@@ -22,6 +22,11 @@ from app.utils.request_deadline import deadline_after
 from tests.support.settle import settle
 
 
+@pytest.fixture(autouse=True)
+def _keeps_plans(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
+
+
 class FakeClient:
     """Holds every statement until ``release`` is set; counts the ones running at once."""
 
@@ -135,7 +140,7 @@ class SlowFirstRead:
 
     async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
         self.calls.append(query)
-        if " EXPLAIN " in query:
+        if "EXPLAIN " in query:
             self.planning.set()
             await self.plan.wait()
         elif (parameters or {}).get("user") == "slow":
@@ -156,7 +161,7 @@ async def test_a_slow_first_read_holds_up_no_other_request() -> None:
     client.plan.set()
     assert await settle(asyncio.gather(*others)) == [[{"user": f"u{i}"}] for i in range(4)]  # answered, none of them busy
     assert not slow.done()
-    assert sum(" EXPLAIN " in q for q in client.calls) == 1  # still one planner
+    assert sum("EXPLAIN " in q for q in client.calls) == 1  # still one planner
     client.release.set()
     assert await settle(slow) == [{"user": "slow"}]
 

@@ -113,7 +113,7 @@ async def test_the_planners_own_read_ends_at_what_the_planning_left_of_its_deadl
 
     class Client(FakeClient):
         async def execute_query(self, query: str, *args: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
-            if " EXPLAIN " in query:
+            if "EXPLAIN " in query:
                 self.calls.append({"query": query, **kw})
                 now[0] += 9.95
                 return []
