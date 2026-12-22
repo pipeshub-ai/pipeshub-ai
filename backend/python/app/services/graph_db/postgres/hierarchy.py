@@ -22,7 +22,6 @@ from app.services.graph_db.common.utils import (
 )
 from app.services.graph_db.copy_fence import CopyFenceError
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     PgBase,
     _arango,
     _check_type_edge,
@@ -150,7 +149,7 @@ class HierarchyMixin(PgBase):
         for e in edges:
             fc, fi, tc, ti, props = _edge(e)
             _check_type_edge(collection, fc)
-            _VALIDATOR.validate_edge(collection, props)
+            self._validator.validate_edge(collection, props)
             key = _ekey(collection, props)
             rows.setdefault((fc, fi, tc, ti, key), {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": key, "doc": props})      # the first of a duplicate wins, as MERGE ... ON CREATE
         # as batch_create_edges: the app locks of lock_grants are taken before the first row is written

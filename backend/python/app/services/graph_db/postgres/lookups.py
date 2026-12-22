@@ -39,7 +39,6 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.graph_db.postgres import connector_stats
 from app.services.graph_db.postgres.base import (
     _LINK_COLLS,
-    _VALIDATOR,
     PgBase,
     _arango,
     _doc,
@@ -810,11 +809,11 @@ class LookupsMixin(PgBase):
         stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
         browse = {"relationshipType": "PARENT_CHILD", **stamps}
         if record_group_id:      # the edges it will write, checked before the first statement
-            _VALIDATOR.validate_edge("belongsTo", stamps)
+            self._validator.validate_edge("belongsTo", stamps)
             if inherit:
-                _VALIDATOR.validate_edge("inheritPermissions", stamps)
+                self._validator.validate_edge("inheritPermissions", stamps)
             if browse_root:
-                _VALIDATOR.validate_edge("nodeRelations", browse)
+                self._validator.validate_edge("nodeRelations", browse)
         props = _j(stamps)
 
         async def link(tx: Tx, coll: str) -> None:
@@ -868,7 +867,7 @@ class LookupsMixin(PgBase):
             return False
         doc = _node(node, collection)
         doc["id"] = key
-        _VALIDATOR.validate_node(collection, doc)
+        self._validator.validate_node(collection, doc)
 
         async def go(tx: Tx) -> int:
             # The row lock first, in a statement of its own (as update_node_fields_if_match): the expectation is an anti-join, which a writer that

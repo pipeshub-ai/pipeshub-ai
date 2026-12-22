@@ -34,7 +34,6 @@ from app.services.graph_db.interface.graph_db_provider import (
     WaitingRecordPage,
 )
 from app.services.graph_db.postgres.base import (
-    _VALIDATOR,
     CODE_FILE,
     SCOPE_FIELDS,
     PgBase,
@@ -441,7 +440,7 @@ class RecordsMixin(PgBase):
         """See ``IGraphDBProvider.write_attempt_start``: one UPDATE, the run rule read from the stored document."""
         org = current_org_id()
         upd = {k: v for k, v in fields.items() if k not in ("_key", "_id", "id")}
-        _VALIDATOR.validate_node_update(_RECORDS, upd)
+        self._validator.validate_node_update(_RECORDS, upd)
         rev = upd.get("contentRev")
         run = sql_patch("doc", WriteKind.ATTEMPT_START, now="$4::bigint", rev="$5::text" if rev is not None else None)
         args: list[Any] = [org, record_id, _j(upd), now if now is not None else get_epoch_timestamp_in_ms()]
@@ -461,7 +460,7 @@ class RecordsMixin(PgBase):
         if not ids:
             return []
         extra = {"queuedAtTimestamp": get_epoch_timestamp_in_ms()} if new_status == ProgressStatus.QUEUED.value else {}
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": new_status, **extra})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         # A database error raises (Neo4j logs it and returns []): the Kafka handler reads [] as "the record moved on" and discards the message, which
         # would drop the final FAILED marking and leave the record in its old status; raising lets the consumer retry.
@@ -532,7 +531,7 @@ class RecordsMixin(PgBase):
         if not rows:
             return 0
         org = current_org_id()
-        _VALIDATOR.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
+        self._validator.validate_node_update(_RECORDS, {"queuedAtTimestamp": rows[0][1]})
         try:
             out = await self._q(lambda tx: tx.fetch(
                 """/* pipeshub:graph.mark_waiting_records */ UPDATE graph.nodes n
@@ -606,7 +605,7 @@ class RecordsMixin(PgBase):
         extra: dict[str, Any] = {"reason": None}
         if to_status == ProgressStatus.QUEUED.value:
             extra["queuedAtTimestamp"] = get_epoch_timestamp_in_ms()
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": to_status, **{k: v for k, v in extra.items() if v is not None}})
         run = sql_patch("doc", WriteKind.STATUS_VAR, now="$6::bigint", status="$4::text")
         rows = await self._q(lambda tx: tx.fetch(with_run_patch("""/* pipeshub:graph.transition_unsupported */ UPDATE graph.nodes
             SET doc = doc || jsonb_build_object('indexingStatus', $4::text) || $5::jsonb || {RUN_PATCH}
@@ -625,7 +624,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids:
             return
-        _VALIDATOR.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
+        self._validator.validate_node_update(_RECORDS, {"indexingStatus": status, **(fields or {})})
         try:
             run = sql_patch("doc", WriteKind.STATUS_VAR, now="$4::bigint", status="$3::text")
             await self._q(lambda tx: tx.execute(with_run_patch("""/* pipeshub:graph.update_indexing_status_for_record_ids */ UPDATE graph.nodes
@@ -645,7 +644,7 @@ class RecordsMixin(PgBase):
         ids = _uniq(record_ids)
         if not ids or not fields:
             return 0
-        _VALIDATOR.validate_node_update(_RECORDS, dict(fields))
+        self._validator.validate_node_update(_RECORDS, dict(fields))
         rows = await self._q(lambda tx: tx.fetch("""/* pipeshub:graph.update_record_fields_for_ids */ UPDATE graph.nodes
             SET doc = doc || $3::jsonb
             WHERE org_id = $1 AND coll = 'records' AND id = ANY($2::text[])
