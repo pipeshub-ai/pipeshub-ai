@@ -99,6 +99,16 @@ def is_heading(region: LayoutRegion, body_size: float) -> bool:
     return region.is_bold or larger
 
 
+def set_heading_levels(headings: list[tuple[Block, float]]) -> None:
+    """Level each heading by its font size among the document's headings: the largest is 1, the next 2, up to 6.
+
+    A PDF names no heading levels; size is what sets a chapter title above a section title.
+    """
+    sizes = sorted({round(size, 1) for _, size in headings}, reverse=True)
+    for block, size in headings:
+        block.heading_level = min(sizes.index(round(size, 1)) + 1, 6)
+
+
 def running_noise(pages: list[ParsedPageData]) -> set[int]:
     """``id(region)`` of page numbers and of short lines repeated in the top or
     bottom margin of many pages."""
@@ -340,6 +350,7 @@ class PDFPlumberOpenCVProcessor:
 
         body_size = body_font_size([r for pd in pages for r in pd.regions])
         noise = running_noise(pages)
+        headings: list[tuple[Block, float]] = []
         for pd in pages:
 
             for region in pd.regions:
@@ -365,8 +376,11 @@ class PDFPlumberOpenCVProcessor:
                     self._build_list_group(region, pd, blocks, block_groups)
                 else:
                     heading = region.heading or is_heading(region, body_size)
-                    self._build_text_block(region, pd, blocks, BlockSubType.HEADING if heading else None)
+                    block = self._build_text_block(region, pd, blocks, BlockSubType.HEADING if heading else None)
+                    if heading and block is not None:
+                        headings.append((block, region.font_size or 0.0))
 
+        set_heading_levels(headings)
         return BlocksContainer(blocks=blocks, block_groups=block_groups)
 
     def _make_citation(

@@ -325,3 +325,15 @@ def test_an_image_description_gets_the_context() -> None:
                                 block_groups=[])
     vsmod._add_index_context([doc], None, container, None)
     assert doc.metadata[vsmod._INDEX_CONTEXT] == "Enrolment"
+
+
+def test_pdf_headings_are_levelled_by_font_size() -> None:
+    """The text-layer PDF reader marks headings by weight or size but names no level: size ranks them."""
+    from app.modules.parsers.pdf.pdfplumber_opencv_processor import set_heading_levels
+
+    chapter, section, minor, other_chapter = (Block(index=i, type=BlockType.TEXT, data=t, sub_type=BlockSubType.HEADING)
+                                              for i, t in enumerate(["1 Dosing", "1.2 Dose", "Key parameters", "2 Safety"]))
+    set_heading_levels([(chapter, 18.0), (section, 14.04), (minor, 11.0), (other_chapter, 17.98)])
+    assert [chapter.heading_level, section.heading_level, minor.heading_level, other_chapter.heading_level] == [1, 2, 3, 1]
+    washout = Block(index=4, type=BlockType.TEXT, data="Washout: 16 weeks.")
+    assert block_contexts(None, [chapter, section, minor, washout], [])[0][4] == "1 Dosing > 1.2 Dose > Key parameters"
