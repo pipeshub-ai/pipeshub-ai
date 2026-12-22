@@ -10,7 +10,11 @@ from typing import Any
 import pytest
 
 from app.egress_proxy_main import create_service, refresh_upstreams
-from app.harness.sandbox.egress_config import internal_hosts, pipeshub_internal_networks
+from app.harness.sandbox.egress_config import (
+    gateway_upstreams,
+    internal_hosts,
+    pipeshub_internal_networks,
+)
 from app.harness.sandbox.egress_resolver import PublicHostResolver
 from harness_core.ids import RandomIds
 from harness_core.sandbox.egress import StaticResolver
@@ -142,6 +146,26 @@ async def test_sec_iso_09_a_store_timeout_during_a_refresh_keeps_the_refused_add
     assert await refresh_upstreams(server, slow) is False
     assert store.reads >= nth
     assert server.proxy.refused_networks == before
+
+
+async def test_sec_iso_09_a_moved_gateway_waits_until_its_address_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    resolver = StaticResolver({"old-gateway": ["10.20.0.7"], "new-gateway": ["10.20.0.10"]})
+    monkeypatch.setattr("app.egress_proxy_main.SystemResolver", lambda: resolver)
+    server = await create_service(_config("http://old-gateway:8096"), clock=ManualClock(), ids=RandomIds())  # type: ignore[arg-type]
+    moved = ipaddress.ip_network("10.20.0.10/32")
+
+    slow = outage_configuration_service()
+    slow.store = TimesOutOnRead(_config("http://new-gateway:8096").documents, nth=3)  # type: ignore[assignment]
+    assert await refresh_upstreams(server, slow) is False
+    before = await gateway_upstreams(_config("http://old-gateway:8096"))  # type: ignore[arg-type]
+    assert server.proxy.replace_upstreams(before) is False, "the gateway table changed"
+    assert moved not in server.proxy.refused_networks
+
+    # The next good refresh takes both.
+    assert await refresh_upstreams(server, slow) is True
+    after = await gateway_upstreams(_config("http://new-gateway:8096"))  # type: ignore[arg-type]
+    assert server.proxy.replace_upstreams(after) is False, "the gateway table did not follow"
+    assert moved in server.proxy.refused_networks
 
 
 @pytest.mark.parametrize("nth", [1, 2], ids=["sandbox-broker", "egress-proxy-control"])
