@@ -20,6 +20,9 @@ import * as buildInfoUtils from '../../../../src/libs/utils/build-info.utils'
 import { setStorageReplicaProblemReader } from '../../../../src/modules/storage/utils/replicas'
 import { currentOrgContext, makeOrgContext, runWithOrgContext } from '../../../../src/libs/context/orgContext'
 import { updateChecker } from '../../../../src/libs/utils/update-check.utils'
+import * as updateHelper from '../../../../src/libs/utils/update-helper.utils'
+import { requireSessionAuth } from '../../../../src/libs/middlewares/require-session-auth.middleware'
+import { BadRequestError, ConflictError } from '../../../../src/libs/errors/http.errors'
 
 const NODE_BUILD = { version: '0.9.1', commitId: 'a'.repeat(40) }
 
@@ -2239,14 +2242,25 @@ describe('tokens_manager/routes/health.routes', () => {
       expect(stack[2].handle).to.equal(platformAdminCheck)
     })
 
-    it('answers the checker for the running version, never cached', async () => {
+    it('answers the checker for the running version and the one-click state, never cached', async () => {
       const answer = { enabled: true, current: NODE_BUILD.version, latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null }
+      const oneClick = { available: true, requested: false, report: null }
       const status = sinon.stub(updateChecker, 'status').resolves(answer)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(oneClick)
       const res = { ...mockRes(), set: sinon.stub() }
       await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
       expect(status.calledOnceWithExactly(NODE_BUILD.version)).to.be.true
       expect(res.set.calledWith('Cache-Control', 'no-store')).to.be.true
-      expect(res.json.firstCall.args[0]).to.deep.equal(answer)
+      expect(res.json.firstCall.args[0]).to.deep.equal({ ...answer, oneClick })
+    })
+
+    it('offers no one-click upgrade when the check is off', async () => {
+      sinon.stub(updateChecker, 'status').resolves({ enabled: false, current: null, latest: null, updateAvailable: false, checkedAt: null, upgradeTag: null })
+      const helper = sinon.stub(updateHelper, 'oneClickUpgrade')
+      const res = { ...mockRes(), set: sinon.stub() }
+      await updatesRoute().stack.at(-1).handle({}, res, sinon.stub())
+      expect(helper.called).to.be.false
+      expect(res.json.firstCall.args[0].oneClick).to.deep.equal({ available: false, requested: false, report: null })
     })
 
     it('hands a failure to the error handler', async () => {
@@ -2254,6 +2268,91 @@ describe('tokens_manager/routes/health.routes', () => {
       const next = sinon.stub()
       await updatesRoute().stack.at(-1).handle({}, { ...mockRes(), set: sinon.stub() }, next)
       expect(next.firstCall.args[0]).to.be.instanceOf(Error)
+    })
+  })
+
+  describe('POST /updates/upgrade - "Upgrade now" from the update notice', () => {
+    const offered = {
+      enabled: true,
+      current: '1.3.0',
+      latest: { version: '1.4.0', name: '1.4.0', url: 'https://github.com/pipeshub-ai/pipeshub-ai/releases/tag/v1.4.0', publishedAt: null },
+      updateAvailable: true,
+      checkedAt: null,
+      upgradeTag: '1.4.0',
+    }
+    const ready = { available: true, requested: false, report: null }
+
+    function upgradeRoute() {
+      return router.stack.find(
+        (l: any) => l.route && l.route.path === '/updates/upgrade' && l.route.methods.post,
+      ).route
+    }
+    async function call(body: unknown) {
+      const res = mockRes()
+      const next = sinon.stub()
+      await upgradeRoute().stack.at(-1).handle({ body }, res, next)
+      return { res, error: next.firstCall?.args[0] }
+    }
+
+    it('authenticates, refuses tokens, checks scope, the instance-admin guard and the body before the handler', () => {
+      const stack = upgradeRoute().stack
+      expect(stack).to.have.length(6)
+      expect(stack[1].handle).to.equal(requireSessionAuth)
+      expect(stack[3].handle).to.equal(platformAdminCheck)
+    })
+
+    it('leaves the offered release for the host helper', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      const { res, error } = await call({ version: '1.4.0' })
+      expect(error).to.equal(undefined)
+      expect(request.calledOnceWithExactly('1.4.0')).to.be.true
+      expect(res.status.calledWith(202)).to.be.true
+    })
+
+    it('refuses any other version, or none, and leaves nothing', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      for (const body of [{ version: '1.2.0' }, { version: '1.4.0-slim' }, {}, null, 'x']) {
+        expect((await call(body)).error).to.be.instanceOf(BadRequestError)
+      }
+      expect(request.called).to.be.false
+    })
+
+    it('refuses when no newer release is offered', async () => {
+      sinon.stub(updateChecker, 'status').resolves({ ...offered, updateAvailable: false })
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(BadRequestError)
+      expect(request.called).to.be.false
+    })
+
+    it('refuses when the helper is not set up, or an upgrade is already under way', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      const helper = sinon.stub(updateHelper, 'oneClickUpgrade')
+      const request = sinon.stub(updateHelper, 'requestUpgrade').resolves()
+      for (const state of [
+        { ...ready, available: false },
+        { ...ready, requested: true },
+        { ...ready, report: { state: 'running' as const, version: '1.4.0', reason: '', updatedAt: '2026-12-20T00:00:00.000Z' } },
+      ]) {
+        helper.resolves(state)
+        expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(ConflictError)
+      }
+      expect(request.called).to.be.false
+    })
+
+    it('answers 409 when another request lands first, and passes other write failures on', async () => {
+      sinon.stub(updateChecker, 'status').resolves(offered)
+      sinon.stub(updateHelper, 'oneClickUpgrade').resolves(ready)
+      const request = sinon.stub(updateHelper, 'requestUpgrade')
+      request.rejects(Object.assign(new Error('exists'), { code: 'EEXIST' }))
+      expect((await call({ version: '1.4.0' })).error).to.be.instanceOf(ConflictError)
+      request.rejects(Object.assign(new Error('read-only'), { code: 'EROFS' }))
+      const { error } = await call({ version: '1.4.0' })
+      expect(error).to.not.be.instanceOf(ConflictError)
+      expect((error as NodeJS.ErrnoException).code).to.equal('EROFS')
     })
   })
 
