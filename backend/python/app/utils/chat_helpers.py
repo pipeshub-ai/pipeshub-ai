@@ -51,6 +51,8 @@ from app.models.entities import (
     TicketRecord,
     clean_edition_fields,
     edition_fields_of,
+    link_source_of,
+    parsed_connector,
     shown_web_url,
 )
 from app.models.source_dates import SOURCE_TIMESTAMP_ORIGIN_FIELD, epoch_ms
@@ -961,6 +963,40 @@ _GRAPH_TO_RECORD_FIELDS: dict[str, str] = {
     "sourceLastModifiedTimestamp": "source_updated_at",
 }
 
+
+def record_graph_map(record: object, record_id: str) -> dict[str, Any]:
+    """A record read from the graph (a parsed ``Record``, or a snake_case dict) as the graph document ``get_record``
+    reads. ``connectorName`` is the name the stored document held: a parser reads a missing or unknown one as the
+    knowledge base, which keeps its stored link, so the parsed ``connector_name`` must never stand in for it."""
+    if isinstance(record, dict):
+        get = record.get
+        source = record.get("connector_name")
+    else:
+        def get(key: str, default: object = None) -> object:
+            return getattr(record, key, default)
+        source = link_source_of(record)
+
+    def plain(value: object) -> object:
+        return getattr(value, "value", value)
+
+    return {
+        "id": record_id,
+        "_key": record_id,
+        "recordName": get("record_name"),
+        "recordType": plain(get("record_type")),
+        "version": get("version"),
+        "origin": plain(get("origin")),
+        "connectorName": plain(source),
+        "connectorId": get("connector_id"),
+        "webUrl": get("weburl"),
+        "previewRenderable": get("preview_renderable", True),
+        "hideWeburl": get("hide_weburl", False),
+        "mimeType": plain(get("mime_type")),
+        "sourceCreatedAtTimestamp": get("source_created_at"),
+        "sourceLastModifiedTimestamp": get("source_updated_at"),
+    }
+
+
 # The graph holds a record's dates and what set them; a blob keeps the dates
 # the record had when it was indexed.
 _GRAPH_DATE_FIELDS: dict[str, str] = {
@@ -1053,7 +1089,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
                 id=record_dict.get("id", ""),
                 record_name=record_dict.get("record_name", ""),
                 record_type=RecordType(record_dict.get("record_type")),
-                connector_name=Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+                connector_name=parsed_connector(record_dict.get("connector_name")),
                 stored_connector_name=record_dict.get("connector_name"),
                 mime_type=record_dict.get("mime_type", ""),
                 external_record_id=record_dict.get("external_record_id", ""),
@@ -1083,7 +1119,7 @@ def create_record_instance_from_dict(record_dict: dict[str, Any], graph_doc: dic
             "external_record_id": record_dict.get("external_record_id", ""),
             "version": version,
             "origin": OriginTypes(record_dict.get("origin")) if record_dict.get("origin") else OriginTypes.UPLOAD,
-            "connector_name": Connectors(record_dict.get("connector_name")) if record_dict.get("connector_name") else Connectors.KNOWLEDGE_BASE,
+            "connector_name": parsed_connector(record_dict.get("connector_name")),
             "stored_connector_name": record_dict.get("connector_name"),
             "connector_id": connector_id,
             "mime_type": record_dict.get("mime_type", ""),

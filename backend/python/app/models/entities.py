@@ -877,6 +877,15 @@ def link_source_of(record: object) -> object:
     return record.link_source if isinstance(record, Record) else getattr(record, "connector_name", None)
 
 
+def parsed_connector(stored: object) -> Connectors:
+    """The ``connector_name`` a parser gives a stored name: a missing or unknown one reads as the knowledge base so the
+    record still loads. Pass ``stored`` as ``stored_connector_name`` too, or that default decides the link."""
+    try:
+        return Connectors(stored) if stored else Connectors.KNOWLEDGE_BASE
+    except ValueError:
+        return Connectors.KNOWLEDGE_BASE
+
+
 class FileRecord(Record):
     is_file: bool
     extension: str | None = None

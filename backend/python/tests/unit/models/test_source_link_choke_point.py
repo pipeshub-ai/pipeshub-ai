@@ -286,21 +286,21 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         CARRIES,
         ("graphDb_record.get('webUrl')",),
     ),
+    ('utils/chat_helpers.py', 'record_graph_map'): (
+        CARRIES,
+        ("get('weburl')",),
+    ),
     ('utils/fetch_full_record.py', '_RecordResolver._with_viewer_link'): (
         VIEWER,
         ("graph_record.get('webUrl')",),
     ),
     ('utils/fetch_full_record.py', '_fetch_record_by_id'): (
         CARRIES,
-        ('graph_record.model_dump()', "meta.get('weburl')"),
+        ('graph_record.model_dump()',),
     ),
     ('utils/fetch_slack_nearby_messages.py', '_anchor_scope'): (
         CARRIES,
         ('record.model_dump()',),
-    ),
-    ('utils/fetch_slack_thread.py', '_fetch_record_by_id'): (
-        CARRIES,
-        ("meta.get('weburl')",),
     ),
     ('utils/fetch_slack_thread.py', '_model_to_dict'): (
         CARRIES,
