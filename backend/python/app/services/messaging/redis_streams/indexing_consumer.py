@@ -70,7 +70,11 @@ from app.services.messaging.error_classifier import (
 )
 from app.services.messaging.interface.consumer import IMessagingConsumer
 from app.services.messaging.interface.producer import IMessagingProducer
-from app.services.messaging.lanes.assignment import read_lane_map, write_lane_count
+from app.services.messaging.lanes.assignment import (
+    lane_meta_key,
+    read_lane_map,
+    write_lane_count,
+)
 from app.services.messaging.lanes.backlog import (
     LaneBacklog,
     StalePending,
@@ -180,6 +184,8 @@ _BACKPRESSURE_WAIT_SECONDS = 0.5
 # while it reads (see __recover_while_reading), and at most this many are
 # taken back per look. The batch matches __recovery_claim_budget's cap.
 _RECOVERY_INTERVAL_SECONDS = 1.0
+# How often the read loop asks whether producers have given an org a new lane (the lane map's ``laneCount``).
+_NEW_LANES_INTERVAL_SECONDS = 5.0
 _RECOVERY_BATCH = 10
 # XAUTOCLAIM looks at up to COUNT x 10 pending entries per call (Redis docs).
 _XAUTOCLAIM_SCAN_FACTOR = 10
@@ -602,6 +608,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # starts from next.
         self._last_recovery = 0.0
         self._recovery_lane_offset = 0
+        # The lane count of each laned topic as last read from the lane map, and when the read loop last asked.
+        self._lane_counts: dict[str, int] = {}
+        self._new_lanes_checked = 0.0
         # Reclaim while reading: when it last looked, whether that look found
         # anything, and the lane it starts from.
         self._last_reclaim = 0.0
@@ -716,6 +725,44 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     topic,
                     e,
                 )
+
+    def __lane_count(self, topic: str) -> int:
+        """The lanes ``topic`` has: the lane map's count once read, the configured count before that."""
+        return max(self._lane_counts.get(topic, 0), messaging_env.fair_scheduling_lane_count)
+
+    async def __read_new_lanes(self, *, now_or_never: bool = False) -> None:
+        """Read the lanes producers have added since: a lane is given to an org on its connector's first event, past
+        the configured count, and its stream is read from its first entry. Every replica reads it, whatever lanes it was
+        configured with (``INDEXING_CONSUME_LANES``); the consumer group splits the entries. ``now_or_never``: look now,
+        whenever the last look was (the backlog read, which must not judge a lane it has not heard of as caught up)."""
+        now = time.monotonic()
+        if self.redis is None or (not now_or_never and now - self._new_lanes_checked < _NEW_LANES_INTERVAL_SECONDS):
+            return
+        self._new_lanes_checked = now
+        for topic in messaging_env.fair_scheduling_laned_topics:
+            if topic not in self.config.topics and not any(t.startswith(f"{topic}.") for t in self.config.topics):
+                continue
+            try:
+                raw = await self.redis.hget(lane_meta_key(topic), "laneCount")  # type: ignore[misc]
+                count = int(raw) if raw else 0
+                if count <= self.__lane_count(topic):
+                    self._lane_counts[topic] = max(count, self._lane_counts.get(topic, 0))
+                    continue
+                known = set(self.config.topics)
+                # From the configured count up: the lanes below it are this replica's from the start, or another's.
+                start = messaging_env.fair_scheduling_lane_count
+                added = [f"{topic}.{n}" for n in range(start, count) if f"{topic}.{n}" not in known]
+                await self.__ensure_groups(added)
+            except Exception as e:
+                self.logger.warning("Could not read the lane count of %s; new lanes are read later: %s", topic, type(e).__name__)
+                continue
+            self._lane_counts[topic] = count
+            # Another look may have added some of them while this one waited on the groups (the backlog read looks at once).
+            known = set(self.config.topics)
+            added = [lane for lane in added if lane not in known]
+            if added:
+                self.config.topics = [*self.config.topics, *added]
+                self.logger.info("Reading %d new lane(s) of %s, now %d lanes", len(added), topic, count)
 
     async def __adopt_existing_lane_streams(self) -> None:
         """Subscribe to lane streams that exist but are not configured.
@@ -933,12 +980,25 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             await run_retention_loop(
                 StreamRetention(self.redis, self.logger, lock, no_group_maxlen=self.config.max_len),  # type: ignore[arg-type]
-                retained_streams(),
+                self.__retained_streams,
                 max_age_ms=self._stream_ages or external_streams(),
             )
         finally:
             await lock.release()
             await lock.close()
+
+    async def __retained_streams(self) -> list[str]:
+        """The configured streams, every lane this consumer reads, and every lane an org has opened: the leader may be
+        a consumer (priority, a stage) that does not read the record lanes, and it must trim them all the same."""
+        streams = [*retained_streams(), *self.config.topics]
+        for topic in messaging_env.fair_scheduling_laned_topics:
+            try:
+                raw = await self.redis.hget(lane_meta_key(topic), "laneCount")  # type: ignore[union-attr,misc]
+            except Exception as e:
+                self.logger.warning("Could not read the lane count of %s for retention: %s", topic, type(e).__name__)
+                continue
+            streams += [f"{topic}.{n}" for n in range(messaging_env.fair_scheduling_lane_count, int(raw or 0))]
+        return list(dict.fromkeys(streams))
 
     async def stop(  # type: ignore[override]
         self,
@@ -1006,6 +1066,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
     async def _read_lane_backlog(self, topic: str) -> LaneBacklog:
         if self.redis is None:
             raise RuntimeError("Redis Streams consumer is not connected")
+        # The lanes producers have opened up to now: one not yet read here would hold an event this view takes as caught up.
+        await self.__read_new_lanes(now_or_never=True)
         streams = [
             stream
             for stream in self.config.topics
@@ -1017,7 +1079,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if messaging_env.indexing_consume_lanes is not None and topic == Topic.RECORD_EVENTS.value:
             # Reading a lane subset, this replica still judges every lane: the sweep
             # and lane upkeep take a lane missing from this reading as caught up.
-            every_lane = RedisLaneRouter(messaging_env.fair_scheduling_lane_count).lane_topics(topic)
+            every_lane = RedisLaneRouter(self.__lane_count(topic)).lane_topics(topic)
             judged = [s for s in every_lane if s not in streams]
             await self.__ensure_groups(judged)
             streams = [*streams, *judged]
@@ -1028,7 +1090,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
 
         # The same settings the lane-aware producer routes by.
         laned = topic in messaging_env.fair_scheduling_laned_topics
-        lane_count = messaging_env.fair_scheduling_lane_count if laned else 1
+        lane_count = self.__lane_count(topic) if laned and messaging_env.fair_scheduling_lane_count > 1 else 1
         key_field = messaging_env.fair_scheduling_lane_key_field
         # Read whatever the producers' switch says: after a rollback to
         # hashing, assigned lanes still hold events until they drain.
@@ -1042,6 +1104,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 streams,
                 lane_count,
                 assignments,
+                messaging_env.fair_scheduling_lane_count,
             )
 
         return LaneBacklog(
@@ -4175,6 +4238,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             failures = LoopFailures(self.logger)
             while self.running:
                 try:
+                    # Both loops, ahead of any wait: producers route to assigned lanes whether or not this consumer schedules
+                    # fairly, so a lane opened after start is looked for every interval, before any wait for backpressure.
+                    await self.__read_new_lanes()
                     await self._wait_out_backpressure()
 
                     if self._scheduler is not None:

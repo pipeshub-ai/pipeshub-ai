@@ -67,6 +67,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // (EMBEDDING_RATE_LIMITED_MESSAGE) — the 503 when the embedding provider
   // keeps rate limiting a search query.
   "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. Please try again in a minute.",
+  // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_REFUSED_MESSAGE) — the 503 when the embedding provider refuses
+  // a search query (a rejected key, an unknown model, input it does not take).
+  "Search can't run because the embedding model's provider refused the request. If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in Workspace > AI Models.",
   // backend/python/app/api/routes/search.py (SEARCH_TIMED_OUT_MESSAGE) — the
   // 503 when a search runs past SEARCH_DEADLINE_SECONDS and is stopped.
   'This search took too long, so it was stopped and no results are shown. Try again, or narrow it with filters or a shorter date range.',

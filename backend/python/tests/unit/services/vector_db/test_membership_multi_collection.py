@@ -70,7 +70,7 @@ def _graph(records):
         return_value=[r["_key"] for r in records]
     )
     by_key = {r["_key"]: r for r in records}
-    gp.get_document = AsyncMock(side_effect=lambda key, _c: by_key.get(key))
+    gp.get_document = AsyncMock(side_effect=lambda key, _c, **_k: by_key.get(key))
     gp.get_edges_from_node = AsyncMock(return_value=[])
     gp.delete_nodes = AsyncMock()
     return gp
@@ -284,7 +284,7 @@ class TestStaleCollectionPurge:
             return ["rec-b"] if reads["n"] <= 2 else ["rec-a", "rec-b"]
 
         gp.get_records_by_virtual_record_id = AsyncMock(side_effect=_records)
-        gp.get_document = AsyncMock(side_effect=lambda key, _c: by_key.get(key))
+        gp.get_document = AsyncMock(side_effect=lambda key, _c, **_k: by_key.get(key))
         gp.get_edges_from_node = AsyncMock(return_value=[])
         gp.delete_nodes = AsyncMock()
         vdb = _vdb()
@@ -310,7 +310,7 @@ class TestStaleCollectionPurge:
         gp.get_records_by_virtual_record_id = AsyncMock(return_value=["rec-a", "rec-b"])
         # rec-a is live, but the graph cannot be read for it right now.
         gp.get_document = AsyncMock(
-            side_effect=lambda key, _c: slack if key == "rec-b" else None
+            side_effect=lambda key, _c, **_k: slack if key == "rec-b" else None
         )
         gp.get_edges_from_node = AsyncMock(return_value=[])
         gp.delete_nodes = AsyncMock()
