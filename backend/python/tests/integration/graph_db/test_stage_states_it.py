@@ -356,3 +356,20 @@ async def test_a_large_kept_output_round_trips(provider: IGraphDBProvider) -> No
 
     stored = await provider.stage_state_get(key)
     assert stored is not None and stored["output"] == output
+
+
+@pytest.mark.asyncio
+async def test_a_paused_output_is_kept_apart_from_the_finished_one_and_cleared(provider: IGraphDBProvider) -> None:
+    """Every backend stores ``pausedOutput`` beside ``output``, returns it and drops it."""
+    vrid = str(uuid.uuid4())
+    assert await provider.stage_state_create(_entities_state(vrid, ProgressStatus.IN_PROGRESS))
+    key, running, paused = f"{vrid}:rev-a:entities", ProgressStatus.IN_PROGRESS.value, ProgressStatus.PAUSED.value
+
+    kept = {"pausedOutput": '{"summary": "s"}', "pausedFingerprint": "fp"}
+    assert await provider.stage_state_compare_and_set(key, running, paused, kept)
+    stored = await provider.stage_state_get(key)
+    assert stored is not None and {k: stored.get(k) for k in kept} == kept and not stored.get("output")
+
+    assert await provider.stage_state_compare_and_set(key, paused, running, dict.fromkeys(kept))
+    cleared = await provider.stage_state_get(key)
+    assert cleared is not None and all(cleared.get(k) is None for k in kept)
