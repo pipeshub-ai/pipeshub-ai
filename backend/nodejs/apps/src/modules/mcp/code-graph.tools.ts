@@ -55,24 +55,16 @@ export const CODE_GRAPH_INSTRUCTIONS = `
 
 ## Code repositories
 
-This caller has indexed code repositories. For a question about code in one
-of them (where a feature or behaviour is implemented, what calls what, how A
-reaches B, what a change breaks) use the \`pipeshub_code_*\` tools rather
-than \`pipeshub_search\` or reading files one by one:
-
-1. \`pipeshub_code_repos\` lists the repositories; pass one as \`repo\`.
-2. Find the code: \`pipeshub_code_semantic_search\` when you know what it
-   does but not its name, \`pipeshub_code_search\` for a name or a string.
-3. Follow it: \`pipeshub_code_neighbours\` (callers, callees),
-   \`pipeshub_code_path\` (A to B), \`pipeshub_code_impact\` (what a change
-   breaks), \`pipeshub_code_impact_of_diff\` (what a diff breaks),
-   \`pipeshub_code_outline\` and \`pipeshub_code_read\` to read.
+For code in this caller's repositories use the \`pipeshub_code_*\` tools,
+not \`pipeshub_search\`: \`pipeshub_code_repos\` gives \`repo\`;
+\`pipeshub_code_semantic_search\` (by behaviour) or \`pipeshub_code_search\`
+(by name; gives its address); then \`pipeshub_code_neighbours\`,
+\`pipeshub_code_path\`, \`pipeshub_code_outline\`, \`pipeshub_code_read\`.
 
 For who calls X or what breaks if X changes, call pipeshub_code_impact
-before grep or a text search per caller, then read only the files and
-symbols it lists. Its \`unlinked_call_sites\` are text matches the graph
-could not link: read the ones that may be this symbol. With only a name, get
-its address from pipeshub_code_search first and copy it from the result.
+(\`pipeshub_code_impact_of_diff\` for a diff) before grep, then
+read only the files and symbols it lists, and its \`unlinked_call_sites\`
+that may be X.
 `;
 
 const repo = z
