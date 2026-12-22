@@ -203,15 +203,48 @@ async def test_each_batch_runs_in_a_permission_skip_scope_of_its_own() -> None:
     assert held_permission_skips() is None
 
 
-async def test_an_error_that_is_not_a_superseded_write_still_ends_the_reindex() -> None:
+async def test_a_failed_middle_batch_does_not_end_the_walk_and_the_run_still_fails() -> None:
+    """Every connector: a batch whose ``reindex_records`` raises is reindexed as stored where the connector left it
+    NOT_STARTED, the batches after it are still visited, and the run raises at the end."""
+    from app.connectors.services.event_service import ReindexBatchesFailed
+
+    batches = [[_record(f"a{i}") for i in range(100)], [_record(f"b{i}") for i in range(100)], [_record("c0")]]
     graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
-    graph.get_records_by_status = AsyncMock(return_value=[_record("r1")])
+    graph.get_records_by_status = AsyncMock(side_effect=batches)
+    left = SimpleNamespace(id="b1", indexing_status="NOT_STARTED")
+    graph.get_typed_records_batch = AsyncMock(return_value={"b0": SimpleNamespace(id="b0", indexing_status="QUEUED"), "b1": left})
+    seen: list[str] = []
+    cause = RuntimeError("source down")
+
+    async def reindex_records(records: list) -> None:
+        seen.append(records[0].id)
+        if records[0].id == "b0":
+            raise cause
+
+    processor = MagicMock(reindex_existing_records=AsyncMock(return_value=["b1"]))
     service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
-    with pytest.raises(RuntimeError, match="source down"):
+    with pytest.raises(ReindexBatchesFailed) as raised:
         await EventService._reindex_batches(
-            service, SimpleNamespace(reindex_records=AsyncMock(side_effect=RuntimeError("source down"))),
+            service, SimpleNamespace(reindex_records=reindex_records, data_entities_processor=processor),
             "drive", "c5", "o1", None, None, 0, None, ["FAILED"],
         )
+    assert seen == ["a0", "b0", "c0"]
+    assert raised.value.failed_batches == 1 and raised.value.__cause__ is cause
+    graph.get_typed_records_batch.assert_awaited_once_with([f"b{i}" for i in range(100)], raise_on_error=True)
+    processor.reindex_existing_records.assert_awaited_once_with([left])
+
+
+async def test_a_failed_batch_whose_requeue_also_fails_still_lets_the_walk_go_on() -> None:
+    from app.connectors.services.event_service import ReindexBatchesFailed
+
+    graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
+    graph.get_records_by_status = AsyncMock(side_effect=[[_record(f"a{i}") for i in range(100)], [_record("b0")]])
+    graph.get_typed_records_batch = AsyncMock(side_effect=ConnectionError("store down"))
+    connector = SimpleNamespace(reindex_records=AsyncMock(side_effect=[RuntimeError("source down"), None]), data_entities_processor=MagicMock())
+    service = SimpleNamespace(graph_provider=graph, logger=MagicMock())
+    with pytest.raises(ReindexBatchesFailed):
+        await EventService._reindex_batches(service, connector, "drive", "c5", "o1", None, None, 0, None, ["FAILED"])
+    assert connector.reindex_records.await_count == 2
 
 
 @pytest.mark.parametrize("soft_delete", [False, True])

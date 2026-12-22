@@ -2438,7 +2438,12 @@ export interface QueuedSend {
    * it goes out with them, not with the ones of the chat shown when its turn comes. Absent: read when it is sent.
    */
   requestExtras?: Record<string, unknown>;
+  /** What was chosen for a question the setup card held: it goes out with it. */
+  turn?: TurnOptions;
 }
+
+/** The request fields the composer clears once a message is sent. */
+export type TurnOptions = Pick<StreamChatRequest, 'gates' | 'codingEngine' | 'repository'>;
 
 // ── Search types ──────────────────────────────────────────────────────
 

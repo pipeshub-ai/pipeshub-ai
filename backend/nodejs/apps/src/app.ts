@@ -28,6 +28,7 @@ import {
   startSessionEndReplay,
 } from './libs/utils/session-end-replay';
 import { createHealthRouter } from './modules/tokens_manager/routes/health.routes';
+import { createBuildInfoRouter } from './modules/tokens_manager/routes/build-info.routes';
 import {
   HEALTH_LIVE_PATH,
   livenessHandler,
@@ -255,7 +256,9 @@ import {
 import {
   createAgentHarnessSessionRouter,
   createChatHarnessSessionRouter,
+  useRunChatModelGate,
 } from './modules/agent-harness/transport/session-routes';
+import { requireChatModelForRunIn } from './modules/enterprise_search/utils/default-chat-model';
 import { createAgentConfigRouter } from './modules/agent-harness/transport/agent-config-routes';
 import {
   AGENT_HARNESS_API_PREFIX,
@@ -910,6 +913,12 @@ export class Application {
       ),
     );
 
+    // The version and commit admins see in settings.
+    this.app.use(
+      '/api/v1/build-info',
+      createBuildInfoRouter(this.tokenManagerContainer),
+    );
+
     this.app.use(
       '/api/v1/users',
       createUserRouter(this.entityManagerContainer),
@@ -964,6 +973,8 @@ export class Application {
       '/api/v1/desktop',
       createDesktopProxyRouter(this.desktopProxyContainer),
     );
+
+    useRunChatModelGate(requireChatModelForRunIn);
 
     // enterprise search conversational routes
     this.app.use(
