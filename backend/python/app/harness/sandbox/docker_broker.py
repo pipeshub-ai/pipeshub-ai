@@ -2694,8 +2694,12 @@ def docker_unreachable(exc: BaseException) -> bool:
             refused = getattr(failed, "reason", None)
             return not isinstance(getattr(refused, "original_error", None), urllib3.exceptions.SSLError)
         if isinstance(link, requests.exceptions.ChunkedEncodingError):
-            # The body stopped part-way, unless what did arrive is not chunked encoding.
-            return not isinstance(getattr(failed, "__cause__", None), urllib3.exceptions.InvalidChunkLength)
+            # A read that failed is the cause. With no cause, urllib3 found the body ended where a chunk size was due (it
+            # was handling the ValueError of parsing an empty line) or a line longer than it reads (it was not).
+            cause = getattr(failed, "__cause__", None)
+            if cause is None:
+                return isinstance(getattr(failed, "__context__", None), ValueError)
+            return not isinstance(cause, urllib3.exceptions.InvalidChunkLength)
         if isinstance(link, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
             return True
         link = link.__cause__

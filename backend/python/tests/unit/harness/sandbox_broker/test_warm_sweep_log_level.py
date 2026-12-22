@@ -4,7 +4,10 @@ other failure at ERROR with its stack (docs/logging.md, "Failures"); the event a
 from __future__ import annotations
 
 import asyncio
+import http.client
+import io
 import logging
+from typing import TYPE_CHECKING, cast
 
 import docker.errors
 import pytest
@@ -24,6 +27,9 @@ from tests.unit.harness.sandbox_broker.test_docker_broker_teardown import (
     _SlowRemoveApi,  # pyright: ignore[reportPrivateUsage]
     _with,  # pyright: ignore[reportPrivateUsage]
 )
+
+if TYPE_CHECKING:
+    import socket
 
 EVENT = "broker.warm_sweep_failed"
 
@@ -59,15 +65,36 @@ def _proxy_failure(cause: Exception) -> Exception:
     return requests.exceptions.ProxyError(urllib3.exceptions.MaxRetryError(None, "/containers/json", reason))  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]
 
 
-def _broken_body(cause: Exception | None) -> Exception:
-    """As requests raises it for an answer whose body stopped (no cause, or the read's) or is not chunked encoding."""
-    failed = urllib3.exceptions.ProtocolError("Response ended prematurely")
-    failed.__cause__ = cause
-    return requests.exceptions.ChunkedEncodingError(failed)
+class _Wire(io.BytesIO):
+    """The bytes of an answer, standing in for the socket too; ``reset`` fails the read after the last of them."""
+
+    def __init__(self, sent: bytes, *, reset: bool) -> None:
+        super().__init__(sent)
+        self._reset = reset
+
+    def makefile(self, *_: object) -> _Wire:
+        return self
+
+    def readline(self, size: int | None = -1, /) -> bytes:
+        line = super().readline(size)
+        if not line and self._reset:
+            raise ConnectionResetError("reset by peer")
+        return line
 
 
-def _bad_chunk() -> Exception:
-    return urllib3.exceptions.InvalidChunkLength(urllib3.HTTPResponse(), b"zz")
+def _broken_body(body: bytes, *, framing: str = "Transfer-Encoding: chunked", reset: bool = False) -> Exception:
+    """What requests raises, through http.client and urllib3, when it reads ``body``."""
+    wire = _Wire(f"HTTP/1.1 200 OK\r\n{framing}\r\n\r\n".encode() + body, reset=reset)
+    raw = http.client.HTTPResponse(cast("socket.socket", wire), method="GET")
+    raw.begin()
+    response = requests.Response()
+    response.raw = urllib3.HTTPResponse(raw, headers=dict(raw.getheaders()), preload_content=False, original_response=raw)
+    with pytest.raises(requests.exceptions.ChunkedEncodingError) as failed:
+        _ = response.content
+    return failed.value
+
+
+_OVERLONG = b"0" * (2**16 + 1)
 
 
 async def _sweep_line(
@@ -89,10 +116,21 @@ async def _sweep_line(
         requests.exceptions.ReadTimeout("read timed out"),
         _caused(docker.errors.DockerException("no server version"), requests.exceptions.ConnectionError("refused")),
         _proxy_failure(OSError("connection refused")),
-        _broken_body(None),
-        _broken_body(ConnectionResetError("reset by peer")),
+        _broken_body(b"40\r\n[{"),
+        _broken_body(b"2\r\n[{\r\n"),
+        _broken_body(b"[{", framing="Content-Length: 64"),
+        _broken_body(b"2\r\n[{\r\n", reset=True),
     ],
-    ids=["unreachable", "timeout", "client_never_built", "proxy_refused", "body_ended_early", "body_reset"],
+    ids=[
+        "unreachable",
+        "timeout",
+        "client_never_built",
+        "proxy_refused",
+        "body_ended_in_a_chunk",
+        "body_ended_between_chunks",
+        "body_shorter_than_its_length",
+        "body_reset",
+    ],
 )
 async def test_an_unreachable_docker_endpoint_is_a_warning(
     error: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -109,9 +147,11 @@ async def test_an_unreachable_docker_endpoint_is_a_warning(
         _daemon_error(),
         requests.exceptions.SSLError("certificate verify failed"),
         _proxy_failure(urllib3.exceptions.SSLError("certificate verify failed")),
-        _broken_body(_bad_chunk()),
+        _broken_body(b"zz\r\n[{\r\n"),
+        _broken_body(_OVERLONG),
+        _broken_body(b"0\r\n" + _OVERLONG),
     ],
-    ids=["bug", "daemon_error", "tls", "proxy_tls", "malformed_body"],
+    ids=["bug", "daemon_error", "tls", "proxy_tls", "bad_chunk_size", "overlong_chunk_size", "overlong_trailer"],
 )
 async def test_any_other_sweep_failure_stays_an_error_with_its_stack(
     error: Exception, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
