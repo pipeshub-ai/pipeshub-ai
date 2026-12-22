@@ -442,7 +442,7 @@ export const SESSION_DATA_STORES: readonly SessionDataStore[] = [
     store: 'outbox_events',
     kind: 'mongo',
     coverage: {
-      kept: 'dispatch hints carry run ids only; published rows expire after 7 days',
+      kept: 'dispatch hints and conversation change rows carry ids only (run, session, message); published rows expire after 7 days',
     },
   },
   // Every memory derived from the session, whatever its scope (P7.3).

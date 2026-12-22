@@ -27,6 +27,8 @@ export interface InMemoryConversation {
   modelInfo: Record<string, unknown> | null;
   /** Runs on the durable harness (`harnessVersion: durable-v1`); absent: not. */
   durable?: boolean;
+  /** The person turned memory off for it; absent: on. */
+  memoryOff?: true;
   deleted: boolean;
   messages: InMemoryMessage[];
 }
@@ -166,6 +168,10 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         title: fork.source.title,
         modelInfo: structuredClone(fork.source.modelInfo),
         ...(fork.source.durable ? { durable: true } : {}),
+        // A copy takes its source's memory switch, as the conversation repository's `copyOf` does.
+        ...(this.conversations.get(fork.key.sourceSessionId)?.memoryOff
+          ? { memoryOff: true as const }
+          : {}),
         deleted: false,
         messages,
       });

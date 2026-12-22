@@ -24,6 +24,7 @@ from app.api.routes.toolsets import (
 )
 from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
+from tests.support.config_double import bridge_cas
 
 _ROUTES = "app.api.routes.toolsets"
 ORG = "o1"
@@ -61,6 +62,7 @@ def _config_service(stored: dict | None) -> AsyncMock:
     cs = AsyncMock()
     cs.get_config = AsyncMock(return_value=stored)
     cs.set_config = AsyncMock()
+    bridge_cas(cs)
     return cs
 
 

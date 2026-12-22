@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import ConfigConflict
 from app.config.constants.arangodb import CollectionNames
 from app.services.principal_lifecycle.user_transfer import _move_owner_edge
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -22,7 +23,6 @@ HANDOVER_DIRECTORY = "/services/janitor/userPurge/handedOver/"
 
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
-_SKILLS = CollectionNames.AGENT_SKILLS.value
 
 
 def handover_key(org_id: str, user_id: str) -> str:
@@ -40,15 +40,22 @@ async def record_handover(
 ) -> None:
     """Adds ``items`` to the user's record. Raises when the store refuses, so nothing moves unrecorded."""
     key = handover_key(org_id, user_id)
-    current = await config_service.get_config(key, use_cache=False)
-    kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
     new_ids = {(i["c"], i["id"]) for i in items}
-    value = {
-        "heirUserId": heir_user_id,
-        "heirKey": heir_key,
-        "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
-    }
-    if not await config_service.set_config(key, value, keep_in_cache=False):
+
+    def add(current: Any) -> dict[str, Any]:  # noqa: ANN401
+        # Merged into the record as stored, so a hand-over recorded meanwhile keeps its items.
+        kept = current.get("items", []) if isinstance(current, dict) and current.get("heirKey") == heir_key else []
+        return {
+            "heirUserId": heir_user_id,
+            "heirKey": heir_key,
+            "items": [i for i in kept if (i.get("c"), i.get("id")) not in new_ids] + items,
+        }
+
+    try:
+        stored = await config_service.update_config(key, add, keep_in_cache=False)
+    except (ConnectionError, ConfigConflict) as e:
+        raise RuntimeError(f"the hand-over record of user {user_id} was not stored") from e
+    if not stored:
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
 
 
@@ -88,9 +95,9 @@ async def give_back_handover(
         else:
             await _move_owner_edge(graph, heir_key, user_key, key, collection)
         update = dict(item.get("set") or {})
-        # A skill's version is its edit counter, which the hand-over left alone too.
-        if collection != _SKILLS:
-            update["updatedAtTimestamp"] = now
+        # A new save, as the hand-over was: an edit read while the heir held it is refused.
+        held = int(doc.get("updatedAtTimestamp") or 0)
+        update["updatedAtTimestamp"] = now if now > held else held + 1
         await graph.update_node(key, collection, update)
         given += 1
     await forget_handover(config_service, org_id, user_id)

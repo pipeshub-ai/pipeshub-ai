@@ -4,7 +4,6 @@ import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
-import { memoryPin } from '../../../../modules/agent-harness/domain/memory';
 import {
   AnsweredRun,
   answeredRunFrom,
@@ -598,12 +597,12 @@ export class MongoRunAdmissionStore
           run.input.previousConversations = previousConversations;
         }
         // A chat others read is shared for memory as for its history: the actor's personal memories stay out.
-        const memory = memoryPin(
-          command.memory,
+        const shared =
           audience !== null ||
-            binding?.readByOthers === true ||
-            command.pinnedHistory !== undefined,
-        );
+          binding?.readByOthers === true ||
+          command.pinnedHistory !== undefined;
+        const memory =
+          (shared ? command.memory?.shared : command.memory?.personal) ?? null;
         const requires = withPinnedHistory(
           withAnswersOnlyHistory(
             rootRunRequirements(

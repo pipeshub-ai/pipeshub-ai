@@ -165,10 +165,10 @@ class SignedUrlHandler:
         except HTTPException:
             raise
         except jwt.PyJWTError as e:
-            self.logger.error("JWT validation error: %s", str(e))
+            self.logger.warning("JWT validation error: %s", str(e))
             raise HTTPException(status_code=401, detail="Invalid or expired token") from e
         except ValidationError as e:
-            self.logger.error(
+            self.logger.warning(
                 "Signed URL payload invalid on fields %s", [err.get("loc") for err in e.errors()]
             )
             raise HTTPException(status_code=400, detail="Invalid token payload")

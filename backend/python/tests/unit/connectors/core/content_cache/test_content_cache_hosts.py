@@ -46,6 +46,7 @@ from app.connectors.sources.github_teams.git_history import (
 )
 from app.connectors.sources.github_teams.git_source import FetchResult, GitFetchRunner
 from harness_core.repos import git_cli
+from tests.support.config_double import bridge_cas_class
 from tests.support.git_host import git
 from tests.support.setpriv import needs_setpriv
 
@@ -58,6 +59,7 @@ NOW = 2_000_000_000.0
 KEY = RepoKey("o1", "c1", "r1")
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class KV:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
