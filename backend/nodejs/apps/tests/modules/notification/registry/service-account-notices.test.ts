@@ -1,7 +1,6 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
-import type { NextFunction } from 'express';
 import * as configEvents from '../../../../src/modules/notification/registry/config-events';
 import { ServiceAccountsController } from '../../../../src/modules/user_management/controller/service-accounts.controller';
 
@@ -30,7 +29,7 @@ describe('service account notices (S17)', () => {
 
   it('tells the other admins when one is created, naming it', async () => {
     const { told, controller, req, res } = setup();
-    await controller.create(req, res, sinon.stub() as unknown as NextFunction);
+    await controller.create(req, res, sinon.stub() as any);
     expect(
       told.calledOnceWith(
         configEvents.CONFIG_SERVICE_ACCOUNT_CHANGED,
@@ -44,7 +43,7 @@ describe('service account notices (S17)', () => {
   it('says it was disabled when that is the change', async () => {
     const { told, controller, req, res } = setup();
     req.body = { isDisabled: true };
-    await controller.update(req, res, sinon.stub() as unknown as NextFunction);
+    await controller.update(req, res, sinon.stub() as any);
     expect(told.firstCall.args[3]).to.deep.equal({
       name: 'CI bot',
       change: 'disabled',
@@ -53,7 +52,7 @@ describe('service account notices (S17)', () => {
 
   it('names a deleted account from before the delete', async () => {
     const { told, service, controller, req, res } = setup();
-    await controller.remove(req, res, sinon.stub() as unknown as NextFunction);
+    await controller.remove(req, res, sinon.stub() as any);
     expect(service.get.calledBefore(service.remove)).to.equal(true);
     expect(told.firstCall.args[3]).to.deep.equal({
       name: 'CI bot',

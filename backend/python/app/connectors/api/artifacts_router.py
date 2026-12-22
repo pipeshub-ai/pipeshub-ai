@@ -261,10 +261,12 @@ async def delete_artifact(
     artifact_id: str,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
     blob_store: BlobStorage = Depends(get_blob_store),
+    sharing: ArtifactSharingService = Depends(get_sharing_service),
 ) -> Response:
     actor = _actor_from_request(request)
     try:
         # The owner may delete a hidden or temporary artifact too; the registry checks ownership.
+        name, readers = await sharing.audience_before_delete(actor, artifact_id)
         await ArtifactRegistryService(graph_provider, blob_store).delete(actor=actor, artifact_id=artifact_id)
     except ArtifactNotFoundError:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Artifact not found") from None
@@ -274,6 +276,8 @@ async def delete_artifact(
         ) from None
     except ArtifactStorageError as e:
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_STORAGE_UNAVAILABLE) from e
+    if readers:
+        await sharing.notify_deleted(actor, name, readers)
     return Response(status_code=HttpStatusCode.NO_CONTENT.value)
 
 
