@@ -42,6 +42,11 @@ jobs:
         run: |
           requirements/install.sh dev --project . --editable
 
+      # tests/unit/harness holds the legacy skew test, which loads this release from git and fails without it.
+      # From the public repo by URL, not origin: a copy of this workflow in a repo without the tag (a fork) still works.
+      - name: Fetch the release the legacy skew test loads
+        run: git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+
       - name: Run the harness properties at 5,000 examples
         working-directory: backend/python
         run: |

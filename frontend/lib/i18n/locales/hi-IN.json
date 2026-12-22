@@ -2138,6 +2138,7 @@
     },
     "citationPopover": {
       "page": "पेज {{page}}",
+      "slide": "स्लाइड {{page}}",
       "paragraph": "अनुच्छेद {{paragraph}}"
     },
     "searchDegraded": "परिणाम अधूरे हो सकते हैं।",
@@ -7097,6 +7098,7 @@
     "fileInformation": "फ़ाइल जानकारी",
     "citationLabel": "उद्धरण {{index}}",
     "page": "पृष्ठ {{number}}",
+    "slide": "स्लाइड {{number}}",
     "paragraph": "अनुच्छेद {{number}}",
     "showMore": "अधिक दिखाएं",
     "showLess": "कम दिखाएं",

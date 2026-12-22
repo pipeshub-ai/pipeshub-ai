@@ -142,6 +142,12 @@ class FakeKv:
         self.keys[key] = value
         return True
 
+    async def compare_and_set_config(self, key: str, expected: object, new: object) -> bool:
+        if self.keys.get(key) != expected:
+            return False
+        self.keys[key] = new
+        return True
+
     async def list_keys_in_directory(self, prefix: str) -> list[str]:
         return [k for k in self.keys if k.startswith(prefix)]
 

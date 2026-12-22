@@ -2228,6 +2228,7 @@
     },
     "citationPopover": {
       "page": "Strana {{page}}",
+      "slide": "Snímek {{page}}",
       "paragraph": "Odstavec {{paragraph}}"
     },
     "searchDegraded": "Výsledky mohou být neúplné.",
@@ -7293,6 +7294,7 @@
     "fileInformation": "Informace o souboru",
     "citationLabel": "Citace {{index}}",
     "page": "Strana {{number}}",
+    "slide": "Snímek {{number}}",
     "paragraph": "Odstavec {{number}}",
     "showMore": "Zobrazit více",
     "showLess": "Zobrazit méně",

@@ -177,7 +177,7 @@ function CitationPopoverContentInner({
               color="gray"
               style={{ fontWeight: 400 }}
             >
-              {t('chat.citationPopover.page', { page: p })}
+              {t(citation.slideNumber ? 'chat.citationPopover.slide' : 'chat.citationPopover.page', { page: p })}
             </Badge>
           ))}
           {citation.blockNum?.map((b) => (

@@ -2138,6 +2138,7 @@
     },
     "citationPopover": {
       "page": "Seite {{page}}",
+      "slide": "Folie {{page}}",
       "paragraph": "Absatz {{paragraph}}"
     },
     "searchDegraded": "Die Ergebnisse sind möglicherweise unvollständig.",
@@ -7097,6 +7098,7 @@
     "fileInformation": "Dateiinformationen",
     "citationLabel": "Zitat {{index}}",
     "page": "Seite {{number}}",
+    "slide": "Folie {{number}}",
     "paragraph": "Absatz {{number}}",
     "showMore": "Mehr anzeigen",
     "showLess": "Weniger anzeigen",
