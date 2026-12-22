@@ -217,8 +217,8 @@ describe('ScheduledJobsBackfillMigration', () => {
 
         const lines = omittedLine(logger);
         expect(lines).to.have.length(1);
-        expect(lines[0].args[0]).to.not.contain('completion flag');
-        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 0 });
+        expect(lines[0]?.args[0]).to.not.contain('completion flag');
+        expect(lines[0]?.args[1]).to.deep.equal({ page: 1, failed_orgs: 0 });
         expect(result.errored).to.equal(1);
       });
 
@@ -232,8 +232,8 @@ describe('ScheduledJobsBackfillMigration', () => {
 
         const lines = omittedLine(logger);
         expect(lines).to.have.length(1);
-        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 2 });
-        expect(JSON.stringify(lines[0].args)).to.not.contain('org-9');
+        expect(lines[0]?.args[1]).to.deep.equal({ page: 1, failed_orgs: 2 });
+        expect(JSON.stringify(lines[0]?.args)).to.not.contain('org-9');
       });
 
       it('still says the completion flag is not set on the migration itself', async () => {
@@ -246,8 +246,8 @@ describe('ScheduledJobsBackfillMigration', () => {
 
         const lines = omittedLine(logger);
         expect(lines).to.have.length(1);
-        expect(lines[0].args[0]).to.equal(`${OMITTED}; completion flag NOT set`);
-        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 1 });
+        expect(lines[0]?.args[0]).to.equal(`${OMITTED}; completion flag NOT set`);
+        expect(lines[0]?.args[1]).to.deep.equal({ page: 1, failed_orgs: 1 });
       });
     });
 
