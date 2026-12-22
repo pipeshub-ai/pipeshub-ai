@@ -1,5 +1,6 @@
 """Unit tests for app.modules.code_graph.edge_build_reconciler."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -220,7 +221,7 @@ async def test_a_repo_without_a_recent_full_build_is_owed_one() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(monkeypatch) -> None:
+async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(monkeypatch, caplog) -> None:
     """reconcile_forever: a jittered first delay, a failing sweep logged not fatal, then
     one sweep per interval until the task is cancelled (T-3)."""
     import asyncio
@@ -236,13 +237,16 @@ async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(m
     monkeypatch.setattr(edge_build_reconciler.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(edge_build_reconciler, "reconcile_once", sweeps)
     monkeypatch.setattr(edge_build_reconciler, "request_due_full_rebuilds", AsyncMock(return_value=0))
-    log = MagicMock()
+    log = logging.getLogger("edge-reconcile-test")
 
-    with pytest.raises(asyncio.CancelledError):
+    with caplog.at_level(logging.WARNING, logger=log.name), pytest.raises(asyncio.CancelledError):
         await edge_build_reconciler.reconcile_forever(MagicMock(), MagicMock(), log, interval_s=100)
 
     assert sweeps.await_count == 2
-    log.exception.assert_called_once()
+    # Our own bug (a RuntimeError): one ERROR; a graph outage would be a WARNING.
+    assert [(r.levelno, r.error_class) for r in caplog.records if r.getMessage() == "code_edge_reconcile.sweep_failed"] == [
+        (logging.ERROR, "internal"),
+    ]
     assert 30 <= sleeps[0] <= 90
     assert all(100 <= s <= 110 for s in sleeps[1:])
 

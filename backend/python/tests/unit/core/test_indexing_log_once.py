@@ -6,7 +6,7 @@ second, different failure, a lifecycle error, a fallback that raises on its last
 each block is named by its function and what it logs first, so a new block fails with its file and line even
 where it replaces a listed one, and a removed one fails until its row is lowered: the list only shrinks. Log calls in these files carry no emoji.
 
-Out of the set until their own PR (P6b): blob_storage.py, the parsers and docling_processor.
+Out of the set until their own PR: the other parsers and docling_processor.
 """
 
 import ast
@@ -56,6 +56,25 @@ ALLOWED: dict[str, dict[str, int]] = {
     "app/services/messaging/postgres/consumer.py": {},
     "app/modules/pipeline/worker.py": {"_handle_job:stage.run_failed": 1},
     "app/services/docling/client.py": {},
+    # Each logs on the branch that carries on (a retry, a fallback, a None for a caller that can do without), and raises
+    # on the other: the block holds both, the failure is still written once.
+    "app/modules/transformers/blob_storage.py": {
+        "_record_from_signed_url:Parallel download failed: %s. Falling ba": 1,
+        "_download_chunk_with_retry:Chunk %d download failed (attempt %d/%d)": 1,
+        "_get_current_document_path:Could not fetch current document path fo": 1,
+        "_store_in_place:Stored document %s for vrid %s %s; uploa": 1,
+        "_with_storage_retry:%s failed (attempt %d/%d): %s; retrying": 1,
+        "get_document_ids_by_virtual_record_ids:Batch virtual-record lookup failed, fall": 1,
+        "save_reconciliation_metadata:Retry also failed for metadata doc %s; c": 1,
+        "get_reconciliation_metadata:Error looking up metadata mapping: %s": 1,
+        "get_reconciliation_metadata:blob.metadata_read_failed": 1,
+    },
+    "app/modules/parsers/excel/excel_parser.py": {},
+    "app/modules/parsers/parse_pool.py": {"_run:Could not start a parse worker (%s); par": 1},
+    "app/modules/parsers/parse_pool_classes.py": {},
+    "app/modules/parsers/parse_pool_lanes.py": {},
+    "app/modules/parsers/parse_worker.py": {},
+    "app/modules/parsers/pdf/vlm_ocr_strategy.py": {},
     "app/services/docling/docling_service.py": {},
 }
 

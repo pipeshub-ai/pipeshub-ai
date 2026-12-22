@@ -19,6 +19,7 @@ from app.services.janitor.settings import (
 )
 from app.services.janitor.state import AttemptLedger, TaskState, load_state, save_state
 from app.services.janitor.task import BatchResult, JanitorContext
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -289,8 +290,8 @@ class JanitorRunner:
                         await self.tick(task)
                     except asyncio.CancelledError:
                         raise
-                    except Exception:
-                        self.logger.exception("Janitor %s tick failed", task.name)
+                    except Exception as e:
+                        log_failure(self.logger, "janitor.tick_failed", e, task=task.name)
                         platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.FAILED)
                 await self.sleep(tick_seconds)
         finally:

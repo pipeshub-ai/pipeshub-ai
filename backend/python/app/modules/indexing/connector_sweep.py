@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org, of_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -142,8 +143,9 @@ class ConnectorSweep(ABC):
                 )
                 if pending:
                     outcome.append(await self._page(pending[0]))
-            except Exception:
-                self.logger.exception("%s: org %s failed; the other orgs still run", self.name, org_id)
+            except Exception as e:
+                # The class and, for our own bug, the stack; for_each_org's line names the org and goes on.
+                log_failure(self.logger, "connector_sweep.org_failed", e, sweep=self.name)
                 raise
 
         failed = await for_each_org(self.graph, self.name, one_org, self.logger, raise_on_error=True)
@@ -276,8 +278,8 @@ async def run_connector_sweep_loop(
                         interval = deferred_interval_seconds
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("%s: tick failed", name)
+            except Exception as e:
+                log_failure(logger, "connector_sweep.tick_failed", e, sweep=name)
                 if lock is not None:
                     await lock.close()
                     lock = None

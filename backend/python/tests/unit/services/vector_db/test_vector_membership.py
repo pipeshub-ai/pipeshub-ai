@@ -1654,7 +1654,8 @@ class TestPostIndexResyncFailure:
         with caplog.at_level(logging.DEBUG, logger="test.resync"):
             await vs._resync_membership_after_write("vr-1", "rec-1")
 
-        assert any(r.getMessage() == "membership.repair_request_failed" for r in caplog.records)
+        # A graph outage: the stale marker is redone anyway, so not an alert.
+        assert [r.levelno for r in caplog.records if r.getMessage() == "membership.repair_request_failed"] == [logging.WARNING]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

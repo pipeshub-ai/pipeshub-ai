@@ -7,7 +7,7 @@ attach left behind before the virtual record guard existed, and what a vector st
 Bounded per organisation and run (a few pages of records, a few requeues), resumed from a cursor kept in the key-value store, at
 most once per interval, on the replica that holds the recovery lock. Each record is tried once per content revision: one that
 indexes to no points again is reported and left until its content changes. The revisions tried are kept with the cursor, not
-on the record. It deletes nothing.
+on the record, with the records already reported, so a restart does not report them again. It deletes nothing.
 """
 
 from __future__ import annotations
@@ -45,10 +45,6 @@ _NO_REV = "-"
 TRIED_CAP = 5000
 
 Publish = Callable[[str, dict], Awaitable[Any]]
-
-# Records reported once per process as indexing to no points again.
-_reported_given_up: set[str] = set()
-
 
 STATE_DIRECTORY = "/services/indexing/pointsRepair/"
 # Daily: the virtual record guard keeps new records from losing their points, so the sweep heals an old backlog or a vector
@@ -164,15 +160,16 @@ async def repair_completed_without_points(
     )
     tried = state.get("tried")
     tried = {str(k): str(v) for k, v in tried.items()} if isinstance(tried, dict) else {}
+    reported = {str(k) for k in state.get("reported") or [] if str(k) in tried}
     result = RepairResult()
     if not apps:
-        await _save(config_service, org_id, None, None, now, tried)
+        await _save(config_service, org_id, None, None, now, tried, reported)
         return result
 
     index = apps.index(state["connectorId"]) if state.get("connectorId") in apps else 0
     after = state.get("afterKey") if state.get("connectorId") == apps[index] else None
     first = index
-    run = _Pass(org_id, graph_provider, pipeline, publish, logger, settings, now, result, tried)
+    run = _Pass(org_id, graph_provider, pipeline, publish, logger, settings, now, result, tried, reported)
     pages = 0
     try:
         while pages < settings.max_pages:
@@ -199,7 +196,7 @@ async def repair_completed_without_points(
                 after = resume_after
     finally:
         # Also on a failure part-way: the re-indexes already sent must not be sent again next run.
-        await _save(config_service, org_id, apps[index], after, now, run.tried)
+        await _save(config_service, org_id, apps[index], after, now, run.tried, run.reported)
     logger.info("points_repair org=%s mode=%s %s", org_id, settings.mode, asdict(result))
     return result
 
@@ -223,6 +220,8 @@ class _Pass:
     now: int
     result: RepairResult
     tried: dict[str, str]
+    # Of those, the records already reported as given up: their revision indexed to no points again.
+    reported: set[str]
     # Virtual records re-indexed (or that would be) this pass: all their holders share them, so one holder heals the rest.
     repaired_vrids: set[str] = field(default_factory=set)
     acted: int = 0
@@ -247,6 +246,7 @@ async def _repair_page(page: list[dict[str, Any]], after: str | None, run: _Pass
         if _key(record) in run.tried and (not repairable(record) or not tried_this_rev(record)):
             # Its re-index found points, or its content changed since: a later loss is a new case.
             del run.tried[_key(record)]
+            run.reported.discard(_key(record))
 
     resume_after = after
     for position, record in enumerate(page):
@@ -256,9 +256,10 @@ async def _repair_page(page: list[dict[str, Any]], after: str | None, run: _Pass
             continue
         if tried_this_rev(record):
             result.given_up += 1
-            if _key(record) not in _reported_given_up:
-                _reported_given_up.add(_key(record))
-                run.logger.error(
+            if _key(record) not in run.reported:
+                run.reported.add(_key(record))
+                # One record's content; the next content change tries it again.
+                run.logger.warning(
                     "points_repair.given_up: record %s (virtual record %s) still has no vector points after its repair; "
                     "left until its content changes", _key(record), vrid,
                 )
@@ -315,6 +316,7 @@ async def _requeue(record: dict[str, Any], run: _Pass) -> bool:
     except Exception as exc:
         logger.warning("points_repair: re-index of %s published but not marked QUEUED: %s", key, exc)
     _ = run.tried.pop(key, None)
+    run.reported.discard(key)
     run.tried[key] = _rev(fresh)
     while len(run.tried) > TRIED_CAP:
         del run.tried[next(iter(run.tried))]
@@ -337,10 +339,13 @@ async def vector_rebuild_running(config_service: ConfigurationService) -> bool:
 
 async def _save(
     config_service: ConfigurationService, org_id: str, connector_id: str | None, after: str | None, now: int,
-    tried: dict[str, str],
+    tried: dict[str, str], reported: set[str],
 ) -> None:
     await config_service.set_config(
-        state_key(org_id), {"connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried}
+        state_key(org_id), {
+            "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried,
+            "reported": sorted(k for k in reported if k in tried),
+        },
     )
 
 

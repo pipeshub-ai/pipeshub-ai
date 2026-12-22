@@ -62,6 +62,7 @@ from app.modules.record_metadata.projection import (
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
 from app.services.graph_db.conditions import EQ, IS_NULL, Cond
 from app.utils.env_config import env_int, env_seconds
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -721,8 +722,8 @@ async def run_property_projection_sweep_loop(
         except NotImplementedError:
             log.info("Property projection sweep idle: this graph store does not support it")
             return
-        except Exception:
-            log.exception("Property projection sweep pass failed")
+        except Exception as e:
+            log_failure(log, "property_projection_sweep.pass_failed", e)
         await asyncio.sleep(interval)
 
 

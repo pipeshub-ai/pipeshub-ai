@@ -627,8 +627,25 @@ sink's `Discarded an unparseable message` ERROR, and on Kafka also `Dead-lettere
 entry that is no longer ours, a record already claimed in this process (DEBUG). PostgreSQL opens the timeline before it decodes the
 message, so an unparseable message there is one `index.end` (`dead_letter`, `reason=unparseable`); the sink's line is DEBUG.
 
-Known limitation: failures raised inside `blob_storage.py`, the parsers and `docling_processor` can still log their own lines
-before `index.end` (P6b). docling's own loggers can print the file name.
+`blob_storage.py`, the Excel parser, the parse pool and VLM OCR are on that list too: they raise without logging, and log only on a
+branch that carries on (a retry attempt, a fallback, a `None` for a caller that can do without). Known limitation: the other
+parsers and `docling_processor` can still log their own lines before `index.end`. docling's own loggers can print the file name.
+
+Background passes (each on one replica, every interval) write their failure through `log_failure`, at its class's level: an
+outage of the graph, the vector store or storage is a WARNING on each pass, our own bug an ERROR with its stack.
+
+| Event | Level | When |
+| --- | --- | --- |
+| `named_entity_sweep.pass_failed`, `named_entity_completion.pass_failed`, `entity_index_rebuild.tick_failed`, `vector_membership_backfill.tick_failed`, `property_projection_sweep.pass_failed`, `code_edge_reconcile.sweep_failed`, `connector_sweep.tick_failed` (`sweep`), `connector_sweep.org_failed` (`sweep`), `janitor.tick_failed` (`task`), `record_title.flush_failed` | its class's | a pass failed; the next one runs as planned |
+| `index.abandoned_release_failed` | its class's | a copy this run no longer needs could not be released; its mapping row stays for the orphan sweep (no text) |
+| `membership.repair_request_failed` | its class's | a connector walk could not be asked for after a membership write failed; the stale marker is redone anyway (no text) |
+| `blob.metadata_read_failed` | its class's | reconciliation metadata could not be read, and the caller goes on without it (no text: it can carry the signed URL) |
+| `excel.header_generation_failed` | its class's; a refused model key ERROR once per org and hour (`model_key_level`) | generic column names stand in for the table's headers (`fallback`, `columns`) |
+
+A record a repair gave up on is one WARNING, not an alert: it is healed when the record is next indexed.
+`points_repair.given_up` (still no vector points after its re-index; reported once per content revision, remembered with the
+repair's state so a restart does not report it again), and `giving up on record` from `named_entity_completion`,
+`named_entity_persist_retry` and `duplicate_reconcile`.
 
 ## Agent loop events (Python)
 

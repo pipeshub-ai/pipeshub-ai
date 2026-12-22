@@ -22,6 +22,7 @@ from app.core.org_context import for_org, system
 from app.services.messaging.config import RedisConfig, messaging_env
 from app.services.messaging.utils import MessagingUtils
 from app.services.redis.lease_outcome import LeaseOutcome
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -589,8 +590,8 @@ async def run_vector_membership_backfill_loop(
                     backoff = 1
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("Vector membership backfill tick failed")
+            except Exception as e:
+                log_failure(logger, "vector_membership_backfill.tick_failed", e)
                 if lock is not None:
                     await lock.close()
                     lock = None

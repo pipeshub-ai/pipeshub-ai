@@ -15,8 +15,8 @@ import pytest_asyncio
 
 from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.core.org_context import for_org
-from app.modules.indexing import points_repair, vrid_guard
 from app.modules.indexing import run as run_mod
+from app.modules.indexing import vrid_guard
 from app.modules.indexing.points_repair import (
     RepairResult,
     RepairSettings,
@@ -151,7 +151,6 @@ class Sweep:
 
 @pytest.fixture(autouse=True)
 def _fresh_reports(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(points_repair, "_reported_given_up", set())
     monkeypatch.setattr(VectorStore, "vrid_leases", None)
 
 
@@ -264,19 +263,21 @@ async def test_one_attempt_per_content_rev(sweep: Sweep, caplog: pytest.LogCaptu
     assert (await sweep.run()).requeued == 1
     sweep.graph.records["r1"]["indexingStatus"] = "COMPLETED"  # the re-index ran and again wrote no points
 
-    with caplog.at_level(logging.ERROR, logger="repair"):
+    with caplog.at_level(logging.WARNING, logger="repair"):
         second = await sweep.run(now=NOW + HOUR_MS)
-        third = await sweep.run(now=NOW + 2 * HOUR_MS)
+        third = await sweep.run(now=NOW + 2 * HOUR_MS)  # each run reads its memory from the store, as after a restart
 
     assert (second.given_up, second.requeued) == (1, 0)
     assert (third.given_up, third.requeued) == (1, 0)
     assert sweep.published_keys() == ["r1"]
-    assert caplog.text.count("points_repair.given_up: record r1") == 1, "reported once"
+    reports = [rec for rec in caplog.records if "points_repair.given_up: record r1" in rec.getMessage()]
+    assert [rec.levelno for rec in reports] == [logging.WARNING], "reported once, one record's content: not an alert"
+    assert sweep.state()["reported"] == ["r1"]
 
     sweep.graph.records["r1"]["contentRev"] = "rev-2"
     fourth = await sweep.run(now=NOW + 3 * HOUR_MS)
     assert fourth.requeued == 1 and sweep.published_keys() == ["r1", "r1"]
-    assert sweep.state()["tried"] == {"r1": "rev-2"}
+    assert sweep.state()["tried"] == {"r1": "rev-2"} and sweep.state()["reported"] == []
 
 
 async def test_a_record_that_got_its_points_back_is_forgotten(sweep: Sweep) -> None:

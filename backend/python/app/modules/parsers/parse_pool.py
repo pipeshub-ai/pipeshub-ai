@@ -404,7 +404,6 @@ class _Lane:
             worker = self._send(job)
         except _WorkerUnavailable as exc:
             if job.require_worker:
-                _logger.error("Could not start a parse worker (%s) for %s", exc, job.label)
                 raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable") from exc
             _logger.error(
                 "Could not start a parse worker (%s); parsing %s in a thread instead",

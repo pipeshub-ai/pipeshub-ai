@@ -520,7 +520,6 @@ class LanePool:
         except (LaneWaitCancelled, LaneBudgetClosed) as exc:
             raise ParseAbandonedError("parse abandoned while waiting for a CPU lane") from exc
         except LaneWaitTimeout as exc:
-            _logger.error("No CPU lane became free for %s in time", job.label)
             raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable") from exc
 
     def _run_one(self, job: _Job, lease: _Lease) -> None:

@@ -58,6 +58,7 @@ from app.utils.concurrency import (
     MAX_CONCURRENT_INDEXING_LLM_CALLS,
     indexing_llm_slots_remaining,
 )
+from app.utils.error_class import log_failure
 from app.utils.worker_scaling import scaled
 
 if TYPE_CHECKING:
@@ -114,7 +115,7 @@ async def complete_named_entities(
         with for_org(str(org_id), job="named_entity_completion") if org_id else contextlib.nullcontext():
             attempts = int(row.get("attempts") or 0)
             if attempts > MAX_REEXTRACT_ATTEMPTS:
-                logger.error(
+                logger.warning(
                     "named_entity_completion: giving up on record %s after %d failures; "
                     "it is extracted again when next indexed", record_id, attempts,
                 )
@@ -288,8 +289,8 @@ async def run_named_entity_completion_loop(
                     logger.debug("named_entity_completion: another replica holds the lease")
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("named_entity_completion: pass failed")
+            except Exception as e:
+                log_failure(logger, "named_entity_completion.pass_failed", e)
             await asyncio.sleep(interval)
     finally:
         if lock is not None:

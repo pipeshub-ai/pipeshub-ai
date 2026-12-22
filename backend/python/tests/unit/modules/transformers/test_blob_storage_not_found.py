@@ -88,7 +88,7 @@ class TestBufferUpdates404:
         bs.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_record_buffer_500_still_logged_once(self) -> None:
+    async def test_record_buffer_500_is_raised_for_the_caller_to_log(self) -> None:
         bs = _make_bs()
         bs._get_auth_and_config = AsyncMock(return_value=({}, "http://node", "local"))
         with patch(
@@ -98,7 +98,8 @@ class TestBufferUpdates404:
             with pytest.raises(aiohttp.ClientError) as info:
                 await bs.update_record_buffer("org-1", "doc-1", {}, "vr-1")
         assert not isinstance(info.value, StorageDocumentNotFoundError)
-        bs.logger.error.assert_called_once()
+        # Written once, by the layer that decides the outcome (index.end), not here as well.
+        bs.logger.error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_metadata_buffer_404_raises_typed_without_error_log(self) -> None:
@@ -189,7 +190,7 @@ class TestReadOfMissingDocument:
                 await bs.get_record_from_storage("vr-1", "org-1")
 
         bs.logger.exception.assert_not_called()
-        bs.logger.warning.assert_called_once()
+        bs.logger.warning.assert_not_called()  # the caller that catches the typed error says what it does about it
 
     @pytest.mark.asyncio
     async def test_fetch_envelope_404_not_retried(self) -> None:

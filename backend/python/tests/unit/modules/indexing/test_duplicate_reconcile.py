@@ -426,12 +426,13 @@ class TestRetrySweep:
             doc[DUE_AT] = NOW - 1  # time passes
         assert dues == sorted(dues) and dues[0] > NOW
         assert dues[1] - NOW == 2 * (dues[0] - NOW)
-        with caplog.at_level(logging.ERROR, logger="duplicate-reconcile-test"):
+        with caplog.at_level(logging.WARNING, logger="duplicate-reconcile-test"):
             await _sweep(graph, reconciler)
         doc = graph.docs["p1"]
         assert doc[DUPLICATE_RECONCILE_PENDING_FIELD] is False
         assert doc[RECONCILE_ATTEMPTS_FIELD] == MAX_RECONCILE_ATTEMPTS
-        assert any("p1" in r.getMessage() for r in caplog.records)
+        # One record, healed when it is next indexed: a WARNING, not an alert.
+        assert [r.levelno for r in caplog.records if "giving up on record p1" in r.getMessage()] == [logging.WARNING]
 
     async def test_an_error_counts_as_a_failed_attempt(self) -> None:
         """Otherwise a record the sweep cannot read is retried every tick."""
