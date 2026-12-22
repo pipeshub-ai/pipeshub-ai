@@ -11,6 +11,7 @@ import type {
 } from '../../../src/libs/repositories/outbox';
 import type { MailLogRepository } from '../../../src/libs/repositories/mail-log';
 import type { UnitOfWork } from '../../../src/libs/repositories/uow';
+import { runWithRequestContext } from '../../../src/libs/context/request-context';
 
 export interface OutboxFixture {
   repo: OutboxRepository;
@@ -34,6 +35,8 @@ export interface OutboxFixture {
   appendIn?(orgId: string, event: NewOutboxEvent): Promise<void>;
   /** What a row id looks like in this store (an ObjectId by default; a database sequence number on PostgreSQL). */
   idPattern?: RegExp;
+  /** How many store writes (insert commands or statements) `fn` sent. */
+  countWrites<T>(fn: () => Promise<T>): Promise<{ out: T; writes: number }>;
 }
 
 const OPTS = { leaseMs: 60_000, candidateBatch: 2, maxScan: 20 };
@@ -87,6 +90,80 @@ export function describeOutboxContract(fx: OutboxFixture): void {
     it('a committed unit of work keeps it', async () => {
       await fx.uow.run((tx) => repo.append(ev({ key: 'kept' }), tx));
       expect((await fx.allRows()).map((r) => r.key)).to.deep.equal(['kept']);
+    });
+  });
+
+  it('append and appendMany store the id of the request that wrote the row, and keep one the row already names', async () => {
+    await runWithRequestContext({ rootId: 'web-abc' }, async () => {
+      await repo.append(ev({ key: 'one' }));
+      await repo.appendMany([
+        ev({ key: 'many' }),
+        ev({ key: 'bare', headers: undefined }),
+        ev({ key: 'named', headers: { 'x-request-id': 'web-first' } }),
+      ]);
+    });
+    const byKey = Object.fromEntries((await fx.allRows()).map((r) => [r.key, r.headers]));
+    expect(byKey).to.deep.equal({
+      one: { eventType: 'userAdded', 'x-request-id': 'web-abc' },
+      many: { eventType: 'userAdded', 'x-request-id': 'web-abc' },
+      bare: { 'x-request-id': 'web-abc' },
+      named: { 'x-request-id': 'web-first' },
+    });
+  });
+
+  describe('appendMany', () => {
+    it('stores the events in one write, in the order given; none for an empty list', async () => {
+      expect((await fx.countWrites(() => repo.appendMany([]))).writes, 'no write for none').to.equal(0);
+      expect(await fx.allRows()).to.deep.equal([]);
+      const { writes } = await fx.countWrites(() =>
+        repo.appendMany([ev({ key: 'a' }), ev({ key: 'b' }), ev({ key: 'c', headers: undefined })]),
+      );
+      expect(writes, 'one write for three').to.equal(1);
+      const rows = await fx.allRows();
+      expect(rows.map((r) => r.key)).to.deep.equal(['a', 'b', 'c']);
+      expect(rows[2]).to.not.have.property('headers');
+    });
+
+    it('a rolled-back unit of work leaves none of them (replica set)', async () => {
+      // The append itself must succeed: only this abort may roll it back.
+      const abort = new Error('abort after the append');
+      let thrown: unknown;
+      try {
+        await fx.uow.run(async (tx) => {
+          // Sent in the unit (the app's PostgreSQL role may insert but not read the outbox, so the write is counted):
+          // the rollback below is what takes the rows away.
+          const { writes } = await fx.countWrites(() => repo.appendMany([ev({ key: 'x' }), ev({ key: 'y' })], tx));
+          expect(writes, 'written in the unit').to.equal(1);
+          throw abort;
+        });
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).to.equal(abort);
+      expect((await fx.allRows()).length).to.equal(fx.transactional ? 0 : 2);
+    });
+  });
+
+  describe('eraseTopicForOrg', () => {
+    it("removes the org's events of one topic, delivered or not, in batches; never another topic's or another org's", async () => {
+      const [org, elsewhere] = [fx.newId(), fx.newId()];
+      const append = (orgId: string, key: string, topic: string) =>
+        (fx.appendIn ?? ((_o: string, e: NewOutboxEvent) => repo.append(e)))(
+          orgId,
+          ev({ key, topic, orderingKey: `conversation:${orgId}:s`, value: JSON.stringify({ eventType: key, payload: { orgId } }) }),
+        );
+      await append(org, 'sent', 'conversation-changes');
+      await append(org, 'pending', 'conversation-changes');
+      await append(org, 'other-topic', 'entity-events');
+      await append(elsewhere, 'theirs', 'conversation-changes');
+      const sent = (await fx.allRows()).find((row) => row.key === 'sent');
+      await fx.setRow(sent!._id, { status: 'published' });
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 0), 'a zero limit erases nothing').to.equal(0);
+      expect((await fx.allRows()).length).to.equal(4);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 1)).to.equal(1);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(1);
+      expect(await repo.eraseTopicForOrg(org, 'conversation-changes', 5)).to.equal(0);
+      expect((await fx.allRows()).map((row) => row.key).sort()).to.deep.equal(['other-topic', 'theirs']);
     });
   });
 

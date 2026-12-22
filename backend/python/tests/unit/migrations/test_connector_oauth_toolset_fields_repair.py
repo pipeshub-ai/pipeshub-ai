@@ -16,6 +16,7 @@ from app.migrations.connector_oauth_toolset_fields_migration import (
     MIGRATION_FLAG_KEY,
     run_connector_oauth_toolset_fields_repair,
 )
+from tests.support.config_double import bridge_cas_class
 
 importlib.import_module("app.connectors.core.factory.connector_factory")
 importlib.import_module("app.agents.actions.salesforce.salesforce")
@@ -56,6 +57,12 @@ class _MemoryConfigService:
         self.writes.append(path)
         self.store[path] = copy.deepcopy(value)
         return True
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
+
+bridge_cas_class(_MemoryConfigService)
 
 
 def _broken_salesforce_app(app_id: str = "sf-app-1") -> dict:

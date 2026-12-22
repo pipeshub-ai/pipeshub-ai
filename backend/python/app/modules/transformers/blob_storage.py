@@ -14,6 +14,7 @@ import time
 import uuid
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, Dict, NamedTuple, TypedDict
+from urllib.parse import urlencode
 
 import aiohttp
 import msgspec
@@ -1193,15 +1194,17 @@ class BlobStorage(Transformer):
         if not nodejs_endpoint:
             raise ValueError("Missing CM endpoint configuration")
 
+        return headers, nodejs_endpoint, await self.storage_type()
+
+    async def storage_type(self) -> str:
+        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
         ) or {}
         # No storage type of its own or inherited: the storage service falls back to the
         # deployment's default, else local, and "local" sends every call through it.
-        storage_type = storage.get("storageType") or "local"
-
-        return headers, nodejs_endpoint, storage_type
+        return storage.get("storageType") or "local"
 
     async def _get_public_download_base_url(self) -> str:
         """Resolve the externally-reachable base URL for user-facing document links.
@@ -4298,7 +4301,13 @@ class BlobStorage(Transformer):
                 return {"documentId": document_id, "fileName": file_name}
 
     async def get_download_url(
-        self, org_id: str, document_id: str, version: int | None = None,
+        self,
+        org_id: str,
+        document_id: str,
+        version: int | None = None,
+        *,
+        file_name: str | None = None,
+        expiration_seconds: int | None = None,
     ) -> str | None:
         """S3/Azure signed download URL for `document_id`, or ``None`` when
         storage cannot issue one (local storage). Callers that still need a
@@ -4307,16 +4316,26 @@ class BlobStorage(Transformer):
         user-facing route.
 
         `version` is a storage-layer `versionHistory` index (not a registry
-        version number)."""
+        version number). With `file_name` the link saves the file under that
+        name (an attachment) and storage first checks the object is there
+        (:class:`StorageDocumentNotFoundError` when it is not; any other
+        refusal is ``None``); `expiration_seconds` defaults to storage's
+        own (one hour)."""
         headers, nodejs_endpoint, storage_type = await self._get_auth_and_config(org_id)
         # Local storage's download route streams the file bytes rather than
         # returning `{signedUrl}` JSON; calling it would fetch the whole file.
         if storage_type == "local":
             return None
-        version_query = f"?version={version}" if version is not None else ""
+        params: dict[str, str] = {}
+        if version is not None:
+            params["version"] = str(version)
+        if file_name is not None:
+            params["fileName"] = file_name
+        if expiration_seconds is not None:
+            params["expirationTimeInSeconds"] = str(expiration_seconds)
         download_api = (
             f"{nodejs_endpoint}{Routes.STORAGE_DOWNLOAD.value.format(documentId=document_id)}"
-            f"{version_query}"
+            f"{'?' + urlencode(params) if params else ''}"
         )
         async with _borrowed_session() as session:
             async with session.get(download_api, headers=headers) as resp:
@@ -4330,6 +4349,16 @@ class BlobStorage(Transformer):
                     signed = data.get("signedUrl")
                     if signed:
                         return str(signed)
+                if file_name is not None:
+                    if resp.status == HttpStatusCode.NOT_FOUND.value:
+                        # Storage checked a named link's file and it is gone: the stream could not serve it either.
+                        raise StorageDocumentNotFoundError(f"Stored document {document_id} is not in storage")
+                    # Only the download link names the file: a refusal there silently sends every download back
+                    # through the stream, so operators get one line saying why.
+                    self.logger.warning(
+                        "storage.download_link.refused",
+                        extra={"org_id": org_id, "document_id": document_id, "status": resp.status},
+                    )
         return None
 
     async def get_record_stream_url(self, record_id: str, version: int | None = None) -> str:

@@ -1,10 +1,8 @@
 import { Types } from 'mongoose';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import { Users } from '../../../../modules/user_management/schema/users.schema';
-import {
-  asMongoSession,
-  type StoreSession,
-} from '../durable-transaction/mongo';
+import { asMongoTx, type StoreSession } from '../durable-transaction/mongo';
+import { getConversationRepository } from '../../conversation';
 
 /**
  * The reads and writes a person's deletion (CLEANUP-G2) and deactivation make on the platform's own user and
@@ -71,14 +69,15 @@ export async function ownedConversations(
 /** Ids per write: one statement's filter stays well inside a command's size, whatever the person owns. */
 const WRITE_CHUNK = 1_000;
 
-const chunksOf = (ids: readonly string[]): Types.ObjectId[][] =>
+const chunksOf = (ids: readonly string[]): string[][] =>
   Array.from({ length: Math.ceil(ids.length / WRITE_CHUNK) }, (_, index) =>
-    ids
-      .slice(index * WRITE_CHUNK, (index + 1) * WRITE_CHUNK)
-      .map((id) => new Types.ObjectId(id)),
+    ids.slice(index * WRITE_CHUNK, (index + 1) * WRITE_CHUNK),
   );
 
-/** The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of them, in `tx`. */
+/**
+ * The user's conversations among `sessionIds` become `to`'s (owner and initiator), and `to` no longer holds a share of
+ * them, in `tx`: through the repository, as on PostgreSQL, so each hand-over's change row is written with it.
+ */
 export async function transferConversations(
   orgId: string,
   fromUserId: string,
@@ -86,37 +85,32 @@ export async function transferConversations(
   toUserId: string,
   txHandle: StoreSession,
 ): Promise<void> {
-  const tx = asMongoSession(txHandle);
-  const to = new Types.ObjectId(toUserId);
+  const tx = asMongoTx(txHandle);
   for (const ids of chunksOf(sessionIds)) {
-    await ChatSession.updateMany(
-      {
-        _id: { $in: ids },
-        orgId: new Types.ObjectId(orgId),
-        userId: new Types.ObjectId(fromUserId),
-      },
-      {
-        $set: { userId: to, initiator: to },
-        $pull: { sharedWith: { userId: to } },
-      },
-      { session: tx },
+    await getConversationRepository().transferOwners(
+      orgId,
+      ids,
+      fromUserId,
+      toUserId,
+      tx,
     );
   }
 }
 
-/** The conversations are marked deleted, their erasure asked for at `now`, in `tx`. */
+/** The conversations are marked deleted, their erasure asked for at `now` unless already asked, in `tx`. */
 export async function markConversationsErased(
   orgId: string,
   sessionIds: readonly string[],
   now: number,
   txHandle: StoreSession,
 ): Promise<void> {
-  const tx = asMongoSession(txHandle);
+  const tx = asMongoTx(txHandle);
   for (const ids of chunksOf(sessionIds)) {
-    await ChatSession.updateMany(
-      { _id: { $in: ids }, orgId: new Types.ObjectId(orgId) },
-      { $set: { isDeleted: true, erasureRequestedAt: now } },
-      { session: tx },
+    await getConversationRepository().markDeletedForErasure(
+      orgId,
+      ids,
+      now,
+      tx,
     );
   }
 }

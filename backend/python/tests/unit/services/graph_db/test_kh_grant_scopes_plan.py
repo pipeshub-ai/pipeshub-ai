@@ -1,0 +1,91 @@
+"""The grants read of a flat Knowledge listing keeps its plan, as the listing's other statements do.
+
+A flat listing asks it for several connectors at once. Sent straight to the client, every copy could wait on a plan of its
+own; through ``_kh_query`` one request plans the text, the others wait for that plan, and the plan keeper keeps it young.
+"""
+
+import asyncio
+import logging
+
+import pytest
+
+from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+
+ROW = {"granted": [["r1", "s1"], ["g1", None], ["r1", "s2"], [None, None]], "stampedAt": 5, "generation": 2, "fresh": True}
+
+
+class Client:
+    """Holds every statement until ``release`` is set, and keeps what it was sent."""
+
+    def __init__(self, row: dict) -> None:
+        self.row = row
+        self.calls: list[dict] = []
+        self.sent = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def execute_query(self, query, parameters=None, txn_id=None, **kw) -> list[dict]:
+        self.calls.append({"query": query, "parameters": parameters, "txn_id": txn_id, **kw})
+        self.sent.set()
+        await self.release.wait()
+        return [self.row]
+
+
+def provider(monkeypatch: pytest.MonkeyPatch, row: dict = ROW) -> tuple[Neo4jProvider, Client]:
+    monkeypatch.setattr(Neo4jProvider, "_KH_SERVER_CHECK_S", 0)  # no read of the server's start time among the calls
+    p = object.__new__(Neo4jProvider)
+    p.logger = logging.getLogger("test_kh_grant_scopes_plan")
+    p.client = Client(row)
+    return p, p.client
+
+
+@pytest.mark.asyncio
+async def test_connectors_asked_at_once_wait_for_one_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch)
+    reads = [asyncio.create_task(p._kh_v3_connector_grant_scopes("u1", f"app-{i}", None)) for i in range(8)]
+    await client.sent.wait()
+    for _ in range(20):  # every other read gets its turn on the loop
+        await asyncio.sleep(0)
+    assert len(client.calls) == 1  # one copy plans; seven wait
+    client.release.set()
+    assert await asyncio.gather(*reads) == [({"r1": "s1", "g1": None}, (5, 2))] * 8
+    assert {c["parameters"]["connector_id"] for c in client.calls} == {f"app-{i}" for i in range(8)}  # each reads its own
+    assert len({c["query"] for c in client.calls}) == 1
+    assert client.calls[0]["query"].startswith("CYPHER replan=skip ")
+
+
+@pytest.mark.asyncio
+async def test_the_warm_up_plans_the_text_a_listing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch)
+    client.release.set()
+    await p.kh_warm_flat_reads("u1", "app-1")
+    _, planned = p._kh_plans()
+    assert len(planned) == 1 and len(p._kh_statements()) == 1  # planned, and known to the plan refresh
+    await p._kh_v3_connector_grant_scopes("u2", "app-2", None)
+    assert len(planned) == 1 and len(p._kh_statements()) == 1  # another user's listing finds that plan
+    assert client.calls[0]["query"] == client.calls[1]["query"]
+
+
+@pytest.mark.asyncio
+async def test_the_warm_up_gives_up_on_a_slow_plan_and_the_planning_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch)
+    monkeypatch.setattr(Neo4jProvider, "_KH_PLAN_WAIT_S", 0.01)
+    warming = asyncio.create_task(p.kh_warm_flat_reads("u1", "app-1"))
+    await asyncio.wait({warming}, timeout=2)
+    assert warming.done(), "the warm-up waited for the planning"
+    assert isinstance(warming.exception(), TimeoutError)
+    planning, planned = p._kh_plans()
+    [task] = planning.values()  # not cancelled with the wait
+    client.release.set()
+    await task
+    await asyncio.sleep(0)
+    assert len(planned) == 1 and len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_inside_a_transaction_the_read_runs_in_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    p, client = provider(monkeypatch, {**ROW, "fresh": False})
+    client.release.set()
+    assert await p._kh_v3_connector_grant_scopes("u1", "app-1", "txn-1") == ({"r1": "s1", "g1": None}, None)
+    [call] = client.calls
+    assert call["txn_id"] == "txn-1" and call["plain"] is True
+    assert call["parameters"] == {"user_key": "u1", "connector_id": "app-1"}

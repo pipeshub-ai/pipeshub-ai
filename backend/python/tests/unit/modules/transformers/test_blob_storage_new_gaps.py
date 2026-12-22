@@ -11,7 +11,12 @@ import aiohttp
 import pytest
 
 from app.exceptions.storage_exceptions import StorageRequestRejectedError
-from app.modules.transformers.blob_storage import BlobStorage, TransientStorageError, _add_custom_metadata_to_form
+from app.modules.transformers.blob_storage import (
+    BlobStorage,
+    StorageDocumentNotFoundError,
+    TransientStorageError,
+    _add_custom_metadata_to_form,
+)
 
 
 def _make_blob_storage(config_service=None, graph_provider=None, logger=None):
@@ -410,6 +415,87 @@ class TestGetDownloadUrl:
         assert mock_session.get.call_args.args[0] == (
             "http://node:3000/api/v1/document/internal/doc-1/download?version=3"
         )
+
+    @pytest.mark.asyncio
+    async def test_file_name_and_lifetime_are_sent_encoded(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "azureBlob")
+        )
+        mock_session = _session(get_resp=_resp(200, {"signedUrl": "https://blob/named"}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            url = await bs.get_download_url("org-1", "doc-1", file_name="Q3 & Q4 été.pdf", expiration_seconds=300)
+
+        assert url == "https://blob/named"
+        assert mock_session.get.call_args.args[0] == (
+            "http://node:3000/api/v1/document/internal/doc-1/download"
+            "?fileName=Q3+%26+Q4+%C3%A9t%C3%A9.pdf&expirationTimeInSeconds=300"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_empty_file_name_is_sent_so_storage_names_the_attachment_itself(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "s3")
+        )
+        mock_session = _session(get_resp=_resp(200, {"signedUrl": "https://s3/named"}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            url = await bs.get_download_url("org-1", "doc-1", file_name="", expiration_seconds=300)
+
+        assert url == "https://s3/named"
+        assert mock_session.get.call_args.args[0] == (
+            "http://node:3000/api/v1/document/internal/doc-1/download?fileName=&expirationTimeInSeconds=300"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 503])
+    async def test_a_refused_download_link_is_one_warning_without_the_url(self, status: int) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "s3")
+        )
+        mock_session = _session(get_resp=_resp(status, {"error": "no"}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            url = await bs.get_download_url("org-1", "doc-1", file_name="Q3.pdf", expiration_seconds=300)
+
+        assert url is None
+        bs.logger.warning.assert_called_once_with(
+            "storage.download_link.refused",
+            extra={"org_id": "org-1", "document_id": "doc-1", "status": status},
+        )
+        assert "Bearer" not in repr(bs.logger.warning.call_args)
+
+    @pytest.mark.asyncio
+    async def test_a_named_link_to_a_file_gone_from_storage_raises_not_found(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "s3")
+        )
+        mock_session = _session(get_resp=_resp(404, {"error": {"message": "The file is no longer in storage"}}))
+
+        with (
+            patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session),
+            pytest.raises(StorageDocumentNotFoundError),
+        ):
+            await bs.get_download_url("org-1", "doc-1", file_name="Q3.pdf", expiration_seconds=300)
+
+        bs.logger.warning.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_without_a_file_name_stays_quiet(self) -> None:
+        bs = _make_blob_storage()
+        bs._get_auth_and_config = AsyncMock(
+            return_value=({"Authorization": "Bearer tok"}, "http://node:3000", "s3")
+        )
+        mock_session = _session(get_resp=_resp(404, {"error": "no"}))
+
+        with patch(f"{MODULE}.aiohttp.ClientSession", return_value=mock_session):
+            assert await bs.get_download_url("org-1", "doc-1") is None
+
+        bs.logger.warning.assert_not_called()
 
 
 class TestGetRecordStreamUrl:
