@@ -5891,7 +5891,9 @@
         "previewCut": "僅顯示前 200 KB。下載檔案即可查看全部內容。",
         "previewError": "無法開啟檔案",
         "removeTitle": "刪除 {{path}}？",
-        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。"
+        "removeBody": "這會從技能中移除 {{path}}。技能歷程中的早期版本仍保留該檔案。",
+        "downloadWarnTitle": "要下載 {{path}} 嗎？",
+        "downloadAnyway": "下載"
       },
       "versions": {
         "empty": "尚無版本歷程。",
@@ -5919,13 +5921,15 @@
         "preview": "預覽",
         "previewError": "預覽此技能失敗",
         "confirmImport": "匯入技能",
+        "confirmWithoutRefused": "不含這些檔案匯入",
         "source": "來源：{{source}}",
         "nameHint": "使用小寫加連字號。如果原始名稱已是內建技能（例如 pptx），請改用其他名稱。",
         "nameInvalid": "名稱只能包含小寫字母、數字和單一連字號。",
         "originalName": "原始名稱：{{name}}",
         "resourceCount_other": "{{count}} 個資源",
-        "skippedBinary_other": "有 {{count}} 個檔案未匯入。請查看警告。",
-        "filesLabel": "套件中的檔案"
+        "filesLabel": "套件中的檔案",
+        "refusedTitle": "無法匯入的檔案",
+        "refusedNote": "除非不含這些檔案匯入技能，否則不會匯入任何內容。"
       },
       "candidates": {
         "title": "待審核的技能候選項目",
@@ -5964,16 +5968,29 @@
         "sampleArguments": "範例引數",
         "tryIt": "試用",
         "saveFirst": "儲存變更後即可試用。",
-        "share": "誰可以使用",
-        "shareDescription": "分享的指令會顯示在所有分享對象的 / 選單中，並附上作者名稱。",
-        "sharePersonal": "僅限你自己",
-        "shareTeam": "團隊：{{team}}",
-        "shareOrg": "你組織中的所有人",
-        "shareError": "已儲存，但無法分享該指令。請再試一次。",
         "problemShadowed": "被內建的 /{{name}} 隱藏。請重新命名後再使用。",
         "shadowedTitle": "部分指令被內建指令隱藏",
         "shadowedBody": "PipesHub 現已內建同名指令，因此會執行內建指令。請重新命名以下指令後再使用：",
         "shadowedDismiss": "知道了"
+      },
+      "sharing": {
+        "title": "共用 {{name}}",
+        "share": "共用",
+        "owner": "擁有者",
+        "editor": "編輯者",
+        "editorDescription": "可以變更其內容和檔案",
+        "viewer": "檢視者",
+        "viewerDescription": "可以閱讀和使用",
+        "org": "組織中的所有人",
+        "orgDescription": "讓組織中的所有人都能找到並使用此技能。",
+        "orgOff": "無存取權",
+        "orgError": "無法變更組織的存取權。請再試一次。",
+        "sharedBy": "由 {{author}} 共用 · {{role}}",
+        "formerMember": "一位前成員",
+        "viewerReadOnly": "{{author}} 已與你共用，供閱讀和使用。只有其擁有者或編輯者可以變更。",
+        "editorNotice": "{{author}} 已以編輯者身分與你共用。只有其擁有者可以共用或刪除。",
+        "filterAll": "全部",
+        "filterShared": "與我共用"
       },
       "scan": {
         "findingsTitle": "掃描器發現的內容",

@@ -47,6 +47,16 @@ class FakeGraph:
                 applied.append(key)
         return applied
 
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict, expected: dict, transaction: str | None = None, **_: Any,  # noqa: ANN401
+    ) -> bool:
+        self.calls.append(f"update_node_fields_if_match:{collection}")
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        doc.update(updates)
+        return True
+
     async def update_node(self, key: str, collection: str, updates: dict, transaction: str | None = None) -> bool:
         self.calls.append(f"update_node:{collection}")
         self.docs[collection][key].update(updates)
@@ -68,6 +78,11 @@ class FakeGraph:
         for e in edges:
             props = {k: v for k, v in e.items() if k not in ("from_id", "from_collection", "to_id", "to_collection")}
             self.link(collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"], **props)
+        return True
+
+    async def batch_upsert_nodes(self, nodes: list[dict], collection: str, transaction: str | None = None) -> bool:
+        for n in nodes:
+            self.put(collection, n["id"], **{k: v for k, v in n.items() if k != "id"})
         return True
 
     async def batch_delete_edges(self, edges: list[dict], collection: str, transaction: str | None = None) -> int:
@@ -101,6 +116,13 @@ class FakeGraph:
             self.docs.get(collection, {}).pop(key, None)
             for k in [k for k in self.edges if (k[1], k[2]) == (collection, key) or (k[3], k[4]) == (collection, key)]:
                 del self.edges[k]
+
+    async def delete_node_if_match(self, key: str, collection: str, expected: dict, **_: Any) -> bool:  # noqa: ANN401
+        doc = self.docs.get(collection, {}).get(key)
+        if doc is None or any(doc.get(k) != v for k, v in expected.items()):
+            return False
+        await self.delete_nodes_and_edges([key], collection)
+        return True
 
     async def delete_nodes(self, keys: list[str], collection: str, transaction: str | None = None) -> bool:
         for key in keys:

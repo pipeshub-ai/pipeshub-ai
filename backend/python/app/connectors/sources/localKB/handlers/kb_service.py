@@ -1313,9 +1313,11 @@ class KnowledgeBaseService:
 
             self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
 
+            audience = await self._delete_audience(kb_id)
             result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
                 self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
+                result = {**result, **audience}
             return result
 
         except Exception as e:
@@ -1328,6 +1330,23 @@ class KnowledgeBaseService:
                 self.logger.error(f"❌ Traceback: {traceback.format_exc()}")
 
             return _failed(e, action_failed("delete this knowledge base"))
+
+    async def _delete_audience(self, kb_id: str) -> dict:
+        """Who could open the knowledge base and its name, read before it is deleted, so the caller can tell them.
+        A failed read tells no one rather than stopping the delete."""
+        try:
+            kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
+            permissions = await self.graph_provider.list_kb_permissions(kb_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "kb.delete_audience.failed", e, include_error_text=False, kb_id=kb_id)
+            return {}
+        if not isinstance(permissions, list):
+            return {}
+        return {
+            "notifyUsers": [p["userId"] for p in permissions if p.get("type") == "USER" and p.get("userId")],
+            "notifyTeams": [p["id"] for p in permissions if p.get("type") == "TEAM" and p.get("id")],
+            "name": kb.get("name") if isinstance(kb, dict) else None,
+        }
 
     async def delete_unchecked(self, kb_id: str, org_id: str) -> dict:
         """Delete a knowledge base with no check of who asks: the caller decided (the owner path above, or the purge
@@ -2431,8 +2450,11 @@ class KnowledgeBaseService:
             # nothing half-done, and it writes last: the requester may be
             # lowering their own role, after which they could not add anyone.
             # Project sync re-shares on every membership change and relies on it.
-            existing = await self.graph_provider.get_kb_permissions(kb_id=kb_id, user_ids=graph_user_ids)
+            existing = await self.graph_provider.get_kb_permissions(
+                kb_id=kb_id, user_ids=graph_user_ids, team_ids=unique_teams,
+            )
             existing_roles = (existing or {}).get("users", {})
+            existing_teams = (existing or {}).get("teams", {})
             new_user_ids = [g for g in graph_user_ids if g not in existing_roles]
             role_changes = [
                 external for external, g in zip(unique_users, graph_user_ids)
@@ -2463,6 +2485,11 @@ class KnowledgeBaseService:
                     return _after_write(updated, KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON)
             if result.get("success"):
                 result["updatedUsers"] = role_changes
+                # Who gains access by this call, so a repeat share tells no one again.
+                result["addedUsers"] = [
+                    external for external, g in zip(unique_users, graph_user_ids) if g not in existing_roles
+                ]
+                result["addedTeams"] = [t for t in unique_teams if t not in existing_teams]
                 self.logger.info(f"✅ Permissions created: {result['grantedCount']} granted")
                 # A revoked user keeps reading this KB until the entry
                 # expires otherwise: the cache is only invalidated on
@@ -2706,6 +2733,11 @@ class KnowledgeBaseService:
                     "teamIds": valid_team_ids,
                     "newRole": new_role,
                     "kbId": kb_id,
+                    # Only these see a different role; the rest already had it.
+                    "changedUsers": [
+                        external for external, g in zip(user_ids, graph_user_ids)
+                        if g in valid_user_ids and current_permissions["users"].get(g) != new_role
+                    ],
                 }
             return self._mutation_failure(result, "update this person's access")
 
@@ -2895,6 +2927,10 @@ class KnowledgeBaseService:
                     "userIds": valid_user_ids,
                     "teamIds": valid_team_ids,
                     "kbId": kb_id,
+                    # The callers' ids of the users who had access; the rest were skipped.
+                    "removedUsers": [
+                        external for external, g in zip(user_ids or [], graph_user_ids or []) if g in valid_user_ids
+                    ],
                 }
             return self._mutation_failure(result, "remove this person's access")
 

@@ -169,6 +169,7 @@ const NOT_YET_AUDITED: Record<string, string> = {
   'PUT /api/v1/skills/:name/resource': SKILLS,
   'PUT /api/v1/skills/:name/resource/file': SKILLS,
   'DELETE /api/v1/skills/:name/resource': SKILLS,
+  'POST /api/v1/skills/_transfer': SKILLS,
 };
 
 interface RouteLayer {

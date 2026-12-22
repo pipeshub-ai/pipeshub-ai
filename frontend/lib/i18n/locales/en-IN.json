@@ -6544,7 +6544,9 @@
         "previewCut": "Showing the first 200 KB. Download the file to see all of it.",
         "previewError": "Couldn't open the file",
         "removeTitle": "Delete {{path}}?",
-        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it."
+        "removeBody": "This removes {{path}} from the skill. Earlier versions in the skill's history keep it.",
+        "downloadWarnTitle": "Download {{path}}?",
+        "downloadAnyway": "Download"
       },
       "versions": {
         "empty": "No version history yet.",
@@ -6572,15 +6574,16 @@
         "preview": "Preview",
         "previewError": "Failed to preview this skill",
         "confirmImport": "Import skill",
+        "confirmWithoutRefused": "Import without these files",
         "source": "Source: {{source}}",
         "nameHint": "Lowercase kebab-case. Change this if the original name is already a built-in skill (for example pptx).",
         "nameInvalid": "Name must be lowercase letters, numbers, and single hyphens.",
         "originalName": "Original name: {{name}}",
         "resourceCount_one": "{{count}} resource",
         "resourceCount_other": "{{count}} resources",
-        "skippedBinary_one": "{{count}} file wasn't imported. See the warnings.",
-        "skippedBinary_other": "{{count}} files weren't imported. See the warnings.",
-        "filesLabel": "Files in the package"
+        "filesLabel": "Files in the package",
+        "refusedTitle": "Files that can't be imported",
+        "refusedNote": "Nothing is imported unless you import the skill without these files."
       },
       "candidates": {
         "title": "Pending skill candidates",
@@ -6613,16 +6616,29 @@
         "sampleArguments": "Sample arguments",
         "tryIt": "Try it",
         "saveFirst": "Save your changes to try them.",
-        "share": "Who can use it",
-        "shareDescription": "A shared command shows in the / menu of everyone it is shared with, with its author's name.",
-        "sharePersonal": "Only you",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Everyone in your organization",
-        "shareError": "Saved, but the command could not be shared. Try again.",
         "problemShadowed": "Hidden by the built-in /{{name}}. Rename it to use it.",
         "shadowedTitle": "Some commands are hidden by built-in commands",
         "shadowedBody": "PipesHub now has built-in commands with these names, so the built-in runs instead. Rename these to use them:",
         "shadowedDismiss": "Got it"
+      },
+      "sharing": {
+        "title": "Share {{name}}",
+        "share": "Share",
+        "owner": "Owner",
+        "editor": "Editor",
+        "editorDescription": "Can change its content and files",
+        "viewer": "Viewer",
+        "viewerDescription": "Can read and use it",
+        "org": "Everyone in your organization",
+        "orgDescription": "Lets everyone in the organization find and use this skill.",
+        "orgOff": "No access",
+        "orgError": "Could not change the organization's access. Try again.",
+        "sharedBy": "Shared by {{author}} · {{role}}",
+        "formerMember": "a former member",
+        "viewerReadOnly": "Shared with you by {{author}} to read and use. Only its owner or an editor can change it.",
+        "editorNotice": "Shared with you by {{author}} as an editor. Only its owner can share or delete it.",
+        "filterAll": "All",
+        "filterShared": "Shared with me"
       },
       "scan": {
         "findingsTitle": "What the scanner found",

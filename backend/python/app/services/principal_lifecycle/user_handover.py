@@ -23,7 +23,6 @@ HANDOVER_DIRECTORY = "/services/janitor/userPurge/handedOver/"
 
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
-_SKILLS = CollectionNames.AGENT_SKILLS.value
 
 
 def handover_key(org_id: str, user_id: str) -> str:
@@ -96,9 +95,9 @@ async def give_back_handover(
         else:
             await _move_owner_edge(graph, heir_key, user_key, key, collection)
         update = dict(item.get("set") or {})
-        # A skill's version is its edit counter, which the hand-over left alone too.
-        if collection != _SKILLS:
-            update["updatedAtTimestamp"] = now
+        # A new save, as the hand-over was: an edit read while the heir held it is refused.
+        held = int(doc.get("updatedAtTimestamp") or 0)
+        update["updatedAtTimestamp"] = now if now > held else held + 1
         await graph.update_node(key, collection, update)
         given += 1
     await forget_handover(config_service, org_id, user_id)
