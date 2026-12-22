@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -43,6 +44,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 
 # ===========================================================================
@@ -2270,6 +2272,28 @@ class TestCallWithRetryRateLimit:
             result = await connector._call_with_retry(call, ctx="test", max_attempts=2)
 
         assert result.status == 429
+
+
+class TestCallWithRetryTransportErrorLog:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [httpx.ReadTimeout(""), httpx.ConnectError("refused")])
+    async def test_the_retry_warning_names_the_error_type(self, error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+        connector = _make_connector()
+        connector._get_fresh_datasource = AsyncMock(return_value=MagicMock())
+        call = AsyncMock(side_effect=[error, _resp(200, {"ok": True})])
+
+        with caplog.at_level(logging.WARNING, logger="test.jira.deep"), patch(
+            "app.connectors.sources.atlassian.jira_cloud.connector.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            result = await connector._call_with_retry(call, ctx="role admin for project P")
+
+        assert result.status == 200
+        logged_line(
+            caplog.records, logging.WARNING,
+            "Transient transport error (role admin for project P, attempt 1/4)", type(error).__name__, str(error),
+        )
 
 
 class TestCleanupSwallowsErrors:

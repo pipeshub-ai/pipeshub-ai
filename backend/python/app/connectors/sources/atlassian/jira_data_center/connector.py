@@ -5517,8 +5517,9 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 backoff = 0.5 * (2 ** attempt)  # 0.5s, 1.0s, ...
                 self.logger.warning(
                     "Transient transport error fetching issue %s "
-                    "(attempt %s/%s): %s — retrying in %.1fs",
-                    issue_id, attempt + 1, max_attempts, e, backoff,
+                    # The type too: httpx timeouts usually carry no text.
+                    "(attempt %s/%s): %s: %s — retrying in %.1fs",
+                    issue_id, attempt + 1, max_attempts, type(e).__name__, e, backoff,
                 )
                 await asyncio.sleep(backoff)
 
