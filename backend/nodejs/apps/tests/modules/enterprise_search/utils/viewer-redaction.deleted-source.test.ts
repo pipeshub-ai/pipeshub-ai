@@ -70,6 +70,10 @@ describe('an answer whose cited source was deleted', () => {
         { citationData: { content: 'Trains: 2nd class.', chunkIndex: 2, metadata: { recordId: OPEN, recordName: 'trains.md' } } },
       ],
       parts: [{ type: 'tool', resultPreview: 'Hotels: 180 EUR.', resultSummary: 'policy.md' }, { type: 'text', text: TEXT }],
+      referenceData: [
+        { recordId: DELETED, name: 'policy.md', webUrl: 'https://drive.test/policy.md' },
+        { recordId: OPEN, name: 'trains.md' },
+      ],
     })
     const readable = known()
     readable.asked.add(`i:${OPEN}`)
@@ -82,6 +86,7 @@ describe('an answer whose cited source was deleted', () => {
       content?: string
       citations: Array<{ citationData: Record<string, any> }>
       parts: Array<Record<string, unknown>>
+      referenceData: Array<Record<string, unknown>>
     }
 
     expect(shown.answerHidden).to.equal(undefined)
@@ -95,6 +100,7 @@ describe('an answer whose cited source was deleted', () => {
     expect(kept.metadata.recordName).to.equal('trains.md')
     expect(shown.parts[0]).to.deep.equal({ type: 'tool' })
     expect(shown.parts[1]).to.deep.equal({ type: 'text', text: TEXT })
+    expect(shown.referenceData).to.deep.equal([{ recordId: OPEN, name: 'trains.md' }])
   })
 
   it('stays when the deleted file was attached to the question', async () => {

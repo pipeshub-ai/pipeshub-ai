@@ -83,6 +83,8 @@ def test_before_a_next_sentence_the_name_goes_in_brackets() -> None:
         ("Files found:\n- [Travel policy](ref1)", (TRAVEL,), "Files found:\n- Travel policy [1]"),
         ("Two files: [Travel policy](ref1)", (TRAVEL,), "Two files: Travel policy [1]"),
         ("Limits apply (see [Travel policy](ref1))", (TRAVEL,), "Limits apply (see Travel policy [1])"),
+        ("Please review [Travel policy](ref1).", (TRAVEL,), "Please review Travel policy [1]."),
+        ("For details, consult the [Travel policy](ref1).", (TRAVEL,), "For details, consult the Travel policy [1]."),
         # An id or a file name is what was asked for.
         ("One ticket is open. [NW-118](ref1)", (TICKET,), "One ticket is open. NW-118 [1]"),
         ("One file matches. [qa-travel-policy.md](ref1)", (TRAVEL,), "One file matches. qa-travel-policy.md [1]"),
@@ -102,6 +104,8 @@ def test_before_a_next_sentence_the_name_goes_in_brackets() -> None:
         # A file name with a one-letter extension.
         ("One file matches. [main.c](ref1)", ({"title": "main.c", "url": "https://app.test/record/r4/preview", "internal": True},),
          "One file matches. main.c [1]"),
+        ("One file matches. [`main.c`](ref1)", ({"title": "main.c", "url": "https://app.test/record/r4/preview", "internal": True},),
+         "One file matches. `main.c` [1]"),
     ],
 )
 def test_text_the_answer_needs_stays_as_written(text: str, sources: tuple[dict[str, Any], ...], shown: str) -> None:

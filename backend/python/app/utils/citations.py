@@ -709,7 +709,10 @@ _FILLER_WORDS = frozenset("a an and at by for from in of on or the to with".spli
 _LEADS_INTO_NAME = _FILLER_WORDS | frozenset(
     "about according also as is are was were be called named titled see read per via under than that this these "
     "those its their our your my his her which who while where when if not both either into like over between "
-    "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces".split()
+    "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces "
+    # Verbs whose object is the document itself: "Please review [Travel policy](ref1)."
+    "review reviewed consult consulted check checked open opened refer download downloaded attach attached "
+    "visit visited find found follow signed sign".split()
 )
 # What a document is, singular as `_name_words` gives it: "FDA guidance" names fda.gov whatever the page's title.
 _DOCUMENT_WORDS = frozenset(
@@ -773,7 +776,8 @@ def _source_label_as_shown(kept: str, written: str, following: str, source_words
         not words
         or words[0] not in source_words
         or not _names_only_source(kept, source_words)
-        or _IDENTIFIER_TEXT_RE.fullmatch(kept)
+        # A file name in code or emphasis is one too: "[`main.c`](ref1)".
+        or _IDENTIFIER_TEXT_RE.fullmatch(kept.strip('`*_'))
     ):
         return kept
     before_badges = _TRAILING_BADGES_RE.sub('', written)

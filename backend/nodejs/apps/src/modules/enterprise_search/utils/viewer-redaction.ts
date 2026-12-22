@@ -1422,7 +1422,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   /**
    * A kept answer as the deleted records' cleanup leaves it (`redactRecordText`), before that cleanup has run or while
    * it waits to retry: their citations keep their place but no passage or name, and the turn's tool results go, as a
-   * preview cannot be split by record. The answer's own text stays.
+   * preview cannot be split by record. A reference to one, which that cleanup does not reach, is dropped, as an
+   * attachment another reader cannot open is: a marker in its place would read as a denial. The answer's own text stays.
    */
   const withoutDeletedText = (m: M): M => {
     const view: Record<string, unknown> = { ...(m as object) };
@@ -1446,6 +1447,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         return typeof c.citationData === 'object' && c.citationData !== null
           ? { ...c, citationData: blank }
           : { ...c, citationId: blank };
+      });
+    if (m.referenceData)
+      view.referenceData = m.referenceData.filter((e) => {
+        const id = e === null ? '' : (e.recordId ?? refMeta(e) ?? '');
+        return id === '' || readable.deleted?.has(id) !== true;
       });
     const parts = partsWithoutToolResults(m.parts);
     if (parts !== null) view.parts = parts;
