@@ -21,6 +21,7 @@ import { ConflictError, NotFoundError } from '../errors';
 import { stripNul } from '../strip-nul';
 import {
   Params,
+  asOrg,
   assertOrg,
   fill,
   inUnit,
@@ -2520,7 +2521,9 @@ export class PgConversationRepository
           WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`,
         [k.orgId, project, by, now, now.getTime()],
       );
-      return rows.map((r) => r.id);
+      const ids = rows.map((r) => r.id);
+      await this.sessionsChanged(k, 'session.deleted', ids);
+      return ids;
     });
   }
 
@@ -4907,19 +4910,22 @@ export class PgConversationRepository
     }
     const id = oidOf(session.id);
     const projectId = oidOf(session.projectId);
-    if (id === undefined || projectId === undefined) return false;
-    return jobsReadAcrossOrgs(
-      'agent-chats-out-of-projects',
-      async (k) => {
+    if (id === undefined || projectId === undefined || !oidOf(session.orgId))
+      return false;
+    // In the chat's own organisation, not as the jobs role: its change row is appended inside an organisation.
+    return asOrg(session.orgId, () =>
+      inUnit(undefined, { write: true }, async (k) => {
+        assertOrg(k, session.orgId);
         const r = await k.query(
           `/* pipeshub:conversation.move_agent_session_out_of_project */ UPDATE conversation.chat_sessions s
               SET project_id = NULL, project_visibility = NULL, rev = s.rev + 1, updated_at = $4
             WHERE s.org_id = $1 AND s.id = $2::text AND s.session_type = 'agent' AND NOT s.is_deleted AND s.project_id = $3::text`,
-          [session.orgId, id, projectId, new Date()],
+          [k.orgId, id, projectId, new Date()],
         );
-        return (r.rowCount ?? 0) > 0;
-      },
-      true,
+        if ((r.rowCount ?? 0) === 0) return false;
+        await this.sessionsChanged(k, 'session.project', [id]);
+        return true;
+      }),
     );
   }
 

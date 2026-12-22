@@ -4353,18 +4353,27 @@ export class MongoConversationRepository implements ConversationRepository {
       // Merged with the access policy's own `$inc`, never in place of it: both counters move.
       $inc: { ...accessInc, rev: 1 },
     };
-    const result = await ChatSession.updateOne(
-      {
-        _id: oid(session.id),
-        orgId: oid(session.orgId),
-        sessionType: 'agent',
-        isDeleted: false,
-        projectId: oid(session.projectId),
-      },
-      update,
-      { runValidators: true },
-    );
-    return result.modifiedCount > 0;
+    return inChangeUnit(undefined, async (unit) => {
+      const result = await ChatSession.updateOne(
+        {
+          _id: oid(session.id),
+          orgId: oid(session.orgId),
+          sessionType: 'agent',
+          isDeleted: false,
+          projectId: oid(session.projectId),
+        },
+        update,
+        { runValidators: true, session: sessionOf(unit) },
+      );
+      if (result.modifiedCount === 0) return false;
+      await this.sessionsChanged(
+        session.orgId,
+        'session.project',
+        [session.id],
+        unit,
+      );
+      return true;
+    });
   }
 
   async dropMigratedLegacyCopies(

@@ -290,6 +290,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${MONGO}::markAccessRevoked`]: { none: 'dates the end of access to a deleted conversation, whose deletion wrote its change row' },
   [`${MONGO}::markEphemeral`]: { emits: true },
   [`${MONGO}::setDeletedAtIfUndated`]: { none: 'dates a conversation already deleted, whose deletion wrote its change row' },
+  [`${MONGO}::moveAgentSessionOutOfProject`]: { emits: true },
   [`${ROWS}::allocateRows`]: COUNTERS,
   [`${ROWS}::reserveChangeRevs`]: COUNTERS,
   [`${ROWS}::appendRows`]: { emittedBy: [`${MONGO}::appendMessages`, `${MONGO}::openSession`] },
@@ -354,6 +355,8 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::markAccessRevoked`]: { none: 'dates the end of access to a deleted conversation, whose deletion wrote its change row' },
   [`${PG}::markEphemeral`]: { emits: true },
   [`${PG}::setDeletedAtIfUndated`]: { none: 'dates a conversation already deleted, whose deletion wrote its change row' },
+  [`${PG}::moveAgentSessionOutOfProject`]: { emits: true },
+  [`${PG}::softDeleteProjectSessions`]: { emits: true },
 };
 
 /** Every function of the seam that writes conversations: the package's own, then a build's (edition-conversation-seam.ts). */
