@@ -219,3 +219,12 @@ POST /conversations/{sessionId}/runs added the new `engine_error` enum value to 
 POST /conversations/{sessionId}/runs added the new `provider` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 POST /conversations/{sessionId}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 POST /conversations/{sessionId}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
+
+# Names only, no change on the wire. The object member of Agent.models gets the title Model, and
+# oasdiff tells oneOf members apart by title, so it reads the titled member as a new one.
+GET /agents/{agentKey} added `subschema #2: Model` to the `agent/models/items` response property `oneOf` list for the response status `200`
+# The fields both regenerate bodies share moved from RegenerateRequest to RegenerateRequestFields,
+# and the assistant body took the name RegenerateRequest. oasdiff tells allOf members apart by
+# their $ref, so it reads the renamed one as a new member.
+POST /agents/{agentKey}/conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
+POST /conversations/{conversationId}/message/{messageId}/regenerate added `#/components/schemas/RegenerateRequestFields` to the request body `allOf` list
