@@ -3117,11 +3117,13 @@ async def _republish_stranded_records(
                     republished += 1
                     logger.warning(
                         "Re-published stranded record %s (%s, status %s, "
-                        "no consumer picked it up for %.0fs)",
+                        "no consumer picked it up for %.0fs, re-send %d since it was queued)",
                         record_key,
                         record.get("recordName"),
                         status_value,
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
+                        # The count the claim just stored: 1 is a first recovery, a higher one a record whose re-sent events keep not landing.
+                        republishes + 1,
                     )
 
     if foreign_org_rows:
