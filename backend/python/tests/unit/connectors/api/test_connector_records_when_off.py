@@ -177,14 +177,140 @@ async def test_an_on_retried_while_the_first_ons_publish_is_still_out_leaves_the
 
 
 @pytest.mark.asyncio
-async def test_a_failed_handoff_record_answers_a_500_that_is_not_retried_and_clears_nothing() -> None:
-    """The appEnabled went out, but recording the handoff failed: a retried on could not tell it from one still being
-    published, so the answer says to turn the connector off and on again, and stays a 500 even for a store outage."""
+async def test_a_failed_handoff_record_still_clears_the_marker_of_the_on_that_published() -> None:
+    """The appEnabled went out, but recording the handoff failed. This request knows its handoff finished, so it still clears,
+    under the same conditions: the record is only what a later retry needs, and a cleared marker needs no retry."""
     trace, answer = await _toggle_traced({"type": "sync", "enabled": True}, record_fails=True, isActive=False, adminOffAt=5)
+    assert answer["changed"] is True
+    assert [step for step, _ in trace] == ["write", "publish", "write", "write", "notify"]
+    clear = trace[3][1]
+    assert (clear["updates"], clear["conditions"]) == (
+        {ADMIN_OFF_AT: None, CONFIG_SAVE_OFF_AT: None}, [Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, 7), Cond("isActive", IS_TRUE)],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_handoff_record_and_clear_answers_a_500_that_is_not_retried() -> None:
+    """Neither the handoff record nor the clear landed: a retried on could not tell this handoff from one still being
+    published, so the answer says to turn the connector off and on again, and stays a 500 even for a store outage."""
+    trace, answer = await _toggle_traced(
+        {"type": "sync", "enabled": True}, record_fails=True, clear_fails=True, isActive=False, adminOffAt=5,
+    )
     assert isinstance(answer, HTTPException) and answer.status_code == 500
     assert answer.retry_safe is False and "off and on" in answer.detail
-    assert _marker_writes(trace) == []
     assert not [step for step, _ in trace if step == "notify"]
+
+
+class _StoredConnector:
+    """One stored connector that two toggles share: the registry's and the graph's writes apply their conditions to it, so
+    one toggle sees what the other wrote."""
+
+    def __init__(self, **fields: object) -> None:
+        self.doc = _instance(**fields)
+
+    def wire(self, request: MagicMock, graph: AsyncMock) -> None:
+        from app.services.graph_db.conditions import holds
+
+        async def get_document(key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+            return dict(self.doc) if collection == "apps" else {"_key": "o1", "accountType": "free"}
+
+        async def increment(*_a: object, **_k: object) -> int:
+            self.doc[ConnectorStateKeys.TOGGLE_SEQ] = (self.doc.get(ConnectorStateKeys.TOGGLE_SEQ) or 0) + 1
+            return self.doc[ConnectorStateKeys.TOGGLE_SEQ]
+
+        async def update(**kw: Any) -> dict[str, Any] | None:  # noqa: ANN401
+            if not all(holds(c, self.doc) for c in kw.get("conditions") or []):
+                return None
+            self.doc.update(kw["updates"])
+            return dict(self.doc)
+
+        async def update_if_match(key: str, collection: str, updates: dict, expected: dict, *_a: object, **_k: object) -> bool:
+            if any(self.doc.get(f) != v for f, v in expected.items()):
+                return False
+            self.doc.update(updates)
+            return True
+
+        graph.get_document = AsyncMock(side_effect=get_document)
+        graph.increment_node_field = AsyncMock(side_effect=increment)
+        graph.update_node_fields_if_match = AsyncMock(side_effect=update_if_match)
+        registry = request.app.state.connector_registry
+        registry.get_connector_instance = AsyncMock(side_effect=lambda **_k: _api_view(dict(self.doc)))
+        registry.update_connector_instance = AsyncMock(side_effect=update)
+
+    async def toggle(self, enabled: bool, publish: Any = None) -> Any:  # noqa: ANN401
+        from app.connectors.api.router import toggle_connector_instance
+
+        request, graph = _request({"type": "sync", "enabled": enabled}), _graph()
+        self.wire(request, graph)
+        request.app.container.messaging_producer.send_message = AsyncMock(side_effect=publish)
+        with patch(_BETA_PATCH, new_callable=AsyncMock), patch(_EVICT_PATCH, new_callable=AsyncMock), \
+             patch(_CONFIG_PATCH, return_value=AsyncMock()), patch(_FILTERS_PATCH, new_callable=AsyncMock), \
+             patch(_INIT_PATCH, new_callable=AsyncMock), patch(_NOTIFY, new_callable=AsyncMock), \
+             patch("app.connectors.api.router._send_revert_disabled", new_callable=AsyncMock):
+            try:
+                return await toggle_connector_instance("c1", request, graph_provider=graph)
+            except HTTPException as refused:
+                return refused
+
+
+@pytest.mark.asyncio
+async def test_an_on_retried_while_the_first_publish_is_out_then_fails_leaves_the_connector_off_and_hidden() -> None:
+    """The first on flips the connector and holds its appEnabled publish; a retried on arrives meanwhile and finds it on with
+    its marker; then the publish fails. The retry cleared nothing, so the revert still matches the flip, and the connector
+    ends off with the admin's marker: its records were never shown."""
+    connector = _StoredConnector(isActive=False, adminOffAt=5, toggleSeq=6, handedOffSeq=6)
+    publishing, fail = asyncio.Event(), asyncio.Event()
+
+    async def held_then_failed(**_k: Any) -> None:  # noqa: ANN401
+        publishing.set()
+        await fail.wait()
+        raise ConnectionError("broker blip")
+
+    first = asyncio.create_task(connector.toggle(True, held_then_failed))
+    await asyncio.wait_for(publishing.wait(), 5)
+    retried = await connector.toggle(True)
+    assert retried["changed"] is False
+    assert connector.doc["isActive"] is True and connector.doc[ADMIN_OFF_AT] == 5
+    fail.set()
+    answer = await asyncio.wait_for(first, 5)
+    assert isinstance(answer, HTTPException) and answer.status_code == 500
+    assert connector.doc["isActive"] is False and connector.doc[ADMIN_OFF_AT] == 5
+
+
+@pytest.mark.asyncio
+async def test_a_reverted_off_keeps_the_restored_ons_handoff_so_a_retried_on_still_clears_its_marker() -> None:
+    """An on handed off (toggle 7) but its clear failed. An off then fails to publish and is reverted under toggle 9. The on it
+    restores is still handed off, so the admin's retried on clears the marker instead of answering success with the records
+    still hidden."""
+    connector = _StoredConnector(isActive=True, adminOffAt=5, toggleSeq=7, handedOffSeq=7)
+
+    async def broker_down(**_k: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("broker blip")
+
+    answer = await connector.toggle(False, broker_down)
+    assert isinstance(answer, HTTPException) and answer.status_code == 500
+    assert connector.doc["isActive"] is True and connector.doc[ADMIN_OFF_AT] == 5
+    assert connector.doc[ConnectorStateKeys.TOGGLE_SEQ] == 9
+    assert connector.doc[ConnectorStateKeys.HANDED_OFF_SEQ] == 9
+
+    retried = await connector.toggle(True)
+    assert retried["changed"] is False
+    assert connector.doc[ADMIN_OFF_AT] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handed_off", [None, 6])
+async def test_a_reverted_off_of_an_on_that_never_handed_off_records_no_handoff(handed_off: int | None) -> None:
+    connector = _StoredConnector(isActive=True, adminOffAt=5, toggleSeq=7, handedOffSeq=handed_off)
+
+    async def broker_down(**_k: Any) -> None:  # noqa: ANN401
+        raise ConnectionError("broker blip")
+
+    await connector.toggle(False, broker_down)
+    assert connector.doc[ConnectorStateKeys.TOGGLE_SEQ] == 9
+    assert connector.doc[ConnectorStateKeys.HANDED_OFF_SEQ] == handed_off
+    await connector.toggle(True)
+    assert connector.doc[ADMIN_OFF_AT] == 5
 
 
 @pytest.mark.asyncio
@@ -838,3 +964,27 @@ async def test_a_retried_take_back_leaves_a_mark_a_later_strike_wrote() -> None:
     graph.calls.clear()
     await _scan(service, graph)
     assert "update_node_fields_if_match" not in graph.calls
+
+
+@pytest.mark.asyncio
+async def test_a_later_strike_that_switches_off_under_a_queued_mark_ends_its_take_back() -> None:
+    """The old credential's strike wrote T and its take-back failed. The replacement credential is then rejected too: its strike
+    finds T, keeps it (the day is not restarted) and switches the connector off under it. The next scan must not take T back:
+    the connector stays off, so under hide its records stay hidden."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    _take_back_fails(graph)
+    service = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{_REFRESH}.log_refresh_failure"):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    marked_at = graph.doc[CREDENTIALS_REVOKED_AT]
+    graph.down = False
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await service._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="new"))
+    assert graph.doc["isAuthenticated"] is False and graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
+
+    await _scan(service, graph)
+    assert graph.doc[CREDENTIALS_REVOKED_AT] == marked_at

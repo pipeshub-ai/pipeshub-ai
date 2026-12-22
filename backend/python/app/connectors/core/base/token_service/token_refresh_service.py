@@ -881,6 +881,9 @@ class TokenRefreshService:
                 await self._unmark_credentials_revoked(connector_id, now)
             log_event(self.logger, EVENT_DEAUTHENTICATE_FAILED, level=logging.WARNING, outcome="skipped", reason="signed_in_again")
             return False
+        # This strike switches off under the stored mark, whoever wrote it: an earlier strike's take-back still queued
+        # would remove the mark of a connector this leaves off.
+        self._marks_to_take_back.pop(connector_id, None)
         updates: dict[str, Any] = {
             ConnectorStateKeys.IS_AUTHENTICATED: False,
             ConnectorStateKeys.UPDATED_AT_TIMESTAMP: now,

@@ -9530,6 +9530,12 @@ async def _send_revert_disabled(
         )
 
 
+def _handed_off(stored: dict[str, Any]) -> bool:
+    """Whether the connector's last toggle was an on whose appEnabled was published and recorded."""
+    seq = stored.get(ConnectorStateKeys.TOGGLE_SEQ)
+    return seq is not None and stored.get(ConnectorStateKeys.HANDED_OFF_SEQ) == seq
+
+
 async def _revert_toggle(
     graph_provider: IGraphDBProvider,
     connector_id: str,
@@ -9565,6 +9571,10 @@ async def _revert_toggle(
     if toggle_seq is not None:
         reverted[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq + 1
         expected[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq
+        if status_field == "isActive" and previous and _handed_off(stored):
+            # The on this revert restores had handed off its sync, which the late off never stopped (its appDisabled is
+            # superseded by the new number): it stays handed off, so a retried on can still clear a marker it left.
+            reverted[ConnectorStateKeys.HANDED_OFF_SEQ] = toggle_seq + 1
     try:
         # Toggles flip, so a stale revert can undo a newer successful one; the
         # version check is part of the write so nothing can land in between.
@@ -9872,9 +9882,9 @@ async def _clear_off_markers_of_a_handed_off_on(
     statement: an on whose publish is still out has not recorded it, and clearing then would show the records of a
     connector its failed publish turns back off, and stamp a write its revert no longer matches. Not refused by the lock:
     the sync that on started holds it, and clearing the markers changes nothing it reads."""
-    seq = stored.get(ConnectorStateKeys.TOGGLE_SEQ)
-    if seq is None or stored.get(ConnectorStateKeys.HANDED_OFF_SEQ) != seq:
+    if not _handed_off(stored):
         return
+    seq = stored[ConnectorStateKeys.TOGGLE_SEQ]
     await _clear_off_markers(
         connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=[
             Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, seq), Cond(ConnectorStateKeys.HANDED_OFF_SEQ, EQ, seq), Cond("isActive", IS_TRUE),
@@ -10314,6 +10324,7 @@ async def toggle_connector_instance(
                 # on waited to start it. Only while this on is the connector's last toggle, so a later off's marker is never
                 # cleared.
                 kept_on = [Cond("isActive", IS_TRUE)]
+                handoff_recorded = True
                 if toggle_seq is not None:
                     kept_on.insert(0, Cond(ConnectorStateKeys.TOGGLE_SEQ, EQ, toggle_seq))
                     try:
@@ -10323,23 +10334,26 @@ async def toggle_connector_instance(
                             org_id=org_id, is_admin=is_admin, raise_on_error=True, conditions=kept_on,
                         )
                     except Exception as e:
+                        # Only a later retry needs the record; this request knows its handoff went out, so it still clears.
                         log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_handoff", connector_id=connector_id)
-                        error = HTTPException(
-                            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                            detail="The connector is on, but its records are still hidden. Turn it off and on again to show them.",
-                        )
-                        error.retry_safe = False  # type: ignore[attr-defined]  # a retried on cannot clear them: it stays a 500
-                        raise error from e
+                        handoff_recorded = False
                 try:
                     await _clear_off_markers(
                         connector_registry, connector_id, user_id, org_id, is_admin=is_admin, conditions=kept_on,
                     )
                 except Exception as e:
                     log_failure(logger, "connector.route.failed", e, include_error_text=False, op="toggle_unhide", connector_id=connector_id)
-                    raise HTTPException(
+                    if handoff_recorded:
+                        raise HTTPException(
+                            status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
+                            detail="The connector is on, but its records are still hidden. Turn it on again to show them.",
+                        ) from e
+                    error = HTTPException(
                         status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
-                        detail="The connector is on, but its records are still hidden. Turn it on again to show them.",
-                    ) from e
+                        detail="The connector is on, but its records are still hidden. Turn it off and on again to show them.",
+                    )
+                    error.retry_safe = False  # type: ignore[attr-defined]  # a retried on cannot clear them: it stays a 500
+                    raise error from e
 
         await tell_owner_of_toggle(
             container, instance, actor_id=user_id, org_id=bound_org_id(),
