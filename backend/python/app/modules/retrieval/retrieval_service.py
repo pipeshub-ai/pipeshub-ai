@@ -2184,7 +2184,7 @@ class RetrievalService:
             self.logger.debug(f"Fetching {len(record_ids_to_fetch)} records by permission-verified record IDs")
             with span("records"):
                 fetched_records = await self.graph_provider.get_records_by_record_ids(
-                    record_ids_to_fetch, org_id
+                    record_ids_to_fetch, org_id, raise_on_error=True,
                 )
 
             if not fetched_records:

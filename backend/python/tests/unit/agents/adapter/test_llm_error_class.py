@@ -34,3 +34,18 @@ def test_a_refused_key_stays_misconfigured_whatever_its_code() -> None:
 
 def test_a_failure_nothing_names_is_still_ours() -> None:
     assert llm_error_class(TransportError("structured_output tool call not found in response")) == "internal"
+
+
+def _bind_failure(cause: Exception) -> TransportError:
+    error = TransportError("bind_tools() failed for 1 tool(s)", code=TOOLS_UNSUPPORTED_CODE)
+    error.__cause__ = cause
+    return error
+
+
+def test_a_model_that_refuses_tools_is_the_customers() -> None:
+    assert llm_error_class(_bind_failure(NotImplementedError("this model does not support tools"))) == "bad_request"
+
+
+@pytest.mark.parametrize("bug", [TypeError("unexpected keyword"), KeyError("function"), AttributeError("x")])
+def test_a_binding_that_failed_in_our_code_stays_ours(bug: Exception) -> None:
+    assert llm_error_class(_bind_failure(bug)) == "internal"

@@ -12,6 +12,11 @@ from app.services.llm_gateway.gateway import (
     ProviderUnavailableError,
     provider_key,
 )
+from app.services.llm_gateway.wire import WireOutcome
+from app.services.spend_guard.retry_policy import (
+    NOT_RETRYABLE,
+    RETRY_AFTER_BEYOND_BUDGET,
+)
 from app.utils.llm import LLMUnavailableError
 from tests.support.provider_errors import openai_error
 
@@ -129,6 +134,16 @@ async def test_a_used_up_balance_is_not_sent_again(monkeypatch: pytest.MonkeyPat
     with pytest.raises(Exception):  # noqa: B017 - whichever type the gateway gives it, the point is the single send
         await LLMGateway(1).invoke(model, [], provider="p")
     assert model.calls == 1 and slept == []
+
+
+@pytest.mark.parametrize("reason", [RETRY_AFTER_BEYOND_BUDGET, NOT_RETRYABLE])
+def test_a_used_up_balance_is_not_handed_back_to_be_tried_later(reason: str) -> None:
+    quota = openai_error(429, {"message": "out of credit", "type": "insufficient_quota", "code": "insufficient_quota"})
+    throttle = openai_error(429, {"message": "slow down", "type": "rate_limit_exceeded", "code": "rate_limit_exceeded"})
+    seen = WireOutcome(sent=True, status=429, retry_after=30.0)
+
+    assert LLMGateway._deferral_wait(quota, None, seen, reason, 30.0) is None
+    assert LLMGateway._deferral_wait(throttle, None, seen, reason, 30.0) == 30.0  # an ordinary throttle still is
 
 
 @pytest.mark.asyncio

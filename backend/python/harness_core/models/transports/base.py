@@ -36,9 +36,25 @@ def llm_error_class(exc: BaseException) -> str:
         if exc.status_code in (401, 403):
             return "misconfigured"
         for code in (exc.code, exc.provider_code):
-            if code in _CUSTOMER_MODEL_CODES:
+            if code in _CUSTOMER_MODEL_CODES and not (code == TOOLS_UNSUPPORTED_CODE and _caused_by_our_bug(exc)):
                 return _CUSTOMER_MODEL_CODES[code]
     return classify_error(exc)
+
+
+# Programming errors: a binding that failed on one of these is our code, though the transport labels every
+# bind_tools failure tools_unsupported (its callers fall back to a tool-free turn either way).
+_OUR_BUGS = (TypeError, KeyError, AttributeError, NameError, AssertionError)
+
+
+def _caused_by_our_bug(exc: BaseException) -> bool:
+    seen: set[int] = set()
+    cause = exc.__cause__
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, _OUR_BUGS):
+            return True
+        seen.add(id(cause))
+        cause = cause.__cause__
+    return False
 
 
 class RetryConfig(BaseModel):

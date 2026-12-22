@@ -1087,7 +1087,8 @@ class LLMGateway:
         """The provider's wait to hand to the caller as ``RateLimited``: its Retry-After when it is beyond the call's sleep
         allowance, and also when a throttled call may not be sent again for another reason (its attempts are used, or it was
         a half-open trial). The caller defers the work for that wait either way."""
-        if retry_after is None or retry_after <= 0 or reason == RETRY:
+        if retry_after is None or retry_after <= 0 or reason == RETRY or is_quota_exhausted(exc):
+            # A used-up balance is not handed back to be tried later either: waiting never refills it.
             return None
         if reason == RETRY_AFTER_BEYOND_BUDGET:
             return retry_after
