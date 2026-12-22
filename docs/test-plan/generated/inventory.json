@@ -17156,6 +17156,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/agents/adapter/test_llm_error_class.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/agents/adapter/test_mcp_access.py",
      "level": "unit",
      "markers": []
@@ -20694,6 +20699,11 @@
      "markers": []
     },
     {
+     "path": "frontend/app/(main)/chat/__tests__/record-preview-range.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/app/(main)/chat/__tests__/recs2-engine-sandbox-missing.test.ts",
      "level": "unit",
      "markers": []
@@ -23159,7 +23169,17 @@
      "markers": []
     },
     {
+     "path": "frontend/lib/record-content/__tests__/pdf-range-transport.handover.real-pdfjs.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.lifecycle.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/pdf-range-transport.page-tree.real-pdfjs.test.ts",
      "level": "unit",
      "markers": []
     },
@@ -23175,6 +23195,16 @@
     },
     {
      "path": "frontend/lib/record-content/__tests__/pdf-range-transport.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/warm-pages.real-pdfjs.test.ts",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "frontend/lib/record-content/__tests__/warm-pages.when-idle.test.ts",
      "level": "unit",
      "markers": []
     },

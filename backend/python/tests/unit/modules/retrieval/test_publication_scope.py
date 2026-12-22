@@ -102,7 +102,7 @@ class World:
             node_ids_in_scope=readable,
         )
 
-    async def _records_by_ids(self, record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def _records_by_ids(self, record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         return [
             {"_key": rid, "virtualRecordId": "v" + rid[1:], "origin": "CONNECTOR", "recordName": rid,
              "mimeType": "text/plain", "connectorName": "KB", "webUrl": "http://x/" + rid}
