@@ -8,10 +8,18 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
-from box_behaviour_fakes import FakeBoxApi, FakeBoxRecordsDb, FakeCheckpointStore, ready_connector
+from box_behaviour_fakes import (
+    FakeBoxApi,
+    FakeBoxRecordsDb,
+    FakeCheckpointStore,
+    ready_connector,
+)
 
 from app.sources.client.http.read_only import SourceWriteRefused
-from tests.support.read_only_census import ClientCensus, assert_every_client_refuses_writes
+from tests.support.read_only_census import (
+    ClientCensus,
+    assert_every_client_refuses_writes,
+)
 
 if TYPE_CHECKING:
     from app.connectors.sources.box.connector import BoxConnector

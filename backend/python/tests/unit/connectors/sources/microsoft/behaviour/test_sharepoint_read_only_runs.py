@@ -1,5 +1,6 @@
-"""SharePoint Online, read-only, against the fake Microsoft 365 stub: every client the connector builds refuses a write, and a write
-refused anywhere fails the operation that made it (a sync run, a reindex, a stream), even where the code caught it.
+"""SharePoint Online, read-only, against the fake Microsoft 365 stub: every client the connector builds refuses a
+write, and a write refused anywhere fails the operation that made it (a sync run, a reindex, a stream), even where
+the code caught it.
 
 Also the run-level freshness cases a run decides itself: a library PipesHub cannot read past the bound, and a
 confirmation stamped in the future.
@@ -33,9 +34,14 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
     PERMISSION_RESCAN_SYNC_POINT_KEY,
     SharePointConnector,
 )
-from app.connectors.sources.microsoft.sharepoint_online.sync_health import SharePointSyncIncomplete
+from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
+    SharePointSyncIncomplete,
+)
 from app.sources.client.http.read_only import SourceWriteRefused
-from tests.support.read_only_census import ClientCensus, assert_every_client_refuses_writes
+from tests.support.read_only_census import (
+    ClientCensus,
+    assert_every_client_refuses_writes,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -43,29 +49,29 @@ def hourly(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SHAREPOINT_PERMISSION_RESCAN_HOURS", raising=False)
 
 
-async def confirmed_hours_ago(connector: SharePointConnector, hours: float) -> None:
+async def confirmed_hours_ago(sp: SharePointConnector, hours: float) -> None:
     at = int(datetime.now(timezone.utc).timestamp() * 1000 - hours * 3_600_000)
-    await connector.drive_delta_sync_point.update_sync_point(
+    await sp.drive_delta_sync_point.update_sync_point(
         PERMISSION_RESCAN_SYNC_POINT_KEY, sync_point_data={"at": at, "keepOnFullSync": True}
     )
 
 
-async def write(connector: SharePointConnector, plant: str) -> None:
-    """A write sent the way the connector could send one, caught by its caller."""
+async def write(sp: SharePointConnector, plant: str) -> None:
+    """A write sent the way the sp could send one, caught by its caller."""
     with contextlib.suppress(Exception):
         if plant == "graph_delete":
-            await connector.client.drives.by_drive_id("d").items.by_drive_item_id("x").delete()
+            await sp.client.drives.by_drive_id("d").items.by_drive_item_id("x").delete()
         elif plant == "graph_patch_through_the_probe":
-            await connector._graph_probe(functools.partial(
-                connector.client.drives.by_drive_id("d").items.by_drive_item_id("x").patch, DriveItem()))
+            await sp._graph_probe(functools.partial(
+                sp.client.drives.by_drive_id("d").items.by_drive_item_id("x").patch, DriveItem()))
         elif plant == "rest_post":
-            async with connector._read_only.httpx_client() as client:
+            async with sp._read_only.httpx_client() as client:
                 await client.post("https://contoso.sharepoint.com/_api/web/lists", json={})
         elif plant == "batch_with_write":
             info = RequestInformation(Method.POST, "https://graph.microsoft.com/v1.0/$batch")
             info.set_stream_content(b'{"requests":[{"id":"1","method":"DELETE","url":"/drives/d/items/x"}]}',
                                     "application/json")
-            await connector.client.request_adapter.send_primitive_async(info, "bytes", {})
+            await sp.client.request_adapter.send_primitive_async(info, "bytes", {})
 
 
 PLANTS = ["graph_delete", "graph_patch_through_the_probe", "rest_post", "batch_with_write"]
@@ -78,14 +84,14 @@ async def synced(connector, api, db) -> SharePointConnector:  # noqa: F811
     return connector
 
 
-def plant_in_run(connector: SharePointConnector, monkeypatch: pytest.MonkeyPatch, plant: str) -> None:
-    original = connector._sync_site_content
+def plant_in_run(sp: SharePointConnector, monkeypatch: pytest.MonkeyPatch, plant: str) -> None:
+    original = sp._sync_site_content
 
     async def planted(group: object) -> None:
-        await write(connector, plant)
+        await write(sp, plant)
         await original(group)
 
-    monkeypatch.setattr(connector, "_sync_site_content", planted)
+    monkeypatch.setattr(sp, "_sync_site_content", planted)
 
 
 class TestEveryClientRefusesWrites:
@@ -164,7 +170,7 @@ class TestARefusedWriteFailsTheOperation:
 class TestTheRunLevelBound:
     @pytest.mark.parametrize(("hours", "kept"), [(1.5, True), (2.5, False)])
     async def test_a_site_whose_libraries_cannot_be_listed_keeps_its_access_only_inside_the_bound(
-        self, synced, api, db, hours: float, kept: bool
+        self, synced, api, db, hours: float, kept: bool  # noqa: F811
     ) -> None:
         api.on("GET", drive_path(OPS_ID), graph_error(503, "serviceNotAvailable"))
         await confirmed_hours_ago(synced, hours)
@@ -174,7 +180,7 @@ class TestTheRunLevelBound:
 
         assert (f"{RECORD_GROUPS}/{OPS_ID}" in stored_nodes(db)) is kept
 
-    async def test_a_confirmation_stamped_in_the_future_is_past_the_bound(self, synced, api, db) -> None:
+    async def test_a_confirmation_stamped_in_the_future_is_past_the_bound(self, synced, api, db) -> None:  # noqa: F811
         """Stamped by a clock 3 h fast, or read after the clock was set back: it proves nothing."""
         api.on("GET", "/v1.0/sites", page([]))
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(503, "serviceNotAvailable"))

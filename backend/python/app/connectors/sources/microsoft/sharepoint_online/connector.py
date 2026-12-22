@@ -5104,7 +5104,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             self.logger.error(f"❌ Error during SharePoint connector cleanup: {e}")
 
-    async def reindex_records(self, records: List[Record]) -> None:
+    async def reindex_records(self, records: list[Record]) -> None:
         """Reindex records for SharePoint (``_reindex_records``). A refused write fails it, even one a caller caught."""
         with self._read_only.operation():
             await self._reindex_records(records)

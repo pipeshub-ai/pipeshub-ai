@@ -46,7 +46,10 @@ from app.sources.client.http.read_only import (
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.sources.external.box.box import BoxDataSource
-from tests.support.read_only_census import ClientCensus, assert_every_client_refuses_writes
+from tests.support.read_only_census import (
+    ClientCensus,
+    assert_every_client_refuses_writes,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable

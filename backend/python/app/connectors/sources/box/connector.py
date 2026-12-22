@@ -5429,7 +5429,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             # A call already running ends on its own; queued ones are dropped, so a late caller fails at once.
             executor.shutdown(wait=False, cancel_futures=True)
 
-    async def reindex_records(self, records: List[Record]) -> None:
+    async def reindex_records(self, records: list[Record]) -> None:
         """Reindex a list of Box records (``_reindex_records``). A refused write fails it, even one a caller caught."""
         with self._read_only.operation():
             await self._reindex_records(records)

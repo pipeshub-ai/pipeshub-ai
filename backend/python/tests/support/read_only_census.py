@@ -53,7 +53,7 @@ class ClientCensus:
 
 
 def _recording(init: Any, kept: list[Any]) -> Any:  # noqa: ANN401
-    def __init__(self: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401, N807
+    def __init__(self: Any, *args: object, **kwargs: object) -> None:  # noqa: ANN401
         init(self, *args, **kwargs)
         kept.append(self)
     return __init__
