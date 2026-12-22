@@ -14,6 +14,7 @@ from app.services.graph_db.neo4j import neo4j_client as nc
 from app.services.graph_db.neo4j.neo4j_client import Neo4jClient
 from app.utils import error_class as EC
 from app.utils.logger import log_record_fields
+from tests.support.log_capture import failure_line, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -87,7 +88,7 @@ class TestExecuteQuery:
         (_neo4j("Neo.ClientError.Statement.SyntaxError", "Invalid input 'RETRN'"), "internal", logging.ERROR),
         (ClientError._hydrate_neo4j(code="Neo.ClientError.Statement.EntityNotFound", message="Unable to load NODE 4:1"),
          "conflict", logging.WARNING),
-        # A leader election is an outage, not our bug (main: internal, ERROR). It is retried once (#8165) before it fails.
+        # A leader election is an outage, not our bug (main: internal, ERROR).
         (_neo4j("Neo.ClientError.Cluster.NotALeader", "No write operations are allowed on this database"),
          "unavailable", logging.WARNING),
         (_neo4j("Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "read-only"), "unavailable", logging.WARNING),
@@ -97,12 +98,14 @@ class TestExecuteQuery:
         autocommit = AsyncMock(side_effect=error)
         with pytest.raises(Neo4jError):
             await provider_upsert(_client(logger, autocommit))
-        retries = 1 if isinstance(error, NotALeader) else 0
-        assert autocommit.await_count == 1 + retries
-        *retried, record = _db(records)
-        assert [r.getMessage() for r in retried] == ["db.query.retry"] * retries
-        assert record.getMessage() == "db.query.failed"
-        assert log_record_fields(record)["error_class"] == cls and record.levelno == level
+        # Only a moved leader is worth a second try; when that is refused too, the call still ends in one failure record.
+        retried = isinstance(error, NotALeader)
+        lines = _db(records)
+        assert [r.getMessage() for r in lines] == ["db.query.retry"] * retried + ["db.query.failed"]
+        assert autocommit.await_count == 1 + retried
+        if retried:
+            logged_line(lines, logging.WARNING, "db.query.retry")
+        failure_line(lines, "db.query.failed", cls, level)
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:
         logger, records = capture
