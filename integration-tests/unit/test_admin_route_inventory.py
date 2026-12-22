@@ -479,19 +479,24 @@ def test_a_helper_outside_every_factory_body_is_not_pinned_to_the_factory_before
 
 
 _NO_SUCH_ROUTES = ("/api/v1/configurationManager/no-such-route", "/api/v1/definitely-not-a-route")
+# A parameter matches any one segment, so a route the reader could not pin to its mount and whose path ends in one
+# fixed segment (``<anything>/metricsCollection``) would read as serving this path.
+_NO_SUCH_PARAMETERIZED_ROUTE = "/api/v1/definitely-not-a-route/:id"
 
 
 @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "PATCH", "DELETE"])
 def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> None:
     # A router with a root, catch-all or named path must not answer for every path of its method: then no
-    # NOT_SERVED entry for that method could ever hold.
-    for path in _NO_SUCH_ROUTES:
+    # NOT_SERVED entry for that method could ever hold. A parameterized row is checked for the methods whose entries
+    # the inventory check takes: a router behind a mount the reader does not follow may still match it for another.
+    paths = _NO_SUCH_ROUTES + ((_NO_SUCH_PARAMETERIZED_ROUTE,) if method in PROVABLE_UNSERVED_METHODS else ())
+    for path in paths:
         assert routes_serving(method, path) == [], f"{method} {path}"
-    rows = tuple(AdminRoute(method, path) for path in _NO_SUCH_ROUTES)
-    entries = tuple(NotServed(method, path, "replaced") for path in _NO_SUCH_ROUTES)
+    rows = tuple(AdminRoute(method, path) for path in paths)
+    entries = tuple(NotServed(method, path, "replaced") for path in paths)
     problems = _unserved_problems(entries, rows)
-    # The reader answers [] for every method on this tree; the inventory check still takes NOT_SERVED entries only for
-    # the methods in PROVABLE_UNSERVED_METHODS, which issue #8323 widens.
+    # The inventory check still takes NOT_SERVED entries only for the methods in PROVABLE_UNSERVED_METHODS, which
+    # issue #8323 widens.
     if method in PROVABLE_UNSERVED_METHODS:
         assert problems == []
     else:
@@ -577,6 +582,53 @@ _PINNED = {
             }
         """,
     },
+    "a helper a factory hands its router to": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            import { addValueRoutes } from './helpers';
+            export function createSettingsRouter(container) {
+              const router = Router();
+              addValueRoutes(router, container);
+              return router;
+            }
+        """,
+        "helpers.ts": """
+            export function addValueRoutes(router, container) {
+              router.patch('/value', handler);
+              router.get('/', handler);
+            }
+        """,
+    },
+    "a helper reached through a member a factory calls, and a helper it calls": {
+        "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
+        "routes.ts": """
+            export function createSettingsRouter(container) {
+              const router = Router();
+              extensions().routes.mountFirst(router, container, 'a');
+              return router;
+            }
+        """,
+        "extensions.ts": """
+            export interface RouteExtensions {
+              mountFirst(router: Router, container: Container, kind: string): void;
+            }
+            const defaults: RouteExtensions = { mountFirst: () => undefined };
+        """,
+        "helpers.ts": """
+            export const routes = {
+              mountFirst: (router, container, kind) => {
+                addValueRoutes(router, container);
+              },
+            };
+            function addValueRoutes(router, container) {
+              addRootRoute(router);
+              router.patch('/value', handler);
+            }
+            function addRootRoute(router) {
+              router.get('/', handler);
+            }
+        """,
+    },
     "a router of another server, not this app": {
         "app.ts": "this.app.use('/api/v1/settings', createSettingsRouter(container));",
         "routes.ts": """
@@ -602,6 +654,8 @@ def test_a_route_the_reader_pins_answers_only_its_own_path(tmp_path: Path, case:
     assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path)
     for method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         assert routes_serving(method, "/api/v1/settings/no-such-route", tmp_path) == [], method
+        # A route the reader could not pin would match this under some prefix.
+        assert routes_serving(method, "/api/v1/elsewhere/:id", tmp_path) == [], method
 
 
 # Shapes the reader still cannot pin: their routes must keep reading as served for any path.
@@ -643,6 +697,52 @@ def test_what_the_reader_still_cannot_pin_reads_as_served(tmp_path: Path, case: 
            "this.app.use('/api/v1/elsewhere', createSettingsRouter(container));" if "inside" in case else "")
     _write(tmp_path, "routes.ts", _STILL_UNPINNED[case])
     assert routes_serving("PATCH", "/api/v1/settings/value", tmp_path) == [str(tmp_path / "routes.ts")]
+
+
+# Another caller of a helper the reader pins; with it, the helper may be handed a router mounted anywhere.
+_HELPER_NOT_PINNED = {
+    "it is also handed on as a value": "register(addValueRoutes);",
+    "it is also called outside every router factory": "addValueRoutes(router);",
+    "a factory hands it a router other than its own": """
+        export function createLooseRouter() {
+          const router = Router();
+          addValueRoutes(otherRouter);
+          return router;
+        }
+    """,
+    "it is also called from a member nothing calls": """
+        export const routes = { mountLast: (router) => { addValueRoutes(router); } };
+    """,
+    "it is also called from a member whose one caller is not a router factory": """
+        export const routes = { mountLast: (router) => { addValueRoutes(router); } };
+        export function serve(router) {
+          routes.mountLast(router);
+        }
+    """,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HELPER_NOT_PINNED))
+def test_a_helper_with_a_caller_the_reader_cannot_follow_reads_as_served(tmp_path: Path, case: str) -> None:
+    """A helper is pinned to the mounts of the factories that hand it their router only when every place that names it
+    is such a call (or a call from a helper pinned the same way)."""
+    alone, with_caller = tmp_path / "alone", tmp_path / "with-caller"
+    for tree in (alone, with_caller):
+        tree.mkdir()
+        _write(tree, "app.ts", "this.app.use('/api/v1/other', createOtherRouter(container));")
+        _write(tree, "routes.ts", """
+            export function createOtherRouter() {
+              const router = Router();
+              addValueRoutes(router);
+              return router;
+            }
+            export function addValueRoutes(router) {
+              router.patch('/value', handler);
+            }
+        """)
+    _write(with_caller, "other.ts", _HELPER_NOT_PINNED[case])
+    assert routes_serving("PATCH", "/api/v1/settings/value", alone) == []  # pinned at /api/v1/other
+    assert routes_serving("PATCH", "/api/v1/settings/value", with_caller) == [str(with_caller / "routes.ts")]
 
 
 def test_a_row_whose_route_is_gone_still_fails_unless_it_is_taken_out(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -327,6 +327,11 @@ _FACTORY_NAME = re.compile(r"\b(create\w+Router)\b")
 _FACTORY_CALL = re.compile(r"\b(create\w+Router)\s*\(")
 # Every router factory, exported or not: a module may build its router in a private one its exported ones return.
 _ANY_FACTORY = re.compile(r"\b(?:function|const)\s+(create\w+Router)\b")
+# A named function: ``function name(``, ``const name = (...) =>``, or a member ``name: (...) =>`` of an object.
+_CALLABLE = re.compile(
+    r"\bfunction\s+(\w+)\s*[<(]|\b(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\(|(?:^|(?<=[{,;]))\s*(\w+)\s*:\s*(?:async\s*)?\(",
+    re.M)
+_IMPORT_EXPORT_LIST = re.compile(r"\b(?:import|export)\s+(?:type\s+)?\{[^}]*\}")
 _TERNARY = re.compile(r"""^.*?\?\s*(['"`][^'"`]*['"`])\s*:\s*(['"`][^'"`]*['"`])\s*$""", re.DOTALL)
 
 
@@ -706,19 +711,89 @@ def _route_index(node_src: Path) -> tuple[tuple[str, str | None, frozenset[str] 
         pinned_at[factory] = frozenset(found) or None
         return pinned_at[factory]
 
+    # Every named function body: factories, ``function name(`` and ``name: (...) => {`` / ``name = (...) => {``.
+    factory_bodies = {
+        source: [(factory, *body) for factory, start, end in _all_factory_spans(text) if (body := _body_span(text, start, end))]
+        for source, text in texts.items()
+    }
+    read_callables: dict[Path, tuple[list[tuple[str, int, int]], set[int]]] = {}
+
+    def callables(source: Path) -> tuple[list[tuple[str, int, int]], set[int]]:
+        """(name, body start, body end) of each named function in ``source`` but its factories, and where each name
+        is defined. Read only for the files a helper or its callers are in."""
+        if source not in read_callables:
+            text, found, defined = texts[source], [], set()
+            for match in _CALLABLE.finditer(text):
+                name = match.group(match.lastindex)
+                if _FACTORY_NAME.fullmatch(name) or (body := _body_span(text, match.start(), len(text))) is None:
+                    continue
+                found.append((name, *body))
+                defined.add(match.start(match.lastindex))
+            read_callables[source] = found, defined
+        return read_callables[source]
+
+    helper_pinned: dict[str, frozenset[str] | None] = {}
+
+    def enclosing(source: Path, at: int) -> tuple[str, bool] | None:
+        """The innermost named function whose body holds offset ``at``, and whether it is a router factory."""
+        held = [(end - start, name, True) for name, start, end in factory_bodies[source] if start <= at < end]
+        held += [(end - start, name, False) for name, start, end in callables(source)[0] if start <= at < end]
+        return min(held)[1:] if held else None
+
+    def pinned_at_callers(helper: str, seen: frozenset[str] = frozenset()) -> frozenset[str] | None:
+        """Every prefix of a router a helper is handed, when each place that names it is a call handing it ``router``
+        from a factory (that factory's prefixes) or from a helper pinned the same way. None when any other place names
+        it: a value handed on, a call from elsewhere or with another router may reach a router mounted anywhere."""
+        if helper in helper_pinned:
+            return helper_pinned[helper]
+        if helper in seen:
+            return None
+        found: set[str] = set()
+        named = re.compile(rf"(?<![\w$]){re.escape(helper)}\b")
+        for source, text in texts.items():
+            if helper not in text:
+                continue
+            # Names in ``import { ... }`` and ``export { ... }`` lists are not uses; blanked to the same length.
+            unlisted = _IMPORT_EXPORT_LIST.sub(lambda m: " " * len(m.group(0)), text)
+            for match in named.finditer(unlisted):
+                if match.start() in callables(source)[1]:
+                    continue
+                after = text[match.end():match.end() + 200].lstrip()
+                if after.startswith(":") and re.search(r"(?:^|[{,;])\s*$", text[:match.start()][-200:]):
+                    continue  # a member's key, in its definition or its type: not a use
+                if not after.startswith("("):
+                    helper_pinned[helper] = None
+                    return None
+                args = _call_arguments(text, text.index("(", match.end()))
+                if args and all(re.match(r"\w+\??\s*:", arg) for arg in args):
+                    continue  # a typed signature (an interface member), not a call
+                caller = enclosing(source, match.start())
+                above = None
+                if "router" in args and caller is not None:
+                    above = prefixes(caller[0]) if caller[1] else pinned_at_callers(caller[0], seen | {helper})
+                if above is None:
+                    helper_pinned[helper] = None
+                    return None
+                found |= above
+        helper_pinned[helper] = frozenset(found) or None
+        return helper_pinned[helper]
+
     index = []
     for source, text in texts.items():
-        spans = _all_factory_spans(text)
         depths = _brace_depths(text) if _ANY_ROUTE_CALL.search(text) else []
         helper_pin = frozenset({helper_pins[source]}) if source in helper_pins else None
         # A route is pinned to the factory whose braced body holds it. One outside every body, before, between or after the
-        # factories, belongs to none: a helper that adds routes to a router it is handed, wherever it is called from.
-        bodies = [(factory, *body) for factory, start, end in spans if (body := _body_span(text, start, end))]
+        # factories, belongs to none: it is a helper's, pinned where every caller of that helper is read.
+        bodies = factory_bodies[source]
         for match in _ANY_ROUTE_CALL.finditer(text):
             factory = next((name for name, start, end in reversed(bodies) if start <= match.start() < end), None)
             if factory in replaced:
                 continue
-            pinned = prefixes(factory) if factory else helper_pin
+            if factory:
+                pinned = prefixes(factory)
+            else:
+                helper = enclosing(source, match.start())
+                pinned = (pinned_at_callers(helper[0]) if helper else None) or helper_pin
             args = _call_arguments(text, match.end() - 1)
             owns = _paths_of(args[0], constants) if args else None
             if owns is None and args and re.fullmatch(r"\w+", args[0]):
@@ -735,7 +810,9 @@ def routes_serving(method: str, path: str, node_src: Path = NODE_SRC) -> list[st
 
     A route of a router mounted only at prefixes that were read matches when one of them joined to its path is
     ``path``. Mounts are read through middleware ahead of the router, arrays of prefixes, routers held in a name, routers
-    nested on a sub-path or returned by an exported factory, and a plug-in's route helpers. A route's own path is read
+    nested on a sub-path or returned by an exported factory, and a plug-in's route helpers. A helper that adds routes
+    to a router it is handed is pinned to the prefixes of every router handed to it, when each place that names it is a
+    call handing it ``router`` from a factory or from another helper pinned this way (``pinned_at_callers``). A route's own path is read
     from a string, a string constant, a ``cond ? 'a' : 'b'`` choice, or a local ``const`` in scope where it is used,
     ``${...}`` parts included. Any other route (its router has an unread mount or none, or it is built inside another
     router in a way not read here) matches when it could be ``path`` under some prefix, and a path that cannot be read
