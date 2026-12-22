@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from app.connectors.sources.microsoft.common.exchange_admin import (
     ExchangeAdminClient,
@@ -46,13 +47,41 @@ def _connector(*, gated: bool = False) -> OutlookPermissionsMixin:
     return connector
 
 
+def _member_pages(connector: OutlookPermissionsMixin, pages: dict[str, list[object]]) -> AsyncMock:
+    """Graph's transitive members of each group, read as ``_get_group_members`` reads them: through the Graph client's
+    request builder (``groups.by_group_id(id).transitive_members``), the first page by ``get`` and each next one by
+    ``with_url(next link).get``. A page given as an exception is raised. Returns one mock awaited once per page read,
+    with the group id."""
+    remaining = {group_id: list(group_pages) for group_id, group_pages in pages.items()}
+    read = AsyncMock(side_effect=lambda group_id: _next_page(remaining[group_id]))
+
+    def by_group_id(group_id: str) -> SimpleNamespace:
+        async def get(*_args: object, **_kwargs: object) -> object:
+            return await read(group_id)
+
+        builder = MagicMock()
+        builder.get = AsyncMock(side_effect=get)
+        builder.with_url.return_value.get = builder.get
+        return SimpleNamespace(transitive_members=builder)
+
+    connector.external_users_client.client.groups.by_group_id = MagicMock(side_effect=by_group_id)
+    return read
+
+
+def _next_page(group_pages: list[object]) -> object:
+    page = group_pages.pop(0)
+    if isinstance(page, Exception):
+        raise page
+    return page
+
+
+def _page(user_ids: list[str], next_link: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(value=[SimpleNamespace(id=i) for i in user_ids], odata_next_link=next_link)
+
+
 def _members(connector: OutlookPermissionsMixin, groups: dict[str, list[str]]) -> AsyncMock:
     """Graph's transitive member list of each group (nested groups already expanded), one page each."""
-    async def members(group_id: str, next_url: object, select: object) -> MagicMock:
-        page = [SimpleNamespace(id=i) for i in groups[group_id]]
-        return MagicMock(success=True, data=MagicMock(value=page, odata_next_link=None))
-    connector.external_users_client.groups_list_transitive_members = AsyncMock(side_effect=members)
-    return connector.external_users_client.groups_list_transitive_members
+    return _member_pages(connector, {group_id: [_page(ids)] for group_id, ids in groups.items()})
 
 
 def _exchange(access: FullAccess | None = None) -> AsyncMock:
@@ -209,12 +238,11 @@ async def test_an_exchange_error_fails_the_read_instead_of_granting_nobody() -> 
 @pytest.mark.asyncio
 async def test_a_failed_member_page_fails_the_read_instead_of_granting_part_of_the_group() -> None:
     connector = _connector()
-    first = MagicMock(success=True, data=MagicMock(value=[SimpleNamespace(id="u-bob")], odata_next_link="next"))
-    connector.external_users_client.groups_list_transitive_members = AsyncMock(
-        side_effect=[first, MagicMock(success=False, error="throttled")],
-    )
+    throttled = ODataError()
+    throttled.response_status_code = 429
+    _member_pages(connector, {"g-desk": [_page(["u-bob"], next_link="next"), throttled]})
 
-    with pytest.raises(Exception, match="members page 2"):
+    with pytest.raises(ODataError):
         await connector._shared_mailbox_grants(_exchange(FullAccess((_group("g-desk"),), ())), MAILBOX)
 
 

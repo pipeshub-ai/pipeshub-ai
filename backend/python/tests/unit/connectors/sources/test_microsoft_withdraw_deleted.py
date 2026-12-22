@@ -26,6 +26,7 @@ from app.models.entities import AppUser
 from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -305,7 +306,7 @@ async def test_sharepoint_created_by_still_names_a_blocked_account_it_does_not_s
     await c._sync_users()
     assert set(stored) == {"a"}
     c.data_entities_processor.get_all_app_users = AsyncMock(return_value=list(stored.values()))
-    c.config_service = MagicMock(get_config=AsyncMock(return_value=None), set_config=AsyncMock(return_value=True))
+    c.config_service = InMemoryConfigService()  # the real interface: the resolved filter is saved by compare-and-set
     c._tell_creators_not_found = AsyncMock()
     c._created_by = CreatedByScope(frozenset({"email:blocked@x.com"}))
     await c._prepare_created_by()
