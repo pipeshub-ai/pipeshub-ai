@@ -78,12 +78,20 @@ export function useChatSpeechSynthesis(
 
   const browserSpeak = browser.speak;
   const serverSpeak = server.speak;
+  const browserStop = browser.stop;
+  const serverStop = server.stop;
   const speak = useCallback(
     (text: string) => {
+      // Neither source plays empty text (a message that is only a citation or a rule): nothing starts, so nothing
+      // is chosen, and a playback already asked for keeps its source and its Stop.
+      if (!text.trim()) return;
+      // A playback still held by the other source (asked for, not yet reported as speaking) is ended first, so two
+      // voices never play at once.
+      if (started && (started === 'server') !== wantServer) (started === 'server' ? serverStop : browserStop)();
       setStarted(wantServer ? 'server' : 'browser');
       (wantServer ? serverSpeak : browserSpeak)(text);
     },
-    [wantServer, serverSpeak, browserSpeak]
+    [wantServer, started, serverSpeak, browserSpeak, serverStop, browserStop]
   );
   const activeStop = active.stop;
   const stop = useCallback(() => {

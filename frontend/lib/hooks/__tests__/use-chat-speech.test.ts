@@ -400,4 +400,42 @@ describe('useChatSpeechSynthesis', () => {
     expect(onEnd).toHaveBeenCalledTimes(1);
     expect(result.current.usingServerTts).toBe(true);
   });
+
+  describe('a browser playback asked for, when the check then answers', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    const answered = { ...failed, hasTts: true, tts: { provider: 'openAI', model: 'tts-1' }, error: null, checkFailed: false };
+
+    function pendingBrowserPlayback() {
+      const browser = makeTtsResult('browser');
+      const server = makeTtsResult('server');
+      mockedConfig.mockReturnValue(failed);
+      mockedBrowserTts.mockReturnValue(browser);
+      mockedServerTts.mockReturnValue(server);
+      const view = renderHook(() => useChatSpeechSynthesis());
+      act(() => view.result.current.speak('hello'));
+      mockedConfig.mockReturnValue(answered);
+      view.rerender();
+      return { ...view, browser, server };
+    }
+
+    it('empty text starts nothing and leaves the playback its source and its Stop', () => {
+      const { result, browser, server } = pendingBrowserPlayback();
+
+      act(() => result.current.speak('  '));
+      expect(server.speak).not.toHaveBeenCalled();
+      expect(result.current.usingServerTts).toBe(false);
+      act(() => result.current.stop());
+      expect(browser.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('a second Read aloud ends the browser playback before the server speaks', () => {
+      const { result, browser, server } = pendingBrowserPlayback();
+
+      act(() => result.current.speak('again'));
+      expect(browser.stop).toHaveBeenCalledTimes(1);
+      expect(server.speak).toHaveBeenCalledWith('again');
+      expect(browser.stop.mock.invocationCallOrder[0]).toBeLessThan(server.speak.mock.invocationCallOrder[0]);
+      expect(result.current.usingServerTts).toBe(true);
+    });
+  });
 });
