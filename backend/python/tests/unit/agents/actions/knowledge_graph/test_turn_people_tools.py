@@ -1151,6 +1151,19 @@ class TestTheGateReadsOncePerToolCall:
             graph.get_record_ids_matching = working
             assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
 
+    async def test_a_failed_kinds_read_is_not_remembered(self, predicate: FakePeoplePredicate) -> None:
+        # A node-kinds read that fails is read again by the next check in the same call, not kept as "no node".
+        state = _unindexed_state(DOMINIC, predicate)
+        graph = state["graph_provider"]
+        working = graph.org_node_kinds
+        with turn_people.one_tool_call():
+            graph.org_node_kinds = AsyncMock(side_effect=RuntimeError("graph down"))
+            with pytest.raises(PermissionVerificationUnavailableError):
+                await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM])
+            graph.org_node_kinds = working
+            assert await turn_people.ids_by_turn_people(state, graph, "org-1", [Q_DOM]) == {Q_DOM}
+        working.assert_awaited()
+
     async def test_a_match_kept_for_one_caller_is_not_reused_for_another(self, predicate: FakePeoplePredicate) -> None:
         # The people lookup's answer is cut to what the run's caller can open: in one call, a run for a caller that
         # resolves to no one (so opens nothing) must not reuse the answer kept for a run with no caller.
@@ -1196,7 +1209,8 @@ class TestTheGateReadsOncePerToolCall:
         finally:
             for i in ids:
                 del RECORD_NODES[i]
-        assert 1 < peak <= turn_people._MATCHING_CONCURRENCY
+        # A literal, not the module's constant: raising the constant must fail here.
+        assert 1 < peak <= 4
 
     @staticmethod
     def _runs_as_one_call(fn: Any) -> bool:  # noqa: ANN401
