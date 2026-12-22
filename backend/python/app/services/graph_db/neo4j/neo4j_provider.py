@@ -6166,11 +6166,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         if not wanted:
             return {}
         def lookup(hint: str) -> str:
-            # vocabulary: closed (hint is _RECORD_EXTERNAL_ID_HINT or empty, the two calls below)
             return f"""
             UNWIND $external_ids AS external_id
             MATCH (r:Record {{externalRecordId: external_id, connectorId: $connector_id}})
-            {hint}
+            {hint  # vocabulary: closed (hint is _RECORD_EXTERNAL_ID_HINT or empty, the two calls below)
+            }
             WHERE {cypher_record_visibility("r", visibility)}
             WITH external_id, head(collect(r)) AS r
             RETURN external_id, r

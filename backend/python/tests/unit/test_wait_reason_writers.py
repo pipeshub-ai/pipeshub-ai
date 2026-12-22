@@ -40,6 +40,7 @@ _QUERY_VERB = re.compile(r"UPDATE|SET|MERGE|WITH|INSERT")
 WRITERS: dict[tuple[str, str, str], int] = {
     ('ai_mode/funnel.py', 'attribute', 'reason'): 1,  # ModelNotLocalError's refusal, worded by the settings check; never a record's
     ('api/middlewares/auth.py', 'attribute', 'reason'): 1,
+    ('api/middlewares/turn_gate.py', 'keyword', "'turn_gate_full'"): 1,  # a log field of the 503 a full worker answers, never a record's
     ('api/routes/agent.py', 'dict', "(MCPFailureReason.UNAUTHORIZED if entry['problem'] == 'not_connected' else MCPFailureReason.ERROR).value"): 1,
     ('api/routes/agent.py', 'dict', "failure.get('reason')"): 1,
     ('api/routes/agent.py', 'keyword', "'schema_rejected'"): 1,
