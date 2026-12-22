@@ -50,6 +50,12 @@ def permission_rescan_interval_text() -> str:
     return "hour" if hours == 1 else f"{hours:g} hours"
 
 
+def freshness_bound_text() -> str:
+    """The freshness bound as an admin reads it: "2 hours", "90 minutes"."""
+    hours = FRESHNESS_BOUND_INTERVALS * permission_rescan_hours()
+    return f"{hours * 60:g} minutes" if hours < 1 else f"{hours:g} hours"
+
+
 def permission_rescan_due(*, graph_missing: bool | None, last_rescan_at_ms: int | None, now_ms: int) -> bool:
     """Whether this run must read every item's permissions, as delta may have left a change to them out.
 

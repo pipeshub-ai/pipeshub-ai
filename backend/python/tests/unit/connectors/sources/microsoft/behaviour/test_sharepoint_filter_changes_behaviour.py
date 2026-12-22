@@ -69,6 +69,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     FILTERED_SITES_SYNC_POINT_KEY,
+    SITE_FILTER_APPLIED_SYNC_POINT_KEY,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -702,6 +703,66 @@ class TestASiteFilterEntryThatNamesNoSite:
             await run_full_sync(synced, db, checkpoints)
 
         assert [missing in n["message"] for n in site_notices(synced)] == [True, False, True]
+
+
+async def filter_applied_hours_ago(connector: Any, hours: float) -> None:  # noqa: ANN401
+    at = int(datetime.now(timezone.utc).timestamp() * 1000 - hours * 3_600_000)
+    await connector.drive_delta_sync_point.update_sync_point(
+        SITE_FILTER_APPLIED_SYNC_POINT_KEY, sync_point_data={"at": at, "keepOnFullSync": True}
+    )
+
+
+class TestAHeldSiteFilterLastsOnlyInsideTheBound:
+    """A held filter keeps the sites of the filter as it last applied only for two re-scan intervals (one hour each
+    here) from the last run that applied it; then it applies as written."""
+
+    @pytest.fixture(autouse=True)
+    def hourly(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SHAREPOINT_PERMISSION_RESCAN_HOURS", raising=False)
+
+    @pytest.mark.parametrize(("hours", "ops_kept"), [(1.5, True), (2.5, False), (-3, False)])
+    async def test_past_the_bound_or_stamped_ahead_the_filter_applies_as_written(
+        self, synced: Any, db: Any, checkpoints: Any, hours: float, ops_kept: bool,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        await filter_applied_hours_ago(synced, hours)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert (OPS_RECORDS <= set(db.records)) is ops_kept
+        assert {"i1", "i2"} <= set(db.records)
+
+    async def test_a_hold_with_no_applied_time_counts_from_its_first_held_run(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """An install that held its filter before this was stored: the bound starts at the first held run."""
+        checkpoints.sync_points = {k: v for k, v in checkpoints.sync_points.items()
+                                   if not k.endswith(SITE_FILTER_APPLIED_SYNC_POINT_KEY)}
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        began = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
+
+    async def test_a_run_that_applies_the_filter_restarts_the_bound(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        await filter_applied_hours_ago(synced, 5)
+        began = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
+
+    async def test_the_admin_is_told_how_long_the_hold_lasts(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        [notice] = site_notices(synced)
+        assert "2 hours" in notice["message"] and "applies as written" in notice["message"]
 
 
 class TestASiteTheListingLeavesOutThatGraphStillHas:

@@ -166,6 +166,7 @@ from app.connectors.sources.microsoft.sharepoint_online.folder_scope import (
 )
 from app.connectors.sources.microsoft.sharepoint_online.graph_permission_check import (
     GRAPH_PERMISSION,
+    freshness_bound_text,
     graph_sites_fullcontrol_missing,
     permissions_stale,
     permission_rescan_due,
@@ -319,6 +320,8 @@ GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
 # When a run last read every item's permissions in full (epoch ms), for the re-scan (permission_rescan_due).
 PERMISSION_RESCAN_SYNC_POINT_KEY = "sharepoint-permission-rescan"
 FILTERED_SITES_SYNC_POINT_KEY = "sharepoint-filtered-out-sites"
+# When a run last applied the site filter rather than holding it (epoch ms): a hold lasts only inside the bound.
+SITE_FILTER_APPLIED_SYNC_POINT_KEY = "sharepoint-site-filter-applied"
 GRAPH_NOT_FOUND = HTTPStatus.NOT_FOUND
 # Graph's answers to a read by ids that name no item: 404, or 400 for text that is not an id at all.
 GRAPH_NO_SUCH_ITEM = frozenset({HTTPStatus.BAD_REQUEST, HTTPStatus.NOT_FOUND})
@@ -2260,15 +2263,34 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                       connector_id=self.connector_id, not_found=len(not_found), discovery_complete=complete)
         return bool(not_found)
 
+    async def _site_filter_hold_lapsed(self, now_ms: int) -> bool:
+        """Whether a held site filter has held past the freshness bound since a run last applied it: then it applies as
+        written. Its sites keep syncing while held, so their access follows SharePoint, but the filter the admin set
+        must not wait on a mistyped entry for ever. A hold with no applied time stored (an install that held before
+        this was kept) counts from now; a time in the future proves nothing."""
+        applied = await self.drive_delta_sync_point.read_sync_point(SITE_FILTER_APPLIED_SYNC_POINT_KEY)
+        at = (applied or {}).get("at")
+        if not isinstance(at, int) or isinstance(at, bool):
+            await self.drive_delta_sync_point.update_sync_point(
+                SITE_FILTER_APPLIED_SYNC_POINT_KEY, sync_point_data={"at": now_ms, "keepOnFullSync": True}
+            )
+            return False
+        lapsed = permissions_stale(confirmed_at_ms=at, now_ms=now_ms)
+        if lapsed:
+            log_event(self.logger, "sharepoint.site_filter.hold_lapsed", level=logging.WARNING,
+                      connector_id=self.connector_id)
+        return lapsed
+
     async def _tell_sites_not_found(self, not_found: list[tuple[int, str]]) -> None:
         """Tell the admin once which site filter entries were not found; again only when that set changes."""
         entries = ", ".join(f"entry {position} ({value})" for position, value in not_found)
         await self._tell_not_found_once(
             "site_filter", f"/services/connectors/{self.connector_id}/sharepoint/site_filter_not_found", not_found,
             "SharePoint: sites in the site filter were not found",
-            f"In the site filter of {self.display_name}, {entries} is not a site SharePoint has. Until every entry is "
-            "found the filter removes nothing: sites synced before keep syncing, so their access follows SharePoint, "
-            "and no other site is added. Fix or remove the entry to apply the filter.",
+            f"In the site filter of {self.display_name}, {entries} is not a site SharePoint has. For up to "
+            f"{freshness_bound_text()} after the filter last applied, it removes nothing: sites synced before keep "
+            "syncing, so their access follows SharePoint, and no other site is added. After that the filter applies "
+            "as written and removes every site outside it. Fix or remove the entry to apply the filter.",
         )
 
     async def _held_sites(self) -> list[Site]:
@@ -4571,6 +4593,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             sites += await self._remove_deleted_sites()
             # After that read, so an In entry the listing left out that Graph has is found, and holds nothing.
             site_filter_held = await self._site_filter_held()
+            if site_filter_held and await self._site_filter_hold_lapsed(run_started_ms):
+                site_filter_held = False
             for site_id in sorted(self._unread_site_ids):
                 if self._permissions_stale:
                     # A throttled, failing or timed-out site holds its access only inside the freshness bound.
@@ -4601,6 +4625,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 await self._remove_filtered_out(
                     self._filtered_out_sites_tracker(), self._filtered_out_site_ids, self._forget_site,
                     seen=self._discovered_site_ids,
+                )
+                await self.drive_delta_sync_point.update_sync_point(
+                    SITE_FILTER_APPLIED_SYNC_POINT_KEY, sync_point_data={"at": run_started_ms, "keepOnFullSync": True}
                 )
             await self._withdraw_sites(self._withdrawn_site_ids)
 
