@@ -242,6 +242,12 @@ def normalize_confidence(level: str) -> str | None:
     return normalize(level)
 
 
+def disagreeing_sources_rule() -> str:
+    from app.agents.agent_loop.answer_rules import DISAGREEING_SOURCES_RULE
+
+    return DISAGREEING_SOURCES_RULE
+
+
 def final_answer_flag() -> bool:
     from app.agents.agent_loop.env_utils import env_bool
 
