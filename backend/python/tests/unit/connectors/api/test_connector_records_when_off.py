@@ -314,6 +314,17 @@ async def test_a_reverted_off_of_an_on_that_never_handed_off_records_no_handoff(
 
 
 @pytest.mark.asyncio
+async def test_a_reverted_off_records_no_handoff_when_another_toggle_landed_after_its_read() -> None:
+    """The off read the connector as an on handed off at toggle 5, but took number 7: toggle 6 landed in between, so what it
+    read is not the state its revert restores. The revert keeps the new number and records no handoff."""
+    trace, _ = await _toggle_traced(
+        {"type": "sync", "enabled": False}, publish_fails=True, isActive=True, adminOffAt=5, toggleSeq=5, handedOffSeq=5,
+    )
+    reverted = next(updates for step, updates in trace if step == "revert")
+    assert reverted[ConnectorStateKeys.TOGGLE_SEQ] == 8 and ConnectorStateKeys.HANDED_OFF_SEQ not in reverted
+
+
+@pytest.mark.asyncio
 async def test_an_off_for_a_configuration_save_writes_its_own_marker_not_the_admins() -> None:
     """The save's off keeps the records readable for a while, and is an off like any other once that ends (the gate's
     CONFIG_SAVE_GRACE_MS), so an abandoned save does not keep them readable for ever."""
@@ -890,17 +901,19 @@ async def test_a_written_switch_off_stops_the_rejected_credentials_timer_but_not
 
 
 def _take_back_fails(graph: _StoredApp) -> None:
-    """The strike's mark is written; taking it back (the write that sets the mark to None) fails while the store is down."""
-    write = graph.update_node_fields_if_match
-
-    async def failing_take_back(key: str, collection: str, updates: dict, expected: dict, *a: object, **k: object) -> bool:
-        if updates.get(CREDENTIALS_REVOKED_AT, 0) is None and graph.down:
-            graph.calls.append("take_back_failed")
-            raise ConnectionError("store blip")
-        return await write(key, collection, updates, expected, *a, **k)
+    """The strike's mark is written; taking it back (any conditional write that sets the mark to None) fails while the store
+    is down."""
+    def failing(write: Any) -> Any:  # noqa: ANN401
+        async def failing_take_back(key: str, collection: str, updates: dict, guard: object, *a: object, **k: object) -> bool:
+            if updates.get(CREDENTIALS_REVOKED_AT, 0) is None and graph.down:
+                graph.calls.append("take_back_failed")
+                raise ConnectionError("store blip")
+            return await write(key, collection, updates, guard, *a, **k)
+        return failing_take_back
 
     graph.down = True
-    graph.update_node_fields_if_match = failing_take_back
+    graph.update_node_fields_if = failing(graph.update_node_fields_if)
+    graph.update_node_fields_if_match = failing(graph.update_node_fields_if_match)
 
 
 async def _scan(service: MagicMock, graph: _StoredApp) -> AsyncMock:
@@ -942,7 +955,7 @@ async def test_a_failed_take_back_of_a_strikes_mark_is_retried_by_the_next_scan(
 
     graph.calls.clear()
     await _scan(service, graph)                          # done: nothing more is written
-    assert "update_node_fields_if_match" not in graph.calls
+    assert not {"update_node_fields_if", "update_node_fields_if_match"} & set(graph.calls)
 
 
 @pytest.mark.asyncio
@@ -963,7 +976,7 @@ async def test_a_retried_take_back_leaves_a_mark_a_later_strike_wrote() -> None:
     notify.assert_not_awaited()
     graph.calls.clear()
     await _scan(service, graph)
-    assert "update_node_fields_if_match" not in graph.calls
+    assert not {"update_node_fields_if", "update_node_fields_if_match"} & set(graph.calls)
 
 
 @pytest.mark.asyncio
@@ -988,3 +1001,31 @@ async def test_a_later_strike_that_switches_off_under_a_queued_mark_ends_its_tak
 
     await _scan(service, graph)
     assert graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
+
+
+@pytest.mark.asyncio
+async def test_a_queued_take_back_leaves_a_mark_a_switch_off_in_another_process_adopted() -> None:
+    """The old credential's strike wrote T in one process and its take-back failed, so that process queued it. The replacement
+    credential is then rejected and switched off under T by another process, whose queue is not this one's. This process's
+    next scan must not take T back: the take-back is refused in the store's statement once the connector is switched off."""
+    from app.connectors.core.base.token_service.token_refresh_service import (
+        RejectedCredential,
+    )
+
+    graph = _StoredApp()
+    _take_back_fails(graph)
+    first = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock), patch(f"{_REFRESH}.log_refresh_failure"):
+        await first._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="old"))
+    marked_at = graph.doc[CREDENTIALS_REVOKED_AT]
+    assert first._marks_to_take_back == {"c1": marked_at}
+    graph.down = False
+    other = _with_stored_credentials(_refresh_service(graph), refresh_token="new")
+    with patch(f"{_REFRESH}.notify_connector_permissions_changed", new_callable=AsyncMock):
+        await other._switch_off("c1", reason="invalid_grant", rejected=RejectedCredential(refresh_token="new"))
+    assert graph.doc["isAuthenticated"] is False and graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
+
+    notify = await _scan(first, graph)
+    assert graph.doc[CREDENTIALS_REVOKED_AT] == marked_at
+    notify.assert_not_awaited()
+    assert first._marks_to_take_back == {}

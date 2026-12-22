@@ -229,6 +229,11 @@ class _FailsTakeBack:
     def __getattr__(self, attr: str) -> Any:  # noqa: ANN401
         return getattr(self._g, attr)
 
+    async def update_node_fields_if(self, key: str, collection: str, updates: dict, conditions: list, *a: Any, **k: Any) -> bool:  # noqa: ANN401
+        if REVOKED in updates and updates[REVOKED] is None:
+            raise ConnectionError("store refused the write")
+        return await self._g.update_node_fields_if(key, collection, updates, conditions, *a, **k)
+
     async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict, *a: Any, **k: Any) -> bool:  # noqa: ANN401
         if REVOKED in updates and updates[REVOKED] is None:
             raise ConnectionError("store refused the write")
@@ -345,8 +350,9 @@ async def check_a_sign_in_between_mark_and_switch_off_keeps_it_signed_in(world: 
 
 async def check_a_failed_take_back_is_retried_by_the_scan(world: World) -> None:
     """A sign-in replaced the rejected credential, and the strike's take-back of its own mark failed while reads work. The next scan
-    takes the mark back with the time it wrote, so the signed-in connector's records are not hidden a day later; a mark another
-    strike wrote since is left alone."""
+    takes the mark back with the time it wrote, so the signed-in connector's records are not hidden a day later. A mark another
+    strike wrote since is left alone, and so is this one once a switch-off of the new credential adopted it (isAuthenticated
+    false): that connector is off and stays hidden until a sign-in clears the mark."""
     from unittest.mock import AsyncMock, MagicMock, patch
 
     from app.connectors.core.base.token_service.token_refresh_service import (
@@ -355,7 +361,7 @@ async def check_a_failed_take_back_is_retried_by_the_scan(world: World) -> None:
 
     app = world.apps["off"]
     await world.set_off({POLICY: "hide", "authType": "OAUTH", "isActive": True})
-    for later_strike in (False, True):
+    for later in (None, "strike", "switch_off"):
         service = _refresh_service(_FailsTakeBack(world.graph))              # the mark lands; the take-back fails
         service.configuration_service = MagicMock()
         service.configuration_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "new"}})
@@ -364,17 +370,22 @@ async def check_a_failed_take_back_is_retried_by_the_scan(world: World) -> None:
             await service._switch_off(app, reason="refresh_token_invalid", rejected=RejectedCredential(refresh_token="old"))
         stored = await world.graph.get_document(app, CollectionNames.APPS.value)
         assert (stored.get("isAuthenticated"), stored.get(REVOKED)) == (True, world.now - 25 * HOUR_MS), stored
-        if later_strike:
+        if later == "strike":
             await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: world.now - HOUR_MS})
+        elif later == "switch_off":                                          # the new credential's strikes adopt the mark
+            await world.graph.update_node(app, CollectionNames.APPS.value, {"isAuthenticated": False, "isActive": False})
         service.graph_provider = world.graph
         service._filter_authenticated_oauth_connectors = AsyncMock(return_value=[])
         with patch("app.connectors.core.base.token_service.token_refresh_service.notify_connector_permissions_changed",
                    new_callable=AsyncMock):
             await service._refresh_org_tokens(world.org)                     # the next scan
         stored = await world.graph.get_document(app, CollectionNames.APPS.value)
-        assert stored.get(REVOKED) == (world.now - HOUR_MS if later_strike else None), stored
+        assert stored.get(REVOKED) == {None: None, "strike": world.now - HOUR_MS, "switch_off": world.now - 25 * HOUR_MS}[later], stored
         assert service._marks_to_take_back == {}
-        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: None})
+        if later == "switch_off":
+            hidden = await world.paths()
+            assert hidden == dict.fromkeys(hidden, {"on"}), hidden
+        await world.graph.update_node(app, CollectionNames.APPS.value, {REVOKED: None, "isAuthenticated": True, "isActive": True})
 
 
 async def check_a_retried_on_clears_only_after_a_recorded_handoff(world: World) -> None:

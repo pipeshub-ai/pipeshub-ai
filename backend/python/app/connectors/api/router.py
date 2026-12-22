@@ -9784,7 +9784,9 @@ async def _revert_toggle(
     if toggle_seq is not None:
         reverted[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq + 1
         expected[ConnectorStateKeys.TOGGLE_SEQ] = toggle_seq
-        if status_field == "isActive" and previous and _handed_off(stored):
+        # Only when no other toggle landed between this one's read of ``stored`` and the number it took: else ``stored`` is not
+        # the state this revert restores, and the records stay hidden rather than shown on a handoff nobody vouched for.
+        if status_field == "isActive" and previous and _handed_off(stored) and stored[ConnectorStateKeys.TOGGLE_SEQ] == toggle_seq - 1:
             # The on this revert restores had handed off its sync, which the late off never stopped (its appDisabled is
             # superseded by the new number): it stays handed off, so a retried on can still clear a marker it left.
             reverted[ConnectorStateKeys.HANDED_OFF_SEQ] = toggle_seq + 1

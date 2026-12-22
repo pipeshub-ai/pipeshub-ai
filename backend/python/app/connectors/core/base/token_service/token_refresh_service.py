@@ -37,7 +37,7 @@ from app.core.org_context import spawn_detached, spawn_in_request
 from app.core.org_jobs import for_each_org
 from app.services.cache.invalidation_hooks import notify_connector_permissions_changed
 from app.services.graph_db.common.app_visibility import CREDENTIALS_REVOKED_AT
-from app.services.graph_db.conditions import NOT_NULL, Cond
+from app.services.graph_db.conditions import EQ, NOT_FALSE, NOT_NULL, Cond
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.interface.producer import IMessagingProducer
@@ -955,12 +955,14 @@ class TokenRefreshService:
         self._scheduled_at.pop(connector_id, None)
 
     async def _unmark_credentials_revoked(self, connector_id: str, marked_at: int) -> bool:
-        """Take back this strike's own mark, only while it is still the stored one. A failed take-back is kept for the next
-        scan to try again: the sign-in that replaced the credential has already run, and nothing else clears it.
-        Returns whether it removed the mark."""
+        """Take back this strike's own mark, only while it is still the stored one and the connector is signed in. A switch-off
+        since (a strike on the new credential, in any process) has adopted the mark, so it stays until a sign-in clears it. A
+        failed take-back is kept for the next scan to try again: the sign-in that replaced the credential has already run, and
+        nothing else clears it. Returns whether it removed the mark."""
         try:
-            return await self.graph_provider.update_node_fields_if_match(
-                connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: None}, {CREDENTIALS_REVOKED_AT: marked_at},
+            return await self.graph_provider.update_node_fields_if(
+                connector_id, CollectionNames.APPS.value, {CREDENTIALS_REVOKED_AT: None},
+                [Cond(CREDENTIALS_REVOKED_AT, EQ, marked_at), Cond(ConnectorStateKeys.IS_AUTHENTICATED, NOT_FALSE)],
             )
         except Exception as e:
             log_refresh_failure(self.logger, EVENT_REVOKED_MARK_FAILED, e, level=logging.WARNING)
