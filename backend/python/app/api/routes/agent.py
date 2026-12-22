@@ -3596,6 +3596,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         mcp_enabled=mcp_enabled if caps.actions else False,
                         user_doc=user_doc,
                         mcp_prefetch=prefetched_mcp if caps.actions else None,
+                        api_toolsets=caps.actions,
                     )
                 agent.update(perm)
                 timer.mark("authz+agent")
@@ -4168,6 +4169,7 @@ async def get_assistant_agent(
     user_doc: dict[str, Any] | None = None,
     mcp_prefetch: dict[str, dict[str, Any]] | None = None,
     include_withdrawn_toolsets: bool = False,
+    api_toolsets: bool = True,
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """
     Get the assistant agent with all authenticated toolsets and accessible connectors.
@@ -4185,6 +4187,8 @@ async def get_assistant_agent(
             second live read of the same flag in the same request.
         user_doc: the caller's already-fetched user document, if any — avoids
             repeating `get_user_by_user_id` for the same user in one request.
+        api_toolsets: False when the chat's Actions switch is off, so no API
+            toolset is listed and none of their credentials is read.
 
     Returns:
         ``(agent, toolset_auth_by_instance_id)``. The second element is the
@@ -4333,7 +4337,10 @@ async def get_assistant_agent(
         "tags": ["assistant", "general-purpose"],
         "toolsets": authenticated_toolsets_list,
         "mcpServers": authenticated_mcp_servers_list,
-        "apiToolsetTools": await _assistant_api_toolset_tools(config_service, org_id, user_id, logger),
+        # Off when the chat's Actions switch is: the turn reads no API toolset credentials.
+        "apiToolsetTools": (
+            await _assistant_api_toolset_tools(config_service, org_id, user_id, logger) if api_toolsets else []
+        ),
         "knowledge": knowledge_sources,
     }, toolset_auth_by_instance
 

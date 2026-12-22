@@ -1851,7 +1851,10 @@ export function ChatInput({
     // ── Agent tool validation ─────────────────────────────────
     const isUrlAgent = Boolean(agentId);
     const isUniversalAgentMode = !agentId && settings.queryMode === 'agent';
-    if (isUrlAgent && agentDeprecatedToolNames.length > 0) {
+    // With Actions off the turn sends none of the agent's tools, so a retired one, or the
+    // current selection, has nothing to block or check.
+    const actionsOff = plusMenuCapabilities.actions?.on === false;
+    if (isUrlAgent && !actionsOff && agentDeprecatedToolNames.length > 0) {
       toast.error(t('chat.toasts.deprecatedTools'), {
         action: {
           label: t('chat.toasts.openAgentBuilder'),
@@ -1861,8 +1864,6 @@ export function ChatInput({
       });
       return;
     }
-    // With Actions off the turn sends none of these tools, so there is no selection to check.
-    const actionsOff = plusMenuCapabilities.actions?.on === false;
     if ((isUrlAgent || isUniversalAgentMode) && !actionsOff) {
       const isProjectAgentMode = isUniversalAgentMode && isProjectChat;
       const groups = isProjectAgentMode

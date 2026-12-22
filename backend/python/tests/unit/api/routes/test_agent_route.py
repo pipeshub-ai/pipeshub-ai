@@ -776,12 +776,14 @@ class TestChatStreamWithPlaceholder:
         assert kwargs["actions_enabled"] is False
         assert kwargs["mcp_enabled"] is False
         assert kwargs["mcp_prefetch"] is None
+        assert kwargs["api_toolsets"] is False
 
     @pytest.mark.asyncio
     async def test_actions_on_leaves_the_assistant_to_the_org_flags(self) -> None:
         kwargs = await self._assistant_call_kwargs(b'{"query":"q","agentCapabilities":{"actions":true}}')
         assert kwargs["actions_enabled"] is not False
         assert kwargs["mcp_enabled"] is not False
+        assert kwargs["api_toolsets"] is True
 
     @pytest.mark.asyncio
     async def test_response_is_returned_before_the_config_fan_out_runs(self) -> None:
