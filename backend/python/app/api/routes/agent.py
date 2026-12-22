@@ -2394,6 +2394,7 @@ async def require_agent_execute_for_named_agents(request: Request, agent_id: str
 async def get_agent_run_definition(
     request: Request, agent_id: str, version: Annotated[int | None, Query(ge=1, le=2**31 - 1)] = None,
     *, first_use: Annotated[bool, Query(alias="mcpFirstUse")] = False,
+    actions_off: Annotated[bool, Query(alias="actionsOff")] = False,
 ) -> JSONResponse:
     """What this agent grants a run by the caller, for Node's durable-run admission.
 
@@ -2406,6 +2407,10 @@ async def get_agent_run_definition(
     of it, so nothing here lists one. A saved agent's servers grant their attached tools unpinned; the default chat's
     servers are granted whole (``atFirstUse``); under an edition's approval gate the stored approvals are pinned, as
     before. Absent (an older worker): the listing pins what the servers offer now, as before.
+
+    ``actionsOff``: the turn switched Actions off. The default chat's definition is built without its toolsets, API
+    toolsets and MCP servers, so none of their configuration is read; a saved agent's is unchanged (the grant drops
+    them in Node).
 
     Execute-scoped: an ``agent:execute``-only token may run an agent without
     being able to read its full definition (prompts, sharing). Access is the
@@ -2433,7 +2438,9 @@ async def get_agent_run_definition(
         org_key = current_org_id()
 
         if agent_id == ASSISTANT_AGENT_KEY:
-            definition = await _assistant_run_definition(request, services, user_context, first_use=first_use)
+            definition = await _assistant_run_definition(
+                request, services, user_context, first_use=first_use, actions_off=actions_off,
+            )
             return JSONResponse(
                 status_code=200,
                 content={"definition": definition.model_dump(by_alias=True, mode="json"), AGENT_OWNER_TEAM_FIELD: None},
@@ -2514,6 +2521,7 @@ async def get_agent_run_definition(
 
 async def _assistant_run_definition(
     request: Request, services: dict[str, Any], user_context: dict[str, Any], *, first_use: bool = False,
+    actions_off: bool = False,
 ) -> AgentRunDefinition:
     """The system assistant definition (ASSIST1): what Universal Agent Mode gives this caller now, from the same
     source (``get_assistant_agent``) and through the same projection as a saved agent's. The route's scope rule is the
@@ -2540,10 +2548,14 @@ async def _assistant_run_definition(
         _get_user_document(user_context["userId"], graph_provider, logger),
     )
     _require_live_person(user_doc)
+    if actions_off:
+        # The turn switched Actions off (``actionsOff``): its toolsets, API toolsets and MCP servers are not granted,
+        # so none of their configuration or credentials is read, and an unreadable one cannot refuse the run.
+        actions_enabled = mcp_enabled = False
     assistant, _ = await get_assistant_agent(
         user_context["userId"], current_org_id(), config_service, graph_provider,
         getattr(request.app.state, "toolset_registry", None), logger,
-        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
+        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc, api_toolsets=not actions_off,
     )
     servers = list(assistant.get("mcpServers") or [])
     listed = list(servers)

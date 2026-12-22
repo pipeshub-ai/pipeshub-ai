@@ -274,6 +274,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 
 ### PIN Run-config resolver and pinner
 
+- `backend/nodejs/apps/tests/modules/agent-harness/actions-off-definition.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/ai-mode-pin.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/c410-run-policy.test.ts` unit
 - `backend/nodejs/apps/tests/modules/agent-harness/canary-definition.test.ts` unit
