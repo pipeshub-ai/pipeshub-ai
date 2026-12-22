@@ -5,6 +5,7 @@ Supports: sparse + dense named vectors, RRF prefetch/fusion.
 """
 
 import asyncio
+import contextvars
 import logging
 import os
 import threading
@@ -78,6 +79,7 @@ from app.services.vector_db.filters import (
     require_filter_org,
     split_metadata_keys,
 )
+from app.services.vector_db.fusion import MAX_TIE_READ
 from app.services.vector_db.interface.vector_db import (
     IVectorDBService,
     strong_reads_active,
@@ -126,7 +128,6 @@ from app.services.vector_db.qdrant.memory_sizing import (
 )
 from app.services.vector_db.qdrant.utils import (
     MAX_HNSW_EF_CONSTRUCT,
-    MAX_TIE_READ,
     QdrantUtils,
     env_number,
 )
@@ -822,7 +823,12 @@ class QdrantService(IVectorDBService):
         with self._clients_lock:
             client = self._clients.get(loop)
             if client is None:
-                client = AsyncQdrantClient(**self._client_kwargs)  # type: ignore[arg-type]
+                kwargs: dict = dict(self._client_kwargs or {})
+                if "grpc_options" in kwargs:
+                    # Its own copy: the library writes its user agent into the dict it is given, then warns when the
+                    # next client is handed that key, and the settings connect() compares would no longer match.
+                    kwargs["grpc_options"] = dict(kwargs["grpc_options"])
+                client = AsyncQdrantClient(**kwargs)
                 self._clients[loop] = client
                 if len(self._clients) > 1:
                     logger.info(
@@ -1354,7 +1360,9 @@ class QdrantService(IVectorDBService):
             return points
         source = list(points)
         loop = asyncio.get_running_loop()
-        job = loop.run_in_executor(vector_wire_executor(), QdrantUtils.vector_points_to_grpc, source)
+        job = loop.run_in_executor(
+            vector_wire_executor(), contextvars.copy_context().run, QdrantUtils.vector_points_to_grpc, source
+        )
         # The thread cannot be stopped and keeps building: on a cancellation it is waited for, so the wire bytes the caller holds
         # over this call stay held until the memory is gone.
         built = await settle_through_cancellation(job)
@@ -1884,7 +1892,7 @@ class QdrantService(IVectorDBService):
                 collection_name=collection_name,
                 payload=part,
                 key=parent,
-                points=FilterSelector(filter=qdrant_filter),
+                points=FilterSelector(filter=qdrant_filter if parent else QdrantUtils.payload_write_filter(qdrant_filter, part)),
                 wait=True,
             ))
 

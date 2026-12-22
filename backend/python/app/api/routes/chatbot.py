@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from app import platform_events
 from app.agents.agent_loop.cancellation.policy import CancelRequester
 from app.agents.agent_loop.cancellation.registry import (
     RunCancellationRegistry,
@@ -97,6 +98,11 @@ from app.modules.retrieval.selection_scope import (
     SelectionTooLargeError,
     outside_connection,
 )
+from app.modules.retrieval.turn_filters import (
+    TURN_TIME_RANGE_KEY,
+    request_turn_time_range,
+    validate_turn_dates,
+)
 from app.modules.transformers.blob_storage import BlobStorage
 from app.modules.transformers.graphdb import GraphDBTransformer
 from app.modules.transformers.sink_orchestrator import (
@@ -170,8 +176,6 @@ from app.services.vector_db.symbol_unit_kind import (
     NOT_READY_MESSAGE as SCOPE_NOT_READY_MESSAGE,
 )
 from app.services.vector_db.symbol_unit_kind import is_backfilled as symbol_units_marked
-from app.telemetry.event_buffer import record_event
-from app.telemetry.identity import domain_from_email
 from app.utils.attachment_mime_types import (
     DELIMITED_MIME_TYPES,
     DOCX_MIME_TYPES,
@@ -182,6 +186,8 @@ from app.utils.attachment_mime_types import (
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.email_domain import domain_from_email
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.entity_vector_store import (  # noqa: F401 - warm_up is imported from here by query_main
     load_entity_vector_store,
     warm_up_entity_vector_store,
@@ -275,6 +281,13 @@ class ChatQuery(BaseModel):
     # Experiment: "summary" searches a code file by its record-summary point alone (no per-symbol
     # points); other records are searched as usual. Absent or "units": every point, as before.
     codeVectorScope: Literal["units", "summary"] | None = None
+    # The turn's date bounds on the source's own created / last-updated date ("YYYY-MM-DD" or an ISO 8601
+    # datetime with an offset): the prefetch, `search`, the timeline search and `find_records` stay inside
+    # them (`TURN_TIME_RANGE_KEY`).
+    createdAfter: str | None = Field(default=None, max_length=64)
+    createdBefore: str | None = Field(default=None, max_length=64)
+    modifiedAfter: str | None = Field(default=None, max_length=64)
+    modifiedBefore: str | None = Field(default=None, max_length=64)
     # Stop Generation: client-generated UUID identifying this run, so a
     # later `POST /chat/cancel {runId}` can target it. Absent for callers
     # that predate this field or don't need cancellation (the agent loop
@@ -301,6 +314,7 @@ class ChatQuery(BaseModel):
     _validate_reasoning_effort = field_validator("reasoningEffort")(validate_reasoning_effort)
     _validate_filters = field_validator("filters")(validate_request_filters)
     _validate_run_id = field_validator("runId")(validate_run_id)
+    _validate_turn_dates = model_validator(mode="after")(validate_turn_dates)
 
 
 class CancelRunRequest(BaseModel):
@@ -578,9 +592,9 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
         """Find config by modelKey"""
         return next((config for config in configs if config.get("modelKey") == key), None)
 
-    # Get initial config
+    # Get initial config. A store that cannot be reached raises (503): it is not "no model configured".
     ai_models = await config_service.get_config(
-        config_node_constants.AI_MODELS.value, use_cache=True,
+        config_node_constants.AI_MODELS.value, use_cache=True, raise_on_error=True,
     ) or {}
     llm_configs = ai_models.get("llm") or []
 
@@ -602,7 +616,7 @@ async def get_model_config(config_service: ConfigurationService, model_key: str 
     if model_key is not None:
         new_ai_models = await config_service.get_config(
             config_node_constants.AI_MODELS.value,
-            use_cache=False
+            use_cache=False, raise_on_error=True,
         ) or {}
         llm_configs = new_ai_models.get("llm") or []
         if key_config := _find_config_by_key(llm_configs, model_key):
@@ -1820,6 +1834,7 @@ _RECORDS_PER_URL_LIMIT = 50
 # The access route answers within this, or says the check is unavailable. A statement limit stops
 # work a slow graph is still doing; this also ends the wait on one that stopped answering at all
 # (a paused server, a dead connection), so abandoned checks don't pile up behind the readers.
+# Node's read waits a little longer than this (`DEFAULT_CHECK_TIMEOUT_MS`), so either answer reaches it.
 RECORD_ACCESS_BUDGET_SECONDS = 5.0
 # The longest provenance may add to an answer when the caller sets no answer time: well inside the caller's own
 # read deadline, so display data never decides whether the answer arrives.
@@ -2343,6 +2358,46 @@ async def erase_artifacts(
         raise HTTPException(status_code=500, detail=action_failed("erase these artifacts")) from e
 
 
+class ArtifactRedactRequest(BaseModel):
+    """Records deleted from the org, and the runs that read them: their artifacts lose their content. Never the org."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    recordIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1, max_length=200)
+    runIds: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(default_factory=list, max_length=5000)
+    # The last artifact key the previous page looked at.
+    after: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+@router.post("/chat/artifacts/redact")
+@inject
+async def redact_artifacts(
+    request: Request,
+    graph_provider: IGraphDBProvider = Depends(get_graph_provider),
+    config_service: ConfigurationService = Depends(get_config_service),
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CONVERSATION_ERASE)),
+) -> dict[str, Any]:
+    """One page of a record delete's artifacts: each made from a deleted record, or by a run that read one, keeps a
+    tombstone and loses its content (every version's bytes). Node calls again from ``next`` until it is null; a
+    failure answers 500 and nothing of that artifact is marked, so the retry finds it again."""
+    org_id = bound_org_id()
+    if not org_id:
+        raise HTTPException(status_code=400, detail="Service token must carry orgId")
+    payload = await _parse_body(request, ArtifactRedactRequest, "Invalid request payload")
+    try:
+        container: QueryAppContainer = request.app.container
+        report = await ArtifactEraser(
+            graph_provider,
+            BlobStorage(logger=container.logger(), config_service=config_service, graph_provider=graph_provider),
+        ).redact_records(org_id, payload.recordIds, payload.runIds, after=payload.after)
+        logger.info("artifacts.redacted artifacts=%d blobs=%d more=%s", report.artifacts, report.blobs, report.next is not None)
+        return {"artifacts": report.artifacts, "blobs": report.blobs, "next": report.next}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=action_failed("remove these artifacts' content")) from e
+
+
 class OrgEraseRequest(BaseModel):
     """One page of a deleted org's erasure (CLEANUP-G1). Never the org: that is the token's."""
 
@@ -2741,6 +2796,10 @@ async def load_system_prompts(
                 for k in ("customSystemPrompt", "customSystemPromptWebSearch", "customSystemPromptAgent")
                 if k in ai_raw
             }
+    except SecretUnavailable as e:
+        # An optional customization, read for every chat: unreadable is answered with the built-in prompts, never a
+        # broken stream. Nothing here is written back.
+        logger_.warning("The custom system prompts cannot be read (%s); using the built-in prompts", e.reason)
     except Exception:
         logger_.debug("Could not load system prompts config", exc_info=True)
     return {}
@@ -2794,7 +2853,10 @@ async def _generate_chat_stream_via_agent_loop(
         except Exception as exc:
             # A turn that failed outside the agent loop (attachment check, prompts, the
             # bridge's own setup) still gets its end line; the error propagates as before.
-            log_turn_end(logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId)
+            log_turn_end(
+                logger, "error", exc=exc, code=classify_exception(exc)[0], run_id=query_info.runId,
+                kind="chat", user=getattr(request.state, "user", None),
+            )
             raise
 
 
@@ -2881,7 +2943,9 @@ async def _stream_chat_via_agent_loop(
         for pending in background_tasks:
             pending.cancel()
         await asyncio.gather(*background_tasks, return_exceptions=True)
-        log_turn_end(logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId)
+        log_turn_end(
+            logger_, "error", exc=exc, code="llm_initialization_failed", run_id=query_info.runId, kind="chat", user=user,
+        )
         error_code, user_message = classify_exception(exc)
         if error_code == "unknown":
             user_message = CHAT_MODEL_START_FAILED
@@ -2960,6 +3024,7 @@ async def _stream_chat_via_agent_loop(
         "enableRecordIdShortening": query_info.enableRecordIdShortening,
         "includeRetrievalContext": query_info.includeRetrievalContext,
         "keywordSearchBudget": query_info.keywordSearchBudget,
+        TURN_TIME_RANGE_KEY: request_turn_time_range(query_info),
         "codeVectorScope": query_info.codeVectorScope,
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
@@ -3055,15 +3120,16 @@ async def _parse_chat_query(
     require_live_person(await get_user_or_503(graph_provider, _chat_user.get("userId"), org_id=bound_org_id()))
     _chat_email = _chat_user.get("email")
     _search_type = "web_search" if query_info.chatMode == "web_search" else "internal_search"
-    record_event("chat_session_started", {
-        "orgId": _chat_user.get("orgId"),
-        "userId": _chat_user.get("userId"),
-        "email": _chat_email,
-        "domain": domain_from_email(_chat_email),
-        "mode": query_info.chatMode,
-        "search_type": _search_type,
-        "streaming": streaming,
-    })
+    platform_events.emit(
+        "chat.session.started",
+        org_id=_chat_user.get("orgId"),
+        user_id=_chat_user.get("userId"),
+        user_email=_chat_email,
+        email_domain=domain_from_email(_chat_email),
+        chat_mode=query_info.chatMode,
+        search_type=_search_type,
+        streaming=streaming,
+    )
     return query_info, resolved
 
 

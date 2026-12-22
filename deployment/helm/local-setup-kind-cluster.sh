@@ -14,17 +14,19 @@ CHART_DIR="${SCRIPT_DIR}/pipeshub-ai"
 source "${SCRIPT_DIR}/scripts/wait-for-release.sh"
 
 # Customization knobs (all overridable from the environment):
-#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:latest.
-#                  Use pipeshubai/pipeshub-ai:slim for the ~1.3 GB smaller image
-#                  (models download on first use).
+#   APP_IMAGE      Full image ref to deploy. Defaults to pipeshubai/pipeshub-ai:slim, the
+#                  ~1.3 GB smaller image (models download on first use). Use
+#                  pipeshubai/pipeshub-ai:latest for the image with the model built in.
 #   VALUES_FILE    Helm values file to layer on top of the chart defaults.
 #                  Defaults to the bundled values-local.yaml preset. Set to an
 #                  empty string to skip and supply all overrides via --set.
 #   EXTRA_HELM_ARGS  Extra args appended to every `helm upgrade --install` call,
 #                  e.g. EXTRA_HELM_ARGS="-f my-overrides.yaml --set image.tag=slim".
+#                  Re-running against a release that already runs Kafka is refused (the preset now uses Redis, and
+#                  queued Kafka events would be lost): keep Kafka with EXTRA_HELM_ARGS="--set messageBroker.type=kafka".
 #   FORCE_FRESH      Set to 1 to delete the namespace (and PVCs) before install.
 #                  Use when you need a clean slate; omit on re-runs to keep data.
-APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:latest}"
+APP_IMAGE="${APP_IMAGE:-pipeshubai/pipeshub-ai:slim}"
 FORCE_FRESH="${FORCE_FRESH:-0}"
 VALUES_FILE="${VALUES_FILE:-${CHART_DIR}/values-local.yaml}"
 EXTRA_HELM_ARGS="${EXTRA_HELM_ARGS:-}"
@@ -118,25 +120,6 @@ kubectl config use-context "${KUBECTL_CONTEXT}" >/dev/null
 echo "Waiting for nodes..."
 kubectl wait --for=condition=Ready nodes --all --timeout=180s
 kubectl get nodes
-echo ""
-
-echo "Ensuring Metrics Server is installed..."
-if ! kubectl get deployment metrics-server -n kube-system >/dev/null 2>&1; then
-  kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
-fi
-
-if ! kubectl get deployment metrics-server -n kube-system -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q -- "--kubelet-insecure-tls"; then
-  kubectl patch deployment metrics-server -n kube-system --type='json' -p='[
-    {
-      "op": "add",
-      "path": "/spec/template/spec/containers/0/args/-",
-      "value": "--kubelet-insecure-tls"
-    }
-  ]'
-fi
-
-kubectl wait --for=condition=available --timeout=180s deployment/metrics-server -n kube-system
-echo "Metrics Server ready."
 echo ""
 
 generate_hex() {

@@ -80,7 +80,7 @@ from app.utils.confidence_trailer import (
 from app.utils.confidence_trailer import (
     strip_partial_confidence_trailer as strip_partial_confidence_trailer,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import classify_error, log_failure, model_key_level
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
 from app.utils.llm import LLMUnavailableError
@@ -179,6 +179,8 @@ async def stream_content(
     record_id: str | None = None,
     file_name: str | None = None,
     connector: str | None = None,
+    *,
+    public_only: bool = True,
 ) -> AsyncGenerator[bytes, None]:
     # Validate that signed_url is actually a string, not a coroutine
     if not isinstance(signed_url, str):
@@ -214,11 +216,18 @@ async def stream_content(
         # No total limit: it would cut off a large file that is still downloading.
         timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=60)
 
-        # The URL comes from the source, whose address a user chose: it gets the deployment's
-        # rule for such hosts. Presigned URLs must be used exactly as generated.
+        # The URL comes from the source, whose address a user chose. A personal connector
+        # (public_only, the default) reaches public addresses only; a team connector gets the
+        # deployment's rule for such hosts. Presigned URLs must be used exactly as generated.
         from app.connectors.sources.web.address_guard import create_guarded_session
 
-        async with create_guarded_session(allow_private=not private_addresses_blocked(), timeout=timeout) as session:
+        # WEB_CONNECTOR_ALLOWED_HOSTS is an operator's list for the Web connector; it never
+        # opens a private address to a personal connector.
+        async with create_guarded_session(
+            allow_private=not public_only and not private_addresses_blocked(),
+            operator_hosts=not public_only,
+            timeout=timeout,
+        ) as session:
             # Make request - presigned URLs include all necessary authentication in the URL itself
             # We don't modify headers to avoid breaking the signature
             async with session.get(
@@ -864,6 +873,7 @@ async def call_aiter_llm_stream_simple(
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
+            report_unresolved=True,
         )
         yield {
             "event": "complete",
@@ -1287,6 +1297,11 @@ def _raise_oversized_number(message: BaseMessage) -> None:
         pass
 
 
+def _model_call_level(exc: BaseException) -> int | None:
+    """A refused key alerts once an hour per org (``model_key_level``); a reply that did not fit the schema keeps its class's level."""
+    return None if answer_error_class(exc) else model_key_level(classify_error(exc))
+
+
 def answer_error_class(exc: BaseException) -> str | None:
     """``bad_request`` for a model answer that did not fit the schema; None lets ``classify_error`` decide."""
     return "bad_request" if isinstance(exc, _ANSWER_PARSE_ERRORS) or _is_oversized_number(exc) else None
@@ -1467,7 +1482,7 @@ async def invoke_with_structured_output_and_reflection(
             raise
         log_failure(
             logger, "structured_llm.failed", e, include_error_text=False,
-            error_class=answer_error_class(e), schema=schema.__name__, attempt=0,
+            error_class=answer_error_class(e), level=_model_call_level(e), schema=schema.__name__, attempt=0,
         )
         return None
 
@@ -1526,8 +1541,11 @@ async def invoke_with_structured_output_and_reflection(
             if raise_oversized_number:
                 raise OversizedNumberError(f"the {schema.__name__} reply holds a number too long to read") from parse_error
             return None
-        # Attempt reflection: ask LLM to correct its response
-        logger.warning(f"Initial parse failed: {parse_error}. Attempting reflection...")
+        # Attempt reflection: ask LLM to correct its response. The type only: a parse error quotes the reply, which can
+        # quote the document.
+        logger.warning(
+            "The %s reply did not parse (%s); asking the model to correct it", schema.__name__, type(parse_error).__name__,
+        )
 
         reflection_messages = list(messages)  # Copy the original messages
 
@@ -1609,7 +1627,7 @@ Respond only with valid JSON that matches the schema."""
                     raise
                 log_failure(
                     logger, "structured_llm.failed", reflection_error, include_error_text=False,
-                    error_class=answer_error_class(reflection_error), schema=schema.__name__, attempt=attempt + 1,
+                    error_class=answer_error_class(reflection_error), level=_model_call_level(reflection_error), schema=schema.__name__, attempt=attempt + 1,
                 )
                 # A call that failed outright left no reply to correct, and
                 # the pending request already asks for valid JSON.
@@ -1617,5 +1635,6 @@ Respond only with valid JSON that matches the schema."""
                     reflection_messages.append(AIMessage(content=reflection_content))
                     reflection_messages.append(HumanMessage(content=f"Still incorrect. Error: {str(reflection_error)}. Please try again."))
 
-        logger.error("All reflection attempts failed")
+        # Each attempt's own line already alerted for a failure of ours; most callers fall back on None.
+        logger.warning("All %d reflection attempts for %s failed", max_retries, schema.__name__)
         return None

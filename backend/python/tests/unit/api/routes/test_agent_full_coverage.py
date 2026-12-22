@@ -651,7 +651,7 @@ class TestGetAssistantAgent:
         page1 = ([{"id": "kb1", "name": "KB1"}], 2, None)
         page2 = ([{"id": "kb2", "name": "KB2"}], 2, None)
         gp.list_user_knowledge_bases = AsyncMock(side_effect=[page1, page2])
-        gp.get_user_apps = AsyncMock(return_value=[])
+        gp.get_gated_apps = AsyncMock(return_value=[])
         cs = AsyncMock()
 
         with patch("app.api.routes.toolsets.get_authenticated_toolsets",
@@ -667,7 +667,7 @@ class TestGetAssistantAgent:
         gp = AsyncMock()
         gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         gp.list_user_knowledge_bases = AsyncMock(return_value=([{"name": "No ID"}], 1, None))
-        gp.get_user_apps = AsyncMock(return_value=[])
+        gp.get_gated_apps = AsyncMock(return_value=[])
 
         with patch("app.api.routes.toolsets.get_authenticated_toolsets",
                    new_callable=AsyncMock, return_value=([], {})):
@@ -684,7 +684,7 @@ class TestGetAssistantAgent:
         gp = AsyncMock()
         gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         gp.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
-        gp.get_user_apps = AsyncMock(return_value=[
+        gp.get_gated_apps = AsyncMock(return_value=[
             {"id": "c1", "name": "Slack", "type": "slack"},
             {"id": "c2", "name": "MyKB", "type": Connectors.KNOWLEDGE_BASE.value},
         ])

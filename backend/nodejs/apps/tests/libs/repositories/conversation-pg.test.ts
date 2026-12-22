@@ -195,6 +195,18 @@ describe('PostgreSQL conversation row shapes', () => {
     expect(kept.appliedFilters).to.deep.equal({ apps: [], kb: [{ id: 'kb-1' }] })
   })
 
+  it('the date bounds of a turn are stored and read back; a row without them reads back as it was', () => {
+    const dates = { createdAfter: '2026-12-01', createdBefore: '2026-12-01', modifiedAfter: '2026-01-01T00:00:00Z' }
+    const stored = storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [{ id: 'kb-1' }], ...dates } })
+    expect(stored.appliedFilters).to.deep.equal({ kb: [{ id: 'kb-1' }], ...dates })
+    expect(messageDto(msg({ applied_filters: stored.appliedFilters }), O).dto.appliedFilters).to.deep.equal({ kb: [{ id: 'kb-1' }], ...dates })
+    // Only the four names, only text: nothing else rides in under them.
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { createdAfter: 5, other: '2026-01-01' } as never }).appliedFilters)
+      .to.deep.equal({})
+    expect(storedMessage({ messageType: 'user_query', content: 'q', appliedFilters: { kb: [] } }).appliedFilters).to.deep.equal({ kb: [] })
+    expect(messageDto(msg({ applied_filters: { apps: [], kb: [{ id: 'kb-1' }] } }), O).dto.appliedFilters).to.deep.equal({ apps: [], kb: [{ id: 'kb-1' }] })
+  })
+
   it('a message row maps to the document shape, details included', () => {
     const own = messageDto(msg({ tools: [{ toolName: 't' }] }), O)
     expect(own.dto.tools).to.have.length(1)

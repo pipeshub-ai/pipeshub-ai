@@ -96,7 +96,7 @@ class StandaloneRedisProvider(IRedisConnectionProvider):
             "port": self._config.port,
             "db": self._config.db,
             "decode_responses": options.decode_responses,
-            "protocol": RESP_PROTOCOL,
+            "protocol": options.protocol or RESP_PROTOCOL,
             "socket_timeout": options.socket_timeout_seconds,
             "socket_connect_timeout": options.socket_connect_timeout_seconds,
             "health_check_interval": options.health_check_interval_seconds,

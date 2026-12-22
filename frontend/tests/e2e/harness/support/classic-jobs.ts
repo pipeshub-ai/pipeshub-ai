@@ -174,9 +174,8 @@ export async function rowMark(page: Page, conversationId: string): Promise<{ sta
     return null;
   });
 }
-/** The sidebar's two entries under New chat / Search (D6). */
-export const needsYouEntry = (page: Page): Locator => page.getByRole('link', { name: /^Needs you/ });
-export const jobsEntry = (page: Page): Locator => page.getByRole('link', { name: /^Jobs/ });
+/** The sidebar's one entry for the Needs you and Jobs page; it opens on Needs you while something waits. */
+export const tasksEntry = (page: Page): Locator => page.getByRole('link', { name: /^Tasks/ });
 export const needsYouBadge = (page: Page): Locator => page.getByTestId(T.badge);
 /** "1 thing needs you" / "3 things need you" (`needsYou.badgeAria_*`). */
 export const badgeLabel = (count: number): string => (count === 1 ? '1 thing needs you' : `${count} things need you`);

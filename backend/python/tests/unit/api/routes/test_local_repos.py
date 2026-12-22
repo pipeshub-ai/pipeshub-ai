@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sqlite3
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -615,6 +616,22 @@ def test_a_repository_that_holds_only_credential_files_is_ready_and_counts_them_
     assert status["state"] == "ready" and status["indexing"]["excluded"] == {"sensitive": 1}
 
 
+@pytest.mark.parametrize("state", ["waiting_on_memory", "deferred_disk"])
+def test_a_repository_whose_graph_is_waiting_for_memory_or_disk_is_not_ready(world, monkeypatch, state):
+    """No graph exists yet and one will be built when the host has room: the repo must not read ready."""
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=(state, None)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "indexing" and body["codeGraph"] == state
+
+
+def test_a_repository_whose_graph_is_partial_is_ready_with_a_note_that_says_so(world, monkeypatch):
+    _synced(world)
+    monkeypatch.setattr(world.graph_module, "_graph_status", AsyncMock(return_value=("partial", 5)))
+    body = world.c.get(f"/api/v1/local-repos/{KEY}").json()
+    assert body["state"] == "ready" and body["codeGraph"] == "partial" and "graph" in body["note"].lower()
+
+
 def test_a_resumable_manifest_page_reports_how_much_it_judged_and_a_plain_one_is_judged_whole(world, monkeypatch):
     world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
     files = [{"path": f"src/f{i}.py", "sha256": sha(f"{i}\n"), "size": 2} for i in range(5)]
@@ -747,9 +764,9 @@ def test_the_commit_route_asks_to_be_told_when_a_long_build_publishes_and_then_s
     seen = []
     real = store.Repo.request_commit
 
-    def spy(self, on_published=None):
+    def spy(self, on_published=None, **kw):
         seen.append(on_published)
-        return real(self, on_published)
+        return real(self, on_published, **kw)
 
     monkeypatch.setattr(store.Repo, "request_commit", spy)
     world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
@@ -1156,8 +1173,8 @@ def test_a_delete_that_lands_while_a_commit_waits_for_its_build_leaves_nothing_b
     repo = store_mod.Repo("org1", "u1", KEY)
     real = store_mod.Repo.wait_commit
 
-    def delete_meanwhile(self, epoch, timeout=None):
-        result = real(self, epoch, timeout)
+    def delete_meanwhile(self, epoch, timeout=None, incarnation=None):
+        result = real(self, epoch, timeout, incarnation)
         store_mod.Repo("org1", "u1", KEY).destroy()  # the DELETE lands here
         return result
 
@@ -1165,6 +1182,292 @@ def test_a_delete_that_lands_while_a_commit_waits_for_its_build_leaves_nothing_b
     r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"x": 3}})
     assert r.status_code == 404, r.text
     assert not repo.dir.exists(), sorted(p.name for p in repo.dir.rglob("*"))
+
+
+def _replace(key: str, epochs: int) -> store.Repo:
+    """The DELETE of ``key`` and a register of the same key, whose own pushes publish ``epochs`` epochs."""
+    store.Repo("org1", "u1", key).destroy()
+    replacement = store.Repo("org1", "u1", key)
+    replacement.save_meta(name="shop", connectorId="c2", clientExcluded={"theirs": 1})
+    for n in range(epochs):
+        replacement.store([{"path": f"r{n}.py", "sha256": sha(f"r = {n}\n"), "content": f"r = {n}\n"}])
+        replacement.commit()
+    return replacement
+
+
+def test_a_commit_whose_repository_is_replaced_while_it_waits_writes_nothing_on_the_replacement(world, monkeypatch):
+    _pushed(world, KEY)
+    world.c.put(f"/api/v1/local-repos/{KEY}/files", json={"files": [{"path": "b.py", "sha256": sha("b = 1\n"), "content": "b = 1\n"}]})
+    real = store.Repo.wait_commit
+    replaced = []
+
+    def replaced_meanwhile(self, epoch, timeout=None, incarnation=None):
+        real(self, epoch, timeout, incarnation)
+        if not replaced:  # this call's wait only: the replacement's own commits wait as usual
+            replaced.append(True)
+            _replace(KEY, epoch + 1)  # the replacement's epochs pass this call's own
+        return real(self, epoch, timeout, incarnation)
+
+    monkeypatch.setattr(store.Repo, "wait_commit", replaced_meanwhile)
+    before = len(world.submitted)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"mine": 3}})
+    assert r.status_code == 404, r.text
+    assert store.Repo("org1", "u1", KEY).meta()["clientExcluded"] == {"theirs": 1}
+    assert all(spec.connector_id != "c2" for spec in world.submitted[before:])  # its publication is not this push's
+
+
+def test_a_commit_whose_repository_is_replaced_while_its_status_is_read_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+    real = local_repos._status
+
+    async def replaced_meanwhile(request, repo, **kw):
+        out = await real(request, repo, **kw)
+        _replace(KEY, 0)
+        return out
+
+    monkeypatch.setattr(local_repos, "_status", replaced_meanwhile)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 404, r.text
+
+
+def test_the_wait_for_a_commit_ends_with_its_repository_not_with_the_one_registered_in_its_place(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    repo.store([{"path": "b.py", "sha256": sha("b = 1\n"), "content": "b = 1\n"}])
+    status = repo.request_commit()
+    assert status["incarnation"]
+    repo.wait_commit(status["requestedEpoch"], 30, status["incarnation"])
+    _replace(KEY, status["requestedEpoch"] + 1)
+    with pytest.raises(FileNotFoundError):
+        repo.wait_commit(status["requestedEpoch"], 5, status["incarnation"])
+    with pytest.raises(FileNotFoundError):
+        repo.commit_status_of(status["incarnation"])
+    assert not repo.update_meta(incarnation=status["incarnation"], clientExcluded={"mine": 3})
+    assert repo.meta()["clientExcluded"] == {"theirs": 1}
+    assert repo.update_meta(clientExcluded={"any": 1})  # without one, whichever repository stands under the key
+
+
+def test_a_published_kick_after_the_repository_was_replaced_kicks_and_stamps_nothing_of_the_replacement(world):
+    import asyncio
+
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    loop = asyncio.new_event_loop()
+    try:
+        before = len(world.submitted)
+        # What the build's thread runs once the original repository has published, after the replacement registered.
+        local_repos._kick_when_published("org1", repo, loop, local_repos._Kick(), incarnation)()
+        assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
+        assert "kickedAt" not in replacement.meta()
+        loop.run_until_complete(local_repos._kick_org("org1", repo, "c1", incarnation))
+        assert "kickedAt" not in replacement.meta()
+    finally:
+        loop.close()
+
+
+def test_the_first_commit_of_a_registered_repository_is_bound_to_it_and_a_removed_one_is_not_made_again(world):
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    repo = store.Repo("org1", "u1", KEY)
+    first = repo.ensure_incarnation()
+    assert first and repo.ensure_incarnation() == first == repo.request_commit(incarnation=first)["incarnation"]
+    repo.destroy()
+    with pytest.raises(FileNotFoundError):
+        repo.ensure_incarnation()
+    assert not repo.dir.exists()
+
+
+def test_a_commit_is_queued_only_on_the_repository_the_call_named(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    before = replacement.commit_status()
+    with pytest.raises(FileNotFoundError):
+        repo.request_commit(incarnation=incarnation)
+    assert replacement.commit_status()["epoch"] == before["epoch"]
+
+
+def test_a_commit_whose_repository_is_replaced_before_it_is_queued_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+    real = store.Repo.request_commit
+
+    def replaced_first(self, on_published=None, *, incarnation=None):
+        _replace(KEY, 0)
+        return real(self, on_published, incarnation=incarnation)
+
+    monkeypatch.setattr(store.Repo, "request_commit", replaced_first)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={"excluded": {"mine": 3}})
+    assert r.status_code == 404, r.text
+    assert store.Repo("org1", "u1", KEY).meta()["clientExcluded"] == {"theirs": 1}
+
+
+def test_a_wait_bound_to_a_removed_repository_ends_at_once_while_the_replacement_builds(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    status = repo.request_commit()
+    repo.wait_commit(status["requestedEpoch"], 30, status["incarnation"])
+    replacement = _replace(KEY, 0)
+    release, let_go = threading.Event(), threading.Event()
+    real = store.Repo._run_builds
+
+    def held(self, run):
+        release.wait(30)
+        let_go.set()
+        return real(self, run)
+
+    try:
+        with patch.object(store.Repo, "_run_builds", held):
+            replacement.store([{"path": "z.py", "sha256": sha("z = 1\n"), "content": "z = 1\n"}])
+            replacement.request_commit()  # its build is held running
+            cond = store._builds[str(repo.dir)].cond
+            with patch.object(cond, "wait", wraps=cond.wait) as waited, pytest.raises(FileNotFoundError):
+                repo.wait_commit(status["requestedEpoch"] + 5, None, status["incarnation"])
+            waited.assert_not_called()  # at once: it never blocked on the replacement's build
+            assert not let_go.is_set()  # and that build was still held when it ended
+    finally:
+        release.set()
+
+
+def test_an_identity_check_that_cannot_read_the_database_raises(world, monkeypatch):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+
+    def unreadable(self):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store.ManifestDB, "read", unreadable)
+    with pytest.raises(sqlite3.OperationalError):
+        repo.is_incarnation(incarnation)
+
+
+def test_the_status_a_commit_answers_with_never_kicks_or_stamps_a_replacement(world, monkeypatch):
+    _pushed(world, KEY)
+    world.registry.instances["c2"] = {"createdBy": "u1", "name": "shop", "status": None, "isActive": True}
+    real = local_repos._status
+    replacements = []
+
+    async def replaced_first(request, repo, **kw):
+        # Replaced after the commit's own checks, before its reply's status is read: published, with a sync to start.
+        replacements.append(_replace(KEY, 1))
+        return await real(request, repo, **kw)
+
+    monkeypatch.setattr(local_repos, "_status", replaced_first)
+    before = len(world.submitted)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 404, r.text
+    assert all(spec.connector_id != "c2" for spec in world.submitted[before:])
+    assert "kickedAt" not in replacements[0].meta()
+
+
+def test_a_commit_whose_repository_goes_while_its_metadata_is_read_answers_404(world, monkeypatch):
+    _pushed(world, KEY)
+
+    def removed(self, incarnation):
+        raise FileNotFoundError(str(self.dir))
+
+    monkeypatch.setattr(store.Repo, "meta_of", removed)
+    assert world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={}).status_code == 404
+
+
+@pytest.mark.parametrize("call", ["update_meta", "commit_status_of", "is_incarnation"])
+def test_every_store_call_of_a_commit_answers_a_busy_repository_with_a_retryable_503(world, monkeypatch, call):
+    """Each store call the commit route makes after queueing its build: lock contention there is the 503 the client retries, never a 500."""
+    _pushed(world, KEY)
+    armed = {"on": False}
+    # Armed just before the route's own call, so the commit's earlier steps (and the store's internal uses) run as usual.
+    arm_after = {"update_meta": "wait_commit", "commit_status_of": "meta_of", "is_incarnation": "_status"}[call]
+    if arm_after == "_status":
+        real_status = local_repos._status
+
+        async def status_then_arm(request, repo, **kw):
+            reply = await real_status(request, repo, **kw)
+            armed["on"] = True
+            return reply
+
+        monkeypatch.setattr(local_repos, "_status", status_then_arm)
+    else:
+        real_step = getattr(store.Repo, arm_after)
+
+        def step_then_arm(self, *a, **kw):
+            result = real_step(self, *a, **kw)
+            armed["on"] = True
+            return result
+
+        monkeypatch.setattr(store.Repo, arm_after, step_then_arm)
+    real_call = getattr(store.Repo, call)
+
+    def busy(self, *a, **kw):
+        if armed["on"] and (call != "update_meta" or "clientExcluded" in kw):  # not the build thread's own kick stamp
+            armed["on"] = False
+            raise store.StoreError("repository_busy")
+        return real_call(self, *a, **kw)
+
+    monkeypatch.setattr(store.Repo, call, busy)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 503, r.text
+    assert r.json()["detail"]["reasonCode"] == "repository_busy"
+
+
+@pytest.mark.parametrize("failure", [OSError(5, "I/O error"), store.StoreError("repository_busy"), sqlite3.OperationalError("disk I/O error")])
+def test_a_sync_that_was_started_is_reported_accepted_when_its_kick_cannot_be_stamped(world, monkeypatch, failure):
+    """The stamp only spaces out the status poll's restarts: once the dispatcher took the sync, a failed stamp does not turn the commit into an error."""
+    world.c.put(f"/api/v1/local-repos/{KEY}", json={"name": "shop"})
+    put_files(world, **{"a.py": "a = 1\n"})
+    real = store.Repo.update_meta
+
+    def unstampable(self, **updates):
+        if "kickedAt" in updates:
+            raise failure
+        return real(self, **updates)
+
+    monkeypatch.setattr(store.Repo, "update_meta", unstampable)
+    r = world.c.post(f"/api/v1/local-repos/{KEY}/commit", json={})
+    assert r.status_code == 202, r.text
+    # Unstamped, the reply's status may start it once more: the early restart the stamp would have spaced out.
+    assert world.submitted and {s.connector_id for s in world.submitted} == {"c1"}
+
+
+def test_a_kick_whose_stamp_fails_logs_it_once_without_raising(world, monkeypatch, caplog):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    before = len(world.submitted)
+
+    def unstampable(self, **updates):
+        raise OSError(5, "I/O error")
+
+    monkeypatch.setattr(store.Repo, "update_meta", unstampable)
+    with caplog.at_level("WARNING", logger=local_repos.logger.name):
+        asyncio.run(local_repos._kick_org("org1", repo, "c1"))
+    assert [s.connector_id for s in world.submitted[before:]] == ["c1"]
+    lines = [r for r in caplog.records if r.getMessage() == "local_repo.kick_stamp_failed"]
+    assert len(lines) == 1 and lines[0].connector_id == "c1"
+
+
+def test_a_repository_whose_registration_is_gone_is_not_the_one_its_database_names(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    (repo.dir / "repo.json").unlink()  # a removal half made: the database is still there to read
+    with pytest.raises(FileNotFoundError):
+        repo.current_incarnation()
+    assert not repo.is_incarnation(incarnation)
+
+
+def test_a_publication_call_bound_to_a_removed_repository_is_not_told_of_the_replacement(world):
+    _pushed(world, KEY)
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.current_incarnation()
+    replacement = _replace(KEY, 0)
+    told = []
+    # What request_commit hands over once its transaction is done, here after the key was registered again.
+    repo._attach(1, lambda: told.append(True), incarnation)
+    for n in range(2):
+        replacement.store([{"path": f"z{n}.py", "sha256": sha(f"z = {n}\n"), "content": f"z = {n}\n"}])
+        replacement.commit()
+    assert told == []
 
 
 def test_a_kick_after_the_repository_was_deleted_does_not_make_it_again(world):

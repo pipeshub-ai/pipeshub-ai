@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Ihrem Team beitreten",
+      "subtitle": "Wählen Sie ein Passwort, um Ihr Konto fertig einzurichten.",
+      "doneTitle": "Sie sind dabei",
+      "doneBody": "Ihr Konto ist bereit. Melden Sie sich an und stellen Sie Fragen: Antworten kommen mit ihren Quellen, aus dem, worauf Sie bereits Zugriff haben."
+    },
     "failure": {
       "missingTokenMessage": "Diese Seite ist nur über einen E-Mail-Link zum Zurücksetzen des Passworts zugänglich. Bitte verwenden Sie die Option „Passwort vergessen“ auf der Anmeldeseite.",
       "inviteExpiredMessage": "Dieser Einladungslink ist abgelaufen. Bitte bitten Sie Ihren Organisationsadministrator um eine neue Einladung.",
@@ -408,8 +414,7 @@
     "inboxUnread": "Posteingang, {{count}} ungelesen",
     "inboxTooltip": "Posteingang: was passiert ist und was Ihre Aufmerksamkeit braucht",
     "home": "Startseite",
-    "needsYou": "Braucht dich",
-    "jobs": "Jobs",
+    "tasks": "Aufgaben",
     "jobsWorkingAria_one": "{{count}} Job läuft",
     "jobsWorkingAria_other": "{{count}} Jobs laufen"
   },
@@ -465,7 +470,11 @@
     "clearFilters": "Filter zurücksetzen",
     "gridView": "Rasteransicht",
     "listView": "Listenansicht",
-    "closeSearch": "Suche schließen"
+    "closeSearch": "Suche schließen",
+    "sourceRemoved": {
+      "label": "Quelle gelöscht",
+      "hint": "Der Inhalt wurde entfernt, weil eine Quelle, aus der er stammt, gelöscht wurde. Führe den Chat erneut aus, um ihn neu zu erstellen."
+    }
   },
   "notifications": {
     "title": "Benachrichtigungen",
@@ -490,7 +499,8 @@
       "titleAgent": "{{name}} hat einen Agenten-Chat mit Ihnen geteilt",
       "body": "Sie können „{{chat}}“ jetzt öffnen.",
       "bodyNoTitle": "Sie können ihn jetzt unter „{{place}}“ öffnen.",
-      "someone": "Ein Kollege"
+      "someone": "Ein Kollege",
+      "open": "Chat öffnen"
     },
     "loadFailed": "Benachrichtigungen konnten nicht geladen werden",
     "updateFailed": "Benachrichtigung konnte nicht aktualisiert werden",
@@ -574,7 +584,11 @@
     "sortDescending": "Absteigend",
     "otherMembers": "Weitere Mitglieder",
     "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
-    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
+    "authorsMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden.",
+    "modifier": "Zuletzt geändert von",
+    "modifiers": "Bearbeiter",
+    "modifiersNone": "Keine Personen passen, die zuletzt etwas geändert haben. Geben Sie mehr vom Namen ein.",
+    "modifiersLimit": "Sie können nach bis zu {{max}} Personen filtern. Nur die ersten {{max}} werden verwendet."
   },
   "form": {
     "leaveBlankToKeep": "Leer lassen, um den vorhandenen Wert zu behalten.",
@@ -615,6 +629,8 @@
     "deleteCollectionBody": "'{{name}}' und alle Inhalte werden endgültig gelöscht. Sie wird auch aus allen Agenten entfernt, die sie verwenden. Dies kann nicht rückgängig gemacht werden.",
     "deleteFolderBody": "'{{name}}' und alle Inhalte werden aus dieser Sammlung gelöscht.",
     "deleteFileBody": "'{{name}}' wird aus dieser Sammlung gelöscht.",
+    "deleteAnswersNote": "Antworten, die es verwendet haben, werden entfernt. Sie können diese Fragen erneut stellen.",
+    "deleteAnswersNoteBulk": "Antworten, die sie verwendet haben, werden entfernt. Sie können diese Fragen erneut stellen.",
     "typedConfirmMismatch": "Stimmt nicht überein. Gib es genau wie angezeigt ein.",
     "deleteCollectionTitle": "Sammlung löschen?",
     "deleteFolderTitle": "Ordner löschen?",
@@ -764,7 +780,8 @@
     "redo": "Wiederholen",
     "discard": "Verwerfen",
     "showDetails": "Details anzeigen",
-    "clearAll": "Alle entfernen"
+    "clearAll": "Alle entfernen",
+    "discardChanges": "Änderungen verwerfen"
   },
   "units": {
     "bytes": "Bytes",
@@ -856,6 +873,7 @@
     "emptyCollection": "Diese Sammlung ist leer",
     "addFirstItem": "Fügen Sie Ihr erstes Element hinzu, um loszulegen",
     "folderEmpty": "Dieser Ordner ist leer",
+    "emptyPageMore": "Keine Elemente auf dieser Seite. Es können weitere folgen.",
     "itemStats": "Sie haben {{collections}} Sammlungen, {{files}} Dateien in diesem Sammlungsordner",
     "searchPlaceholder": "z.B.: Vertriebsdokumente",
     "searchMinChars": "Für die Suche sind mindestens 2 Zeichen erforderlich",
@@ -865,6 +883,7 @@
     "noRecords": "Keine Datensätze gefunden",
     "collectionsLoadFailed": "Ihre Sammlungen konnten nicht geladen werden. Prüfen Sie Ihre Verbindung und wählen Sie dann „{{action}}“.",
     "searchEmptyHint": "Keine passenden Ergebnisse gefunden. Versuchen Sie einen anderen Suchbegriff.",
+    "filtersUnread": "Einige Filter konnten noch nicht geprüft werden. Die Liste lädt, sobald sie geprüft werden können. Oder setzen Sie die Filter zurück, um alles zu sehen.",
     "adjustFiltersHint": "Wählen Sie eine andere Quelle oder passen Sie Ihre Filter an",
     "addFromCollectionsHint": "Sie können Unternehmensdateien oder -ordner über die Sammlungen hinzufügen",
     "addFilesHint": "Fügen Sie Ihre Dateien oder Ordner hinzu",
@@ -944,7 +963,9 @@
     "uploadExtrasNotice": "Diese Dateien zuerst indexieren",
     "uploadExtrasNoticeEnterprise": "Auszuwählen, welche Uploads zuerst indexiert werden, ist Teil der Enterprise Edition.",
     "replaceFileWrongType": "Wählen Sie eine .{{extension}}-Datei, um diese zu ersetzen.",
-    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück."
+    "authorFilterEmptyHint": "Nichts von den gewählten Autoren passt zu diesen Filtern. Wählen Sie andere Autoren oder setzen Sie die Filter zurück.",
+    "modifierFilterEmptyHint": "Nichts, was zuletzt von den gewählten Personen geändert wurde, passt zu diesen Filtern. Wählen Sie andere Personen oder setzen Sie die Filter zurück.",
+    "peopleFilterEmptyHint": "Nichts passt zu diesen Autoren und Bearbeitern zusammen. Ändern Sie die Auswahl oder setzen Sie die Filter zurück."
   },
   "connectorTypes": {
     "slack": "Slack",
@@ -1688,6 +1709,7 @@
     },
     "voiceSttNotConfigured": "Konfigurieren Sie in den KI-Modelleinstellungen ein Speech-to-Text-Modell (STT), um die Spracheingabe zu aktivieren.",
     "voiceSttLoading": "Sprachfunktionen werden geprüft…",
+    "voiceSttCheckFailed": "Die Spracheingabe konnte gerade nicht geprüft werden. Versuchen Sie es gleich noch einmal.",
     "expandComposer": "Eingabefeld vergrößern",
     "stopGenerating": "Generierung stoppen",
     "backToChat": "Zurück zum Chat",
@@ -2123,6 +2145,7 @@
     },
     "citationPopover": {
       "page": "Seite {{page}}",
+      "slide": "Folie {{page}}",
       "paragraph": "Absatz {{paragraph}}"
     },
     "searchDegraded": "Die Ergebnisse sind möglicherweise unvollständig.",
@@ -2240,6 +2263,9 @@
       "retry": "Erneut versuchen"
     },
     "responseTabs": "Ansichten der Antwort",
+    "sourceRemoved": {
+      "notice": "Diese Antwort wurde entfernt, weil eine Datei gelöscht wurde, die sie verwendet hat."
+    },
     "notFound": {
       "title": "Ich konnte in Ihrem Wissen nichts zu „{{subject}}“ finden.",
       "nothing": "Diese Antwort stützt sich auf keines Ihrer Dokumente dazu.",
@@ -2277,7 +2303,7 @@
       "button": "Filter",
       "buttonWithCount_one": "Filter, {{count}} gesetzt",
       "buttonWithCount_other": "Filter, {{count}} gesetzt",
-      "tooltip": "Filter: nur aus den Autoren antworten, die du wählst",
+      "tooltip": "Filter: nur aus den Personen und Datumsangaben antworten, die du wählst",
       "title": "Nur antworten aus",
       "helper": "Gilt für deine nächste Frage und bleibt, bis du ihn entfernst.",
       "author": "Autor",
@@ -2290,22 +2316,44 @@
       "setCount_one": "{{count}} gesetzt",
       "setCount_other": "{{count}} gesetzt",
       "peopleMinChars": "Gib mindestens 2 Buchstaben ein, um Personen zu finden.",
-      "peopleNone": "Keine passenden Autoren",
-      "peopleError": "Personen konnten nicht geladen werden. Versuch es noch einmal.",
+      "peopleNone": "Keine Person passt. Gib mehr vom Namen ein.",
+      "peopleTypeMore": "Keine Person passt. Gib mindestens 3 Buchstaben ein, um einen Teil des Namens zu suchen.",
+      "peopleError": "Personen konnten nicht geladen werden.",
       "unnamedPerson": "Person ohne Namen",
       "otherPeople": "Personen",
-      "peopleLimit_one": "Du kannst bis zu {{count}} Autoren wählen.",
-      "peopleLimit_other": "Du kannst bis zu {{count}} Autoren wählen.",
       "searchPeople": "Personen suchen",
       "groupPeople": "Personen",
       "cleared": "Filter gelöscht",
-      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Autoren beschränkt.",
+      "clearedDescription": "Ihre nächste Frage ist nicht mehr auf Personen oder Datum beschränkt.",
       "removeChip": "{{name}} entfernen",
       "selectedCount_one": "{{count}} ausgewählt",
       "selectedCount_other": "{{count}} ausgewählt",
       "groupOtherMembers": "Weitere Mitglieder",
       "otherMembersNote": "Unter den neueren Inhalten, auf die Sie hier Zugriff haben, ist nichts von ihnen.",
-      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden."
+      "peopleMore": "Die ersten {{count}} Personen werden angezeigt. Geben Sie einen Namen ein, um weitere zu finden.",
+      "dateCreated": "Erstellungsdatum",
+      "dateModified": "Zuletzt aktualisiert",
+      "dateRange": "{{from}} bis {{to}}",
+      "noEditorNote": "Quellen ohne erfassten letzten Bearbeiter werden ausgelassen, solange Zuletzt geändert von gesetzt ist.",
+      "peopleLimit_one": "Du kannst bis zu {{count}} Personen wählen.",
+      "peopleLimit_other": "Du kannst bis zu {{count}} Personen wählen.",
+      "anyone": "Beliebige Person",
+      "anyDate": "Jederzeit",
+      "anyValue": "Beliebig",
+      "valueAndMore_one": "{{first}} und {{count}} weitere",
+      "valueAndMore_other": "{{first}} und {{count}} weitere",
+      "backToFilters": "Zurück zu den Filtern",
+      "showAll": "Alle in {{kind}} anzeigen",
+      "clearDate": "Datum entfernen",
+      "searchIn": "In {{kind}} suchen",
+      "tryAgain": "Erneut versuchen",
+      "rowLabel": "{{kind}}: {{value}}",
+      "dateGroup": "Datum",
+      "dateOp_on": "am",
+      "dateOp_before": "vor",
+      "dateOp_after": "nach",
+      "dateRefused": "Dieser Datumsfilter kann nicht verwendet werden. Ändere oder entferne ihn und sende erneut.",
+      "dateRefusedFuture": "Ein Datum darf nicht in der Zukunft beginnen. Wähle heute oder einen früheren Tag und sende erneut."
     },
     "quickFilters": {
       "tab": "Schnellfilter",
@@ -2451,7 +2499,8 @@
         "pending": "Ausstehend",
         "expired": "Abgelaufen",
         "deactivated": "Deaktiviert",
-        "blocked": "Gesperrt"
+        "blocked": "Gesperrt",
+        "inactive": "Inaktiv"
       },
       "invite": {
         "title": "Benutzer einladen",
@@ -3394,7 +3443,7 @@
           "CAPS_TOO_LOW": "Die lokalen Modellserver sind für diesen Modus zu klein.",
           "SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "PRIVATE_ENDPOINTS_BLOCKED": "Die Endpunktrichtlinie für Modelle blockiert private Netzwerkadressen.",
-          "BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung ist auf einen privaten Modus festgelegt, daher kann dieser Modus nicht gewählt werden."
+          "BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern."
         },
         "liveness": {
           "live": "Sofort",
@@ -3411,7 +3460,7 @@
         "errors": {
           "AI_MODE_NOT_AVAILABLE": "Private Modi sind für diese Bereitstellung nicht aktiviert.",
           "AI_MODE_CONTRACT_MISMATCH": "Die Moduseinstellungen des Servers haben sich geändert. Laden Sie die Seite neu und versuchen Sie es erneut.",
-          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Diese Bereitstellung erlaubt diesen Modus nicht.",
+          "AI_MODE_BELOW_DEPLOYMENT_FLOOR": "Dieser Server wurde so installiert, dass er einen privaten Modus verlangt, daher können Cloud-Modelle hier nicht gewählt werden. Nur wer den Server betreibt, kann das ändern.",
           "AI_MODE_CARD_BLOCKED": "Dieser Modus kann noch nicht gewählt werden.",
           "AI_MODE_SETTINGS_LOCKED": "Die KI-Modelleinstellungen dieses Arbeitsbereichs werden an anderer Stelle verwaltet und sind hier schreibgeschützt.",
           "AI_MODE_DIFF_CHANGED": "Die KI-Modelleinstellungen haben sich seit dieser Vorschau geändert. Prüfen Sie die aktualisierten Änderungen und bestätigen Sie erneut.",
@@ -3529,7 +3578,8 @@
             "keepMax": "Behaltene Ergebnisse",
             "sparseList": "Stichwort-Suchlisten"
           }
-        }
+        },
+        "howToChange": "So ändern Sie das"
       },
       "locality": {
         "label": "Läuft in diesem Netzwerk (lokal)",
@@ -3865,6 +3915,7 @@
       "dataCollection": "Einstellungen zur Datenerhebung",
       "enableDataCollection": "Aktivieren",
       "dataCollectionDescription": "PipesHub erhebt und verarbeitet personenbezogene Daten für verschiedene geschäftliche Zwecke.",
+      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden.",
       "dataCollectionReason1": "Zur Bereitstellung von Kundenservice und Support für unsere Produkte",
       "dataCollectionReason2": "Zum Versand von Marketingmitteilungen",
       "dataCollectionReason3": "Zur Verwaltung Ihres Abonnements für Newsletter oder andere Updates",
@@ -3904,7 +3955,21 @@
         "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
         "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
       },
-      "dataCollectionActive": "Nutzungsdaten werden erfasst und an den konfigurierten Metrikserver gesendet. Schalten Sie dies aus, um es zu beenden."
+      "version": {
+        "title": "Version",
+        "description": "Geben Sie diese Angaben an den Support weiter, wenn Sie ein Problem melden.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Version",
+        "commit": "Commit",
+        "notSet": "Nicht gesetzt",
+        "copy": "Version und Commit kopieren",
+        "copied": "Version und Commit kopiert",
+        "copyFailed": "Kopieren fehlgeschlagen. Markieren Sie den Text stattdessen.",
+        "readFailed": "Die Version, die der Server gerade ausführt, konnte nicht gelesen werden."
+      }
     },
     "mcpAccess": {
       "title": "MCP-Zugriff",
@@ -4107,6 +4172,7 @@
         "saveSuccessDescription": "Sie können das Limit später ändern",
         "languageSaveSuccess": "Antwortsprache gespeichert",
         "languageSaveSuccessDescription": "Neue Antworten verwenden sie ab der nächsten Nachricht",
+        "saveWarning": "Gespeichert, mit einer Warnung",
         "saveError": "Labs-Einstellungen konnten nicht aktualisiert werden",
         "discardSuccess": "Änderungen verworfen",
         "discardSuccessDescription": "Ihre Änderungen wurden zurückgesetzt"
@@ -4529,6 +4595,9 @@
             "retrying": "Neuer Versuch",
             "failed": "Fehlgeschlagen",
             "too_large": "Zu groß",
+            "partial": "Teilweise erstellt",
+            "waiting_on_memory": "Wartet auf Arbeitsspeicher",
+            "deferred_disk": "Wartet auf Speicherplatz",
             "unknown": "Unbekannt"
           }
         },
@@ -5284,6 +5353,8 @@
         "apiToken": "API-Token",
         "credentialsHeading": "Anmeldedaten (optional)",
         "credentialsHint": "Fügen Sie sie jetzt hinzu oder melden Sie sich später auf der Seite des Servers an.",
+        "credentialsHeadingRequired": "Anmeldedaten",
+        "credentialsHintRequired": "Ohne sie lässt sich der Server nicht speichern.",
         "multiEnvIncomplete": "Füllen Sie jede erforderliche Umgebungsvariable aus, oder lassen Sie alle leer, um später zu verbinden.",
         "oauthPairRequired": "Geben Sie sowohl die Client-ID als auch das Client-Secret ein, oder lassen Sie beide leer.",
         "timeoutsHeading": "Zeitlimits",
@@ -5450,6 +5521,7 @@
         "other": "{{name}} wurde hinzugefügt, funktioniert aber noch nicht. Den Grund finden Sie unten.",
         "dismiss": "Fertig"
       },
+      "unavailable": "Die MCP-Server sind vorübergehend nicht verfügbar, weil der Einstellungsspeicher nicht erreichbar ist. Es wurde nichts geändert. Bitte versuche es gleich noch einmal.",
       "searchYourServers": "Ihre Server durchsuchen",
       "categories": {
         "communication": "Kommunikation",
@@ -5510,6 +5582,12 @@
         "addedSignIn": "{{name}} wurde hinzugefügt. Melden Sie sich in der Liste an, um seine Tools zu nutzen.",
         "emptyBuilder": "Noch keine MCP-Server. Fügen Sie einen hinzu, um diesem Agenten Tools aus Apps wie Linear, Slack oder GitHub zu geben.",
         "noAddedMatch": "Keiner Ihrer Server passt."
+      },
+      "authModes": {
+        "none": "Keine Authentifizierung",
+        "apiToken": "API-Token",
+        "oauth": "OAuth 2.0",
+        "headers": "Benutzerdefinierter Header"
       }
     },
     "bots": {
@@ -5803,7 +5881,20 @@
         "title": "Die Websuche ist noch nicht eingerichtet.",
         "description": "Wählen Sie unten einen Anbieter, um sie zu aktivieren. Bis dahin kann in Ihrer Organisation niemand im Chat im Web suchen."
       },
-      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden."
+      "loadError": "Die Einstellungen für die Websuche konnten nicht geladen werden.",
+      "providersHeading": "Websuche-Anbieter",
+      "providersSubtitle": "Richten Sie beliebige Anbieter ein und wählen Sie dann einen als Standard aus",
+      "providerDescriptions": {
+        "duckduckgo": "Kostenlos, kein API-Schlüssel",
+        "serper": "Schnelle Google-Such-API mit großzügigem kostenlosem Kontingent",
+        "tavily": "Für KI optimierte Such-API",
+        "exa": "Neuronale Websuche-API",
+        "brave": "Unabhängiger Webindex mit eigener API",
+        "searxng": "Selbst gehostete Metasuche, kein API-Schlüssel nötig",
+        "firecrawl": "Sucht und liest Seiten, auch auf JavaScript-lastigen Websites",
+        "keenable": "Websuche-API; funktioniert ohne Schlüssel, ein Schlüssel hebt die Ratenlimits an",
+        "crawl4ai": "Selbst gehosteter Seitenleser für JavaScript-lastige Websites"
+      }
     },
     "profile": {
       "subtitle": "Verwalten Sie hier alle Ihre persönlichen Profildaten",
@@ -6459,7 +6550,9 @@
         "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
         "previewError": "Die Datei konnte nicht geöffnet werden",
         "removeTitle": "{{path}} löschen?",
-        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei.",
+        "downloadWarnTitle": "{{path}} herunterladen?",
+        "downloadAnyway": "Herunterladen"
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6487,15 +6580,16 @@
         "preview": "Vorschau",
         "previewError": "Vorschau dieses Skills konnte nicht geladen werden",
         "confirmImport": "Skill importieren",
+        "confirmWithoutRefused": "Ohne diese Dateien importieren",
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
         "originalName": "Ursprünglicher Name: {{name}}",
-        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
-        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
-        "filesLabel": "Dateien im Paket"
+        "filesLabel": "Dateien im Paket",
+        "refusedTitle": "Dateien, die nicht importiert werden können",
+        "refusedNote": "Es wird nichts importiert, es sei denn, Sie importieren den Skill ohne diese Dateien."
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6534,16 +6628,29 @@
         "sampleArguments": "Beispielargumente",
         "tryIt": "Ausprobieren",
         "saveFirst": "Speichern Sie Ihre Änderungen, um sie auszuprobieren.",
-        "share": "Wer ihn verwenden kann",
-        "shareDescription": "Ein geteilter Befehl erscheint im /-Menü aller, mit denen er geteilt ist, zusammen mit dem Namen seines Autors.",
-        "sharePersonal": "Nur Sie",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Alle in Ihrer Organisation",
-        "shareError": "Gespeichert, aber der Befehl konnte nicht geteilt werden. Versuchen Sie es erneut.",
         "problemShadowed": "Durch den integrierten Befehl /{{name}} verdeckt. Benennen Sie ihn um, um ihn zu verwenden.",
         "shadowedTitle": "Einige Befehle werden von integrierten Befehlen verdeckt",
         "shadowedBody": "PipesHub hat jetzt integrierte Befehle mit diesen Namen, daher wird der integrierte ausgeführt. Benennen Sie diese um, um sie zu verwenden:",
         "shadowedDismiss": "Verstanden"
+      },
+      "sharing": {
+        "title": "{{name}} teilen",
+        "share": "Teilen",
+        "owner": "Eigentümer",
+        "editor": "Bearbeiter",
+        "editorDescription": "Kann Inhalt und Dateien ändern",
+        "viewer": "Betrachter",
+        "viewerDescription": "Kann ihn lesen und verwenden",
+        "org": "Alle in Ihrer Organisation",
+        "orgDescription": "Alle in der Organisation können diesen Skill finden und verwenden.",
+        "orgOff": "Kein Zugriff",
+        "orgError": "Der Zugriff der Organisation konnte nicht geändert werden. Versuchen Sie es erneut.",
+        "sharedBy": "Geteilt von {{author}} · {{role}}",
+        "formerMember": "ein ehemaliges Mitglied",
+        "viewerReadOnly": "Von {{author}} mit Ihnen zum Lesen und Verwenden geteilt. Nur der Eigentümer oder ein Bearbeiter kann ihn ändern.",
+        "editorNotice": "Von {{author}} mit Ihnen als Bearbeiter geteilt. Nur der Eigentümer kann ihn teilen oder löschen.",
+        "filterAll": "Alle",
+        "filterShared": "Mit mir geteilt"
       },
       "scan": {
         "findingsTitle": "Was der Scanner gefunden hat",
@@ -7002,6 +7109,7 @@
     "fileInformation": "Dateiinformationen",
     "citationLabel": "Zitat {{index}}",
     "page": "Seite {{number}}",
+    "slide": "Folie {{number}}",
     "paragraph": "Absatz {{number}}",
     "showMore": "Mehr anzeigen",
     "showLess": "Weniger anzeigen",
@@ -7106,7 +7214,7 @@
     "systemPromptLabel": "Systemprompt",
     "startMessageLabel": "Startnachricht",
     "modelSection": "Modell",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Aktionen",
     "mcpServersSection": "MCP-Server",
     "skillsSection": "Skills",
     "noSkillsAvailable": "Keine Skills verfügbar",
@@ -8229,6 +8337,7 @@
     "somethingWentWrong": "Etwas ist schiefgelaufen",
     "serverBusy": "Der Server ist ausgelastet",
     "connectedServiceProblem": "Problem mit einem verbundenen Dienst",
+    "settingsUnreadable": "Gespeicherte Einstellungen können nicht gelesen werden",
     "accessDeniedDescription": "Sie haben keine Berechtigung dafür. Bitten Sie Ihren Workspace-Admin um Zugriff.",
     "invalidRequestDescription": "Einige Angaben sind ungültig. Prüfen Sie sie und versuchen Sie es erneut.",
     "notFoundDescription": "Es wurde möglicherweise verschoben oder gelöscht. Laden Sie die Seite neu und versuchen Sie es erneut.",
@@ -8254,6 +8363,12 @@
       "symbol": "Das Passwort muss ein Sonderzeichen enthalten.",
       "mismatch": "Die Passwörter stimmen nicht überein."
     }
+  },
+  "dateRangePicker": {
+    "on": "Am",
+    "before": "Vor",
+    "after": "Nach",
+    "between": "Zwischen"
   },
   "filterDropdown": {
     "selectedCount": "{{count}} ausgewählt",
@@ -8436,6 +8551,9 @@
       "building": "Der Graph wird erstellt, daher ist die Ansicht möglicherweise unvollständig.",
       "retrying": "Beim Erstellen des Graphen ist ein Problem aufgetreten; es wird erneut versucht.",
       "failed": "Der letzte Graph-Aufbau ist fehlgeschlagen, daher ist diese Ansicht möglicherweise veraltet.",
+      "partial": "Ein Teil des Graphen wird noch erstellt; einige Verknüpfungen können fehlen.",
+      "waiting_on_memory": "Der Graph wartet auf Arbeitsspeicher auf dem Host, daher kann die Ansicht unvollständig sein.",
+      "deferred_disk": "Der Graph wartet auf Speicherplatz auf dem Host, daher kann die Ansicht unvollständig sein.",
       "unknown": "Der Zustand dieses Graphen konnte nicht gelesen werden."
     },
     "empty": {
@@ -8917,6 +9035,28 @@
     "tooManyFiles": "Sie können höchstens 5 Dateien anhängen.",
     "filesTotalTooLarge": "Dateien dürfen zusammen höchstens 8 MB groß sein."
   },
+  "storedSettings": {
+    "unreadable": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Der SECRET_KEY des Servers ist wahrscheinlich nicht der, mit dem sie gespeichert wurden: Stellen Sie diesen Schlüssel wieder her, um sie zurückzubekommen.",
+    "unreadableMember": "Diese Einstellungen sind gespeichert, können aber nicht gelesen werden, daher wurde nichts geändert. Bitten Sie Ihren Administrator, den SECRET_KEY des Servers zu prüfen.",
+    "conflict": "Jemand anderes hat dies geändert. Laden Sie neu und versuchen Sie es erneut.",
+    "badge": "Nicht lesbar",
+    "replace": "Gespeicherte Einstellungen ersetzen",
+    "replaceHint": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie geben jeden geheimen Wert neu ein, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacing": "Sie ersetzen die gespeicherten Einstellungen. Geben Sie alle erforderlichen geheimen Werte erneut ein, da die alten Werte nicht gelesen werden können.",
+    "replaceHintNoSecrets": "Sie können den Schlüssel nicht wiederherstellen? Ersetzen Sie stattdessen die Einstellungen: Sie legen jede Einstellung neu fest, die alten Werte werden endgültig überschrieben, und das Audit-Protokoll hält es fest.",
+    "replacingNoSecrets": "Sie ersetzen die gespeicherten Einstellungen. Prüfen Sie vor dem Speichern jede Einstellung, da die alten Werte nicht gelesen werden können.",
+    "replaceRequired": "Zum Ersetzen der gespeicherten Einstellungen erforderlich",
+    "replacePickType": "Wählen Sie die Aktion, die neu eingerichtet werden soll.",
+    "replacePickTypePlaceholder": "Aktion auswählen",
+    "deleteUnreadable": "Delete unreadable servers",
+    "deleteUnreadableHint": "Sie können den Schlüssel nicht wiederherstellen? Löschen Sie die Server, die nicht gelesen werden können, und fügen Sie sie dann erneut hinzu. Ihre Anmeldedaten werden ebenfalls gelöscht, und das Audit-Protokoll hält jede Löschung fest.",
+    "deleteUnreadableConfirm": "Delete every MCP server whose stored settings can't be read? Servers that can be read are not touched. Agents that use a deleted server lose it.",
+    "deletedUnreadable_one": "{{count}} Server, der nicht gelesen werden konnte, wurde gelöscht. Fügen Sie ihn erneut hinzu, um ihn zu verwenden.",
+    "deletedUnreadable_other": "{{count}} Server, die nicht gelesen werden konnten, wurden gelöscht. Fügen Sie sie erneut hinzu, um sie zu verwenden.",
+    "deletedUnreadableAgents_one": "{{count}} Agent hat einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesem Agenten:",
+    "deletedUnreadableAgents_other": "{{count}} Agenten haben einen gelöschten Server verloren. Fügen Sie den Server erneut hinzu und verbinden Sie ihn dann mit diesen Agenten:",
+    "dismiss": "Dismiss"
+  },
   "aiAccounts": {
     "common": {
       "loading": "Wird geladen…",
@@ -9126,8 +9266,8 @@
       "label": "Kosten",
       "spent": "{{spent}} ausgegeben",
       "spentOf": "{{spent}} von {{cap}} ausgegeben",
-      "tokens": "{{tokens}} Tokens",
-      "tokensOf": "{{tokens}} von {{cap}} Tokens",
+      "tokens": "{{tokens}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
+      "tokensOf": "{{tokens}} von {{cap}} Tokens (zwischengespeicherte Eingabe zählt weniger)",
       "exhausted": "Budget aufgebraucht"
     },
     "child": {
@@ -11789,5 +11929,298 @@
       "hideDetails": "Details ausblenden",
       "showDetails": "Details einblenden"
     }
+  },
+  "setupRequired": {
+    "emailOff": {
+      "title": "E-Mail ist nicht eingerichtet",
+      "body": "Dieser Server kann noch keine E-Mails senden, daher kann kein Link und kein Code verschickt werden. Bitten Sie Ihren PipesHub-Admin, E-Mail zu aktivieren."
+    },
+    "llm": {
+      "title": "Verbinden Sie ein KI-Modell, um fortzufahren",
+      "body": "PipesHub braucht ein KI-Modell, bevor es antworten oder einen Agenten ausführen kann.",
+      "action": "Modell verbinden"
+    },
+    "embedding": {
+      "title": "Bestätigen Sie das Embedding-Modell, um fortzufahren",
+      "body": "Es macht Ihre Dateien durchsuchbar. Das integrierte Modell braucht keinen Schlüssel und lässt sich nach der Indexierung nur schwer ändern.",
+      "action": "Embeddings prüfen",
+      "lockedTitle": "Embedding-Modell ist nicht eingerichtet",
+      "lockedBody": "Es wird einmal für die gesamte Installation festgelegt. Bitten Sie den Administrator der Installation, eines hinzuzufügen."
+    },
+    "storage": {
+      "title": "Wählen Sie einen Dateispeicher, um fortzufahren",
+      "body": "Hochgeladene und synchronisierte Dateien brauchen einen Ablageort.",
+      "action": "Speicher wählen"
+    },
+    "smtp": {
+      "title": "Aktivieren Sie E-Mail, um fortzufahren",
+      "body": "PipesHub versendet seine E-Mails über Ihren eigenen Mailserver.",
+      "action": "E-Mail aktivieren"
+    },
+    "held": "Ihre Frage ist gespeichert: „{{question}}“",
+    "ready": "Bereit zum Fragen",
+    "managed": {
+      "title": "Dies ist noch nicht eingerichtet",
+      "body": "Ein anderer Administrator verwaltet dies. Bitten Sie ihn, es einzurichten."
+    },
+    "member": {
+      "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
+      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."
+    },
+    "askAgain": "Jetzt fragen",
+    "dismiss": "Schließen"
+  },
+  "storageSettings": {
+    "title": "Speicher",
+    "keysSaved": "Schlüssel sind gespeichert, werden aber nie angezeigt. Geben Sie sie erneut ein, um eine Änderung zu speichern."
+  },
+  "setupList": {
+    "title": "PipesHub einrichten",
+    "subtitle": "{{done}} von {{total}} erledigt. Die meisten Schritte dauern eine Minute.",
+    "completeTitle": "Alles eingerichtet",
+    "completeSubtitle": "Alles hier lässt sich in den Einstellungen ändern.",
+    "progress": "Einrichtungsfortschritt",
+    "collapse": "Einrichtungsschritte einklappen",
+    "expand": "Einrichtungsschritte anzeigen",
+    "hide": "Einrichtungsliste ausblenden",
+    "doneSuffix": "(erledigt)",
+    "needsEmail": "Braucht E-Mail",
+    "steps": {
+      "model": {
+        "label": "KI-Modell verbinden",
+        "hint": "Ohne Modell kann nichts antworten."
+      },
+      "embeddings": {
+        "label": "Embeddings wählen",
+        "hint": "Damit werden Ihre Datensätze durchsuchbar."
+      },
+      "storage": {
+        "label": "Dateispeicher wählen",
+        "hint": "Wo hochgeladene Dateien abgelegt werden."
+      },
+      "app": {
+        "label": "Erste App verbinden",
+        "hint": "Damit Antworten aus der Arbeit Ihres Unternehmens kommen."
+      },
+      "mail": {
+        "label": "E-Mail aktivieren",
+        "hint": "Einladungen und Passwort-Resets werden per E-Mail versendet."
+      },
+      "invite": {
+        "label": "Team einladen",
+        "hint": "PipesHub wird besser, je mehr Ihr Team es nutzt."
+      }
+    },
+    "spotlight": {
+      "title": "Zuerst die Einrichtung abschließen",
+      "body": "Ein paar Schritte, und PipesHub kann aus dem Wissen Ihres Teams antworten. Diese Liste merkt sich, wo Sie sind.",
+      "start": "Los geht’s",
+      "later": "Erst umsehen"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Fragen Sie nach den Dokumenten, Tickets und Unterhaltungen Ihres Teams. Antworten kommen mit ihren Quellen, und Sie sehen nur, worauf Sie bereits Zugriff haben.",
+    "title": "PipesHub einrichten",
+    "close": "Einrichtung schließen",
+    "closeFailed": "Der Einrichtungschat konnte nicht geschlossen werden",
+    "notNow": "Nicht jetzt",
+    "modelSaved": "{{name}} ist verbunden",
+    "lines": {
+      "hello": "Willkommen bei PipesHub. Ich richte den Rest hier mit Ihnen ein, Schritt für Schritt. Das dauert etwa fünf Minuten, und die Liste links merkt sich, wo Sie sind, falls Sie zwischendurch gehen.",
+      "model": {
+        "ask": "Zuerst das KI-Modell, das antwortet. PipesHub läuft auf Ihrem eigenen Server und nutzt daher einen Anbieter und Schlüssel, den Sie mitbringen, oder ein selbst gehostetes Modell. Ohne Modell kann nichts antworten.",
+        "done": "Ihr KI-Modell ist verbunden und antwortet ab jetzt."
+      },
+      "embeddings": {
+        "ask": "Als Nächstes das Embedding-Modell. Damit kann ich Ihre Dokumente nach Bedeutung durchsuchen, nicht nur nach passenden Wörtern. Das vom System bereitgestellte läuft auf diesem Server und braucht keinen Schlüssel.",
+        "done": "Erledigt. Die Suche ist eingerichtet.",
+        "skip": "Gut. Der Schritt bleibt auf der Liste, bis ein Embedding-Modell hinzugefügt wird."
+      },
+      "storage": {
+        "ask": "Dann der Speicher: wo die Dateien liegen, die ich indexiere. Die Festplatte dieses Servers funktioniert sofort, oder Sie verweisen mich auf Ihren S3-Bucket.",
+        "done": "Der Speicher ist eingerichtet."
+      },
+      "app": {
+        "ask": "Jetzt Ihre erste App. Von dort kommen die Antworten, also wählen Sie den Ort, an dem Ihr Team wirklich arbeitet.",
+        "done": "Ihre App ist verbunden, und ich lese sie gerade. Alles Indexierte taucht in Antworten auf, sobald es da ist.",
+        "skip": "In Ordnung. Solange keine App verbunden ist, kann ich nur aus hochgeladenen Dateien antworten. Sie bleibt auf der Liste, bis Sie so weit sind."
+      },
+      "mail": {
+        "ask": "Dann E-Mail. Einladungen und Passwort-Resets gehen über Ihren eigenen Mailserver, daher braucht es einen, bevor andere beitreten können.",
+        "done": "E-Mail ist aktiviert.",
+        "skip": "E-Mail kann warten, aber ohne sie können keine Einladungen verschickt werden."
+      },
+      "invite": {
+        "ask": "Zum Schluss Ihr Team. Laden Sie es ein, und alle erhalten eine E-Mail zum Beitreten.",
+        "askNoMail": "Zum Schluss Ihr Team. E-Mail ist noch nicht aktiviert. Aktivieren Sie sie zuerst, dann können Sie Personen einladen.",
+        "done": "Ihr Team ist eingeladen. Bis zum Beitritt erscheinen die Personen unter Einstellungen, Benutzer als ausstehend.",
+        "skip": "Kein Problem. Sie können jederzeit unter Einstellungen, Benutzer Personen einladen."
+      },
+      "end": "Das war die Einrichtung. Alles Aufgeschobene steht weiter auf der Liste links. Fragen Sie mich unten alles, und ich antworte aus dem, was Sie verbunden haben, mit jeder Quelle zitiert."
+    },
+    "card": {
+      "eyebrow": "Einrichtung",
+      "model": {
+        "question": "Welches KI-Modell soll antworten?",
+        "hint": "Als Nächstes fügen Sie einen Schlüssel ein oder die Adresse eines selbst gehosteten Modells."
+      },
+      "embeddings": {
+        "question": "Welches Embedding-Modell soll die Suche nutzen?",
+        "hint": "Das Standardmodell braucht keinen Schlüssel. Das eines Anbieters schon.",
+        "default": "Standard (vom System bereitgestellt)"
+      },
+      "storage": {
+        "question": "Wo sollen Dateien gespeichert werden?",
+        "hint": "Nach der Einrichtung nicht mehr änderbar.",
+        "local": "Dieser Server (lokal)",
+        "s3": "Amazon S3",
+        "localNote": "Auf diesem Server. Nichts einzurichten",
+        "s3Note": "Ein Bucket in Ihrem AWS-Konto",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+      },
+      "app": {
+        "question": "Welche App soll ich zuerst lesen?",
+        "hint": "Unter Connectors können Sie jederzeit weitere verbinden.",
+        "action": "App auswählen"
+      },
+      "mail": {
+        "question": "Mailserver einrichten?",
+        "hint": "Sie brauchen den SMTP-Server, seinen Port und eine Absenderadresse.",
+        "action": "E-Mail einrichten"
+      },
+      "invite": {
+        "question": "Ihr Team dazuholen?",
+        "hint": "Alle erhalten eine E-Mail mit einem Link zum Beitreten.",
+        "hintNoMail": "E-Mail ist noch nicht aktiviert, daher können noch keine Einladungen verschickt werden.",
+        "action": "Personen einladen"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "Erste Schritte",
+    "complete": "Alles erledigt",
+    "progress": "{{done}} von {{total}} erledigt",
+    "hide": "Erste Schritte ausblenden",
+    "startTour": "Tour starten",
+    "doneSuffix": "Erledigt",
+    "dismiss": "Hinweis schließen",
+    "steps": {
+      "ask": {
+        "label": "Erste Frage stellen",
+        "description": "Fragen Sie in eigenen Worten nach Ihrer Arbeit. Jede Antwort zeigt ihre Quellen."
+      },
+      "connector": {
+        "label": "Ersten Konnektor hinzufügen",
+        "description": "Verbinden Sie eine App Ihres Teams, damit Antworten aus Ihrer eigenen Arbeit kommen."
+      },
+      "askConnector": {
+        "label": "Einen Konnektor direkt fragen",
+        "description": "Nennen Sie mit @ einen Konnektor, dann liest die Antwort nur diese App."
+      },
+      "skill": {
+        "label": "Ersten Skill verwenden",
+        "description": "Ein Skill ist eine gespeicherte Arbeitsweise. Fügen Sie ihn mit / hinzu."
+      },
+      "createProject": {
+        "label": "Projekt erstellen",
+        "description": "Ein Ort für ein Vorhaben, mit Chats, Dateien und Anweisungen beisammen."
+      },
+      "instructions": {
+        "label": "Dateien und Anweisungen hinzufügen",
+        "description": "Jeder Chat im Projekt beginnt damit, sodass Sie denselben Kontext nie zweimal einfügen."
+      },
+      "askProject": {
+        "label": "In einem Projekt fragen",
+        "description": "Antworten nutzen zuerst die Dateien und Anweisungen des Projekts."
+      },
+      "upload": {
+        "label": "Erste Datei hochladen",
+        "description": "Fügen Sie PDFs, Präsentationen und Notizen von außerhalb Ihrer Apps hinzu, damit Antworten sie nutzen können."
+      },
+      "collection": {
+        "label": "Erste Sammlung erstellen",
+        "description": "Bündeln Sie die Dateien zu einem Thema an einem Ort, den Sie aktuell halten."
+      },
+      "askCollection": {
+        "label": "In einer Sammlung fragen",
+        "description": "Richten Sie eine Frage an eine Sammlung, und die Antwort nutzt nur diese Dateien."
+      },
+      "createAgent": {
+        "label": "Ersten Agenten erstellen",
+        "description": "Beschreiben Sie eine wiederkehrende Aufgabe und richten Sie einen Agenten dafür ein."
+      },
+      "callAgent": {
+        "label": "Ihren Agenten fragen",
+        "description": "Geben Sie Ihrem Agenten in einem Chat eine Aufgabe."
+      },
+      "approveAction": {
+        "label": "Erste Aktion freigeben",
+        "description": "Er fragt, bevor er handelt, sodass Sie genau sehen, was er tun will."
+      },
+      "createSchedule": {
+        "label": "Ersten Zeitplan anlegen",
+        "description": "Wählen Sie eine Aufgabe, die von selbst läuft, täglich oder zu einer Zeit Ihrer Wahl."
+      },
+      "runSchedule": {
+        "label": "Einmal ausführen",
+        "description": "Testen Sie Ihren Zeitplan jetzt, statt auf seine Zeit zu warten."
+      }
+    },
+    "guides": {
+      "ask": "Fragen Sie alles zu Ihrer Arbeit.\nDie Antwort zeigt ihre Quellen.",
+      "connector": "Wählen Sie eine App Ihres Teams, um sie zu verbinden.",
+      "askConnector": "Geben Sie @ ein und wählen Sie einen Konnektor, um ihn direkt zu fragen.",
+      "skill": "Geben Sie / ein und wählen Sie einen Skill für Ihre Frage.",
+      "createProject": "Klicken Sie auf Neues Projekt, um eines anzulegen.",
+      "instructions": "Fügen Sie hier Dateien hinzu und schreiben Sie Anweisungen. Hinzugefügte Sammlungen und Connectors werden ebenfalls genutzt.",
+      "askProject": "Fragen Sie hier. Antworten gehen von den Dateien und Anweisungen dieses Projekts aus.",
+      "upload": "Laden Sie über Neu eine Datei in diese Sammlung hoch.",
+      "collection": "Legen Sie über + eine Sammlung zu einem Thema an.",
+      "askCollection": "Tippen Sie @ und wählen Sie eine Sammlung. Die Antwort nutzt nur deren Dateien.",
+      "createAgent": "Klicken Sie auf Neuer Agent, um einen einzurichten.",
+      "callAgent": "Öffnen Sie einen Ihrer Agenten und fragen Sie ihn etwas.",
+      "createProjectName": "Benennen Sie Ihr Projekt und sagen Sie, wofür es ist.",
+      "openProject": "Öffnen Sie ein Projekt, um Dateien und Anweisungen hinzuzufügen.",
+      "createFirst": "Beginnen Sie mit Neues Projekt.",
+      "createAgentFirst": "Erstellen Sie zuerst über Neuer Agent einen Agenten.",
+      "openProjectAsk": "Öffnen Sie Ihr Projekt, um darin zu fragen.",
+      "openCollection": "Öffnen Sie zuerst eine Sammlung und laden Sie dann über Neu eine Datei hoch.",
+      "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
+      "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
+      "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+    },
+    "back": "Zurück",
+    "goals": {
+      "answers": "Antworten aus Ihrer Arbeit erhalten",
+      "projects": "In Projekten arbeiten",
+      "knowledge": "Wissensbasis einrichten",
+      "agents": "Agenten erstellen",
+      "automate": "Eine Routineaufgabe automatisieren"
+    },
+    "completeHint": "Sie kennen sich jetzt aus.",
+    "open": "Öffnen: {{step}}"
+  },
+  "updateNotice": {
+    "available": "PipesHub {{latest}} ist verfügbar. Sie verwenden {{current}}.",
+    "whatsNew": "Neuerungen",
+    "howToUpgrade": "So aktualisieren Sie",
+    "hideSteps": "Schritte ausblenden",
+    "comparePlans": "Pläne vergleichen",
+    "composeSteps": "Sichern Sie zuerst Ihre Daten. Führen Sie dann im Ordner mit install.sh aus:",
+    "copy": "Kopieren",
+    "copied": "Kopiert",
+    "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
+    "dismiss": "Schließen",
+    "upgradeNow": "Jetzt aktualisieren",
+    "confirmUpgrade": "PipesHub startet während des Upgrades neu und ist einige Minuten nicht erreichbar.",
+    "confirm": "Auf {{latest}} aktualisieren",
+    "cancel": "Abbrechen",
+    "requested": "Upgrade auf {{latest}} angefordert. Warten auf den Upgrade-Helfer auf dem Server…",
+    "upgrading": "Upgrade auf {{latest}} läuft. PipesHub startet in wenigen Minuten neu, und diese Seite verbindet sich von selbst wieder.",
+    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Lesen Sie .pipeshub-upgrade.log im Installationsordner, bevor Sie zurückkehren: Dort stehen die zuvor laufende Version und der Fehler.",
+    "upgradeRefused": "Der Upgrade-Helfer auf dem Server hat das Upgrade auf {{latest}} abgelehnt.",
+    "requestFailed": "Das Upgrade konnte nicht angefordert werden. Versuchen Sie es erneut, oder führen Sie stattdessen den Upgrade-Befehl aus."
   }
 }

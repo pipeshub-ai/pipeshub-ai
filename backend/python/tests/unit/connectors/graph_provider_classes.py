@@ -17,7 +17,7 @@ A method added to the interface fails `test_every_provider_method_is_classified`
 
 READS = frozenset("""
     explorer_collection_counts explorer_edge_counts explorer_find_nodes explorer_neighbours
-    kh_pages_read_grants kh_refresh_plans kh_warm_classes
+    kh_pages_read_grants kh_refresh_plans kh_warm_classes kh_warm_flat_reads
     get_records_without_grants get_unseen_records_to_keep plan_nodes_missed_by_full_sync
     keys_with_edges edge_neighbors list_node_collections collect_connector_entities
     kh_refresh_plans
@@ -38,7 +38,7 @@ READS = frozenset("""
     find_slack_burst_record_by_ts get_slack_message_records_in_span find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
     get_accessible_containers get_accessible_virtual_record_ids get_account_type get_address_links_batch get_agent
     get_all_agent_templates get_all_agents
-    get_agents_by_model_key get_agents_by_web_search_provider get_all_documents get_all_orgs get_app_creator_user
+    get_agents_by_model_key get_agents_by_web_search_provider get_agents_using_mcp_instance get_all_documents get_all_orgs get_app_creator_user
     get_app_needing_vector_membership_backfill get_app_role_by_external_id get_app_user_by_email get_app_user_links get_app_users
     get_artifact_detail get_child_record_ids_by_relation_type get_connector_instances_with_filters get_connector_stats
     get_departments get_descendant_virtual_record_ids get_document get_linked_document_ids get_documents_by_status get_documents_paginated
@@ -82,7 +82,7 @@ READS = frozenset("""
     deterministic_edge_key transaction_memory_cap transaction_timeout_seconds
     get_record_group_organization get_record_organizations get_record_people get_records_people_summary
     get_person_nodes get_record_query_candidates get_recent_record_keys get_record_query_rows get_role_carriers serves
-    list_sync_points list_trashed_records list_user_knowledge_bases opens_explicit_transaction page_record_ids_by_type query_named_entities
+    list_sync_points list_trashed_records list_user_knowledge_bases max_edge_generation opens_explicit_transaction page_record_ids_by_type query_named_entities
     resolve_named_entity_redirects search_nodes_by_field_terms stage_state_org_for_virtual_record validate_folder_exists_in_kb validate_folder_for_upload
     validate_folder_in_kb
     get_records_by_external_ids get_records_by_connector_external_ids get_user_team_roles
@@ -118,7 +118,7 @@ HARMLESS = frozenset("""
     stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale stage_states_unheld_revisions
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
-    upsert_person_by_email upsert_person_by_source_key upsert_sync_point
+    upsert_person_by_email upsert_person_by_source_key upsert_sync_point create_sync_point_if_absent
     remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 
@@ -133,7 +133,7 @@ STRUCTURAL = frozenset("""
     delete_nodes_and_edges delete_parent_child_edge_to_record delete_record delete_record_by_external_id
     delete_records_and_relations delete_records_recursive delete_single_record drop_redundant_group_edges link_record_to_group
     migrate_legacy_kb_to_app migrate_legacy_relation_edge purge_trash_kept_record_groups purge_trashed_records
-    remove_grants_on_records_owned_by remove_unlinked_user_access_to_connector remove_user_access_to_connector
+    remove_grants_on_records_owned_by remove_user_access_to_connector
     remove_user_access_to_record replace_edges_to
     replace_record_permissions restore_records
     soft_delete_records split_link_edges take_back_kept_record_group unlink_nodes_missed_by_full_sync update_edge

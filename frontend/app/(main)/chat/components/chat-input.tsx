@@ -106,6 +106,7 @@ import { BuiltinResultRows } from '@/chat/components/message-area/builtin-result
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
+import { shouldQueueSend } from '@/chat/utils/queued-send';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
@@ -1792,7 +1793,8 @@ export function ChatInput({
     // While the answer runs, a question can still join the queue; a regenerate or edit cannot.
     const runHolds = Boolean(liveSlot?.isStreaming && !liveSlot.stopping);
     if ((runHolds && !sendDuringRun && !(queueDuringRun && !activeMessageAction)) || isUniversalAgentLoading) return;
-    if (liveSlot?.remoteRunInProgress) {
+    // A run another person started holds the chat too (its record says in progress): a question then waits in the queue.
+    if (liveSlot?.remoteRunInProgress && !(queueDuringRun && !activeMessageAction && shouldQueueSend(liveSlot))) {
       showRemoteRunInProgressToast();
       return;
     }
@@ -2604,11 +2606,13 @@ export function ChatInput({
         ? t('chat.voiceSttLoading', {
             defaultValue: 'Checking speech capabilities…',
           })
-        : !isSpeechSupported
-          ? t('chat.voiceInputNotSupported')
-          : isListening
-            ? t('chat.listening')
-            : t('chat.micTooltip');
+        : speechUnavailableReason === 'stt-check-failed'
+          ? t('chat.voiceSttCheckFailed')
+          : !isSpeechSupported
+            ? t('chat.voiceInputNotSupported')
+            : isListening
+              ? t('chat.listening')
+              : t('chat.micTooltip');
   const isSpeechButtonDisabled = isRegenerateMode || !isSpeechSupported;
 
   // Compact toolbar: collapse secondary controls when the input box is narrow

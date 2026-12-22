@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -122,8 +122,8 @@ vi.mock('@/chat/utils/fetch-models-for-context', () => ({
 }));
 
 vi.mock('@/app/components/file-preview', () => ({
-  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string }; onClose: () => void }) => (
-    <aside aria-label="Preview panel">
+  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string; rangeSource?: unknown }; onClose: () => void }) => (
+    <aside aria-label="Preview panel" data-range-read={file.rangeSource ? 'yes' : 'no'}>
       {file.name}
       <button type="button" onClick={onClose}>Close preview</button>
     </aside>
@@ -181,6 +181,22 @@ vi.mock('@/chat/project-api', () => ({
 }));
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
+
+// The setup chat has its own tests; here only where the page puts it.
+let setupChatVisible = false;
+vi.mock('../setup-chat/use-setup-chat', () => ({
+  useSetupChat: () => ({
+    visible: setupChatVisible,
+    current: 'model',
+    lines: [],
+    mailDone: false,
+    close: vi.fn(),
+    skip: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
+vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
 
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
@@ -320,6 +336,7 @@ beforeEach(() => {
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
+  setupChatVisible = false;
   window.history.replaceState(null, '', '/chat/');
   fetchConversations.mockResolvedValue({ conversations: [], pagination: PAGINATION });
   fetchModelsForContext.mockResolvedValue(undefined);
@@ -360,6 +377,43 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
+    setupChatVisible = true;
+    renderPage();
+    expect(screen.getByText('Setup conversation')).toBeTruthy();
+    expect(screen.getByText('Setup step card')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a project chat keeps its own new-chat view, without the setup chat', () => {
+    setupChatVisible = true;
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    renderPage('projectId=p1');
+    expect(screen.queryByText('Setup conversation')).toBeNull();
+    expect(screen.queryByText('Setup step card')).toBeNull();
+  });
+
+  it('tells a member what they can ask on their first new chat only; an admin never gets that line', () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const base = { firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test', avatarUrl: null, hasLoggedIn: true };
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:member-1');
+    useUserStore.setState({ profile: { ...base, userId: 'member-1', isAdmin: false } });
+    renderPage();
+    expect(screen.getByText(member)).toBeTruthy();
+    cleanup();
+
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    cleanup();
+
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:admin-1');
+    useUserStore.setState({ profile: { ...base, userId: 'admin-1', isAdmin: true } });
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {
@@ -1663,6 +1717,65 @@ describe('Chat page — agent chats', () => {
     });
   });
 
+  describe('New chat from a read-only shared agent chat', () => {
+    const CHAT = 'agentId=agent-7&conversationId=conv-1';
+
+    async function openSharedChat() {
+      fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false, access: accessView('read') }));
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      renderPage(CHAT);
+      expect(await screen.findByText('You get 25 days a year.')).toBeTruthy();
+      await waitFor(() => expect(getAgent).toHaveBeenCalledWith('agent-7', { quiet: true }));
+      return screen.findByTestId('shared-read-only-note');
+    }
+
+    it('opens a plain new chat when the reader cannot open the agent, from the note and from ⌘N', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      // The server answers 404 for an agent that is not the reader's to open.
+      getAgent.mockRejectedValue(httpFailure(404));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+      expect(window.location.search).toBe('');
+
+      // The same page reached by the shortcut: the address still names the refused agent.
+      window.history.replaceState(null, '', `/chat/?${CHAT}`);
+      ctrl('n');
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it('treats a 403 for the agent the same way', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(403));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/');
+    });
+
+    it("keeps the agent's new chat when the reader can open the agent", async () => {
+      getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
+      const note = await openSharedChat();
+      expect(await screen.findByText('Support Bot')).toBeTruthy();
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+
+    it("keeps the agent's new chat when reading the agent failed for a server error", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      getAgent.mockRejectedValue(httpFailure(500));
+      const note = await openSharedChat();
+      await waitFor(() => expect(useChatStore.getState().agentContextDisplayName).toBeNull());
+
+      fireEvent.click(within(note).getByRole('button', { name: 'New chat' }));
+      expect(routerReplace).toHaveBeenLastCalledWith('/chat/?agentId=agent-7');
+    });
+  });
+
   it('keeps the agent name and menu on a shared agent chat whose agent the user can open', async () => {
     getAgent.mockResolvedValue({ agent: { name: 'Support Bot', toolsets: [] }, toolFullNames: [] });
     fetchAgentConversation.mockResolvedValue(conversationDetail({ isOwner: false }));
@@ -1777,7 +1890,44 @@ describe('Chat page — projects and previews', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // It slides out before it goes.
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).textContent).toContain('handbook.pdf');
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
+  });
+
+  it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // Inside the docked pane's slide-out: the Close has destroyed the range source the docked viewer would read.
+    act(() => useChatStore.getState().clearPreview());
+
+    expect(screen.queryByLabelText('Fullscreen preview')).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+  });
+
+  it('moving a range-read file to fullscreen leaves one viewer: the docked panel goes in the same render', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).getAttribute('data-range-read')).toBe('yes');
+
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // No waiting for the slide-out: two viewers would share the file's one byte-range connection.
+    expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('big.pdf');
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
   });
 
   it('shows the fullscreen preview when asked for it', () => {

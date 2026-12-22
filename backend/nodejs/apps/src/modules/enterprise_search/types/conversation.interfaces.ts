@@ -121,6 +121,11 @@ export interface IAppliedFilters {
   recordsExact?: IAppliedFilterNode[];
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
+  /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
+  createdAfter?: string;
+  createdBefore?: string;
+  modifiedAfter?: string;
+  modifiedBefore?: string;
 }
 
 export interface IChatAttachmentRef {
@@ -351,6 +356,8 @@ export interface IMessage {
   notFound?: NotFoundView;
   /** R32REPO-FU-1: what the run tried and could not do; the web app words it, the content starts with its `line`. */
   limits?: CouldNotDoView;
+  /** The answer used a deleted record and was removed whole (`rowWithoutRecords`): the web app words it. */
+  sourceRemoved?: true;
   /**
    * A durable run's answer: the turn's confidentiality label (P2.5a). Never
    * read unless selected by name (it names sources a reader may not see).
@@ -513,6 +520,9 @@ export interface IChatSession {
   isPinned?: boolean;
   /** Hidden from history. Default false; old rows without the field read as false. */
   isTemporary?: boolean;
+  memoryOn?: boolean;
+  /** Bumped by a copy of this conversation in its transaction (MongoDB); nothing reads it. */
+  copyFence?: number;
   expiresAt?: Date;
   activeRunId?: string;
   tags?: Types.ObjectId[];
@@ -624,6 +634,8 @@ export interface IChatSessionMessage extends IMessage {
   seq: number;
   /** The session `rev` the row was last written at; absent on rows older than stamping. */
   changeRev?: number;
+  /** Moves on every write of the row's text; absent on a row never rewritten. Not selected by default. */
+  contentRev?: number;
   /** Set on a removed row, which stays only as an emptied marker. */
   removedAt?: Date;
   removedBy?: Types.ObjectId;

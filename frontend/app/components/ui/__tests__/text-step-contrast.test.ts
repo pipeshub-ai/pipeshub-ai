@@ -84,7 +84,7 @@ const EXEMPT: readonly Exempt[] = [
   { file: 'app/globals.css', line: '--text-field-focus-color: var(--gray-9)', why: 'line, fill or focus ring: no text' },
   { file: 'app/globals.css', line: 'color-mix(in srgb, var(--gray-9) 18%, transparent)', why: 'line, fill or focus ring: no text' },
   { file: 'app/components/upload-progress-tracker.tsx', line: "borderTopColor: 'var(--slate-10)'", why: 'line, fill or focus ring: no text' },
-  { file: 'app/(main)/workspace/general/data-collection.tsx', line: "backgroundColor: 'var(--slate-9)'", why: 'line, fill or focus ring: no text' },
+  { file: 'app/(main)/workspace/general/data-collection/use-general-data-collection.tsx', line: "backgroundColor: 'var(--slate-9)'", why: 'line, fill or focus ring: no text' },
   {
     file: 'app/(main)/chat/components/message-area/message-bubble.tsx',
     line: "backgroundColor: 'var(--slate-9)'",
@@ -151,6 +151,12 @@ const EXEMPT: readonly Exempt[] = [
   {
     file: 'app/(main)/chat/components/message-area/message-actions.tsx',
     line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
+    why: 'text on a solid fill',
+  },
+  { file: 'app/(main)/components/getting-started/guide.tsx', line: "color: 'var(--gray-1)',", why: 'text on a solid fill' },
+  {
+    file: 'app/(main)/components/getting-started/guide.tsx',
+    line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
     why: 'text on a solid fill',
   },
   { file: 'app/components/ui/segmented-tabs.tsx', line: "color: item.disabled ? 'var(--gray-7)'", why: 'disabled control' },
@@ -309,6 +315,8 @@ describe('text colours across the classic UI', () => {
   it('TEXTSTEP-3: every exemption still names a use, so none outlives the code it was written for', () => {
     const used = new Set(USES.map((use) => use.exempt).filter((at): at is number => at !== null));
     expect(EXEMPT.filter((_, at) => !used.has(at))).toEqual([]);
+    // The tour bubble's two exemptions cover one line each: a second match there would be let through unread.
+    expect(USES.filter((use) => use.exempt !== null && EXEMPT[use.exempt].file.endsWith('getting-started/guide.tsx'))).toHaveLength(2);
   });
 
   it("TEXTSTEP-4: Radix's own surface and classic placeholders are gray-a10, and globals.css raises them to gray-a11", () => {

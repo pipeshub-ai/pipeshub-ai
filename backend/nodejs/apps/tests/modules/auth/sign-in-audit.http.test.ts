@@ -295,6 +295,8 @@ describe('auth audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     records = [];
     otpCodes = [];
     steps = [['password', 'otp', 'google', 'microsoft']];

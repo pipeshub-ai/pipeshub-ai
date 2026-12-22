@@ -4,6 +4,7 @@ import type { SessionRoleLookup } from '../../../agent-harness/ports/session-rol
 import { z, ZodRawShape } from 'zod';
 import { AuthenticatedUserRequest } from '../../../../libs/middlewares/types';
 import { Logger } from '../../../../libs/services/logger.service';
+import type { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
 import { CallerIdentity } from '../../../../libs/types/caller-identity';
 import { IUserDirectory } from '../../../user_management/services/user-directory.service';
 import { AppConfig } from '../../../tokens_manager/config/config';
@@ -26,6 +27,7 @@ import { schemaExtensions } from '../../../../edition-schemas';
 import { defaultListSelect } from '../../schema/schema-extensions';
 import type { EditionSessionUpdate } from '../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../libs/repositories/uow';
+import { tellSharedUsersOnceDeleted } from './sharing/shared-chat-notices';
 
 /** What the AI backend is told about one earlier tool call. */
 export interface PreviousToolResult {
@@ -40,8 +42,15 @@ export interface PreviousToolResult {
 
 /** How stored conversations are shown. */
 export interface ConversationViewExtension {
-  /** The title a list row or detail shows for a stored title. */
-  displayTitle(title: string | undefined): string | undefined;
+  /**
+   * The title a list row or detail shows for a stored title; with the conversation and who reads it, as that reader
+   * may see it (none: the reader's app shows its untitled name).
+   */
+  displayTitle(
+    title: string | undefined,
+    conversation?: object,
+    viewerId?: string,
+  ): string | undefined;
   /**
    * One stored message as `viewerId` may see it; left out, as anyone may. `ownerId` is its conversation's owner, whose
    * turn a row that names no sender is.
@@ -216,6 +225,8 @@ export interface ConversationEventsExtension {
     grant: ConversationAccessGrant,
     tx?: Tx,
   ): Promise<void>;
+  /** After a person renamed it, with the title they typed; the rename is saved whether this fails or not. */
+  conversationRenamed(req: AuthenticatedUserRequest): Promise<void>;
   /** After the fork commits; the caller does not wait on it. Fire and forget; never throws. */
   conversationForked(
     req: AuthenticatedUserRequest,
@@ -325,7 +336,18 @@ export interface ConversationRouteExtension {
    * conversation's direct shares (a team's role, say); undefined (the default) reads the stored shares.
    */
   sessionRoles(container: Container): SessionRoleLookup | undefined;
+  /**
+   * Reads the org's AI model settings for the chat and agent sends, when the build reads them other than
+   * from the org's own stored key; undefined (the default) reads the stored key.
+   */
+  aiModelsReader(): AiModelsReader | undefined;
 }
+
+/** `orgId` is the caller's org from `req.user`, for a request that reached the route with no org bound. */
+export type AiModelsReader = (
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+  orgId?: string,
+) => Promise<{ readonly llm?: unknown } | null>;
 
 /**
  * The conversation module's extension points, one object per area. The defaults are the
@@ -429,7 +451,11 @@ const defaults = (): ConversationExtensions => ({
   history: { toolResult: () => undefined },
   events: {
     turnCompleted: () => Promise.resolve(),
-    conversationDeleted: () => Promise.resolve(),
+    conversationDeleted: (req, grant) => {
+      tellSharedUsersOnceDeleted(req, grant.session);
+      return Promise.resolve();
+    },
+    conversationRenamed: () => Promise.resolve(),
     conversationForked: () => Promise.resolve(),
   },
   acl: {
@@ -453,6 +479,7 @@ const defaults = (): ConversationExtensions => ({
     mountNotificationRoutes: () => undefined,
     createAgent: () => undefined,
     sessionRoles: () => undefined,
+    aiModelsReader: () => undefined,
   },
   projects: { settings: () => undefined },
   lifecycle: {
@@ -466,6 +493,18 @@ let current: ConversationExtensions | undefined;
 export function conversationExtensions(): ConversationExtensions {
   current ??= defaults();
   return current;
+}
+
+/**
+ * Whether the stream relay forwards a custom AI-backend event the shared list does not name: one the turn extension
+ * stores as a card, or one its client acts on.
+ */
+export function extensionRelays(eventName: string): boolean {
+  const { turns } = conversationExtensions();
+  return (
+    turns.toolCardFor(eventName) !== undefined ||
+    turns.relayedCustomEvents.has(eventName)
+  );
 }
 
 /** Replaces the given areas; `undefined` restores every default. */

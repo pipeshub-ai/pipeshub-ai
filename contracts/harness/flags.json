@@ -946,7 +946,7 @@
           "backend/python/app/harness/telemetry.py"
         ],
         "node": [
-          "backend/nodejs/apps/src/modules/agent-harness/adapters/telemetry/otlp-http-tracer.ts"
+          "backend/nodejs/apps/src/modules/agent-harness/adapters/observability/otlp-http-tracer.ts"
         ]
       },
       "shipped": {
@@ -2423,6 +2423,11 @@
       "name": "SANDBOX_WITHHOLD_RUNTIMES",
       "kind": "env",
       "reason": "operator: a Docker runtime the sandbox broker must not offer (runsc)"
+    },
+    {
+      "name": "SANDBOX_RUNSC_RELEASE",
+      "kind": "env",
+      "reason": "operator, written by install.sh: the Docker daemon's runsc release (YYYYMMDD.N), which Docker does not report; the sandbox broker reports it and engines refuse a gVisor below the release floor or of an unknown release (policy/release.json engineIsolation.gvisor)"
     },
     {
       "name": "SANDBOX_MAX_PER_ORG",
