@@ -19,6 +19,7 @@ from app.services.janitor.tasks.conversation_record_redaction import (
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
+from tests.support.config_double import bridge_cas
 from tests.unit.services.janitor.support import NOW, FakeGraph, make_ctx
 
 if TYPE_CHECKING:
@@ -105,7 +106,7 @@ def _config(intents: dict[str, Any] | None = None) -> AsyncMock:
     config.delete_config.side_effect = lambda key: held.pop(key, None) is not None
     config.set_config.side_effect = lambda key, value, **_k: held.__setitem__(key, value) or True
     config.held = held
-    return config
+    return bridge_cas(config)
 
 
 def _graph(*live: str, orgs: list[str] | None = None) -> Graph:

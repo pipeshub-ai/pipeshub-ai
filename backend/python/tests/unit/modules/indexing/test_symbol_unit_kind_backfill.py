@@ -14,6 +14,7 @@ from app.modules.indexing.symbol_unit_kind_backfill import (
 )
 from app.services.vector_db.const.const import UNIT_KIND_FIELD
 from app.services.vector_db.symbol_unit_kind import MARKER_KEY, POSITION_KEY
+from tests.support.config_double import bridge_cas
 from tests.support.log_capture import assert_text_free, failure_line
 
 LOG = logging.getLogger("test.symbol_unit_kind")
@@ -72,6 +73,7 @@ def _config() -> tuple[MagicMock, dict]:
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: store.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: store.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     return service, store
 
 
@@ -310,6 +312,7 @@ async def test_the_loop_marks_when_done_and_returns_and_does_nothing_once_marked
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -336,6 +339,7 @@ async def test_a_replica_without_the_lease_waits_and_a_failed_pass_leaves_no_mar
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -364,6 +368,7 @@ async def test_a_lease_lost_during_a_pass_is_a_warning_that_says_the_next_pass_r
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.loop")
     container = MagicMock()
     container.config_service = lambda: service
@@ -397,6 +402,7 @@ async def test_a_failed_pass_is_one_classified_failure_line_without_the_error_te
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.failed_pass")
     container = MagicMock()
     container.config_service = lambda: service
@@ -487,6 +493,7 @@ async def test_a_pass_held_back_by_unreadable_records_logs_their_count_and_first
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     log = logging.getLogger("test.symbol_unit_kind.held")
     container = MagicMock()
     container.config_service = lambda: service
@@ -556,6 +563,7 @@ async def test_the_marker_is_not_set_when_a_collection_joined_while_the_pass_ran
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -598,6 +606,7 @@ async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_f
     service = MagicMock()
     service.get_config = AsyncMock(side_effect=lambda key, default=None, **_: config.get(key, default))
     service.set_config = AsyncMock(side_effect=lambda key, value, **_: config.__setitem__(key, value) or True)
+    bridge_cas(service)  # update_config reads and writes through the two above
     container = MagicMock()
     container.config_service = lambda: service
     container.logger = lambda: LOG
@@ -622,18 +631,36 @@ async def test_a_failed_pass_releases_the_lease_so_the_next_pass_does_not_wait_f
 
 async def test_a_saved_position_that_cannot_be_read_is_logged_and_the_pass_starts_from_the_first_org(caplog: pytest.LogCaptureFixture) -> None:
     graph = _graph({"o1": [_rec("a", "va")], "o2": [_rec("b", "vb")]})
-    db, (config, _) = _vector_db(), _config()
+    db, (config, store) = _vector_db(), _config()
+    failed: list[str] = []
 
     async def get_config(key: str, default: object = None, **_: object) -> object:
-        if key == POSITION_KEY:
+        if key == POSITION_KEY and not failed:      # the store comes back before the first position is saved
+            failed.append(key)
             raise RuntimeError("store down")
-        return default
+        return store.get(key, default)
 
     config.get_config = AsyncMock(side_effect=get_config)
     with caplog.at_level(logging.WARNING, logger=LOG.name):
         assert await _run(graph, db, config, ["c"]) == 2
     assert {o for o, _, _ in graph.pages} == {"o1", "o2"}, "it starts again from the first org"
     failure_line(caplog.records, "symbol_unit_kind_backfill.position_unreadable", "internal", logging.WARNING, "store down")
+
+
+async def test_a_saved_position_that_stays_unreadable_is_not_overwritten() -> None:
+    """The position is saved through update_config: a stored value that cannot be read is never replaced unseen."""
+    graph = _graph({"o1": [_rec("a", "va")]})
+    db, (config, _) = _vector_db(), _config()
+
+    async def get_config(key: str, default: object = None, **_: object) -> object:
+        if key == POSITION_KEY:
+            raise ConnectionError("store down")
+        return default
+
+    config.get_config = AsyncMock(side_effect=get_config)
+    with pytest.raises(ConnectionError):
+        await _run(graph, db, config, ["c"])
+    config.set_config.assert_not_awaited()
 
 
 async def test_a_page_whose_update_left_a_point_unmarked_is_not_passed_and_no_marker_follows() -> None:

@@ -26,6 +26,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     PERSONAL_CAP_CHECK_FAILED,
     PersonalConnectorCapUnavailableError,
 )
+from tests.support.config_double import bridge_cas
 
 _ROUTER = "app.connectors.api.router"
 
@@ -248,6 +249,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -301,6 +303,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=existing_configs)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -351,6 +354,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=existing_configs)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -393,6 +397,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value="not-a-list")
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -434,6 +439,7 @@ class TestPreValidateOAuthConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -478,6 +484,7 @@ class TestPreValidateOAuthConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -630,6 +637,7 @@ class TestStoreInitialConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -673,6 +681,7 @@ class TestStoreInitialConfig:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(return_value=[])
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -715,6 +724,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         # Mock get_config to return existing OAuth config for validation
         config_service.get_config = AsyncMock(return_value=[
             {"_id": "test-oauth-123", "orgId": "org-1", "name": "Test OAuth App"}
@@ -751,6 +761,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -804,6 +815,7 @@ class TestStoreInitialConfig:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -871,6 +883,7 @@ class TestSuccessResponse:
         registry = _default_registry()
         config_service = AsyncMock()
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,
@@ -946,6 +959,7 @@ class TestOAuthBodyLevelConfigId:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=get_config)
         config_service.set_config = AsyncMock(side_effect=set_config)
+        bridge_cas(config_service)
         req = _mock_request(
             body=body,
             is_admin=True,

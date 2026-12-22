@@ -1,12 +1,12 @@
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
-import { EncryptionService } from '../../../libs/encryptor/encryptor';
-import { loadConfigurationManagerConfig } from '../config/config';
 import { configPaths } from '../paths/paths';
 import {
   PLATFORM_FEATURE_FLAGS,
   PlatformFeatureFlagDef,
 } from '../constants/constants';
 import { KB_UPLOAD_LIMITS } from '../../knowledge_base/constants/kb.constants';
+import { decodeStored, updateConfig } from '../../../libs/secrets/updateConfig';
+import { configCipher } from '../../../libs/secrets/configCipher';
 import { EDITION_PLATFORM_FEATURE_FLAGS } from '../../../edition';
 import { Logger } from '../../../libs/services/logger.service';
 import {
@@ -18,12 +18,16 @@ import {
   readFlagState,
 } from './flag-overrides';
 import { GENERATION_KEY, nextGeneration } from './artifactRollout';
-import { safeCause } from '../../../libs/errors/backend-error';
 import {
   DataRetention,
   DataRetentionDisplay,
   resolveDataRetentionForDisplay,
 } from '../../../libs/janitor/data-retention';
+import {
+  ConfigConflict,
+  SecretUnavailable,
+} from '../../../libs/errors/encryption.errors';
+import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 
 const logger = Logger.getInstance({
   service: 'PlatformSettingsUtil',
@@ -70,32 +74,56 @@ const parseAgentHarnessSettings = (
   };
 };
 
-/** A stored settings value decrypted; `{}` when none was saved or it cannot be read. */
+/**
+ * A stored settings value decrypted; `{}` when none was saved. One that is stored but cannot be read raises
+ * SecretUnavailable (503): answering the defaults instead would turn back on a feature the admin turned off.
+ */
 function decodeStoredPlatformSettings(
   encrypted: string | null,
 ): Record<string, unknown> {
   if (!encrypted) return {};
-  const configManagerConfig = loadConfigurationManagerConfig();
+  const key = configPaths.platform.settings;
+  const stored = decodeStored<unknown>(key, encrypted, configCipher());
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
+    throw new SecretUnavailable('unknown_format', key);
+  }
+  return stored as Record<string, unknown>;
+}
+
+/**
+ * The settings a save merges into, with the bytes read. Under an explicit replacement (an admin session's
+ * `replaceUnreadable`, see libs/secrets/replaceUnreadable.ts) settings that cannot be read are taken as absent
+ * (`replacing`), so the save starts from the request alone. Any other unreadable value still raises (503).
+ */
+async function readPlatformSettingsForSave(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<{
+  stored: Record<string, unknown>;
+  raw: string | null;
+  replacing: boolean;
+}> {
+  const raw = await keyValueStoreService.get<string>(
+    configPaths.platform.settings,
+  );
   try {
-    const decrypted = EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encrypted);
-    const stored: unknown = JSON.parse(decrypted);
-    return stored !== null &&
-      typeof stored === 'object' &&
-      !Array.isArray(stored)
-      ? (stored as Record<string, unknown>)
-      : {};
-  } catch (e) {
-    logger.warn('Failed to decrypt/parse platform settings; using defaults', {
-      error: safeCause(e),
-    });
-    return {};
+    return { stored: decodeStoredPlatformSettings(raw), raw, replacing: false };
+  } catch (error) {
+    if (!(error instanceof SecretUnavailable) || !currentReplaceGrant())
+      throw error;
+    return { stored: {}, raw: null, replacing: true };
   }
 }
 
-/** The settings document as stored (decrypted); `{}` when none was saved or it cannot be read. */
+/** The settings a save starts from (see readPlatformSettingsForSave). */
+export async function getPlatformSettingsForSave(
+  keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
+): Promise<PlatformSettings> {
+  return platformSettingsOf(
+    (await readPlatformSettingsForSave(keyValueStoreService)).stored,
+  );
+}
+
+/** The settings document as stored (decrypted); `{}` when none was saved. An unreadable one raises. */
 export async function readStoredPlatformSettings(
   keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
 ): Promise<Record<string, unknown>> {
@@ -143,18 +171,16 @@ export async function getPlatformSettingsFromStore(
 export async function readStoredAiModelsConfig(
   keyValueStoreService: Pick<KeyValueStoreService, 'get'>,
 ): Promise<Record<string, unknown> | null> {
-  const configManagerConfig = loadConfigurationManagerConfig();
   const encryptedAIConfig = await keyValueStoreService.get<string>(
     configPaths.aiModels,
   );
   if (!encryptedAIConfig) {
     return null;
   }
-  return JSON.parse(
-    EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).decrypt(encryptedAIConfig),
+  return decodeStored<Record<string, unknown>>(
+    configPaths.aiModels,
+    encryptedAIConfig,
+    configCipher(),
   );
 }
 
@@ -259,8 +285,8 @@ export async function savePlatformSettings(
 ): Promise<PlatformSettings> {
   const key = configPaths.platform.settings;
   for (let attempt = 1; attempt <= MAX_SETTINGS_SAVE_ATTEMPTS; attempt += 1) {
-    const raw = await keyValueStoreService.get<string>(key);
-    const stored = decodeStoredPlatformSettings(raw);
+    const { stored, raw, replacing } =
+      await readPlatformSettingsForSave(keyValueStoreService);
     const current = platformSettingsOf(stored);
     const stale = staleChoices(current, save);
     if (stale.length > 0) throw new PlatformSettingsChanged(stale);
@@ -294,11 +320,22 @@ export async function savePlatformSettings(
       current.featureFlags,
       platformSettingsOf(next).featureFlags,
     );
-    const configManagerConfig = loadConfigurationManagerConfig();
-    const encrypted = EncryptionService.getInstance(
-      configManagerConfig.algorithm,
-      configManagerConfig.secretKey,
-    ).encrypt(JSON.stringify(next));
+    if (replacing) {
+      // updateConfig checks the grant, swaps against the unreadable bytes once and audits it; a value someone saved
+      // meanwhile is theirs, a 409.
+      await updateConfig<Record<string, unknown>>(
+        keyValueStoreService,
+        configCipher(),
+        key,
+        (saved) => {
+          if (saved !== null) throw new ConfigConflict(key);
+          return next;
+        },
+        { maxAttempts: 1 },
+      );
+      return platformSettingsOf(next);
+    }
+    const encrypted = configCipher().encrypt(JSON.stringify(next));
     if (await keyValueStoreService.compareAndSet<string>(key, raw, encrypted)) {
       return platformSettingsOf(next);
     }
