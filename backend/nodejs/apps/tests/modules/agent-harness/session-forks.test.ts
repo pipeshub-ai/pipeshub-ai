@@ -184,6 +184,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
         title: conversation.title,
         modelInfo: { modelName: 'm' },
         ...(conversation.durable === true ? { durable: true } : {}),
+        ...(conversation.memoryOff === true ? { memoryOff: true as const } : {}),
         deleted: false,
         messages: conversation.messages.map((m) => ({
           messageType: m.messageType,
@@ -197,6 +198,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
       });
       return Promise.resolve(sessionId);
     },
+    memoryOff: (sessionId) => Promise.resolve(store.conversations.get(sessionId)?.memoryOff === true),
     unshare: (sessionId, userId) => {
       const conversation = store.conversations.get(sessionId)!;
       conversation.participants = {

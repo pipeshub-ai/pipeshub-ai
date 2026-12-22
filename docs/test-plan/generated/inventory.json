@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4662,
- "claimedTests": 51121,
+ "claimedTests": 51124,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -17084,7 +17084,7 @@
    "name": "Erasure and retention (E7, E7B)",
    "status": "built",
    "files": 71,
-   "tests": 421,
+   "tests": 422,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 6,
@@ -17095,7 +17095,7 @@
    "testsByLevel": {
     "cohesion": 15,
     "contract": 58,
-    "integration": 85,
+    "integration": 86,
     "integration-docker": 16,
     "unit": 247
    },
@@ -17247,7 +17247,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/org-data.mongo.itest.ts",
      "level": "integration",
      "markers": [],
-     "tests": 14
+     "tests": 15
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/pending-reaps.mongo.itest.ts",
@@ -17923,7 +17923,7 @@
    "name": "Shared sessions",
    "status": "built (collaborator turns off by default)",
    "files": 35,
-   "tests": 316,
+   "tests": 317,
    "filesByLevel": {
     "contract": 3,
     "gate-slow": 1,
@@ -17931,7 +17931,7 @@
     "unit": 22
    },
    "testsByLevel": {
-    "contract": 57,
+    "contract": 58,
     "gate-slow": 1,
     "integration": 66,
     "unit": 192
@@ -18085,7 +18085,7 @@
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-fork-contract.ts",
      "level": "contract",
      "markers": [],
-     "tests": 20
+     "tests": 21
     },
     {
      "path": "backend/nodejs/apps/tests/modules/agent-harness/support/session-participant-recorder-contract.ts",
@@ -18163,7 +18163,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 998,
-   "tests": 21256,
+   "tests": 21257,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18178,7 +18178,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 21075
+    "unit": 21076
    },
    "markers": {
     "ai_agents": 6,
@@ -22669,7 +22669,7 @@
      "path": "backend/python/tests/unit/api/middlewares/test_auth.py",
      "level": "unit",
      "markers": [],
-     "tests": 101
+     "tests": 102
     },
     {
      "path": "backend/python/tests/unit/api/middlewares/test_auth_catchall_log_once.py",

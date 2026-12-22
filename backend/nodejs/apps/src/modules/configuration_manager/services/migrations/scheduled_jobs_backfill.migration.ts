@@ -118,7 +118,7 @@ export class ScheduledJobsBackfillMigration {
     let skipped = 0;
     let errored = await this.reconcilePending();
 
-    let { items, hasMore, partial } = firstBatch;
+    let { items, hasMore, partial, failedOrgs } = firstBatch;
     let page = 1;
 
     for (;;) {
@@ -186,9 +186,13 @@ export class ScheduledJobsBackfillMigration {
 
       if (partial) {
         errored++;
+        // A repair pass owns no completion flag, so it must not report one. `failed_orgs` tells a
+        // whole org the connector service could not read (above 0) from single unreadable configs (0).
         this.logger.warn(
-          'Backfill page omitted connectors whose config could not be read; completion flag NOT set',
-          { page },
+          ignoreDoneFlag
+            ? 'Backfill page omitted connectors whose config could not be read; the next repair pass retries them'
+            : 'Backfill page omitted connectors whose config could not be read; completion flag NOT set',
+          { page, failed_orgs: failedOrgs ?? 0 },
         );
       }
 
@@ -213,6 +217,7 @@ export class ScheduledJobsBackfillMigration {
         items = nextBatch.items;
         hasMore = nextBatch.hasMore;
         partial = nextBatch.partial;
+        failedOrgs = nextBatch.failedOrgs;
         this.logger.debug('Fetched backfill batch', {
           page,
           batchSize: items.length,

@@ -823,7 +823,12 @@ class QdrantService(IVectorDBService):
         with self._clients_lock:
             client = self._clients.get(loop)
             if client is None:
-                client = AsyncQdrantClient(**self._client_kwargs)  # type: ignore[arg-type]
+                kwargs: dict = dict(self._client_kwargs or {})
+                if "grpc_options" in kwargs:
+                    # Its own copy: the library writes its user agent into the dict it is given, then warns when the
+                    # next client is handed that key, and the settings connect() compares would no longer match.
+                    kwargs["grpc_options"] = dict(kwargs["grpc_options"])
+                client = AsyncQdrantClient(**kwargs)
                 self._clients[loop] = client
                 if len(self._clients) > 1:
                     logger.info(
