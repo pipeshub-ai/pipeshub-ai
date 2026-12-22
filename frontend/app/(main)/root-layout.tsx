@@ -20,6 +20,7 @@ import { OrgProfileInitializer } from './components/org-profile-initializer'
 import { ElectronLocalSyncBootstrap } from './components/electron-local-sync-bootstrap'
 import { UserBackgroundSurvey } from "./components/surveys/user-background"
 import { OnboardingTour } from "./components/tours/onboarding"
+import { GettingStartedGuide } from "./components/getting-started/guide"
 import { useAppliedSidebarWidth } from "@/lib/store/sidebar-width-store"
 import { AuthGuard } from '@/app/components/ui/auth-guard'
 import { HealthGate } from '@/app/components/ui/health-gate'
@@ -262,6 +263,7 @@ function AppLayout({
         <AppLayoutExtras key="app-layout-extras" />
         {/* User background survey — shown once after login/onboarding */}
         <UserBackgroundSurvey key="user-background-survey" />
+        <GettingStartedGuide key="getting-started-guide" />
         {/* Onboarding tour card — bottom-left corner, guides new users through first steps.
              Currently gated by the NEXT_PUBLIC_ONBOARDING_TOUR_ACTIVE env var.
              TODO: replace the env-var flag with an API call (similar to the onboarding flow above):
