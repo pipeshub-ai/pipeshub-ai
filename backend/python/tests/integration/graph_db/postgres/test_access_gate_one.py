@@ -396,6 +396,41 @@ async def test_the_apps_arm_reads_the_edges_to_apps_index_by_holder_whatever_the
             [(n["Node Type"], plan_gate.bounds(n)) for n in reads]
 
 
+async def test_an_account_linked_to_many_connectors_has_its_groups_grants_read_once(w: World, pg_db, org_ctx) -> None:  # noqa: F811
+    """One account can be the user's in many connectors. Its groups' grants count in each of those connectors and in no other, and are read once, not once per connector."""
+    apps = [f"m{i}" for i in range(6)]
+    await w.nodes("apps", *({"_key": a, "type": "CONNECTOR"} for a in (*apps, "unlinked")))
+    await w.nodes("users", {"_key": "acct"})
+    await w.nodes("groups", {"_key": "mg1"}, {"_key": "mg2"})
+    await w.edge("userAppRelation", ("users", "u"), ("apps", "unlinked"))
+    for a in apps:
+        await w.edge("authenticatedAs", ("users", "u"), ("users", "acct"), connectorId=a)
+        await w.nodes("records", {"_key": f"r_{a}", "connectorId": a}, {"_key": f"gone_{a}", "connectorId": a, "isDeleted": True})
+        for g in ("mg1", "mg2"):      # both groups hold every record
+            await w.edge("permission", ("groups", g), ("records", f"r_{a}"), type="GROUP", role="READER")
+            await w.edge("permission", ("groups", g), ("records", f"gone_{a}"), type="GROUP", role="READER")
+    await w.nodes("records", {"_key": "r_unlinked", "connectorId": "unlinked"}, {"_key": "own", "connectorId": "unlinked"})
+    await w.edge("permission", ("groups", "mg1"), ("records", "r_unlinked"), type="GROUP", role="READER")
+    await w.edge("permission", ("users", "u"), ("records", "own"), type="USER", role="READER")
+    for g in ("mg1", "mg2"):
+        await w.member("acct", g)
+
+    async def read(tx) -> list:
+        gate = await w.p._gate_rows(tx, w.org, "u")
+        links = [lk for lk in gate[2] if lk["cid"]]
+        got = await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + perm._GRANTS_SQL, w.org, gate[0], access_sql.PRINCIPALS, ["ORG"],
+                                [lk["to_id"] for lk in links], [lk["cid"] for lk in links], [lk["to_coll"] for lk in links])
+        return json.loads(got) if isinstance(got, str) else got
+    with org_ctx(w.org):
+        access = await w.p.get_knowledge_hub_access_v3("u", w.org)
+        plan = await pg_db.run(read, isolation="repeatable_read")
+    held = {a: sorted(ids) for a, ids in access["by_connector"].items() if a in (*apps, "unlinked")}
+    assert held == {**{a: [f"r_{a}"] for a in apps}, "unlinked": ["own"]}
+    grants = [n for n in plan_gate.scans(plan, "edges") if "recordGroups" in f"{n.get('Index Cond', '')} {n.get('Recheck Cond', '')} {n.get('Filter', '')}"]
+    assert grants, plan
+    # 26 grants through the two groups and one of the user's own; read per connector the groups' alone would be 150
+    assert sum(n["Actual Rows"] * n["Actual Loops"] for n in grants) <= 30, [(n["Node Type"], n["Actual Rows"], n["Actual Loops"]) for n in grants]
+
 
 # reads of an app's edges, or of every edge of a kind to apps, that state no holder: graph_0032's index served them with the org and the kind alone
 _BY_APP = {

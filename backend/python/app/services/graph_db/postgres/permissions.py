@@ -58,19 +58,20 @@ _NO_ACCESS: dict[str, Any] = {"grantee_ids": [], "gated_app_ids": [], "by_connec
 # holder read by its collection and id, so a node sharing another's id holds nothing. A group, role or team counts only while it is a node, as the user's own
 # do (``_gate``): every writer of a membership reads the group's node first and a delete takes the node's edges with it, so a membership of a group that is
 # gone is one written beside the group's delete, never one ahead of the group's sync. Edges by the key, nodes by primary key (LATERAL ... OFFSET 0: a
-# lookup per row whatever the statistics say).
+# lookup per row whatever the statistics say). One account can be linked to many connectors: a holder is read once, with every connector it counts in (``cids``,
+# NULL for a grantee: any), and a node once per such set, however many holders lead to it.
 _GRANTS_SQL = """/* pipeshub:graph.access_grants_all */ WITH acct AS (SELECT * FROM unnest($5::text[], $6::text[], $7::text[]) AS a(id, cid, coll)),
-  holder AS (SELECT a.coll, a.id, a.cid FROM acct a
-    UNION SELECT b.to_coll, b.to_id, a.cid FROM acct a CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission'
+  holder AS (SELECT o.coll, o.id, array_agg(DISTINCT o.cid) AS cids FROM (SELECT a.coll, a.id, a.cid FROM acct a
+    UNION ALL SELECT b.to_coll, b.to_id, a.cid FROM acct a CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1 AND b.coll = 'permission'
       AND b.from_coll = a.coll AND b.from_id = a.id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER'
-      AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id) OFFSET 0) b),
-  hit AS (SELECT e.to_coll, e.to_id, NULL::text AS only_cid FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_id = ANY($2::text[])
+      AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id) OFFSET 0) b) o GROUP BY o.coll, o.id),
+  hit AS (SELECT e.to_coll, e.to_id, NULL::text[] AS cids FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission' AND e.from_id = ANY($2::text[])
       AND e.from_coll = ANY($3::text[]) AND e.to_coll IN ('records', 'recordGroups') AND (e.from_coll <> 'organizations' OR e.doc->>'type' = ANY($4::text[]))
-    UNION ALL SELECT e.to_coll, e.to_id, h.cid FROM holder h CROSS JOIN LATERAL (SELECT e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission'
+    UNION ALL SELECT e.to_coll, e.to_id, h.cids FROM holder h CROSS JOIN LATERAL (SELECT e.to_coll, e.to_id FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'permission'
       AND e.from_id = h.id AND e.from_coll = h.coll AND e.to_coll IN ('records', 'recordGroups') OFFSET 0) e)
-SELECT n.cid, h.to_id AS id FROM hit h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
+SELECT n.cid, h.to_id AS id FROM (SELECT DISTINCT to_coll, to_id, cids FROM hit) h CROSS JOIN LATERAL (SELECT n.doc->>'connectorId' AS cid FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = h.to_coll
     AND n.id = h.to_id AND NOT coalesce((n.doc->>'isDeleted')::boolean, false) OFFSET 0) n
-WHERE n.cid IS NOT NULL AND (h.only_cid IS NULL OR n.cid = h.only_cid)"""
+WHERE n.cid IS NOT NULL AND (h.cids IS NULL OR n.cid = ANY(h.cids))"""
 
 
 # The connector gate in one statement of single-table seeks by key. ``ap`` reads each grantee's edges to apps by edges_app_by_grantee (graph_0033: the edges to
