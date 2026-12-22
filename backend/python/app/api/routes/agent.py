@@ -3596,7 +3596,7 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         mcp_enabled=mcp_enabled if caps.actions else False,
                         user_doc=user_doc,
                         mcp_prefetch=prefetched_mcp if caps.actions else None,
-                        api_toolsets=caps.actions,
+                        api_toolsets=caps.actions and actions_enabled is not False,
                     )
                 agent.update(perm)
                 timer.mark("authz+agent")
