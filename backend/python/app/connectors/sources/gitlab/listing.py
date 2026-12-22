@@ -111,3 +111,48 @@ class UpdateOrderedListing:
                 break
         ordered = sorted(by_id.values(), key=lambda i: (_updated(i), i.id))
         return GitLabResponse(success=True, data=ordered)
+
+
+class WholePages:
+    """A page-numbered listing read to its end in one call, as ``get_all=True`` reads it, that fails when GitLab
+    answers a page after the first with no rows: such a page carries no next link either, so the read would look whole
+    while every row after it is missing. Named as the listing it reads, so retries, logs and tests see that listing."""
+
+    def __init__(self, method: Callable[..., GitLabResponse]) -> None:
+        self.method = method
+        self.__name__ = getattr(method, "__name__", "listing")
+
+    def __repr__(self) -> str:
+        return f"<whole pages of {self.method!r}>"
+
+    def __call__(self, *args: Any, **kwargs: Any) -> GitLabResponse:  # noqa: ANN401
+        res = self.method(*args, iterator=True, **kwargs)
+        if not res.success or isinstance(res.data, list):
+            return res
+        pages = res.data
+        rows: list[Any] = []
+        last_with_rows: int | None = None
+        try:
+            for row in pages:
+                rows.append(row)
+                last_with_rows = _page_number(pages)
+            last = _page_number(pages)
+        except Exception as e:
+            code = getattr(e, "response_code", None)
+            return GitLabResponse(success=False, data=rows, error=str(e),
+                                  status_code=code if isinstance(code, int) else None)
+        # No rows at all is a single empty page, which callers already take as unknown.
+        if rows and (last is None or last != last_with_rows):
+            return GitLabResponse(
+                success=False, data=rows,
+                error="GitLab did not number the pages" if last is None else f"page {last} came back empty",
+            )
+        return GitLabResponse(success=True, data=rows)
+
+
+def _page_number(pages: Any) -> int | None:  # noqa: ANN401
+    """The number of the page read last (GitLab's ``X-Page``); None when GitLab did not send one."""
+    try:
+        return int(pages.current_page)
+    except (AssertionError, TypeError, ValueError):
+        return None
