@@ -51,6 +51,7 @@ def _make_mock_deps():
     data_entities_processor = MagicMock()
     data_entities_processor.org_id = "org-conf-1"
     data_entities_processor.on_new_app_users = AsyncMock()
+    data_entities_processor.get_app_user_links = AsyncMock(return_value=[])
     data_entities_processor.on_new_user_groups = AsyncMock()
     data_entities_processor.on_new_records = AsyncMock()
     data_entities_processor.on_new_record_groups = AsyncMock()
@@ -1398,6 +1399,7 @@ def _make_mock_deps_cov():
     dep = MagicMock()
     dep.org_id = "org-cov-1"
     dep.on_new_app_users = AsyncMock()
+    dep.get_app_user_links = AsyncMock(return_value=[])
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
