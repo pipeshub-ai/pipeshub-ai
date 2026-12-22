@@ -35,7 +35,9 @@ import time
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app.config.configuration_service import NO_CHANGE
 from app.config.constants.service import config_node_constants
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
@@ -110,6 +112,12 @@ class LLMApiModeStore:
                 config_node_constants.AI_MODEL_API_MODES.value, use_cache=False,
             )
             self._snapshot = self._normalize(stored)
+        except SecretUnavailable as e:
+            # A learned cache: unreadable is served as the previous snapshot (the heuristic until it has facts). Writes
+            # still go through update_config, which refuses to build over the unreadable value.
+            logger.warning(
+                "LLMApiModeStore: learned API modes cannot be read (%s); keeping previous snapshot", e.reason,
+            )
         except Exception:
             logger.exception(
                 "LLMApiModeStore: failed to load learned API modes from "
@@ -182,10 +190,20 @@ class LLMApiModeStore:
                 "mode": mode,
                 "learnedAt": time.time(),
             }
+            fact = self._snapshot[model_key][model_name]
+
+            def learn(current: Any) -> Any:  # noqa: ANN401
+                # This one fact, merged into what is stored now: another replica's facts are kept, and a newer fact of the
+                # same model that it learned meanwhile is not overwritten by an older one.
+                stored = current if isinstance(current, dict) else {}
+                models = stored.get(model_key) if isinstance(stored.get(model_key), dict) else {}
+                newer = models.get(model_name)
+                if isinstance(newer, dict) and float(newer.get("learnedAt") or 0) > fact["learnedAt"]:
+                    return NO_CHANGE
+                return {**stored, model_key: {**models, model_name: fact}}
+
             try:
-                await self._config_service.set_config(
-                    config_node_constants.AI_MODEL_API_MODES.value, self._snapshot,
-                )
+                await self._config_service.update_config(config_node_constants.AI_MODEL_API_MODES.value, learn)
             except Exception:
                 logger.exception(
                     "LLMApiModeStore: failed to persist learned API mode "

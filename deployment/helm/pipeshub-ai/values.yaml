@@ -232,6 +232,11 @@ dataExplorer:
   # Longest explorer session in minutes (DATA_EXPLORER_SESSION_MAX_MINUTES, at most 480).
   sessionMaxMinutes: 120
 
+# Collection file downloads straight from S3 or Azure Blob through a short-lived signed link
+# (KB_DIRECT_DOWNLOAD_ENABLED). Off by default: files stream through PipesHub.
+kbDirectDownload:
+  enabled: false
+
 # Express `trust proxy` (TRUST_PROXY): how many proxies in front of the app
 # may set X-Forwarded-For, or a comma-separated list of their CIDRs. Empty
 # means "1" when ingress.enabled, otherwise trust no proxy. Use "2" when an L7
@@ -714,7 +719,8 @@ config:
   embeddingServerMaxConcurrency: ""  # (derived) bundled embedding server encode slots
   embeddingServerQueryReservedSlots: ""  # (1) encode slots kept for search queries
   embeddingBatchConcurrency: ""  # (derived) embedding requests in flight per batch
-  maxConcurrentIndexingLlmCalls: ""  # (24) LLM calls in flight per LLM-calling service
+  indexingLlmMaxConcurrency: ""  # (4) indexing LLM calls in flight per LLM-calling service; leaves rate room for chat
+  maxConcurrentIndexingLlmCalls: ""  # older name of indexingLlmMaxConcurrency, read when that one is empty
   cpuBudget: ""  # CPUs the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   memoryBudget: ""  # bytes the capacity plan may use, instead of the pod limit (inactive until capacityProfile is auto)
   capacityProfile: ""  # (legacy) legacy or auto: auto sizes every cap from the pod's CPU and memory
@@ -1448,7 +1454,7 @@ kafka:
     defaultReplicationFactor: "2"
     minInsyncReplicas: "1"
     groupInitialRebalanceDelayMs: "0"
-    logRetentionHours: "24"
+    logRetentionHours: "168"
     numNetworkThreads: "3"
     numIoThreads: "8"
   resources:

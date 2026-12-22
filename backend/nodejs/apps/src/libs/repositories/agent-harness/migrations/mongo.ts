@@ -777,7 +777,15 @@ export async function typedReviewMessages(db: Db): Promise<number> {
       'command.typed': { $type: 'string' },
       $expr: { $ne: ['$content', '$command.typed'] },
     },
-    [{ $set: { content: '$command.typed' } }],
+    // New text is a new version of the row (its content revision moves); the reconciliation finds it by its hash.
+    [
+      {
+        $set: {
+          content: '$command.typed',
+          contentRev: { $add: [{ $ifNull: ['$contentRev', 0] }, 1] },
+        },
+      },
+    ],
   );
   return done.modifiedCount;
 }

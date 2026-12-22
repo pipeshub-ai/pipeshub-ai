@@ -34,6 +34,7 @@ import { AccessLevel } from '../domain/types';
 import { ShareChange } from './chat-content-access';
 import { ConversationAccessGrant } from '../http/conversation-context';
 import { conversationExtensions } from '../conversation-extensions';
+import { tellRemovedFromChat } from './shared-chat-notices';
 
 /** What the `/share` and `/unshare` responses are built from. */
 export interface ConversationShareResult {
@@ -314,6 +315,7 @@ export class ConversationSharing implements IConversationSharing {
     );
     // Again after the commit: a view that read the old list may have granted in between.
     await conversationExtensions().content.unshared(change);
+    tellRemovedFromChat(grant.session, identity, userIds);
     return result;
   }
 

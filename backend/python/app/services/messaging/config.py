@@ -85,6 +85,9 @@ class StreamMessage(BaseModel):
     orgId: str | None = None
     # Verified (or fallback) org of the message; set by the consumer's envelope wrapper, never serialised.
     org_ctx: Any = Field(default=None, exclude=True)
+    # Its age, when the message is past the envelope's signature age and runs anyway because the broker took it in
+    # time (envelope.fresh_when_accepted); set by the consumer's envelope wrapper, never serialised.
+    late_seconds: float | None = Field(default=None, exclude=True)
     is_final_failure: bool | None = None  # Set by consumer: True = will commit/dead-letter, False = will retry
 
 
@@ -645,10 +648,12 @@ class MessagingEnvConfig:
     def fair_scheduling_parallel_partitions(self) -> bool:
         """Let one Kafka partition have several records in flight at once.
 
-        Off by default, except with ``PARSE_ADMISSION=classes``: there it resolves to on when the per-record
-        lease (``DISTRIBUTED_INDEXING_CONCURRENCY``) and fair scheduling are on, and an explicit
-        ``FAIR_SCHEDULING_PARALLEL_PARTITIONS`` of either value always wins. Ordering within a partition is not
-        needed for correctness: the record lease and the replay guards order the work of one record.
+        On by default when the per-record lease (``DISTRIBUTED_INDEXING_CONCURRENCY``) and fair scheduling
+        are on; an explicit ``FAIR_SCHEDULING_PARALLEL_PARTITIONS`` of either value always wins. Ordering within
+        a partition is not needed for correctness: the record lease and the replay guards order the work of one
+        record, as they do on Redis Streams and the Postgres broker. Off, a partition runs one record at a time,
+        so a small org's events whose connector shares a partition with a bulk sync wait behind all of it
+        whatever the fair scheduler decides.
 
         The consumer holds a partition for a record's whole
         lifetime today, so with a single-partition ``record-events`` it
@@ -665,8 +670,7 @@ class MessagingEnvConfig:
         explicit = os.getenv("FAIR_SCHEDULING_PARALLEL_PARTITIONS")
         if explicit is not None and explicit.strip():
             return explicit.strip().lower() == "true"
-        classes = os.getenv("PARSE_ADMISSION", "legacy").strip().lower() == "classes"
-        return classes and self.distributed_concurrency_enabled and self.fair_scheduling_enabled
+        return self.distributed_concurrency_enabled and self.fair_scheduling_enabled
 
     @property
     def fair_scheduling_lane_count(self) -> int:
@@ -778,6 +782,13 @@ class MessagingEnvConfig:
         connector stops until it drains. ``0`` turns reading past off.
         Redis Streams ignores it."""
         return max(0, _env_int("FAIR_SCHEDULING_MAX_REMEMBERED_POSITIONS", 200_000))
+
+    @property
+    def fair_scheduling_org_share_floor(self) -> int:
+        """The fewest buffer places an org is held to while other orgs have work: each org's share is the buffer
+        divided by the orgs with work, never less than this, and an org alone keeps this many places free for the
+        next. ``0`` turns the per-org share off."""
+        return max(0, _env_int("FAIR_SCHEDULING_ORG_SHARE_FLOOR", 100))
 
     @property
     def fair_scheduling_max_dwell_seconds(self) -> float:

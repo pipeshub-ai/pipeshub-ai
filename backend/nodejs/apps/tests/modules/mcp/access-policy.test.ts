@@ -36,6 +36,11 @@ function memoryStore(connected = true) {
     set: sinon.stub().callsFake(async (key: string, value: string) => {
       data.set(key, value)
     }),
+    compareAndSet: sinon.stub().callsFake(async (key: string, expected: string | null, next: string) => {
+      if ((data.get(key) ?? null) !== expected) return false
+      data.set(key, next)
+      return true
+    }),
   }
 }
 
