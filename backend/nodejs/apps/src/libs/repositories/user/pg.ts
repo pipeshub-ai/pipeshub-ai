@@ -1120,18 +1120,21 @@ export class PgUserRepository implements UserRepository, Importable {
     id: string,
     deletedAt: Date,
     purge: UserPurgeState | null,
+    tx?: Tx,
+    opts?: { whileRequestedAt?: number },
   ): Promise<boolean> {
     const oid = oidOf(id);
     if (oid === undefined) return false;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rowCount } = await k.query(
-        '/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3',
+        "/* pipeshub:identity.user_set_purge */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND u.is_deleted AND u.deleted_at = $3 AND ($5::numeric IS NULL OR (u.purge->>'requestedAt')::numeric = $5::numeric)",
         [
           k.orgId,
           oid,
           deletedAt,
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+          opts?.whileRequestedAt ?? null,
         ],
       );
       return (rowCount ?? 0) > 0;
