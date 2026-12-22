@@ -17,6 +17,7 @@ from app.services.vector_db.search_retry import (
     classify_search_error,
     query_nearest_points_with_retry,
 )
+from app.services.vector_db.traffic import VectorLane
 from app.utils import request_deadline
 from harness_core.testing.virtual_time import run_on_virtual_time
 
@@ -236,6 +237,33 @@ def test_a_cut_off_that_ends_late_still_leaves_time_to_retry(on_the_loop_clock: 
 )
 async def test_the_first_attempt_leaves_room_for_the_retry_and_a_late_cut_off(budget: float, first_attempt: float) -> None:
     assert search_retry._first_attempt_seconds(budget) == pytest.approx(first_attempt)
+
+
+@pytest.mark.parametrize(("lane", "answered"), [(VectorLane.INDEXING, True), (None, False)])
+def test_an_indexing_search_is_not_cut_off_earlier_for_a_retry_it_does_not_get(
+    on_the_loop_clock: None, monkeypatch: pytest.MonkeyPatch, lane: VectorLane | None, answered: bool,
+) -> None:
+    """The margin for a late cut-off is room for a retry; an indexing search is not retried after one."""
+    monkeypatch.setattr(search_retry, "lane_of", lambda _service: lane)
+    results = [[MagicMock()]]
+
+    async def _answers_inside_the_margin(**_kwargs: Any) -> list:  # noqa: ANN401
+        loop = asyncio.get_running_loop()
+        answer = loop.create_future()
+        loop.call_later(30.0, lambda: answer.done() or answer.set_result(results))  # cut at 28.75 s with the margin, 30.75 s without
+        return await answer
+
+    async def main() -> None:
+        service = _service(_answers_inside_the_margin, name="p-lane")
+        search = query_nearest_points_with_retry(service, "records", ["req"], logger=_LOGGER, budget_seconds=36.0)
+        if answered:
+            assert await search is results
+        else:
+            with pytest.raises(VectorSearchUnavailableError):
+                await search
+        assert service.query_nearest_points.await_count == (1 if answered else 2)
+
+    run_on_virtual_time(main)
 
 
 async def test_a_budget_too_small_for_two_attempts_gives_the_first_all_of_it() -> None:
