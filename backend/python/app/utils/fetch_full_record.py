@@ -47,6 +47,7 @@ from app.utils.chat_helpers import (
     keep_record_text_inside_connection,
     live_record_ids,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.logger import create_logger
 from app.utils.not_indexed import record_metadata_lines
@@ -664,6 +665,8 @@ class _RecordResolver:
             )
             if isinstance(endpoints, dict):
                 self._frontend_url = endpoints.get("frontend", {}).get("publicEndpoint")
+        except SecretUnavailable:
+            raise
         except Exception:
             logger.debug("Could not read the frontend endpoint", exc_info=True)
 
