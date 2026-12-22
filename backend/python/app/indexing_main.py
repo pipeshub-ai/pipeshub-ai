@@ -3117,11 +3117,13 @@ async def _republish_stranded_records(
                     republished += 1
                     logger.warning(
                         "Re-published stranded record %s (%s, status %s, "
-                        "no consumer picked it up for %.0fs)",
+                        "no consumer picked it up for %.0fs, re-send %d since it was queued)",
                         record_key,
                         record.get("recordName"),
                         status_value,
                         (get_epoch_timestamp_in_ms() - last_touched_at) / 1000,
+                        # The count the claim just stored: 1 is a first recovery, a higher one a record whose re-sent events keep not landing.
+                        republishes + 1,
                     )
 
     if foreign_org_rows:
@@ -3261,7 +3263,7 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
             return True
         return bool(await leases.try_acquire("artifact-membership", owner, 1, lease_seconds))
 
-    async def check(groups: dict[str, list[str]]) -> list[str]:
+    async def check(groups: dict[str, list[str]]) -> membership_module.UntaggedMembers:
         if broker_type == MessageBrokerType.KAFKA:
             from aiokafka.admin import AIOKafkaAdminClient
 
@@ -3278,21 +3280,14 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
                     **kafka_security_kwargs(ssl_enabled=cfg.ssl, sasl=cfg.sasl),
                 )
 
-            return await membership_module.kafka_untagged(factory, list(groups))
+            # Kafka's check has no idle notion: every member it lists is live.
+            names = await membership_module.kafka_untagged(factory, list(groups))
+            return membership_module.UntaggedMembers(live=names, including_idle=names)
         redis_config = await MessagingUtils._get_redis_config(app_container)
         provider = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config))
         redis = provider.get_client()
         streams = await membership_module.redis_group_streams(redis, groups)
         return await membership_module.redis_untagged(redis, streams)
-
-    async def check_any(groups: dict[str, list[str]]) -> list[str]:
-        # Idle consumers count as live: an idle older pod can hold a sweep lease. Kafka's check has no idle notion.
-        if broker_type == MessageBrokerType.KAFKA:
-            return await check(groups)
-        redis_config = await MessagingUtils._get_redis_config(app_container)
-        redis = get_redis_provider(RedisConnectionConfig.from_redis_config(redis_config)).get_client()
-        streams = await membership_module.redis_group_streams(redis, groups)
-        return await membership_module.redis_untagged(redis, streams, idle_live_ms=None)
 
     publisher = membership_module.MembershipPublisher(
         logger,
@@ -3300,7 +3295,6 @@ async def run_membership_publisher(app_container: IndexingAppContainer) -> None:
         lambda key, entry, ttl: membership_module.publish_entry(config_service, key, entry, ttl),
         holder=owner,
         is_leader=is_leader,
-        check_any=check_any,
     )
     await publisher.run()
 

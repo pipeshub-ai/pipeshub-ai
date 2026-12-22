@@ -2751,6 +2751,8 @@ adds what is specific to its role after it (the main pod: Node and the agent har
               value: {{ (.Values.dataExplorer).enabled | default false | quote }}
             - name: DATA_EXPLORER_SESSION_MAX_MINUTES
               value: {{ (.Values.dataExplorer).sessionMaxMinutes | default 120 | quote }}
+            - name: KB_DIRECT_DOWNLOAD_ENABLED
+              value: {{ (.Values.kbDirectDownload).enabled | default false | quote }}
 {{- end }}
 
 {{/*

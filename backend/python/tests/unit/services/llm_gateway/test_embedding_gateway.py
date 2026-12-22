@@ -193,6 +193,29 @@ async def test_a_request_fault_is_sent_once(slept: list[float]) -> None:
     assert calls == 1 and slept == []
 
 
+async def test_a_request_refused_by_the_jobs_send_allowance_is_not_repeated(slept: list[float]) -> None:
+    """The SDK reports the refusal as a connection error, which is transient by its class: but the request never left, and a
+    repeat in the same run is refused again. It is raised at once and spends no retry-budget token."""
+    from app.services.llm_gateway import wire
+
+    budget = RetryBudget()
+    before = budget.tokens
+    calls = 0
+
+    async def refused() -> None:
+        nonlocal calls
+        calls += 1
+        try:
+            wire.admit_request()
+        except wire.SendAllowanceSpent as spent:
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://x/v1/embeddings")) from spent
+
+    with wire.metered(wire.SendMeter(allowance=0)), pytest.raises(openai.APIConnectionError) as raised:
+        await EmbeddingGateway(retry_budget=budget).call(refused)
+    assert wire.refused_by_allowance(raised.value)
+    assert calls == 1 and slept == [] and budget.tokens == before
+
+
 async def test_a_retry_after_beyond_the_allowance_is_raised_not_slept(slept: list[float]) -> None:
     async def throttled() -> None:
         raise _status_error(429, retry_after="120")
