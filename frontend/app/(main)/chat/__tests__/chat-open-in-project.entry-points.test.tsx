@@ -140,6 +140,8 @@ vi.mock('@/config', async (importOriginal) => {
 const net = vi.hoisted(() => ({ calls: [] as { api: string; arg: unknown; t: number; shared?: boolean }[] }));
 const fetchConversations = vi.fn();
 const fetchConversation = vi.fn();
+const deleteConversation = vi.fn();
+const archiveConversation = vi.fn();
 vi.mock('@/chat/api', () => ({
   ChatApi: {
     fetchConversations: (...args: unknown[]) => {
@@ -149,6 +151,14 @@ vi.mock('@/chat/api', () => ({
     fetchConversation: (...args: unknown[]) => {
       net.calls.push({ api: 'fetchConversation', arg: args[0], t: performance.now() });
       return fetchConversation(...args);
+    },
+    deleteConversation: (...args: unknown[]) => {
+      net.calls.push({ api: 'deleteConversation', arg: args[0], t: performance.now() });
+      return deleteConversation(...args);
+    },
+    archiveConversation: (...args: unknown[]) => {
+      net.calls.push({ api: 'archiveConversation', arg: args[0], t: performance.now() });
+      return archiveConversation(...args);
     },
   },
 }));
@@ -2553,4 +2563,92 @@ describe('each open is judged only by the answers asked in it', () => {
     expect(frames.at(-1)!.mode).toBe('main');
     expect(ofP(0)).toEqual([]);
   });
+});
+
+// ── 9. The open chat deleted or archived from its project's rail ──
+describe('the open chat deleted or archived from its project’s rail', () => {
+  const OWN = 'conv-own';
+  const TITLE = 'Draft notes';
+  const server = { gone: false };
+  beforeEach(() => {
+    server.gone = false;
+    fetchConversation.mockImplementation((id: string) =>
+      later(0, () => {
+        if (server.gone) throw httpFailure(404);
+        const d = detail(P);
+        return {
+          ...d,
+          conversation: { ...d.conversation, id, title: TITLE, initiator: who.id, isShared: false, access: { isOwner: true, accessLevel: 'owner' } },
+        };
+      }),
+    );
+    getProject.mockImplementation((id: string) => later(0, () => ({ ...PROJECT, _id: id, id })));
+    listProjectConversations.mockImplementation((_id: string, params?: { section?: string }) =>
+      later(0, () => {
+        const mine =
+          params?.section === 'own' && !server.gone
+            ? [{ _id: OWN, title: TITLE, sessionType: 'chat', userId: who.id, initiator: who.id, isShared: false, isArchived: false, status: 'complete', lastActivityAt: Date.now(), createdAt: 'x', updatedAt: 'x' }]
+            : [];
+        return { conversations: mine, pagination: { ...PAGINATION, totalCount: mine.length } };
+      }),
+    );
+    const takeAway = () => later(20, () => {
+      server.gone = true;
+    });
+    deleteConversation.mockImplementation(takeAway);
+    archiveConversation.mockImplementation(takeAway);
+    rows.real = true;
+  });
+
+  /** The person picks `item` in the open chat's row menu (and, for Delete, confirms it). */
+  async function choose(item: 'Delete' | 'Archive') {
+    const link = document.querySelector<HTMLAnchorElement>(`[data-testid="sidebar"] a[href*="conversationId=${OWN}"]`);
+    if (!link) throw new Error('no row for the open chat in the rail');
+    const rowEl = link.parentElement as HTMLElement;
+    fireEvent.mouseEnter(rowEl);
+    const trigger = within(rowEl).getByRole('button', { name: `Actions for ${TITLE}` });
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    await act(async () => {
+      fireEvent.click(within(document.body).getByRole('menuitem', { name: item }));
+    });
+    if (item === 'Delete') {
+      const dialog = within(document.body).getByRole('dialog');
+      fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'DELETE' } });
+      await act(async () => {
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+      });
+    }
+  }
+
+  it.each(['Delete', 'Archive'] as const)(
+    '%s, drawn by Next after the chat left the store (as in the browser): the chat is not opened again; the project’s home',
+    { timeout: 20000 },
+    async (item) => {
+      await open(`projectId=${P}&conversationId=${OWN}`, 300);
+      expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+      expect(frames.at(-1)!.messages).toBe(true);
+      net.calls.length = 0;
+      toasts.length = 0;
+      // Next draws the row's `router.replace` in a transition, after the store's change has drawn.
+      hold.on = true;
+      await choose(item);
+      await settle(150);
+      act(() => {
+        hold.on = false;
+        const last = hold.pending.at(-1);
+        hold.pending.length = 0;
+        if (last) nav.set(last);
+      });
+      await settle(300);
+      expect(calls(item === 'Delete' ? 'deleteConversation' : 'archiveConversation')).toHaveLength(1);
+      // Read again, the chat that just went answers 404, which the app shows as a "Not found" error toast.
+      expect(conversationReads(OWN)).toEqual([]);
+      expect(toasts.filter((x) => x.kind === 'error')).toEqual([]);
+      expect(window.location.search).toBe(`?projectId=${P}`);
+      expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+    },
+  );
 });

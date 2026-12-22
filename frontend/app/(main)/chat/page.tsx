@@ -646,12 +646,18 @@ function ChatContent() {
   // When URL changes (sidebar click, browser back), create/reuse a slot.
   // useRef flag prevents the store→URL effect from bouncing back.
   const urlSyncingRef = useRef(false);
+  // The chat the address named the last time the effect below ran. It runs again for the same address when only the
+  // shown project changes, which happens as soon as the open chat is deleted, archived or left here: its slot goes, and
+  // the shown project with it, before Next draws the address that leaves the chat. That chat must not open again: its
+  // read would fail and show a "Not found" toast.
+  const syncedChatRef = useRef<string | null>(null);
 
   useEffect(() => {
     // Embedded, there is no address to follow: the page starts as the frame set it up (a search embed in search mode).
     if (embedded) return;
     urlSyncingRef.current = true;
     const store = useChatStore.getState();
+    const addressChat = conversationId ? `${agentId ?? ''}/${conversationId}` : null;
 
     // Exit search mode on any navigation (sidebar click, new chat, etc.)
     if (store.settings.mode === 'search') {
@@ -777,7 +783,7 @@ function ChatContent() {
             store.setFilters({ apps: [], kb: [] });
           }
         }
-      } else {
+      } else if (syncedChatRef.current !== addressChat) {
         if (urlAgentId) {
           store.setAgentKnowledgeScope(null);
         } else {
@@ -807,6 +813,8 @@ function ChatContent() {
         }
       }
     }
+
+    syncedChatRef.current = addressChat;
 
     // Allow store→URL sync again after a tick
     requestAnimationFrame(() => {
