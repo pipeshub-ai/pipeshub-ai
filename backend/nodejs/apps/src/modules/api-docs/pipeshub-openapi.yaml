@@ -33160,7 +33160,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [enabled, current, latest, updateAvailable, checkedAt, upgradeTag]
+                required: [enabled, current, latest, updateAvailable, checkedAt, upgradeTag, oneClick]
                 properties:
                   enabled:
                     type: boolean
@@ -33196,6 +33196,36 @@ paths:
                     nullable: true
                     description: The image tag a Docker Compose install upgrades to (`1.4.0-slim` on the slim image)
                     example: 1.4.0-slim
+                  oneClick:
+                    type: object
+                    description: |
+                      The host helper behind "Upgrade now" (deployment/docker-compose/scripts/pipeshub-updater.sh).
+                      `available` is false when the check is off or the helper is not set up.
+                    required: [available, requested, report]
+                    properties:
+                      available:
+                        type: boolean
+                      requested:
+                        type: boolean
+                        description: A request is waiting for the helper
+                      report:
+                        type: object
+                        nullable: true
+                        description: The helper's last report; a `running` report not renewed for 15 minutes reads as `failed`
+                        required: [state, version, reason, updatedAt]
+                        properties:
+                          state:
+                            type: string
+                            enum: [running, succeeded, failed, refused]
+                          version:
+                            type: string
+                            example: 1.4.0
+                          reason:
+                            type: string
+                            example: not-newer
+                          updatedAt:
+                            type: string
+                            format: date-time
         '401':
           description: Unauthorized
           content:
@@ -33204,6 +33234,70 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
           description: The caller is not allowed past `platformAdminCheck`, or an OAuth token lacks `config:read`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /health/updates/upgrade:
+    post:
+      tags:
+        - Health
+      summary: Ask the host helper to install the offered release
+      description: |
+        "Upgrade now" from the update notice. Leaves the release number for the host helper, which
+        checks again that it is a published release newer than the running image, then runs
+        `./install.sh --upgrade --version X.Y.Z --yes`. Only the release `GET /health/updates`
+        offers is accepted. Follow progress in `oneClick` there. Guarded by `platformAdminCheck`, from an
+        interactive session only.
+      operationId: requestUpgrade
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [version]
+              properties:
+                version:
+                  type: string
+                  pattern: '^\d+\.\d+\.\d+$'
+                  example: 1.4.0
+      responses:
+        '202':
+          description: The request is waiting for the helper
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requested:
+                    type: string
+                    example: 1.4.0
+        '400':
+          description: The version is not the release the update notice offers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller is not allowed past `platformAdminCheck`, or the request is not from an interactive
+            session: it needs `config:write`, which no OAuth token holds.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The helper is not set up on this install, or an upgrade is already under way
           content:
             application/json:
               schema:

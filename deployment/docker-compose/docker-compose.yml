@@ -866,6 +866,10 @@ services:
       - pipeshub_hf_cache:/root/.cache/huggingface
       # Empty unless the kv-etcd profile runs etcd-tls.
       - etcd_tls_pipeshub_ai:/run/pipeshub/etcd-tls:ro
+      # One-click upgrades (scripts/pipeshub-updater.sh, on the host): the app can only leave a release number in
+      # the inbox and read the helper's reports, which it cannot change.
+      - ./updates/inbox:/pipeshub-updates/inbox
+      - ./updates/outbox:/pipeshub-updates/outbox:ro
 
     networks:
       pipeshub: {}

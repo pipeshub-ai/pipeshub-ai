@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4624,
- "claimedTests": 50706,
+ "claimedTestFiles": 4626,
+ "claimedTests": 50710,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 87,
+  "deployment": 88,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18,26 +18,26 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3844
+  "unit": 3845
  },
  "components": [
   {
    "id": "CAT",
    "name": "Control-plane catalog",
    "status": "target (CPD-2 in flight)",
-   "files": 19,
-   "tests": 219,
+   "files": 20,
+   "tests": 222,
    "filesByLevel": {
     "cohesion": 1,
     "contract": 2,
     "integration": 1,
-    "unit": 15
+    "unit": 16
    },
    "testsByLevel": {
     "cohesion": 3,
     "contract": 16,
     "integration": 3,
-    "unit": 197
+    "unit": 200
    },
    "markers": {},
    "unmatchedTestGlobs": [
@@ -98,6 +98,12 @@
      "level": "unit",
      "markers": [],
      "tests": 2
+    },
+    {
+     "path": "backend/nodejs/apps/tests/modules/control-plane/release-catalog-read-only.test.ts",
+     "level": "unit",
+     "markers": [],
+     "tests": 3
     },
     {
      "path": "backend/nodejs/apps/tests/modules/control-plane/release-data.test.ts",
@@ -18083,7 +18089,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 986,
-   "tests": 21039,
+   "tests": 21040,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18104,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20858
+    "unit": 20859
    },
    "markers": {
     "ai_agents": 6,
@@ -23155,7 +23161,7 @@
      "path": "backend/python/tests/unit/api/routes/test_extraction_routes.py",
      "level": "unit",
      "markers": [],
-     "tests": 38
+     "tests": 39
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_filters_no_echo.py",
@@ -31350,11 +31356,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 156,
+   "files": 157,
    "tests": 585,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 87,
+    "deployment": 88,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31939,6 +31945,12 @@
     },
     {
      "path": "deployment/docker-compose/tests/store_auth_test.sh",
+     "level": "deployment",
+     "markers": [],
+     "tests": null
+    },
+    {
+     "path": "deployment/docker-compose/tests/updater_test.sh",
      "level": "deployment",
      "markers": [],
      "tests": null

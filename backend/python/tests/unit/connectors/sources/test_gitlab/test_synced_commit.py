@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.sources.gitlab.repos import ReposSync
+from app.connectors.sources.gitlab.repos import ReposSync, WalkOutcome
 
 from .conftest import branch_res, make_mock_connector
 
@@ -26,7 +26,7 @@ def _sync(checkpoint: tuple, *, synced: bool = True) -> ReposSync:
     repos = ReposSync(c)
     repos._load_linguist_exclusions = AsyncMock(return_value=None)
     repos._get_code_repo_checkpoint = AsyncMock(return_value=checkpoint)
-    repos._sync_repo_full = AsyncMock(return_value=synced)
+    repos._sync_repo_full = AsyncMock(return_value=WalkOutcome.COMPLETE if synced else WalkOutcome.FAILED)
     repos._sync_repo_incremental = AsyncMock(return_value=synced)
     return repos
 
@@ -55,3 +55,15 @@ async def test_a_sync_that_did_not_finish_stamps_nothing(monkeypatch) -> None:
     await _sync((None, None, None), synced=False).run(_PROJECT_ID, _PROJECT_PATH, "main")
 
     stamp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_empty_tree_check_reads_one_page_only() -> None:
+    """The check only asks whether the root lists anything: one page, so the client
+    neither walks every page nor warns that more pages exist."""
+    c = make_mock_connector()
+    c.runtime.ds_call = AsyncMock(return_value=type("R", (), {"success": True, "data": [{"path": "a"}]})())
+    assert await ReposSync(c)._tree_has_entries(1, "abc") is True
+    kwargs = c.runtime.ds_call.await_args.kwargs
+    assert kwargs["get_all"] is False
+    assert kwargs["recursive"] is False
