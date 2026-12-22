@@ -7,7 +7,9 @@
  */
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import mongoose from 'mongoose';
+import sinon from 'sinon';
 import { MongoService } from '../../src/libs/services/mongo.service';
 import { MongoUnitOfWork } from '../../src/libs/repositories/mongo';
 import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
@@ -55,6 +57,26 @@ describe('MongoOutboxRepository and MongoMailLogRepository against a real MongoD
     mailLog: new MongoMailLogRepository(),
     uow: new MongoUnitOfWork(rsFlag === 'true'),
     transactional: rsFlag === 'true',
+    countWrites: async (fn) => {
+      // The driver's write calls a caller made: one made inside another (its insertMany sends through its own
+      // bulkWrite) is that one write, while calls side by side count each.
+      const driver = require(require.resolve('mongodb', { paths: [require.resolve('mongoose')] })) as { Collection: { prototype: Record<string, (...a: unknown[]) => unknown> } };
+      const inside = new AsyncLocalStorage<true>();
+      let writes = 0;
+      const stubs = ['insertOne', 'insertMany', 'bulkWrite'].map((name) => {
+        const original = driver.Collection.prototype[name]!;
+        return sinon.stub(driver.Collection.prototype, name).callsFake(function (this: unknown, ...args: unknown[]) {
+          if (inside.getStore() === undefined) writes += 1;
+          return inside.run(true, () => original.apply(this, args));
+        });
+      });
+      try {
+        const out = await fn();
+        return { out, writes };
+      } finally {
+        stubs.forEach((stub) => stub.restore());
+      }
+    },
     allRows: async () =>
       (await OutboxEvent.find().sort({ createdAt: 1, _id: 1 }).lean()).map((r) =>
         toPlain<OutboxEventRow>(r),

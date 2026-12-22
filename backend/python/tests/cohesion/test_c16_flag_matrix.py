@@ -596,7 +596,8 @@ def _rendered_default(flag: dict[str, Any]) -> str:
 def _compose_env(file: str) -> dict[str, str]:
     doc = yaml.load((COMPOSE_DIR / file).read_text(encoding="utf-8"), Loader=ComposeLoader)
     raw = doc["services"]["pipeshub-ai"].get("environment") or {}
-    pairs = dict(entry.split("=", 1) for entry in raw) if isinstance(raw, list) else {k: str(v) for k, v in raw.items()}
+    # A bare NAME passes the variable only when it is set: it ships no default.
+    pairs = dict(entry.split("=", 1) for entry in raw if "=" in entry) if isinstance(raw, list) else {k: str(v) for k, v in raw.items()}
     return {k: _render(v) for k, v in pairs.items()}
 
 

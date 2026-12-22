@@ -1173,9 +1173,10 @@ class LookupsMixin(PgBase):
                                     op="get_connector_instances_with_filters")
             return [], 0
 
-    async def get_connector_stats(self, org_id: str, connector_id: str, transaction: str | None = None) -> dict:
+    async def get_connector_stats(self, org_id: str, connector_id: str, transaction: str | None = None, *, include_entities: bool = True) -> dict:
         """Record counts of a collection (records that belong to its app) or a connector (records of the record groups that chain up to its app, up to 10 hops),
-        by type, indexing, extraction and entities state; a record in several groups counts once; internal, placeholder, deleted and folder records stay out."""
+        by type, indexing, extraction and entities state; a record in several groups counts once; internal, placeholder, deleted and folder records stay out.
+        ``include_entities`` changes nothing here: the kept counts already hold the entities state, and the walk that stands in for them still counts it."""
         org = current_org_id()
         statuses = [s.value for s in ProgressStatus]
         try:

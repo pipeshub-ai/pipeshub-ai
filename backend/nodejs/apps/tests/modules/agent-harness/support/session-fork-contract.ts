@@ -138,6 +138,8 @@ export interface SeedConversation {
   title: string;
   /** The conversation runs on the durable harness (`harnessVersion: durable-v1`). */
   durable?: boolean;
+  /** The person turned memory off for this conversation. */
+  memoryOff?: true;
   messages: SeedMessage[];
 }
 
@@ -181,6 +183,8 @@ export interface ForkBackend<Tx> {
   seed(conversation: SeedConversation): Promise<string>;
   unshare(sessionId: string, userId: string): Promise<void>;
   conversation(sessionId: string): Promise<StoredConversation | null>;
+  /** Whether the conversation's own memory switch is off. */
+  memoryOff(sessionId: string): Promise<boolean>;
   messages(sessionId: string): Promise<StoredMessage[]>;
   /** Every citation document's id that exists now. */
   citationIds(): Promise<Set<string>>;
@@ -654,6 +658,28 @@ export function describeSessionForkContract<Tx>(name: string, createBackend: () 
         const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: `k-${String(durable)}`, authorization: bearer(owner) });
         expect((await world.backend.conversation(outcome.sessionId))?.durable, `durable ${String(durable)}`).to.equal(durable);
         expect(await world.backend.messages(outcome.sessionId)).to.have.length(2);
+      }
+    });
+
+    it('a copy of a conversation kept out of memory stays out of it; a copy of one in memory stays in', async () => {
+      const id = (): string => new Types.ObjectId().toString();
+      const [orgId, owner] = [id(), id()];
+      for (const memoryOff of [true, false]) {
+        const sessionId = await world.backend.seed({
+          orgId,
+          ownerId: owner,
+          shares: [],
+          title: 'memory?',
+          ...(memoryOff ? { memoryOff: true as const } : {}),
+          messages: [
+            { messageType: 'user_query', senderId: null, content: 'q' },
+            { messageType: 'bot_response', senderId: null, content: 'a' },
+          ],
+        });
+        const outcome = await world.service().fork({ orgId, sessionId, actorId: owner, requestKey: `m-${String(memoryOff)}`, authorization: bearer(owner) });
+        expect(outcome.sessionId, 'a new conversation').to.not.equal(sessionId);
+        expect(await world.backend.conversation(outcome.sessionId), `the fork is stored (${String(memoryOff)})`).to.not.equal(null);
+        expect(await world.backend.memoryOff(outcome.sessionId), `memory off ${String(memoryOff)}`).to.equal(memoryOff);
       }
     });
 

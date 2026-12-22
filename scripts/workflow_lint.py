@@ -14,7 +14,13 @@ the job can then do with its token, its secrets and the text it reads:
 - WF-AGENT    an LLM agent step (it reads text other people wrote) has no shell, interpreter, web or MCP tool,
               no token in its environment, a job with no write permission, and checkouts without credentials.
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
-              workflow_run follows only workflows that pull requests cannot start.
+              workflow_run follows only workflows that pull requests cannot start. A workflow may keep
+              pull_request_target if workflow-exceptions.json lists it (rule WF-TRIGGER, job "*") with its reason
+              (a non-blank reason) and its file is signed off by content (the SHA-256 of its bytes) in
+              .github/workflow-trust-pins.json; an entry with no reason, whose workflow is not pinned, or that excuses
+              nothing, fails. scripts/test_workflow_trust.py checks privileged workflows against its
+              PINNED_PRIVILEGED_WORKFLOWS map (same digest), so the workflow must be in that map too: here a literal
+              entry in that test (a copy of this repository may also load pins into the map from a file).
 - WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
               `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
@@ -25,6 +31,7 @@ backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -38,6 +45,14 @@ import yaml
 
 REPO = Path(os.environ.get("REPO_ROOT", Path(__file__).resolve().parent.parent))
 EXCEPTIONS = Path("contracts/supply-chain/workflow-exceptions.json")
+#: A copy of this repository may add exceptions of its own in a file of the same name here (as scripts/supply_chain.py does).
+EXTRA_EXCEPTIONS = Path("contracts/supply-chain/extra/workflow-exceptions.json")
+#: The workflows whose privileged trigger has had a security sign-off by content. scripts/test_workflow_trust.py checks the
+#: same digests in its PINNED_PRIVILEGED_WORKFLOWS map, so a privileged workflow must be in that map too: here a literal entry
+#: in that test (a copy of this repository may also load pins into the map from a file).
+TRUST_PINS = Path(".github/workflow-trust-pins.json")
+#: The job an exception for a whole workflow (its trigger) names.
+WHOLE_WORKFLOW = "*"
 
 #: Actions that put a language model to work on text the job reads.
 AGENT_ACTIONS = ("anthropics/claude-code-action", "anthropics/claude-code-base-action", "openai/codex-action",
@@ -102,11 +117,22 @@ def _is_write(perms: Any) -> bool:
 
 
 def load_exceptions(repo: Path) -> dict[tuple[str, str, str], str]:
-    path = repo / EXCEPTIONS
-    if not path.is_file():
-        return {}
-    items = json.loads(path.read_text(encoding="utf-8"))["exceptions"]
+    items: list[dict[str, str]] = []
+    for rel in (EXCEPTIONS, EXTRA_EXCEPTIONS):
+        path = repo / rel
+        if path.is_file():
+            items += json.loads(path.read_text(encoding="utf-8"))["exceptions"]
     return {(i["rule"], i["workflow"], i["job"]): i["reason"] for i in items}
+
+
+def _signed_off_by_content(repo: Path, workflow: Path) -> bool:
+    """Whether TRUST_PINS pins this workflow file by the SHA-256 of its raw bytes (as `sha256sum` prints it)."""
+    path = repo / TRUST_PINS
+    if not path.is_file():
+        return False
+    pins = json.loads(path.read_text(encoding="utf-8")).get("privileged", {})
+    digest = pins.get(workflow.name) if isinstance(pins, dict) else None
+    return isinstance(digest, str) and digest.lower() == hashlib.sha256(workflow.read_bytes()).hexdigest()
 
 
 def untrusted_expressions(text: str) -> list[str]:
@@ -182,6 +208,18 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
                                 "the job that needs it"))
     triggers = _triggers(data)
     for trigger in UNSAFE_TRIGGERS:
+        key = ("WF-TRIGGER", name, WHOLE_WORKFLOW)
+        if trigger == "pull_request_target" and trigger in triggers and key in exceptions:
+            used.add(key)
+            reason = exceptions[key]
+            if not (isinstance(reason, str) and reason.strip()):
+                findings.append(Finding("WF-TRIGGER", name, f"excused in {EXCEPTIONS} with no reason; state why the "
+                                        "workflow may run with secrets on pull requests from forks"))
+            elif not _signed_off_by_content(repo, path):
+                findings.append(Finding("WF-TRIGGER", name, f"excused in {EXCEPTIONS}, but the file is not signed off "
+                                        f"by content in {TRUST_PINS} (the SHA-256 of its bytes); pin it there or drop "
+                                        "the exception"))
+            continue
         if trigger in triggers:
             findings.append(Finding("WF-TRIGGER", name, f"`{trigger}` runs with secrets on input an outsider "
                                     "controls; use pull_request and a separate, gated job"))
