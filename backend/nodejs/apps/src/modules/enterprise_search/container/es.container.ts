@@ -288,12 +288,15 @@ export class EnterpriseSearchAgentContainer {
         scopedJwtSecret: appConfig.scopedJwtSecret,
       }));
       // MEM-V2-CIT-3b: citation checks ask the query service's verifier; they run only for orgs with the harness and memory on.
+      const citationVerifier = new QueryCitationVerifier(() => ({
+        aiBackend: appConfig.aiBackend,
+        jwtSecret: appConfig.jwtSecret,
+        scopedJwtSecret: appConfig.scopedJwtSecret,
+      }));
       configureCitationTriggers({
-        verifier: new QueryCitationVerifier(() => ({
-          aiBackend: appConfig.aiBackend,
-          jwtSecret: appConfig.jwtSecret,
-          scopedJwtSecret: appConfig.scopedJwtSecret,
-        })),
+        verifier: citationVerifier,
+        // MEM-V2-CIT-5: the backfill of older answer citations' block references reads through the same client.
+        locator: citationVerifier,
         parking: new KeyValueParkedRecords(keyValueStoreService),
       });
       if (agentHarnessSwitchedOn()) {

@@ -15,6 +15,7 @@ from app.api.middlewares.auth import require_service_token, service_token_org
 from app.api.routes.search import get_graph_provider, get_retrieval_service
 from app.config.constants.service import TokenScopes
 from app.modules.artifacts.reader import record_artifact_reader
+from app.modules.citation_verifier.backfill import locate_blocks
 from app.modules.citation_verifier.record_source import GraphRecordSource
 from app.modules.citation_verifier.verifier import verify_citations
 from app.modules.retrieval.retrieval_service import RetrievalService  # noqa: TC001 - as above
@@ -51,3 +52,23 @@ async def verify(
         error_class.log_failure(logger, "citation_verify.request_failed", exc, include_error_text=False, org_id=org_id)
         raise HTTPException(status_code=503, detail="The citations could not be checked") from exc
     return {"results": [r.as_result() for r in results]}
+
+
+@router.post("/citations/internal/locate-blocks")
+async def locate(
+    body: VerifyRequest,
+    claims: Mapping[str, Any] = Depends(require_service_token(TokenScopes.CITATION_VERIFY)),
+    graph: IGraphDBProvider = Depends(get_graph_provider),
+    retrieval: RetrievalService = Depends(get_retrieval_service),
+) -> dict[str, list[dict[str, str]]]:
+    """The block references of answer citations stored before they were emitted (MEM-V2-CIT-5): one entry per citation
+    whose block is still found at its position with its text. A read that fails is a 503, never a partial answer, so
+    Node keeps its place and asks again."""
+    org_id = service_token_org(claims)
+    source = GraphRecordSource(graph, record_artifact_reader(retrieval.blob_store), org_id)
+    try:
+        found = await locate_blocks(body.citations, source)
+    except Exception as exc:
+        error_class.log_failure(logger, "citation_backfill.request_failed", exc, include_error_text=False, org_id=org_id)
+        raise HTTPException(status_code=503, detail="The citations' blocks could not be read") from exc
+    return {"found": found}

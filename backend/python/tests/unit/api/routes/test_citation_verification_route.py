@@ -124,3 +124,39 @@ def test_the_route_is_mounted_only_with_the_harness_switched_on() -> None:
     mounts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and "citation_verification_router" in ast.unparse(n)
               and ast.unparse(n.func).endswith("include_router")]
     assert len(mounts) == 1 and any(guarded)
+
+
+# -- MEM-V2-CIT-5: the backfill's block references ---------------------------------------------------------------------
+
+LEGACY = {"citationId": "c1", "recordId": "r1", "blockNum": [1], "blockType": "text", "blockText": "The sky is blue."}
+STORED_AT = {"v1": {"block_containers": {"blocks": [
+    {"id": "b1", "index": 0, "type": "text", "data": "The sky is blue.", "content_hash": "a" * 64},
+]}}}
+
+
+async def _locate(citations: list[dict[str, Any]], graph: _Graph, claims: dict[str, Any]) -> dict[str, Any]:
+    with patch.object(route, "record_artifact_reader", lambda _blob: _Reader(STORED_AT)):
+        return await authed(route.locate)(
+            VerifyRequest(citations=citations), claims=claims, graph=graph,  # type: ignore[arg-type]
+            retrieval=SimpleNamespace(blob_store=object()),  # type: ignore[arg-type]
+        )
+
+
+async def test_cit5_locate_reads_the_tokens_org_only() -> None:
+    mine = await _locate([LEGACY], _Graph({"r1": _node("org-1")}), {"orgId": "org-1"})
+    assert [(f["citationId"], f["blockId"]) for f in mine["found"]] == [("c1", "b1")]
+    assert mine["found"][0]["blockHash"].startswith("sha256-")
+    theirs = await _locate([LEGACY], _Graph({"r1": _node("org-2")}), {"orgId": "org-1"})
+    assert theirs == {"found": []}
+
+
+async def test_cit5_a_read_that_fails_is_a_503_with_one_text_free_line(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING), pytest.raises(HTTPException) as failed:
+        await _locate([LEGACY], _Graph({}, failing=True), {"orgId": "org-1"})
+    assert failed.value.status_code == 503
+    failure_line(caplog.records, "citation_backfill.request_failed", "unavailable", logging.WARNING, "graph down")
+
+
+async def test_cit5_locate_refuses_a_token_without_an_org() -> None:
+    with pytest.raises(AuthRejected):
+        await _locate([LEGACY], _Graph({"r1": _node("org-1")}), {})

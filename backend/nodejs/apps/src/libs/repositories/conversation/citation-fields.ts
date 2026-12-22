@@ -135,6 +135,17 @@ function cleanField(k: string, v: unknown): unknown {
 }
 
 /** A known kind in its normal form (`' Chat'` is `chat`); anything else as given. */
+/** A backfilled block reference as stored, or null when its block id is malformed; a malformed hash is left out. */
+export function cleanBlockFill(fill: {
+  blockId: unknown;
+  blockHash?: unknown;
+}): { blockId: string; blockHash?: string } | null {
+  const blockId = cleanField('blockId', fill.blockId);
+  if (typeof blockId !== 'string') return null;
+  const blockHash = cleanField('blockHash', fill.blockHash);
+  return typeof blockHash === 'string' ? { blockId, blockHash } : { blockId };
+}
+
 export function citationSourceKind(v: unknown): unknown {
   if (typeof v !== 'string') return v;
   const n = v.trim().toLowerCase();

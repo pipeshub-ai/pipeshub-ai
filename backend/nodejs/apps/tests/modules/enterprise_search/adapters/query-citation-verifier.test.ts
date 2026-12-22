@@ -89,4 +89,37 @@ describe('MEM-V2-CIT-3b QueryCitationVerifier', () => {
       expect(failed).to.be.instanceOf(Error);
     });
   }
+
+  it('MEM-V2-CIT-5: locateBlocks posts to its own route with the same token, in bounded batches, and keeps only the declared fields', async () => {
+    const calls = capture((body) => ({
+      statusCode: 200,
+      data: { found: body.citations.map((c) => ({ citationId: c.citationId, blockId: `b-${c.citationId}`, blockHash: 'sha256-x', extra: 1 })) },
+    }));
+    const citations = Array.from({ length: CITATIONS_PER_REQUEST + 1 }, (_, i) => ({ citationId: `c${String(i)}` }));
+    const found = await new QueryCitationVerifier(() => config).locateBlocks('org-1', citations);
+    expect(calls.map((c) => c.uri)).to.deep.equal(Array(2).fill('http://query:8000/api/v1/citations/internal/locate-blocks'));
+    expect(found).to.have.length(CITATIONS_PER_REQUEST + 1);
+    expect(found[0]).to.deep.equal({ citationId: 'c0', blockId: 'b-c0', blockHash: 'sha256-x' });
+    const authorization = Object.entries(calls[0]!.headers).find(([name]) => name.toLowerCase() === 'authorization')![1];
+    const claims = jwt.verify(authorization.replace('Bearer ', ''), 'scoped-secret') as Record<string, unknown>;
+    expect([claims['orgId'], claims['scopes']]).to.deep.equal(['org-1', ['citation:verify']]);
+  });
+
+  it('MEM-V2-CIT-5: locateBlocks throws on a non-200 or a malformed answer, and sends nothing for no citations', async () => {
+    for (const answer of [{ statusCode: 503, data: {} }, { statusCode: 200, data: { found: [{ citationId: 'c1' }] } }]) {
+      sinon.restore();
+      capture(() => answer);
+      let failed = false;
+      try {
+        await new QueryCitationVerifier(() => config).locateBlocks('org-1', [{ citationId: 'c1' }]);
+      } catch {
+        failed = true;
+      }
+      expect(failed, JSON.stringify(answer)).to.equal(true);
+    }
+    sinon.restore();
+    const calls = capture(() => ({ statusCode: 200, data: { found: [] } }));
+    expect(await new QueryCitationVerifier(() => config).locateBlocks('org-1', [])).to.deep.equal([]);
+    expect(calls).to.deep.equal([]);
+  });
 });

@@ -68,6 +68,7 @@ class GraphRecordSource:
             SourceBlock(
                 id=block["id"], type=str(block.get("type") or ""), hash=block_hash(block.get("content_hash")),
                 text=_text(block),
+                index=block.get("index") if type(block.get("index")) is int else None,
             )
             for block in containers["blocks"]
             if isinstance(block, dict) and isinstance(block.get("id"), str)

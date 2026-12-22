@@ -1689,6 +1689,89 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(stored!.metadata.span).to.deep.equal({ start: 1, end: 2 });
       expect(stored!.metadata.quote).to.deep.equal({ exact: 'x' });
     });
+
+    // CIT-09 (MEM-V2-CIT-5): the backfill of an older answer citation's block references.
+    const legacyMeta = (org: string, over: Record<string, unknown> = {}) => ({
+      orgId: org, recordId: 'r1', mimeType: 'text/plain', recordName: 'n', origin: 'o',
+      blockNum: [3], blockType: 'text', blockText: 'The plan ships in May.', ...over,
+    });
+    const HASH = VERIFICATION_FIELDS.blockHash;
+
+    it('citationsAfter pages one org\'s citations in id order after a cursor', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const ids = [fx.newId(), fx.newId(), fx.newId()].sort();
+      await repo.createCitations(ids.map((id) => ({ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) })));
+      await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const first = await repo.citationsAfter(org, { limit: 2 });
+      expect(first.map((c) => c._id)).to.deep.equal(ids.slice(0, 2));
+      expect(first[0]!.metadata).to.include({ blockText: 'The plan ships in May.', blockType: 'text' });
+      expect(first[0]!.metadata.blockNum).to.deep.equal([3]);
+      expect((await repo.citationsAfter(org, { after: ids[1], limit: 2 })).map((c) => c._id)).to.deep.equal([ids[2]]);
+      expect(await repo.citationsAfter(org, { after: ids[2], limit: 2 })).to.deep.equal([]);
+      expect(await repo.citationsAfter(org, { limit: 0 })).to.deep.equal([]);
+    });
+
+    it('fillCitationBlocks sets the block id and hash of a citation that has none, and nothing else', async () => {
+      const org = fx.newId(), id = fx.newId(), noHash = fx.newId();
+      await repo.createCitations([
+        { id, content: 'chunk text', chunkIndex: 4, citationType: 't', metadata: legacyMeta(org) },
+        { id: noHash, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      const [before] = await repo.getCitations([id], org);
+      expect(await repo.fillCitationBlocks(org, [{ citationId: id, blockId: 'blk-3', blockHash: HASH }, { citationId: noHash, blockId: 'blk-9' }])).to.equal(2);
+      const rows = await repo.getCitations([id, noHash], org);
+      const after = rows.find((r) => r._id === id)!;
+      expect(after.metadata).to.include({ blockId: 'blk-3', blockHash: HASH });
+      const strip = (m: Record<string, unknown>) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'blockId' && k !== 'blockHash'));
+      expect(strip(after.metadata), 'no quote or span invented; the rest as it was').to.deep.equal(strip(before!.metadata));
+      expect(after.metadata).to.not.have.any.keys('quote', 'span', 'quoteHash');
+      expect([after.content, after.chunkIndex]).to.deep.equal(['chunk text', 4]);
+      const bare = rows.find((r) => r._id === noHash)!;
+      expect(bare.metadata.blockId).to.equal('blk-9');
+      expect(bare.metadata).to.not.have.property('blockHash');
+    });
+
+    it('fillCitationBlocks never overwrites a block id, never writes another org\'s or a redacted citation, and a second run writes nothing', async () => {
+      const org = fx.newId(), other = fx.newId();
+      const has = fx.newId(), theirs = fx.newId(), redacted = fx.newId(), fresh = fx.newId();
+      await repo.createCitations([
+        { id: has, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockId: 'emitted', blockHash: HASH }) },
+        { id: redacted, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { blockText: undefined, recordDeleted: true }) },
+        { id: fresh, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+      ]);
+      await repo.createCitations([{ id: theirs, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
+      const fills = [has, theirs, redacted, fresh].map((citationId) => ({ citationId, blockId: 'filled' }));
+      expect(await repo.fillCitationBlocks(org, fills)).to.equal(1);
+      expect(await repo.fillCitationBlocks(org, fills), 'a second run').to.equal(0);
+      const mine = await repo.getCitations([has, redacted, fresh], org);
+      const by = (id: string) => mine.find((r) => r._id === id)!.metadata;
+      expect(by(has)).to.include({ blockId: 'emitted' });
+      expect(by(redacted)).to.not.have.property('blockId');
+      expect(by(fresh)).to.include({ blockId: 'filled' });
+      expect((await repo.getCitations([theirs], other))[0]!.metadata).to.not.have.property('blockId');
+    });
+
+    it('fillCitationBlocks refuses a malformed block id and drops a malformed hash, and a chat citation is never filled', async () => {
+      const org = fx.newId(), a = fx.newId(), b = fx.newId(), chat = fx.newId();
+      await repo.createCitations([
+        { id: a, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: b, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) },
+        { id: chat, content: '', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org, { sourceKind: 'chat', blockText: undefined, recordName: '' }) },
+      ]);
+      expect(await repo.fillCitationBlocks(org, [
+        { citationId: a, blockId: '' },
+        { citationId: b, blockId: 'blk-1', blockHash: 'deadbeef' },
+        { citationId: chat, blockId: 'pv-1' },
+        { citationId: 'not-an-id', blockId: 'blk-1' },
+      ])).to.equal(1);
+      const rows = await repo.getCitations([a, b, chat], org);
+      const by = (id: string) => rows.find((r) => r._id === id)!.metadata;
+      expect(by(a)).to.not.have.property('blockId');
+      expect(by(b)).to.include({ blockId: 'blk-1' });
+      expect(by(b)).to.not.have.property('blockHash');
+      expect(by(chat)).to.not.have.property('blockId');
+      expect(await repo.fillCitationBlocks(org, [])).to.equal(0);
+    });
   });
 
   describe('conversation lists and per-conversation reads and writes', () => {

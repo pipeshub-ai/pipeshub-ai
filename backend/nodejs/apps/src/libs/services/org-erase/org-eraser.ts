@@ -12,7 +12,10 @@ import type {
 } from '../../repositories/org-erase/types';
 import { parseStored } from '../janitor/state';
 import { SESSION_ENDED_PREFIX } from '../../utils/session-ended-marker';
-import { CITATION_PARKED_PREFIX } from '../../utils/citation-parked-keys';
+import {
+  CITATION_BACKFILL_DONE_PREFIX,
+  CITATION_PARKED_PREFIX,
+} from '../../utils/citation-parked-keys';
 import type { OrgEraseHooks, OrgEraseMode } from './hooks';
 
 const HOUR_MS = 3_600_000;
@@ -329,6 +332,8 @@ export class OrgEraser {
             await this.deps.kv.delete(key);
           }
         }
+        // And the citation backfill's mark that the org is done (a time).
+        await this.deps.kv.delete(`${CITATION_BACKFILL_DONE_PREFIX}${orgId}`);
         return true;
       } catch (error) {
         failure = error;

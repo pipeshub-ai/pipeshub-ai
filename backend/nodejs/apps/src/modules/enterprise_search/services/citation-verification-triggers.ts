@@ -31,6 +31,7 @@ import type {
   JanitorTask,
 } from '../../../libs/services/janitor/types';
 import type {
+  CitationBlockLocatorPort,
   CitationVerifierPort,
   VerifierCitation,
 } from '../adapters/query-citation-verifier';
@@ -93,6 +94,8 @@ export interface ParkedRecords {
 
 export interface CitationTriggerDeps {
   verifier: CitationVerifierPort | null;
+  /** The citation backfill's read (MEM-V2-CIT-5); the query-service client is both. */
+  locator: CitationBlockLocatorPort | null;
   writer: () => CitationVerificationWriter;
   memories: CitedMemories | null;
   parking: ParkedRecords | null;
@@ -103,6 +106,7 @@ export interface CitationTriggerDeps {
 
 const defaults = (): CitationTriggerDeps => ({
   verifier: null,
+  locator: null,
   writer: getCitationVerificationWriter,
   memories: null,
   parking: null,
@@ -136,6 +140,9 @@ export const configureCitationTriggers = (
 ): void => {
   service = new CitationTriggerService({ ...service.deps, ...part });
 };
+
+/** The configured dependencies, for the citation backfill (`citation-backfill.ts`). */
+export const citationTriggerDeps = (): CitationTriggerDeps => service.deps;
 
 export const resetCitationTriggers = (): void => {
   service = new CitationTriggerService(defaults());

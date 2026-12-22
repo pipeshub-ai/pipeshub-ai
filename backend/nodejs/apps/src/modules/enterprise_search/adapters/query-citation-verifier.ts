@@ -10,6 +10,7 @@ import {
   type CitationVerificationResult,
 } from '../../../libs/repositories/citation-verification';
 import type { ArtifactEraserConfig } from './harness-artifact-eraser';
+import type { CitationBlockFill } from '../../../libs/repositories/conversation/types';
 
 const TOKEN_TTL = '5m';
 /** Citations one request carries at most: the query service's own bound (`MAX_CITATIONS_PER_REQUEST`). */
@@ -46,12 +47,36 @@ const resultSchema = z
   })
   .strip();
 const answerSchema = z.object({ results: z.array(resultSchema) }).strip();
+const foundSchema = z
+  .object({
+    found: z.array(
+      z
+        .object({
+          citationId: z.string().min(1).max(256),
+          blockId: z.string().min(1).max(1024),
+          blockHash: z.string().max(300).optional(),
+        })
+        .strip(),
+    ),
+  })
+  .strip();
+
+/** The citation backfill's read (MEM-V2-CIT-5): the blocks older answer citations name by position and text. */
+export interface CitationBlockLocatorPort {
+  /** One entry per citation whose block was found; throws when the query service does not answer. */
+  locateBlocks(
+    orgId: string,
+    citations: readonly VerifierCitation[],
+  ): Promise<CitationBlockFill[]>;
+}
 
 /**
  * The query service's citation verifier (MEM-V2-CIT-3b): a service token scoped `citation:verify` whose org is the
  * citations' org, so the verifier reads that org's records only.
  */
-export class QueryCitationVerifier implements CitationVerifierPort {
+export class QueryCitationVerifier
+  implements CitationVerifierPort, CitationBlockLocatorPort
+{
   constructor(
     private readonly config: () => ArtifactEraserConfig,
     private readonly timeoutMs = VERIFY_TIMEOUT_MS,
@@ -63,7 +88,36 @@ export class QueryCitationVerifier implements CitationVerifierPort {
     signal?: AbortSignal,
   ): Promise<CitationVerificationResult[]> {
     const results: CitationVerificationResult[] = [];
-    if (citations.length === 0) return results;
+    for (const data of await this.post('verify', orgId, citations, signal)) {
+      const parsed = answerSchema.safeParse(data);
+      if (!parsed.success) throw new Error('Citation verifier was malformed');
+      results.push(...(parsed.data.results as CitationVerificationResult[]));
+    }
+    return results;
+  }
+
+  async locateBlocks(
+    orgId: string,
+    citations: readonly VerifierCitation[],
+  ): Promise<CitationBlockFill[]> {
+    const found: CitationBlockFill[] = [];
+    for (const data of await this.post('locate-blocks', orgId, citations)) {
+      const parsed = foundSchema.safeParse(data);
+      if (!parsed.success) throw new Error('Citation verifier was malformed');
+      found.push(...parsed.data.found);
+    }
+    return found;
+  }
+
+  /** The answers of `path` for `citations`, in requests of `CITATIONS_PER_REQUEST`; throws on any other than a 200. */
+  private async post(
+    path: 'verify' | 'locate-blocks',
+    orgId: string,
+    citations: readonly VerifierCitation[],
+    signal?: AbortSignal,
+  ): Promise<unknown[]> {
+    const answers: unknown[] = [];
+    if (citations.length === 0) return answers;
     const config = this.config();
     const token = new AuthTokenService(
       config.jwtSecret,
@@ -76,7 +130,7 @@ export class QueryCitationVerifier implements CitationVerifierPort {
       // A caller that stopped waiting (its deadline passed) sends nothing more, and its request in flight is aborted.
       signal?.throwIfAborted();
       const response = await new AIServiceCommand<unknown>({
-        uri: `${config.aiBackend}/api/v1/citations/internal/verify`,
+        uri: `${config.aiBackend}/api/v1/citations/internal/${path}`,
         method: HttpMethod.POST,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -91,10 +145,8 @@ export class QueryCitationVerifier implements CitationVerifierPort {
           `Citation verifier answered ${String(response.statusCode)}`,
         );
       }
-      const parsed = answerSchema.safeParse(response.data);
-      if (!parsed.success) throw new Error('Citation verifier was malformed');
-      results.push(...(parsed.data.results as CitationVerificationResult[]));
+      answers.push(response.data);
     }
-    return results;
+    return answers;
   }
 }

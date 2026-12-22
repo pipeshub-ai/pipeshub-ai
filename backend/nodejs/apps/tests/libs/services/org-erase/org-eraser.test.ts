@@ -12,7 +12,7 @@ import {
 import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
 import type { OrgEraseProgress } from '../../../../src/libs/repositories/org-erase/types';
 import { SESSION_ENDED_PREFIX } from '../../../../src/libs/utils/session-ended-marker';
-import { CITATION_PARKED_PREFIX } from '../../../../src/libs/utils/citation-parked-keys';
+import { CITATION_BACKFILL_DONE_PREFIX, CITATION_PARKED_PREFIX } from '../../../../src/libs/utils/citation-parked-keys';
 
 const ORG = 'o1';
 const NOW = new Date('2026-11-26T12:00:00Z');
@@ -196,6 +196,17 @@ describe('OrgEraser', () => {
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
     expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);
+    expect(kv.has(other)).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-5: once erased, removes the org\'s citation backfill mark, and no other org\'s', async () => {
+    const mine = `${CITATION_BACKFILL_DONE_PREFIX}${ORG}`;
+    const other = `${CITATION_BACKFILL_DONE_PREFIX}o2`;
+    kv.set(mine, 1);
+    kv.set(other, 1);
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(kv.has(mine)).to.equal(false);
     expect(kv.has(other)).to.equal(true);
   });
 

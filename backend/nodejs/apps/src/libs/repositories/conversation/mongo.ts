@@ -37,7 +37,7 @@ import * as answerShares from './answer-shares/mongo';
 import * as rows from './row-writer/mongo';
 import * as durableRows from './durable-rows/mongo';
 import * as lists from './list/mongo';
-import { CHAT_SOURCE_KIND } from './citation-fields';
+import { CHAT_SOURCE_KIND, cleanBlockFill } from './citation-fields';
 import { unusedCitationIds } from './citations';
 import { dropVerificationsOf } from '../citation-verification/mongo';
 import {
@@ -56,6 +56,7 @@ import type {
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
   ChatSessionDto,
+  CitationBlockFill,
   CitationDto,
   ClosedShareRequestState,
   ConversationRepository,
@@ -2660,6 +2661,53 @@ export class MongoConversationRepository implements ConversationRepository {
     );
     await dropVerificationsOf(orgId, valid, opts(tx));
     return deleted.deletedCount;
+  }
+
+  async citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]> {
+    const { after, limit } = page;
+    if (!validIds(orgId) || limit <= 0) return [];
+    if (after !== undefined && !validIds(after)) return [];
+    // Index `{metadata.orgId, _id}` (citation.schema.ts).
+    const docs = await Citation.find({
+      'metadata.orgId': orgId,
+      ...(after !== undefined && { _id: { $gt: oid(after) } }),
+    })
+      .sort({ _id: 1 })
+      .limit(limit)
+      .select('-__v')
+      .lean();
+    return toPlain<CitationDto[]>(docs);
+  }
+
+  async fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number> {
+    let written = 0;
+    for (const fill of fills) {
+      const clean = cleanBlockFill(fill);
+      if (clean === null || !validIds(fill.citationId)) continue;
+      const r = await Citation.updateOne(
+        {
+          _id: oid(fill.citationId),
+          'metadata.orgId': orgId,
+          // Only a citation without one: the answer path's own references are never overwritten.
+          'metadata.blockId': { $exists: false },
+          'metadata.recordDeleted': { $ne: true },
+          'metadata.sourceKind': { $ne: CHAT_SOURCE_KIND },
+        },
+        {
+          $set: Object.fromEntries(
+            Object.entries(clean).map(([k, v]) => [`metadata.${k}`, v]),
+          ),
+        },
+      );
+      written += r.modifiedCount;
+    }
+    return written;
   }
 
   async citationIdsInUse(

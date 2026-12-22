@@ -56,12 +56,17 @@ import {
   storedModelInfo,
 } from './pg-rows';
 import { storedCitationMetadata } from './stored-shapes';
-import { cleanCitation, logDroppedCitationFields } from './citation-fields';
+import {
+  cleanBlockFill,
+  cleanCitation,
+  logDroppedCitationFields,
+} from './citation-fields';
 import type {
   AgentArchiveGroup,
   ArchivedSearchResult,
   AttachmentsAndCitedRecords,
   ChatSessionDto,
+  CitationBlockFill,
   CitationDto,
   ConversationRepository,
   MessageDto,
@@ -3525,6 +3530,55 @@ export class PgConversationRepository
         [k.orgId, want],
       );
       await dropVerificationsOf(k, want);
+      return r.rowCount ?? 0;
+    });
+  }
+
+  async citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]> {
+    const { after, limit } = page;
+    const from = after === undefined ? null : oidOf(after);
+    if (!oidOf(orgId) || limit <= 0 || from === undefined) return [];
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<CitationSqlRow>(
+        SQL(`/* pipeshub:conversation.citations_after */ SELECT @{C} FROM conversation.citations c
+          WHERE c.org_id = $1 AND ($2::text IS NULL OR c.id > $2::text) ORDER BY c.id LIMIT $3`),
+        [k.orgId, from, limit],
+      );
+      return rows.map((r) => citationDto(r, false));
+    });
+  }
+
+  async fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number> {
+    const rows = fills.flatMap((f) => {
+      const clean = cleanBlockFill(f);
+      const id = oidOf(f.citationId);
+      return clean && id ? [{ id, ...clean }] : [];
+    });
+    if (!oidOf(orgId) || rows.length === 0) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // Only a citation without one: the answer path's own references are never overwritten.
+      const r = await k.query(
+        `/* pipeshub:conversation.fill_citation_blocks */ UPDATE conversation.citations c
+          SET metadata = c.metadata || jsonb_strip_nulls(jsonb_build_object('blockId', f.block_id, 'blockHash', f.block_hash)),
+            updated_at = now()
+          FROM unnest($2::text[], $3::text[], $4::text[]) AS f(id, block_id, block_hash)
+          WHERE c.org_id = $1 AND c.id = f.id AND NOT (c.metadata ? 'blockId')
+            AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb`,
+        [
+          k.orgId,
+          rows.map((f) => f.id),
+          rows.map((f) => f.blockId),
+          rows.map((f) => f.blockHash ?? null),
+        ],
+      );
       return r.rowCount ?? 0;
     });
   }

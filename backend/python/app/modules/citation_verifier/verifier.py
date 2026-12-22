@@ -83,6 +83,8 @@ class SourceBlock:
     type: str
     hash: str | None
     text: str | None
+    # The block's position in the record (`index`, 0-based), as an answer citation's `blockNum` counts it from 1.
+    index: int | None = None
 
 
 class ContentUnavailable(Exception):
