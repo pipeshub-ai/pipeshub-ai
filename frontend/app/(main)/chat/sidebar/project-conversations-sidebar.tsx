@@ -94,17 +94,15 @@ function liveSharingOf(key: string): Map<string, LiveSharing> {
   return out;
 }
 
-/** The section the viewer's own chat is in: with people added, readable by the project, or theirs alone. */
+/** The section the viewer's own chat is in: theirs alone, or one others read, by name or through the project. */
 function ownChatSection(isShared: boolean | undefined, visibility: string | null | undefined): ProjectConversationSection {
-  if (isShared === true) return 'shared';
-  return visibility === 'project' ? 'project' : 'own';
+  return isShared === true || visibility === 'project' ? 'shared' : 'own';
 }
 
 /**
  * The section a listed chat shows in. The server files each row (`section` on the list request, see
  * `ProjectConversationSection`). What this tab has learnt since, from the chat's open slot, refiles the viewer's own
- * chat by the same rule without a reload. Someone else's stays where the server put it: a slot does not say whether
- * the viewer was added to it by name, and the server tells the rail when that changes.
+ * chat by the same rule without a reload. Someone else's stays where the server put it, with the chats others read.
  */
 function sectionOf(
   listedIn: ProjectConversationSection,
@@ -115,10 +113,10 @@ function sectionOf(
   return ownChatSection(live.isShared ?? conversation.isShared, live.projectVisibility ?? conversation.projectVisibility);
 }
 
-const SECTIONS: readonly ProjectConversationSection[] = ['shared', 'project', 'own'];
+const SECTIONS: readonly ProjectConversationSection[] = ['shared', 'own'];
 
 const NO_LIST: ProjectRailSection = { rows: [], page: 0, totalPages: 0 };
-const NO_LISTS: ProjectRailLists = { shared: NO_LIST, project: NO_LIST, own: NO_LIST };
+const NO_LISTS: ProjectRailLists = { shared: NO_LIST, own: NO_LIST };
 
 function sectionListOf(
   result: ProjectConversationsResult,
@@ -330,11 +328,11 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       // The rail has moved on to another project, whose rows the store has now.
       if (shownProject.current !== projectId) return false;
       const state = useChatStore.getState();
-      const [shared, project, own] = answers.map((answer, i) => reloadedListOf(answer, pagesOpen[i], read, userId, projectId));
+      const [shared, own] = answers.map((answer, i) => reloadedListOf(answer, pagesOpen[i], read, userId, projectId));
       state.setProjectRail({
         projectId,
         userId,
-        lists: { shared, project, own },
+        lists: { shared, own },
         loadedAt: Date.now(),
         versions: `${state.conversationsVersion}:${state.projectsVersion}`,
       });
@@ -677,15 +675,14 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
             ))}
           </Flex>
         ) : (
-          // Group chats, as in the main rail, only when it has a chat or can start one; then the chats read through the
-          // project, when there are any; Your chats always, with a + for a chat only the viewer can see.
+          // The chats others read too, as in the main rail, only when there is one or one can be started; then Your chats,
+          // always, with a + for a chat only the viewer can see.
           <Flex direction="column" gap="4">
             {renderSection('shared', t('chat.sharedChats'), {
               onAdd: sharedStart?.onAdd,
               addAriaLabel: sharedStart?.addLabel,
               emptyText: sharedStart?.emptyText,
             })}
-            {renderSection('project', t('chat.projects.sharedWithProject'))}
             {renderSection('own', t('chat.yourChats'), {
               onAdd: handleNewOwnChat,
               addAriaLabel: t('chat.projects.newOnlyYouChat'),

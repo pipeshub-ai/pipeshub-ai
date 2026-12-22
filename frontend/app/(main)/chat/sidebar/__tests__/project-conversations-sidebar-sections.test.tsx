@@ -65,6 +65,7 @@ vi.mock('@/lib/api', async (importActual) => ({
 
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { ErrorType } from '@/lib/api/api-error';
+import { chatSlots } from '@/config';
 import { useChatStore } from '@/chat/store';
 import { useUserStore } from '@/lib/store/user-store';
 import type { ProjectConversationRow } from '@/chat/project-api';
@@ -102,19 +103,17 @@ let projectId = '';
 const renderRail = () => render(<Theme><ProjectConversationsSidebar projectId={projectId} /></Theme>);
 
 const sharedSection = () => screen.queryByRole('group', { name: 'chat.sharedChats' });
-const projectSection = () => screen.queryByRole('group', { name: 'chat.projects.sharedWithProject' });
 const yourSection = () => screen.queryByRole('group', { name: 'chat.yourChats' });
 const titlesIn = (section: HTMLElement | null) =>
   section ? within(section).queryAllByTestId('row').map((el) => el.textContent) : [];
 
-type Section = 'shared' | 'project' | 'own';
+type Section = 'shared' | 'own';
 type ListParams = { page: number; limit: number; section?: Section };
 
 /** The server's rule for `section` (`ProjectConversationSection`). */
 const serverSectionOf = (r: ProjectConversationRow): Section => {
-  if (r.userId === ME) return r.isShared ? 'shared' : r.projectVisibility === 'project' ? 'project' : 'own';
-  // Someone else's: listed because the project can read it, or because this person was added to it.
-  return r.projectVisibility === 'project' ? 'project' : 'shared';
+  // Someone else's is listed only because this person can read it too, by name or through the project.
+  return r.userId === ME && !r.isShared && r.projectVisibility !== 'project' ? 'own' : 'shared';
 };
 
 /** What the project list route answers for `rows`: one section's page of them, newest first, as the server pages. */
@@ -180,15 +179,17 @@ describe('project rail sections', () => {
     renderRail();
 
     await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(6));
-    expect(titlesIn(sharedSection())).toEqual(['Shared by me', 'Shared with me', 'Teammate private']);
-    expect(titlesIn(projectSection())).toEqual(['Teammate open to project', 'Mine open to project']);
-    expect(titlesIn(yourSection())).toEqual(['Private notes']);
-    // The chats with people come first, as in the main rail; then those the project reads.
-    expect(screen.getAllByRole('group').map((el) => el.getAttribute('aria-label'))).toEqual([
-      'chat.sharedChats',
-      'chat.projects.sharedWithProject',
-      'chat.yourChats',
+    // Everything someone else can read too, the viewer's own chat the project reads included.
+    expect(titlesIn(sharedSection())).toEqual([
+      'Shared by me',
+      'Teammate open to project',
+      'Mine open to project',
+      'Shared with me',
+      'Teammate private',
     ]);
+    expect(titlesIn(yourSection())).toEqual(['Private notes']);
+    // Two sections and no other, the chats others read first, as in the main rail.
+    expect(screen.getAllByRole('group').map((el) => el.getAttribute('aria-label'))).toEqual(['chat.sharedChats', 'chat.yourChats']);
   });
 
   it('hides Group chats with no chat in it, but never Your chats', async () => {
@@ -197,7 +198,6 @@ describe('project rail sections', () => {
     await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(1));
     expect(yourSection()).not.toBeNull();
     expect(sharedSection()).toBeNull();
-    expect(projectSection()).toBeNull();
     expect(screen.queryByText('chat.sharedChats')).toBeNull();
     unmount();
 
@@ -208,6 +208,22 @@ describe('project rail sections', () => {
     expect(sharedSection()).not.toBeNull();
     // Your chats always shows, as in the main rail: empty, it says so, and its + still starts a chat.
     expect(within(yourSection()!).getByText('chat.yourChatsEmpty')).toBeTruthy();
+  });
+
+  it('with a way to start one, keeps an empty Group chats with its + and the short line it is given', async () => {
+    const before = chatSlots.useSharedChatsStart;
+    chatSlots.useSharedChatsStart = () => ({ onAdd: () => {}, addLabel: 'Start one', emptyText: 'Started ones show here' });
+    try {
+      listRows([row('Private notes')]);
+      renderRail();
+      await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(1));
+      const add = within(sharedSection()!).getByRole('button', { name: 'Start one' });
+      const heading = within(sharedSection()!).getByText('chat.sharedChats').parentElement as HTMLElement;
+      expect(heading.contains(add)).toBe(true);
+      expect(sharedSection()!.textContent).toBe(`${heading.textContent}Started ones show here`);
+    } finally {
+      chatSlots.useSharedChatsStart = before;
+    }
   });
 
   it('moves a chat when people are added or removed, without a reload', async () => {
@@ -237,13 +253,18 @@ describe('project rail sections', () => {
     const loads = h.listConversations.mock.calls.length;
 
     act(() => useChatStore.getState().updateSlot(slotId, { projectVisibility: 'project' }));
-    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Plan']));
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Plan']));
     expect(titlesIn(yourSection())).toEqual(['Other private']);
 
-    // Someone added to it: a chat with people, whoever else the project lets read it.
+    // Someone added to it, then the project's reading ended: others still read it, so it stays.
     act(() => useChatStore.getState().updateSlot(slotId, { isShared: true }));
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Plan']));
-    expect(projectSection()).toBeNull();
+    act(() => useChatStore.getState().updateSlot(slotId, { projectVisibility: 'private' }));
+    expect(titlesIn(sharedSection())).toEqual(['Plan']);
+
+    // The last of them taken out: the viewer's alone again.
+    act(() => useChatStore.getState().updateSlot(slotId, { isShared: false }));
+    await waitFor(() => expect(sharedSection()).toBeNull());
+    expect(titlesIn(yourSection())).toEqual(['Plan', 'Other private']);
     expect(h.listConversations.mock.calls.length).toBe(loads);
   });
 
@@ -302,7 +323,7 @@ describe('project rail sections', () => {
     useUserStore.setState({ profile: null });
     listRows([row('Private notes'), row('Shared by me', { isShared: true })]);
     renderRail();
-    await waitFor(() => expect(h.listConversations).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(h.listConversations).toHaveBeenCalledTimes(2));
     await act(async () => {});
 
     expect(screen.queryAllByTestId('row')).toHaveLength(0);
@@ -319,11 +340,11 @@ describe('project rail sections', () => {
     listRows([row('Plan', { projectVisibility: 'project' }), row('Other')]);
     const slotId = openSlot('Plan', { projectVisibility: 'project' });
     renderRail();
-    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Plan']));
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Plan']));
     const loads = h.listConversations.mock.calls.length;
 
     act(() => useChatStore.getState().updateSlot(slotId, { projectVisibility: 'private' }));
-    await waitFor(() => expect(projectSection()).toBeNull());
+    await waitFor(() => expect(sharedSection()).toBeNull());
     expect(titlesIn(yourSection())).toEqual(['Plan', 'Other']);
     expect(h.listConversations.mock.calls.length).toBe(loads);
   });
@@ -332,7 +353,7 @@ describe('project rail sections', () => {
     listRows([row('Plan', { projectVisibility: 'project' })]);
     openSlot('Plan', { projectVisibility: null, isShared: undefined });
     renderRail();
-    await waitFor(() => expect(titlesIn(projectSection())).toEqual(['Plan']));
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Plan']));
     expect(titlesIn(yourSection())).toEqual([]);
   });
 
@@ -389,10 +410,10 @@ describe('project rail sections', () => {
   });
 
   it.each([
-    ['nothing asked, a project that shares its new chats', { chatSharing: 'members' }, {}, 'chat.projects.sharedWithProject'],
+    ['nothing asked, a project that shares its new chats', { chatSharing: 'members' }, {}, 'chat.sharedChats'],
     ['nothing asked, a project that keeps them private', { chatSharing: 'private' }, {}, 'chat.yourChats'],
     ['"Only you" asked in a project that shares them', { chatSharing: 'members' }, { projectVisibility: 'private' }, 'chat.yourChats'],
-    ['the project asked for in one that keeps them private', { chatSharing: 'private' }, { projectVisibility: 'project' }, 'chat.projects.sharedWithProject'],
+    ['the project asked for in one that keeps them private', { chatSharing: 'private' }, { projectVisibility: 'project' }, 'chat.sharedChats'],
     ['someone added while its first answer streams', { chatSharing: 'members' }, { isShared: true }, 'chat.sharedChats'],
   ])('puts a chat still being written where its row will be: %s', async (_case, setting, slot, heading) => {
     h.get.mockResolvedValue({ _id: projectId, name: 'Launch plan', color: '#f00', ...setting });
@@ -440,7 +461,7 @@ describe('each section lists its own pages', () => {
     renderRail();
     await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(2));
 
-    expect(requests().sort()).toEqual(['own:1', 'project:1', 'shared:1']);
+    expect(requests().sort()).toEqual(['own:1', 'shared:1']);
     for (const [pid, params] of h.listConversations.mock.calls) {
       expect(pid).toBe(projectId);
       expect(params).toMatchObject({ page: 1, limit: 10 });
@@ -538,7 +559,7 @@ describe('each section lists its own pages', () => {
 
     // A chat elsewhere changed: the rail loads again.
     act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 3));
+    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
 
     const again = h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params);
     expect(again).toEqual(
@@ -566,7 +587,7 @@ describe('each section lists its own pages', () => {
     // A chat elsewhere changed: the rail loads every first page again, and those land first.
     listRows(privateChats(12));
     act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(requests().filter((r) => r.endsWith(':1'))).toHaveLength(6));
+    await waitFor(() => expect(requests().filter((r) => r.endsWith(':1'))).toHaveLength(4));
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
     await act(async () => answer(pageOf(all, { page: 1, limit: 20, section: 'own' })));
 
@@ -629,7 +650,7 @@ describe('each section lists its own pages', () => {
 
     // The reload reads both opened pages as one page of 20: its page count is the server's for 20, not for 10.
     act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 3));
+    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
     expect(h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params)).toContainEqual(
       expect.objectContaining({ section: 'own', page: 1, limit: 20 }),
     );
@@ -659,7 +680,7 @@ describe('each section lists its own pages', () => {
     const before = h.listConversations.mock.calls.length;
 
     act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 3));
+    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
     const own = h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params).find((p) => p.section === 'own');
     expect(own).toMatchObject({ page: 1, limit: 100 });
     // The reload answered: ten pages shown, with More for the rest.
@@ -711,7 +732,7 @@ describe('each section lists its own pages', () => {
         : Promise.reject({ type: ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode: 403 }),
     );
     act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(held).toHaveLength(3));
+    await waitFor(() => expect(held).toHaveLength(2));
 
     fireEvent.click(more(yourSection())!);
     expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
@@ -772,7 +793,7 @@ describe('sections of a project shown again', () => {
     expect(screen.queryAllByTestId('row')).toHaveLength(0);
     expect(sharedSection()).toBeNull();
     expect(yourSection()).toBeNull();
-    await waitFor(() => expect(answers).toHaveLength(3));
+    await waitFor(() => expect(answers).toHaveLength(2));
     await act(async () => answers.forEach((answer) => answer()));
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['B shared']));
     expect(titlesIn(yourSection())).toEqual([]);
@@ -784,7 +805,7 @@ describe('sections of a project shown again', () => {
       (_p: string, params: ListParams) => new Promise((resolve) => out.push({ params, resolve })),
     );
     renderRail();
-    await waitFor(() => expect(out).toHaveLength(3));
+    await waitFor(() => expect(out).toHaveLength(2));
     const firstPersonsLoads = out.slice();
 
     // Someone else signs in while the first person's sections are on their way.
@@ -794,7 +815,7 @@ describe('sections of a project shown again', () => {
     for (let i = 0; i < 4; i++) await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
     // The scenario happened: the first person's sections were answered, with their private chats.
-    expect(firstPersonsLoads.map((load) => load.params.section).sort()).toEqual(['own', 'project', 'shared']);
+    expect(firstPersonsLoads.map((load) => load.params.section).sort()).toEqual(['own', 'shared']);
     // Then: none of those rows is drawn for the person signed in now.
     expect(screen.queryAllByTestId('row').map((el) => el.textContent)).toEqual([]);
   });

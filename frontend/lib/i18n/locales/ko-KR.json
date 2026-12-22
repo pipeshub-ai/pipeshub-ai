@@ -1683,7 +1683,6 @@
       "archivedNoNewChats": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다.",
       "archivedBanner": "이 프로젝트는 보관되었습니다. 새 채팅을 시작하려면 보관을 해제하세요.",
       "archivedBannerMember": "이 프로젝트는 보관되어 새 채팅을 시작할 수 없습니다. 소유자에게 보관 해제를 요청하세요.",
-      "sharedWithProject": "프로젝트와 공유됨",
       "newOnlyYouChat": "나만 볼 수 있는 새 채팅"
     },
     "demoHide": "데모 데이터 숨기기",

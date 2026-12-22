@@ -317,8 +317,8 @@ interface Plan {
   /** the caller's placeholder, allocated only when the owned or member way reads it (an unread one has no type) */
   user?: string;
   owned: boolean;
-  /** what the project way adds to `common`: in a shared section, only the chats that name the caller */
-  projectOnly: string;
+  /** what the owned way adds to `common`: in a shared section, only the caller's shared or project-readable chats */
+  ownedOnly: string;
   member?: { writeOnly: boolean };
   /** the placeholder holding the accessible project ids */
   project?: string;
@@ -351,10 +351,8 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   // The caller's own section holds only their private chats, which no membership and no shared project reaches: a
   // branch for either would read every chat of theirs in the project and keep none.
   const ownSection = q.section === 'own';
-  // The project section holds no chat a membership names the caller in.
   const memberWay =
     !ownSection &&
-    q.section !== 'project' &&
     Boolean(chat ? q.shared : q.sharedAccess) &&
     q.memberRows !== false;
   const user = ownedWay || memberWay ? p.add(q.userId) : undefined;
@@ -395,23 +393,9 @@ export function planOf(q: PlanQuery, p: Params): Plan {
   if (q.endDate) common.push(`s.created_at <= ${p.add(q.endDate)}`);
   if (q.isSharedFilter !== undefined)
     common.push(`s.is_shared = ${p.add(q.isSharedFilter)}`);
-  let projectOnly = '';
   if (q.section) {
-    const me = `${p.add(q.userId)}::text`;
-    const named = `(SELECT w.session_id FROM conversation.chat_session_members w WHERE w.org_id = $1 AND w.user_id = ${me})`;
-    const withPeople = `s.is_shared AND (s.user_id = ${me} OR s.id IN ${named})`;
-    // `s.is_shared` and the project's visibility stand as conditions of their own, so that each way reads through the
-    // indexes that hold only such chats (`chat_sessions_owner_project_shared`, `chat_sessions_project_shared`).
-    if (q.section === 'own')
-      common.push(
-        `(s.user_id = ${me} AND NOT s.is_shared AND s.project_visibility IS DISTINCT FROM 'project')`,
-      );
-    else if (q.section === 'shared') {
-      common.push(withPeople);
-      // From the caller's member rows, not a walk of every chat the project reads.
-      projectOnly = `AND s.id = ANY(ARRAY${named})`;
-    } else
-      common.push(`s.project_visibility = 'project' AND NOT (${withPeople})`);
+    const own = `s.user_id = ${p.add(q.userId)}::text AND NOT s.is_shared AND s.project_visibility IS DISTINCT FROM 'project'`;
+    common.push(q.section === 'own' ? `(${own})` : `NOT (${own})`);
   }
   if (q.status !== undefined) common.push(`s.status = ${p.add(q.status)}`);
   if (q.agentKeysExcluded?.length)
@@ -431,7 +415,12 @@ export function planOf(q: PlanQuery, p: Params): Plan {
     common: common.join(' AND '),
     user,
     owned: false,
-    projectOnly,
+    // Implied by the shared section's condition for the caller's own chats; said here so that the way reads the index of
+    // those alone (`chat_sessions_owner_project_shared`), not every private chat of theirs in the project.
+    ownedOnly:
+      q.section === 'shared'
+        ? "AND (s.is_shared OR s.project_visibility = 'project')"
+        : '',
     access: '',
     memberArch: bothKinds ? MEMBER_ARCH : chat ? '' : 'AND NOT s.is_archived',
   };
@@ -460,9 +449,9 @@ export function planOf(q: PlanQuery, p: Params): Plan {
 /** The ways to a session, each a static statement fragment (the org is `$1`); @{LEVEL} narrows a membership to write access. */
 const WAY = {
   owned: {
-    page: '(SELECT @{COLS} FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text ORDER BY @{ORDER_S} LIMIT @{TAKE})',
+    page: '(SELECT @{COLS} FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text @{OWNED} ORDER BY @{ORDER_S} LIMIT @{TAKE})',
     count:
-      '/* pipeshub:conversation.count_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text',
+      '/* pipeshub:conversation.count_sessions */ SELECT s.id FROM conversation.chat_sessions s WHERE @{COMMON} AND s.user_id = @{USER}::text @{OWNED}',
   },
   member: {
     page: `(SELECT @{COLS} FROM conversation.chat_session_members w JOIN conversation.chat_sessions s ON s.org_id = $1 AND s.id = w.session_id
@@ -500,9 +489,10 @@ export function pageStatement(
     COLS: withMembers ? MACROS.S : SESSION_COLS,
     COMMON: plan.common,
     USER: plan.user ?? '',
+    OWNED: plan.ownedOnly,
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
     MARCH: plan.memberArch,
-    PARCH: `${PROJECT_ARCH} ${plan.projectOnly}`,
+    PARCH: PROJECT_ARCH,
     TAKE: p.add(q.skip + q.limit),
     ORDER_S: orderBy(q.sort, 's.'),
     PROJECTS: plan.project ?? '',
@@ -534,9 +524,10 @@ export function countStatement(
   const m = {
     COMMON: plan.common,
     USER: plan.user ?? '',
+    OWNED: plan.ownedOnly,
     LEVEL: plan.member?.writeOnly ? "AND w.access_level = 'write'" : '',
     MARCH: plan.memberArch,
-    PARCH: `${PROJECT_ARCH} ${plan.projectOnly}`,
+    PARCH: PROJECT_ARCH,
     PROJECTS: plan.project ?? '',
   };
   const ways = [

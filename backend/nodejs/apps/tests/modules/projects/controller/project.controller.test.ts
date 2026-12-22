@@ -748,7 +748,7 @@ describe('project.controller', () => {
       expect(countStub.firstCall.args[0]).to.equal(filter)
     })
 
-    it('lists one section of the sidebar when asked, and all when not', async () => {
+    it('lists one section of the sidebar when asked, and both when not', async () => {
       stubNoTeamMemberships()
       sinon.stub(ProjectService, 'assertAccess').resolves({ role: 'viewer', project: makeProjectDoc() })
       const findStub = sinon.stub(ChatSession, 'find').callsFake(() => makeFindChain([]) as any)
@@ -761,25 +761,20 @@ describe('project.controller', () => {
         return JSON.stringify(findStub.lastCall.args[0])
       }
       const own = `{"userId":"${VALID_OID}","isShared":{"$ne":true},"projectVisibility":{"$ne":"project"}}`
-      // Shared: my own shared chats, or someone else's whose share row names me. Project: what the project reads, less those.
-      const mineShared = `{"userId":"${VALID_OID}","isShared":true}`
-      const names = `"$elemMatch":{"userId":"${VALID_OID}"}`
-      const project = `{"projectVisibility":"project","$nor":[${mineShared},`
+      // The shared section is one branch per way a chat is someone else's to read: shared, readable by the project, or
+      // someone else's chat with share rows.
+      const shared = `{"sharedWith.0":{"$type":"object"},"userId":{"$ne":"${VALID_OID}"}}`
 
       const ownFilter = await run({ section: 'own' })
       expect(ownFilter).to.include(own)
-      expect(ownFilter).to.not.include(mineShared)
+      expect(ownFilter).to.not.include(shared)
       const sharedFilter = await run({ section: 'shared' })
-      for (const clause of [mineShared, `"userId":{"$ne":"${VALID_OID}"}`, names]) expect(sharedFilter).to.include(clause)
+      for (const clause of ['{"isShared":true}', '{"projectVisibility":"project"}', shared]) expect(sharedFilter).to.include(clause)
       expect(sharedFilter).to.not.include(own)
-      expect(sharedFilter).to.not.include('"$nor"')
-      const projectFilter = await run({ section: 'project' })
-      expect(projectFilter).to.include(project)
-      expect(projectFilter).to.include(names)
       const both = await run({})
       expect(both).to.not.include(own)
-      expect(both).to.not.include(mineShared)
-      expect(findStub.callCount).to.equal(4)
+      expect(both).to.not.include(shared)
+      expect(findStub.callCount).to.equal(3)
     })
 
     it('fails closed when the list guard is not mounted', async () => {

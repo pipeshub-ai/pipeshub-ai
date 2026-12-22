@@ -1878,27 +1878,25 @@ export function describeConversationContract(fx: ConversationFixture): void {
       const own = await list(org, me, { ...part, section: 'own' }, { countCap: 10 });
       expect(titles(own.rows)).to.deep.equal(['mine no visibility', 'mine private']);
       expect(own.total).to.equal(2);
-      // Chats with people I am in; a chat of theirs that is both shared with me and open to the project among them, whether
-      // or not the list reads share rows.
+      // Every chat someone else can read too: mine shared or open to the project, and whatever of theirs I may read.
+      const readableByOthers = ['mine open to project', 'mine shared', 'theirs open to project', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me'];
       const shared = await list(org, me, { ...part, section: 'shared' }, { countCap: 10 });
-      expect(titles(shared.rows)).to.deep.equal(['mine shared', 'theirs shared and open', 'theirs shared with me']);
-      expect(shared.total).to.equal(3);
+      expect(titles(shared.rows)).to.deep.equal(readableByOthers);
+      expect(shared.total).to.equal(6);
+      // Without share rows, what the project opens to me stays, whoever else it is shared with.
       const byProject = { ...part, scope: { access: access({ kind: 'any', shareRows: false, projectIds: [project] }) } };
-      expect(titles((await list(org, me, { ...byProject, section: 'shared' })).rows)).to.deep.equal(['mine shared', 'theirs shared and open']);
-      // What only the project opens to me: theirs, one of them shared with someone else, and mine with nobody added.
-      const open_ = await list(org, me, { ...part, section: 'project' }, { countCap: 10 });
-      expect(titles(open_.rows)).to.deep.equal(['mine open to project', 'theirs open to project', 'theirs open, shared with another']);
-      expect(open_.total).to.equal(3);
+      expect(titles((await list(org, me, { ...byProject, section: 'shared' })).rows)).to.deep.equal(readableByOthers.filter((title) => title !== 'theirs shared with me'));
       // Each section pages on its own, newest first, with the route's exact count (`countCap: 0`).
-      for (const [section, titled] of [['shared', ['theirs shared with me', 'theirs shared and open']], ['project', ['theirs open to project', 'theirs open, shared with another']]] as const) {
-        const second = await list(org, me, { ...part, section }, { skip: 1, limit: 2, countCap: 0 });
-        expect(second.rows.map((r) => r.title), section).to.deep.equal(titled);
-        expect(second.total, section).to.equal(3);
-      }
+      const second = await list(org, me, { ...part, section: 'shared' }, { skip: 1, limit: 2, countCap: 0 });
+      expect(second.rows.map((r) => r.title)).to.deep.equal(['mine shared', 'theirs open to project']);
+      expect(second.total).to.equal(6);
+      // The last person taken out of mine: it is mine alone again.
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: false, sharedWith: [] });
+      expect(titles((await list(org, me, { ...part, section: 'own' })).rows)).to.deep.equal(['mine no visibility', 'mine private', 'mine shared']);
+      await repo.setSharing(CHAT, sharedByMe._id, { isShared: true, sharedWith: [{ userId: other, accessLevel: 'read' }] });
       // The other member's sections are theirs: my private chats are in neither.
       expect(titles((await list(org, other, { ...part, section: 'own' })).rows)).to.deep.equal(['theirs private']);
-      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(['mine shared', 'theirs open, shared with another', 'theirs shared and open', 'theirs shared with me']);
-      expect(titles((await list(org, other, { ...part, section: 'project' })).rows)).to.deep.equal(['mine open to project', 'theirs open to project']);
+      expect(titles((await list(org, other, { ...part, section: 'shared' })).rows)).to.deep.equal(readableByOthers);
     });
 
     it('findContentCandidates: the caller\'s own words in their own chats of the list, and their answers for the reader check', async () => {

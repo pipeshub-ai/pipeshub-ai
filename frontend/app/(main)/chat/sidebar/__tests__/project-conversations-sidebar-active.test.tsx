@@ -85,7 +85,7 @@ beforeEach(() => {
   // gets that section's rows; one that asks for all gets both.
   h.listConversations.mockImplementation(async (_id: string, params?: { section?: string }) => {
     const all = [row('c1', 'user-b'), row('c2', 'user-a')];
-    const conversations = params?.section === 'own' ? [all[0]] : params?.section === 'shared' ? [all[1]] : params?.section === 'project' ? [] : all;
+    const conversations = params?.section === 'own' ? [all[0]] : params?.section === 'shared' ? [all[1]] : all;
     return { conversations, pagination: { page: 1, limit: 10, totalCount: conversations.length, totalPages: 1 } };
   });
 });

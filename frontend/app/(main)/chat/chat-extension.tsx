@@ -744,7 +744,7 @@ export interface SharedChatsStart {
   onAdd(): void;
   /** The +'s accessible name. */
   addLabel: string;
-  /** The line the section shows while it has no chat. */
+  /** The short line the section shows while it has no chat, as Your chats has its own. */
   emptyText: string;
 }
 
@@ -757,8 +757,9 @@ export interface ChatSlots {
    */
   useRailEffects?(): void;
   /**
-   * Unset or `null`: Shared chats shows only while it has a chat, with no +. In a project's sidebar it gets that
-   * project, and `openNewChat` opens a new chat in it, where the chat it starts goes.
+   * Unset or `null`: Shared chats shows only while it has a chat, with no +. Set: it stays while empty, with its + and
+   * `emptyText`. In a project's sidebar it gets that project, and `openNewChat` opens a new chat in it, where the chat
+   * it starts goes.
    */
   useSharedChatsStart?(project?: SharedChatsStartProject): SharedChatsStart | null;
   /**

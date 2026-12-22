@@ -1723,7 +1723,6 @@
       "archivedNoNewChats": "This project is archived, so new chats can't be started in it.",
       "archivedBanner": "This project is archived. Unarchive it to start new chats.",
       "archivedBannerMember": "This project is archived, so new chats can't be started. Ask its owner to unarchive it.",
-      "sharedWithProject": "Shared with project",
       "newOnlyYouChat": "New chat only you can see"
     },
     "scrollAttachmentsLeft": "Scroll attachments left",

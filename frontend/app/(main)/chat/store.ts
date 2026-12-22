@@ -1088,7 +1088,7 @@ function patchProjectRail(rail: ProjectRail | null, change: (rows: Conversation[
     changed = true;
     return { ...list, rows };
   };
-  const lists = { shared: patched(rail.lists.shared), project: patched(rail.lists.project), own: patched(rail.lists.own) };
+  const lists = { shared: patched(rail.lists.shared), own: patched(rail.lists.own) };
   return changed ? { ...rail, lists } : rail;
 }
 

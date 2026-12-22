@@ -23,12 +23,10 @@ import {
   PROJECT_LIST_ORDER,
   type ListIndex,
   ownSectionClause,
-  projectSectionClause,
   projectSectionIndexes,
   readWithHint,
   sharedSectionClauses,
 } from './mongo-hints';
-import { readSharedSection } from './shared-section/mongo';
 import type {
   AgentArchiveGroup,
   ChatSessionDto,
@@ -160,14 +158,18 @@ function constraintFilter(f: ConversationListFilter): Filter {
   return out;
 }
 
-/** The caller's section of a list (`ConversationListFilter.section`), as alternatives. */
+/**
+ * The caller's section of a list, as alternatives: `own` is their chats with nobody else in them and not readable by
+ * the project; `shared` everything else the list shows (someone else's, shared, or readable by the project), stated
+ * so that each alternative can be read through the shared section's partial index.
+ */
 function sectionClauses(
   userId: string,
   section: NonNullable<ConversationListFilter['section']>,
 ): Filter[] {
-  if (section === 'own') return [ownSectionClause(oid(userId))];
-  if (section === 'project') return [projectSectionClause(oid(userId))];
-  return sharedSectionClauses(oid(userId));
+  return section === 'own'
+    ? [ownSectionClause(oid(userId))]
+    : sharedSectionClauses(oid(userId));
 }
 
 const searchFilter = (
@@ -224,7 +226,7 @@ function branchesOf(filter: Filter): Filter[] {
 /**
  * The filter of one list part: its scope, state, constraints, section, the policy's own clause and its search. A
  * section with several alternatives is one top-level `$or` with each alternative in every access branch, so that
- * MongoDB reads each through an index of its own.
+ * MongoDB reads each through an index whose partial filter it states, in index order.
  */
 export const partFilter = (
   orgId: string,
@@ -319,16 +321,6 @@ export async function listConversations(
     project !== undefined && inListOrder(q.sort)
       ? projectSectionIndexes(q.section)
       : {};
-  if (
-    project !== undefined &&
-    q.section === 'shared' &&
-    q.countCap === 0 &&
-    q.ownPinIds === undefined &&
-    inListOrder(q.sort)
-  ) {
-    const read = await readSharedSection(filter, { ...q, select });
-    return { rows: toPlain<ChatSessionDto[]>(read.rows), total: read.total };
-  }
   const ids = {
     orgId: q.orgId,
     ...(project !== undefined && { projectId: project }),
@@ -361,18 +353,40 @@ export async function listConversations(
           select,
         );
   const { countCap } = q;
-  const totalRead =
-    countCap === undefined
-      ? Promise.resolve(0)
-      : readWithHint(
-          indexes.count,
-          (options) =>
-            ChatSession.countDocuments(filter, {
-              ...(countCap > 0 && { limit: countCap }),
-              ...options,
-            }),
-          ids,
-        );
+  const counted = (f: Filter, hint: ListIndex | undefined): Promise<number> =>
+    readWithHint(
+      hint,
+      (options) =>
+        ChatSession.countDocuments(f, {
+          ...(countCap !== undefined && countCap > 0 && { limit: countCap }),
+          ...options,
+        }),
+      ids,
+    );
+  let totalRead: Promise<number>;
+  if (countCap === undefined) {
+    totalRead = Promise.resolve(0);
+  } else if (
+    project !== undefined &&
+    q.section === 'shared' &&
+    countCap === 0
+  ) {
+    // The whole list less the caller's own chats: the same number, the whole list counted as it is without sections.
+    // On MongoDB 7 the shared filter costs more per chat than the whole list's plan.
+    const { section: _shared, ...whole } = q;
+    totalRead = Promise.all([
+      counted(
+        partFilter(q.orgId, q.userId, whole),
+        projectSectionIndexes(undefined).count,
+      ),
+      counted(
+        partFilter(q.orgId, q.userId, { ...whole, section: 'own' }),
+        projectSectionIndexes('own').count,
+      ),
+    ]).then(([all, own]) => Math.max(0, all - own));
+  } else {
+    totalRead = counted(filter, indexes.count);
+  }
   const [rows, total] = await Promise.all([rowsRead, totalRead]);
   return { rows: toPlain<ChatSessionDto[]>(rows), total };
 }

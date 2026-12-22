@@ -77,7 +77,7 @@ function row(id: string, title: string, isShared: boolean) {
   };
 }
 
-const ROWS = { shared: [row('c-shared', 'Launch review', true)], project: [], own: [row('c-own', 'Draft notes', false)] };
+const ROWS = { shared: [row('c-shared', 'Launch review', true)], own: [row('c-own', 'Draft notes', false)] };
 
 let projectNo = 0;
 let projectId = '';

@@ -619,33 +619,19 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             /chat_sessions_owner_list|chat_sessions_project_list|Seq Scan/,
           );
         }
-        // the shared section reads the caller's own shared chats through their index, and those that name them from
-        // their member rows; the project section reads what the project may, through either index that holds no private chat
-        for (const section of ['shared', 'project'] as const) {
-          const q = { ...own, section } as SessionListQuery;
-          const sectionPage = pageStatement(q, false) as {
-            text: string;
-            values: unknown[];
-          };
-          const sectionCount = countStatement(q);
-          for (const [what, text] of [
-            ['page', await explain(sectionPage.text, sectionPage.values)],
-            ['count', await explain(sectionCount.text, sectionCount.values)],
-          ]) {
-            const said = `${section} ${what}\n${text}`;
-            expect(text, said).to.match(/chat_sessions_owner_project_shared/);
-            expect(text, said).to.not.match(
-              /chat_sessions_owner_list|chat_sessions_project_list|Seq Scan on chat_sessions/,
-            );
-            if (section === 'shared')
-              expect(text, said).to.match(
-                /Index Cond: [^\n]*\(id\)::text = ANY/,
-              );
-            else
-              expect(text, said).to.match(
-                /chat_sessions_project_(shared|visible)/,
-              );
-          }
+        // the shared section reads the caller's own chats through the index of their shared or project-readable ones
+        const shared = { ...own, section: 'shared' } as SessionListQuery;
+        const sharedPage = pageStatement(shared, false) as {
+          text: string;
+          values: unknown[];
+        };
+        const sharedCount = countStatement(shared);
+        for (const [what, text] of [
+          ['shared page', await explain(sharedPage.text, sharedPage.values)],
+          ['shared count', await explain(sharedCount.text, sharedCount.values)],
+        ]) {
+          expect(text, what).to.match(/chat_sessions_owner_project_shared/);
+          expect(text, what).to.not.match(/chat_sessions_owner_list|Seq Scan/);
         }
       });
     });

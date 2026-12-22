@@ -468,18 +468,25 @@ export const getProjectConversations =
           editionSelect: lists.select(ctx),
         });
 
-      const decorate = await lists.rowDecorator(ctx, conversations);
+      const [access, decorate] = await Promise.all([
+        lists.accessViews(ctx, conversations),
+        lists.rowDecorator(ctx, conversations),
+      ]);
+      const viewOf = (id: unknown): ReturnType<typeof access.get> =>
+        access.get(String(id));
       res.status(200).json({
-        conversations: conversations.map((row) =>
-          decorate(
-            lists.redactRecipients(
+        conversations: conversations.map((row) => {
+          const view = viewOf(row._id);
+          return decorate({
+            ...lists.redactRecipients(
               ctx,
               row.userId === userId
                 ? conversationExtensions().views.viewRunFailures(row, userId)
                 : withoutOwnerOnlyFields(row),
             ),
-          ),
-        ),
+            ...(view && { access: view }),
+          });
+        }),
         pagination: {
           page,
           limit,

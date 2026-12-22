@@ -93,7 +93,7 @@ const YOUR_CHATS_SKELETON_COUNT = 3;
 /**
  * Chat sections in the rail's own scroller: "Shared chats", then "Your chats". A chat the viewer pinned leads the list
  * it is in, so the rail still says who can read it. Shared chats shows only when it has a chat, unless the slots offer
- * a way to start one (`useSharedChatsStart`): then it stays, with a + and a line while empty. Your chats files its
+ * a way to start one (`useSharedChatsStart`): then it stays while empty, with a + and a line. Your chats files its
  * unpinned rows under the day of their last activity (Today, Yesterday, Last 7 days, Older), showing only the days that
  * have one, under its pins. Each lists all its pins and at most RAIL_SHARED_UNPINNED_ROWS (Shared chats) or
  * RAIL_UNPINNED_ROWS (Your chats) others, then "More", which opens the rest of that section and carries the strongest

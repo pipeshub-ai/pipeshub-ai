@@ -213,9 +213,9 @@ chatSessionSchema.index({
   _id: -1,
 });
 // A project's chats that someone other than their creator may read (shared, readable by the project, or with share
-// rows), newest first: the project section of a project's list reads its page and its count here, so neither reads
+// rows), newest first: the shared section of a project's list reads its page and its count here, so neither reads
 // the caller's private chats however many and however new they are. The section's filter states one of these three
-// conditions, as MongoDB uses a partial index only for a query that states its filter.
+// conditions in each branch, as MongoDB uses a partial index only for a query that states its filter.
 chatSessionSchema.index(
   { orgId: 1, projectId: 1, isDeleted: 1, lastActivityAt: -1, _id: -1 },
   {

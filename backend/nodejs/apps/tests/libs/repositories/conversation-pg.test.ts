@@ -105,22 +105,14 @@ describe('PostgreSQL session list statements', () => {
     const count = countStatement(own)
     expect(count.text).to.not.match(/UNION|chat_session_members w|unnest/)
     parametersMatch(count.text, count.values)
-    const text = (section: 'shared' | 'project', memberRows = true) => {
-      const got = pageStatement({ ...own, section, memberRows } as SessionListQuery, true) as { text: string; values: unknown[] }
-      parametersMatch(got.text, got.values)
-      const counted = countStatement({ ...own, section, memberRows } as SessionListQuery)
-      parametersMatch(counted.text, counted.values)
-      return got.text
-    }
-    // The shared section keeps every way, each for shared chats only, and the project way from the caller's member rows.
-    const shared = text('shared')
+    // The shared section keeps every way: the caller's own shared chats, their memberships and the project's chats.
+    const shared = (pageStatement({ ...own, section: 'shared' } as SessionListQuery, true) as { text: string }).text
     expect(shared.match(/UNION ALL/g)).to.have.length(2)
-    expect(shared.match(/AND s\.is_shared AND \(s\.user_id = /g)).to.have.length(3)
-    expect(shared.match(/s\.id = ANY\(ARRAY\(SELECT w\.session_id/g)).to.have.length(1)
-    // The project section holds no chat a membership names them in, so it has no member way.
-    const project = text('project')
-    expect(project.match(/UNION ALL/g)).to.have.length(1)
-    expect(project.match(/s\.project_visibility = 'project' AND NOT \(s\.is_shared AND /g)).to.have.length(2)
+    // Its owned way names the caller's shared or project-readable chats, so it reads their index, not every own chat.
+    const ownedWay = "s.user_id = $2::text AND (s.is_shared OR s.project_visibility = 'project') ORDER BY"
+    expect(shared).to.include(ownedWay)
+    expect(countStatement({ ...own, section: 'shared' } as SessionListQuery).text).to.include(ownedWay.replace(' ORDER BY', ''))
+    expect(page.text).to.not.include('s.is_shared OR')
   })
 
   it('keeps the document store’s order: missing first when ascending, last when descending, the id breaks ties in the sort direction', () => {

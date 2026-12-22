@@ -1683,7 +1683,6 @@
       "archivedNoNewChats": "此项目已归档，无法在其中开始新对话。",
       "archivedBanner": "此项目已归档。取消归档后即可开始新对话。",
       "archivedBannerMember": "此项目已归档，无法开始新对话。请让所有者取消归档。",
-      "sharedWithProject": "与项目共享",
       "newOnlyYouChat": "新建仅您自己可见的聊天"
     },
     "demoHide": "隐藏演示数据",
