@@ -226,6 +226,7 @@ export function useAiModelsManager({
     openIdentityForwarding: setIdentityTarget,
     openIdentityPolicy: () => setIdentityPolicyOpen(true),
     handleSetDefault,
+    dialogOpen,
     dialogs,
   };
 }

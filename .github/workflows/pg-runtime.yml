@@ -83,6 +83,8 @@ on:
       - 'backend/python/tests/integration/graph_db/test_vrid_mapping_release_real_backends.py'
       - 'backend/python/tests/integration/graph_db/postgres/test_vrid_mapping_release_pg.py'
       - 'backend/python/tests/integration/graph_db/vrid_mapping_release_cases.py'
+      # the app-level reach world the PostgreSQL case shares with the Neo4j and ArangoDB one
+      - 'backend/python/tests/integration/graph_db/app_level_reach_support.py'
       - 'backend/python/tests/support/vrid_release_world.py'
       - 'backend/python/app/modules/indexing/taxonomy_cleanup.py'
       - 'backend/python/app/modules/transformers/graphdb.py'

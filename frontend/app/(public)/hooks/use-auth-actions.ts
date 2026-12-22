@@ -22,6 +22,22 @@ import {
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
 
+const EMAIL_OFF_REASONS = new Set(['smtp_not_configured', 'email_turned_off']);
+
+/** The server cannot send email at all, so no link or code will come: only an admin can change that. */
+function emailIsOff(err: unknown): boolean {
+  const body = (err as { response?: { data?: { error?: { reasonCode?: unknown } } } } | null)?.response?.data;
+  const code = isProcessedError(err) ? err.reasonCode : body?.error?.reasonCode;
+  return typeof code === 'string' && EMAIL_OFF_REASONS.has(code);
+}
+
+function toastEmailOff(): void {
+  toast.error(i18n.t('setupRequired.emailOff.title'), {
+    description: i18n.t('setupRequired.emailOff.body'),
+    showCloseButton: true,
+  });
+}
+
 // ─── Local error classification (login-module only) ───────────────────────────
 
 type AuthErrorKind = 'wrongPassword' | 'accessRevoked' | 'noPasswordSet' | 'generic';
@@ -228,6 +244,10 @@ export function useAuthActions({
         description: i18n.t('auth.toasts.resetLinkSent'),
       });
     } catch (err: unknown) {
+      if (emailIsOff(err)) {
+        toastEmailOff();
+        return;
+      }
       toast.error(i18n.t('auth.toasts.resetRequestFailed'), {
         description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
@@ -420,6 +440,10 @@ export function useAuthActions({
       });
       return true;
     } catch (err: unknown) {
+      if (emailIsOff(err)) {
+        toastEmailOff();
+        return false;
+      }
       toast.error(i18n.t('auth.toasts.otpSendFailed'), {
         description: getUserFacingErrorMessage(err, i18n.t('auth.toasts.tryAgainLater')),
       });
