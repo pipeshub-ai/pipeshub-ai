@@ -198,6 +198,59 @@ describe('ScheduledJobsBackfillMigration', () => {
       expect(scheduler.scheduleJob.called).to.equal(false);
     });
 
+    describe('a page that omitted connectors', () => {
+      const OMITTED = 'Backfill page omitted connectors whose config could not be read';
+      const partialPage = (extra: object = {}) => ({
+        statusCode: 200,
+        data: { success: true, items: [sampleScheduledItem], hasMore: false, partial: true, ...extra },
+      });
+      const omittedLine = (logger: ReturnType<typeof makeLogger>) =>
+        logger.warn.getCalls().filter((call) => String(call.args[0]).startsWith(OMITTED));
+
+      it('does not speak of a completion flag, which a repair pass does not have', async () => {
+        const logger = makeLogger();
+        executeStub.resolves(partialPage());
+
+        const result = await new ScheduledJobsBackfillMigration(
+          logger as any, makeKvStore('true') as any, makeScheduler() as any, makeAppConfig(), noBackoff,
+        ).run({ ignoreDoneFlag: true });
+
+        const lines = omittedLine(logger);
+        expect(lines).to.have.length(1);
+        expect(lines[0].args[0]).to.not.contain('completion flag');
+        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 0 });
+        expect(result.errored).to.equal(1);
+      });
+
+      it('counts the orgs the connector service could not read, without naming them', async () => {
+        const logger = makeLogger();
+        executeStub.resolves(partialPage({ failedOrgs: ['org-8', 'org-9'] }));
+
+        await new ScheduledJobsBackfillMigration(
+          logger as any, makeKvStore('true') as any, makeScheduler() as any, makeAppConfig(), noBackoff,
+        ).run({ ignoreDoneFlag: true });
+
+        const lines = omittedLine(logger);
+        expect(lines).to.have.length(1);
+        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 2 });
+        expect(JSON.stringify(lines[0].args)).to.not.contain('org-9');
+      });
+
+      it('still says the completion flag is not set on the migration itself', async () => {
+        const logger = makeLogger();
+        executeStub.resolves(partialPage({ failedOrgs: ['org-9'] }));
+
+        await new ScheduledJobsBackfillMigration(
+          logger as any, makeKvStore(null) as any, makeScheduler() as any, makeAppConfig(), noBackoff,
+        ).run();
+
+        const lines = omittedLine(logger);
+        expect(lines).to.have.length(1);
+        expect(lines[0].args[0]).to.equal(`${OMITTED}; completion flag NOT set`);
+        expect(lines[0].args[1]).to.deep.equal({ page: 1, failed_orgs: 1 });
+      });
+    });
+
     describe('a connector whose settings could not be read after a save', () => {
       const owed = (connectorId: string) =>
         makeScheduler({
