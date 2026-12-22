@@ -26,6 +26,7 @@ def _paged_graph(rows: list[dict]) -> AsyncMock:
         return set()  # nothing holds any of them
 
     graph.get_documents_paginated = AsyncMock(side_effect=paged)
+    graph.get_virtual_record_mappings_page = AsyncMock(side_effect=lambda org_id, after_key, limit: [r for r in rows if r["_key"] > (after_key or "")][:limit])
 
     async def one(key: str, collection: str, **_: object) -> dict | None:
         return next((r for r in rows if r["_key"] == key), None)
@@ -124,9 +125,9 @@ async def test_a_refused_commit_with_scope_fields_on_leaves_the_fence_and_the_re
 
 
 @pytest.mark.asyncio
-async def test_with_the_flag_unset_no_run_asks_the_fleet_and_the_record_never_gets_a_pending_field(monkeypatch: pytest.MonkeyPatch) -> None:
-    """the default is today's order, whatever the broker or the membership says."""
-    monkeypatch.delenv(keep_old_copy.ENV_ENABLED, raising=False)
+async def test_with_the_flag_off_no_run_asks_the_fleet_and_the_record_never_gets_a_pending_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """switched off, runs use the order they always had, whatever the broker or the membership says (it is on by default)."""
+    monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "off")
     reader = MagicMock()
     with patch("app.services.messaging.membership.reader_for", return_value=reader):
         assert not await keep_old_copy.swap_allowed(MagicMock())

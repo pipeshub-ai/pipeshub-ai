@@ -29,7 +29,7 @@ from app.connectors.sources.linear.connector import (
 from app.connectors.sources.linear.listing_checkpoint import ListingCheckpoint
 from app.connectors.sources.linear.record_removal import RecordRemover
 from app.connectors.sources.linear.source_reconciler import SourceReconciler
-from app.connectors.sources.linear.team_access import WORKSPACE_MEMBERS_GROUP_ID
+from app.ee.permission_sync.linear_team_access import WORKSPACE_MEMBERS_GROUP_ID
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -70,6 +70,7 @@ def _memory_sync_point() -> MagicMock:
 
 def _make_connector() -> LinearConnector:
     processor = MagicMock()
+    processor.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     processor.org_id = "org-1"
     for name, value in (
         ("get_all_active_users", [MagicMock(email="alice@test.com")]),
@@ -207,7 +208,7 @@ class TestCollaborators:
     def test_team_issue_checkpoint_is_keyed_by_team_id(self) -> None:
         connector = _make_connector()
         checkpoint = connector._team_issue_checkpoint("5f2c-team-uuid")
-        assert checkpoint._key == "team_issues_v2_5f2c-team-uuid"
+        assert checkpoint._key == "team_issues_v3_5f2c-team-uuid"
         assert checkpoint._sync_point is connector.issues_sync_point
 
     def test_per_key_checkpoint_helpers_are_gone(self) -> None:
@@ -884,19 +885,19 @@ class TestRemoveStaleTeams:
     @pytest.mark.asyncio
     async def test_removed_team_forgets_its_issue_checkpoint(self) -> None:
         connector = _make_connector()
-        connector.issues_sync_point.store["team_issues_v2_team-gone"] = {
+        connector.issues_sync_point.store["team_issues_v3_team-gone"] = {
             "last_sync_time": NOW - 1000, "resume_cursor": "cursor-1",
             "resume_since": 5, "resume_started_at": NOW - 500, "held_runs": 1,
         }
-        connector.issues_sync_point.store["team_issues_v2_team-kept"] = {"last_sync_time": NOW - 1000}
+        connector.issues_sync_point.store["team_issues_v3_team-kept"] = {"last_sync_time": NOW - 1000}
         connector._reconciler.remove_stale_teams = AsyncMock(return_value=["team-gone"])
 
         await connector._remove_stale_teams({"team-kept"})
 
         # If the team comes back it is read from the beginning.
-        assert connector.issues_sync_point.store["team_issues_v2_team-gone"] == {
+        assert connector.issues_sync_point.store["team_issues_v3_team-gone"] == {
             "last_sync_time": 0, "resume_cursor": "", "resume_since": 0, "resume_started_at": 0, "held_runs": 0}
-        assert connector.issues_sync_point.store["team_issues_v2_team-kept"] == {"last_sync_time": NOW - 1000}
+        assert connector.issues_sync_point.store["team_issues_v3_team-kept"] == {"last_sync_time": NOW - 1000}
 
 
 class TestDateScope:
@@ -1097,6 +1098,7 @@ class TestRunSync:
             [(team_group, [alice, guest])], [(_team_rg(), [])]))
         connector._remove_stale_teams = AsyncMock()
         connector._sync_issues_for_teams = AsyncMock(return_value=(set(full_sync_team_ids), list(failed)))
+        connector._sync_cycles_for_teams = AsyncMock()
         connector._sync_attachments = AsyncMock()
         connector._sync_documents = AsyncMock()
         connector._sync_projects_for_teams = AsyncMock()
@@ -1217,8 +1219,8 @@ class TestRunSync:
         self._prepare(connector)
         order = MagicMock()
         for name in (
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ):
             order.attach_mock(getattr(connector, name), name)
@@ -1226,12 +1228,14 @@ class TestRunSync:
         await self._run(connector)
 
         assert [c[0] for c in order.mock_calls] == [
-            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_attachments", "_sync_documents",
-            "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
+            "_remove_stale_teams", "_sync_issues_for_teams", "_sync_cycles_for_teams", "_sync_attachments",
+            "_sync_documents", "_sync_projects_for_teams", "_sync_comment_activity", "_sync_deleted_issues",
             "_sync_deleted_projects", "_reconcile", "_sweep_placeholder_records",
         ]
         connector._remove_stale_teams.assert_called_once_with({"team-1"})
         connector._sync_comment_activity.assert_called_once_with({"team-1"})
+        [(team, _)] = connector._sync_cycles_for_teams.call_args.args[0]
+        assert team.external_group_id == "team-1"
         # Nothing was read from the beginning, so reconciliation is not forced.
         connector._reconcile.assert_called_once_with({"team-1"}, forced=False)
         connector.notify.assert_not_awaited()
@@ -1355,7 +1359,7 @@ class TestChangeProbe:
 
         connector = _make_connector()
         connector.sync_filters = None
-        connector.issues_sync_point.store["team_issues_v2_team-1"] = {"last_sync_time": 1700000000000}
+        connector.issues_sync_point.store["team_issues_v3_team-1"] = {"last_sync_time": 1700000000000}
         datasource = MagicMock()
         datasource.execute_operation = AsyncMock(return_value=GraphQLResponse(
             success=True, data={"issues": {"nodes": [], "pageInfo": {"hasNextPage": False}}}))
@@ -1372,7 +1376,7 @@ class TestChangeProbe:
         assert operation == "issueIds" and variables["first"] == 1
         assert variables["filter"]["team"] == {"id": {"eq": "team-1"}}
         assert "gt" in variables["filter"]["updatedAt"]
-        assert connector.issues_sync_point.store["team_issues_v2_team-1"]["last_sync_time"] > 1700000000000
+        assert connector.issues_sync_point.store["team_issues_v3_team-1"]["last_sync_time"] > 1700000000000
         assert connector_module.ISSUE_PAGE_SIZE == 50
 
     @pytest.mark.asyncio
@@ -1524,7 +1528,7 @@ class TestPartialScans:
         assert failed == ["Engineering"]
         assert connector.full_sync_coverage().complete is False
         connector.data_entities_processor.on_new_records.assert_awaited_once()
-        stored = connector.issues_sync_point.store["team_issues_v2_team-1"]
+        stored = connector.issues_sync_point.store["team_issues_v3_team-1"]
         assert not stored.get("last_sync_time"), "a partly read team moved its checkpoint"
         assert stored["resume_cursor"] == "cur1"
 
@@ -1542,7 +1546,7 @@ class TestPartialScans:
         assert failed == []
         assert connector.full_sync_coverage().complete is True
         assert connector.data_entities_processor.on_new_records.await_count == 2
-        stored = connector.issues_sync_point.store["team_issues_v2_team-1"]
+        stored = connector.issues_sync_point.store["team_issues_v3_team-1"]
         assert stored["last_sync_time"] == NOW and stored["resume_cursor"] == ""
 
     @pytest.mark.asyncio

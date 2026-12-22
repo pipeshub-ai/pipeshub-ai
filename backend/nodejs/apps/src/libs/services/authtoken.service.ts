@@ -125,15 +125,10 @@ export class AuthTokenService {
     scope: string,
     audience?: string,
   ): Promise<TokenPayload> {
+    // A user-action scope verifies only with the user-action key; any other
+    // scope verifies with the scoped key.
     const keys = isUserActionScope(scope)
-      ? [
-          this.userActionVerificationKey,
-          // Accepts user-held tokens signed with the raw key before the key split.
-          // Remove once the longest of those has expired everywhere: the deploy of
-          // this change plus REFRESH_TOKEN_EXPIRY / EMAIL_VERIFIED_TOKEN_EXPIRY
-          // (both 30d by default).
-          this.scopedJwtVerificationKey,
-        ]
+      ? [this.userActionVerificationKey]
       : [this.scopedJwtVerificationKey];
     return settled(() =>
       this.withScope(

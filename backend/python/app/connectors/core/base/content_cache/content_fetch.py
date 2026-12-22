@@ -22,12 +22,22 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.git_host import is_unauthorized
 from app.connectors.core.base.content_cache.git_spawn import (
+    DEFAULT_BASIC_USER,
     FetchObservation,
     RunResult,
     UnsafeRepository,
@@ -82,6 +92,8 @@ class GitRemote:
 
     url: str
     token: str | None = field(default=None, repr=False)  # never in a log line or a traceback
+    user: str = DEFAULT_BASIC_USER  # the Basic user the token is sent under (the host's ``GitHost.basic_user``)
+    resolve: tuple[str, ...] = ()  # ``http.curloptResolve`` entries: the checked addresses git may connect to (see ``fetch_config``)
 
 
 RemoteFor = Callable[[RepoKey], Awaitable[GitRemote]]
@@ -100,6 +112,9 @@ class ChunkResult:
     # Members given up on after a second "not our ref": a fresh listing at the next sync decides them.
     deferred: tuple[str, ...] = ()
     packs: tuple[str, ...] = ()
+    # What admitting ``packs`` added to content.git, net of files it replaced: bytes and files of every part and manifest.
+    disk_bytes: int = 0
+    disk_files: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +148,7 @@ class ContentCache:
         git_bin: str = "git",
         ca_file: str | None = None,
         on_spawn: Callable[[Path, int], None] | None = None,
+        on_end: Callable[[Path], Awaitable[None]] | None = None,
         ledger: RssLedger | None = None,
         rss: RssPricer | None = None,
         threads: int | None = None,
@@ -142,12 +158,19 @@ class ContentCache:
         on_retry_end: Callable[[ChunkPlan], None] | None = None,
         tick_s: float = 0.25,
         server_timeout_s: float | Callable[[], float] = 30.0,
+        classify: Callable[..., GitFailure] = classify_failure,
+        refresh_token: Callable[[str | None], Awaitable[str | None]] | None = None,
     ) -> None:
+        """``classify``: the host's failure classifier. ``refresh_token``: renews the token after a 401 (given the token the
+        refused fetch ran with); the chunk is fetched once more with the token it returns, and a second 401 stands."""
+        self._classify = classify
+        self._refresh = refresh_token
         self.cache_dir = cache_dir
         self._remote_for = remote_for
         self._git = git_bin
         self._ca = ca_file
         self._on_spawn = on_spawn
+        self._on_end = on_end
         self._ledger = ledger
         self._rss = rss or BootstrapRss()
         self._observer = observer
@@ -202,8 +225,10 @@ class ContentCache:
         budget: Budget,
         members: Mapping[str, Sequence[str]] | None = None,
         limits: tuple[float | None, float | None] | None = None,
+        observe: bool = True,
     ) -> ChunkResult:
-        """One chunk of ``plan.shas`` into ``content.git``; a failure is in the result, not raised."""
+        """One chunk of ``plan.shas`` into ``content.git``; a failure is in the result, not raised. ``observe=False``: the
+        fetch teaches the observer nothing (a few blobs fetched for one read would skew rates learned from sync chunks)."""
         wanted = tuple(dict.fromkeys(plan.shas))
         if any(not is_sha(sha) for sha in wanted):
             raise ValueError("a want is not a 40-hex object name")
@@ -216,6 +241,7 @@ class ContentCache:
         dropped: list[str] = []
         if limits is None and self._liveness is not None:
             limits = self._liveness(plan)
+        observer = self._observer if observe else None
         for attempt in (1, 2):
             ticket = None
             if self._ledger is not None:
@@ -227,12 +253,20 @@ class ContentCache:
                     held = self._ledger.committed()
                     return ChunkResult(0, (), 0, GitFailure("admission", "busy" if held else "alone"), not_our_ref=tuple(dropped))
             try:
-                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket)
+                outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
+                if self._refresh is not None and is_unauthorized(outcome.failure):
+                    try:
+                        fresh = await self._refresh(remote.token)
+                    except Exception:
+                        fresh = None
+                    if fresh and fresh != remote.token:
+                        remote = replace(remote, token=fresh)
+                        outcome = await self._fetch_once(key, remote, remaining, plan, stop, members, limits, ticket, observer)
             finally:
                 if ticket is not None and self._ledger is not None:
                     self._ledger.release(ticket)
-            if outcome.failure is None and outcome.run is not None and self._observer is not None:
-                self._observer(
+            if outcome.failure is None and outcome.run is not None and observer is not None:
+                observer(
                     FetchObservation.of(
                         "chunk", outcome.run, received=outcome.result.bytes_received,
                         blob_bytes=sum(outcome.result.sizes.values()), objects=len(remaining), units=len(remaining),
@@ -263,12 +297,13 @@ class ContentCache:
         members: Mapping[str, Sequence[str]] | None,
         limits: tuple[float | None, float | None] | None,
         ticket: str | None = None,
+        observer: Callable[[FetchObservation], None] | None = None,
     ) -> _Once:
         staging = layout.staging_dir(self.cache_dir, key, uuid.uuid4().hex)
         try:
             await self._init(staging)
             args = [
-                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca),
+                *fetch_config(staging, remote.url, threads=self._threads, ca_file=self._ca, resolve=remote.resolve),
                 *fsck_args(),
                 f"--git-dir={staging}",
                 "fetch",
@@ -281,7 +316,7 @@ class ContentCache:
             ]
             run = await run_git(
                 args,
-                env=fetch_env(self._home, remote.url, remote.token),
+                env=fetch_env(self._home, remote.url, remote.token, remote.user),
                 stdin=("\n".join(wanted) + "\n").encode(),
                 fsize_bytes=plan.fsize_bytes or None,
                 stop=lambda: stop.reason() is not None,
@@ -291,14 +326,14 @@ class ContentCache:
                 progress_of=lambda: tree_size(staging / "objects"),
                 on_spawn=lambda pid: self._spawned(staging, pid, ticket),
                 git_bin=self._git,
-                sample_memory=self._observer is not None,
+                sample_memory=observer is not None,
             )
-            if run.stopped:
+            if run.stopped or stop.reason() is not None:  # a stop after git exited: nothing is admitted into content.git
                 return _Once(ChunkResult(0, (), 0, GitFailure("stopped")))
             if run.stalled:
-                if run.stall == "deadline" and self._observer is not None:
+                if run.stall == "deadline" and observer is not None:
                     # a kill at the deadline is a rate sample (bytes received over the run): see ``observe_fetch``
-                    self._observer(
+                    observer(
                         FetchObservation.of(
                             "chunk", run, received=run.progress_bytes, units=len(wanted), killed=True,
                             expected_bytes=float(limits[2]) if limits and len(limits) > 2 else 0.0,
@@ -306,7 +341,7 @@ class ContentCache:
                     )
                 return _Once(ChunkResult(0, (), 0, GitFailure("stalled", run.stall)))
             if run.returncode != 0:
-                failure = classify_failure(
+                failure = self._classify(
                     run.stderr,
                     run.returncode,
                     hit_file_limit=bool(plan.fsize_bytes) and reached_file_limit(staging, plan.fsize_bytes),
@@ -316,7 +351,11 @@ class ContentCache:
             admitted.run = run
             return admitted
         finally:
-            await asyncio.to_thread(shutil.rmtree, staging, True)
+            try:
+                if self._on_end is not None:
+                    await self._on_end(staging)  # whoever beats the folder's owner file stops before it is removed
+            finally:
+                await asyncio.to_thread(shutil.rmtree, staging, True)
 
     def _spawned(self, staging: Path, pid: int, ticket: str | None) -> None:
         """A git command of this fetch started: its group is what the memory ledger counts as the commitment taken."""
@@ -339,10 +378,15 @@ class ContentCache:
         if loose:
             return _Once(ChunkResult(0, (), 0, GitFailure("other", "loose_objects")))
         content = self.content_dir(key) / "objects" / "pack"
-        content.mkdir(parents=True, exist_ok=True)
+        try:
+            content.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            # content.git was removed during the fetch (its connector was deleted and swept): never made again here
+            return _Once(ChunkResult(0, (), 0, GitFailure("other", "content_gone")))
         moved: list[str] = []
         received = 0
         fetched = 0
+        disk_bytes = disk_files = 0
         for idx in indexes:
             listed = await self._read(staging, ["show-index"], stdin=(pack_dir / idx).read_bytes())
             if listed.returncode != 0:
@@ -354,13 +398,19 @@ class ContentCache:
             wanted_here = set(wanted)
             manifest = {s: list((members or {}).get(s, ())) for s in shas if s in wanted_here}
             manifest_path = content / f"{base}{MEMBERS_SUFFIX}"
+            targets = [content / f"{base}{suffix}" for suffix in (*_PACK_PARTS, MEMBERS_SUFFIX)]
+            before = _footprint_of(targets)  # the same objects make the same pack: one may be there already
             _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
             for suffix in _PACK_PARTS:
                 part = pack_dir / f"{base}{suffix}"
                 if part.exists():
                     os.replace(part, content / part.name)
+            after = _footprint_of(targets)
+            disk_bytes += after[0] - before[0]
+            disk_files += after[1] - before[1]
             moved.append(base)
-        self._chunks.setdefault((key, plan.index), []).extend(moved)
+        if plan.index >= 0:  # a read's own fetch (index -1) is no sync chunk: its packs go by their manifests
+            self._chunks.setdefault((key, plan.index), []).extend(moved)
         checked = await self._read(
             self.content_dir(key),
             ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
@@ -368,14 +418,19 @@ class ContentCache:
         )
         if checked.returncode != 0:
             # Exit status, not stderr text, says the answer cannot be trusted: nothing is claimed present.
-            return _Once(ChunkResult(fetched, wanted, received, GitFailure("other", "batch_check"), packs=tuple(moved)))
+            return _Once(ChunkResult(
+                fetched, wanted, received, GitFailure("other", "batch_check"), packs=tuple(moved), disk_bytes=disk_bytes,
+                disk_files=disk_files,
+            ))
         sizes: dict[str, int] = {}
         for line in checked.stdout.decode("ascii", "replace").splitlines():
             parts = line.split()
             if len(parts) == 3 and parts[1] == "blob" and parts[0] in wanted:
                 sizes[parts[0]] = int(parts[2])
         missing = tuple(s for s in wanted if s not in sizes)
-        return _Once(ChunkResult(fetched, missing, received, None, sizes=sizes, packs=tuple(moved)))
+        return _Once(ChunkResult(
+            fetched, missing, received, None, sizes=sizes, packs=tuple(moved), disk_bytes=disk_bytes, disk_files=disk_files,
+        ))
 
     async def fetch_plan(
         self,
@@ -468,6 +523,74 @@ class ContentCache:
                     return
                 continue
             yield Resolved("rest", retry.shas, {}, retry, "failed", failure)
+
+    # -- a commit fetched with a size filter ---------------------------------------------------------------------
+    async def present_sizes(self, key: RepoKey, shas: Iterable[str]) -> dict[str, int]:
+        """The size of each of ``shas`` that ``content.git`` holds as a blob (``cat-file --batch-check``, never a promisor
+        repository); a sha it does not hold is not in the answer. A failed check raises: absent is not "unknown"."""
+        wanted = tuple(dict.fromkeys(s for s in shas if is_sha(s)))
+        content = self.content_dir(key)
+        if not wanted or not (content / "HEAD").exists():
+            return {}
+        checked = await self._read(
+            content, ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+            stdin=("\n".join(wanted) + "\n").encode(),
+        )
+        if checked.returncode != 0:
+            raise OSError("batch_check")
+        sizes: dict[str, int] = {}
+        for line in checked.stdout.decode("ascii", "replace").splitlines():
+            parts = line.split()
+            if len(parts) == 3 and parts[1] == "blob":
+                sizes[parts[0]] = int(parts[2])
+        return sizes
+
+    async def admit_staged(
+        self, key: RepoKey, staging: Path, *, members: Mapping[str, Sequence[str]] | None = None,
+        skip_packs: Collection[str] = (),
+    ) -> tuple[frozenset[str], tuple[str, ...], int]:
+        """Moves the packs a size-filtered fetch wrote in ``staging`` (a promisor repository: it is only ever read by file) into
+        ``content.git``, with a ``.members`` manifest each (the sha to its files), and returns ``(shas of every object in them,
+        the pack names, bytes)``. The packs in ``skip_packs`` (an earlier, tree-only fetch into the same staging directory)
+        stay. Only ``.pack``, ``.rev`` and ``.idx`` move: ``content.git`` stays a repository that never fetches lazily."""
+        pack_dir = staging / "objects" / "pack"
+        indexes = sorted(
+            p for p in os.listdir(pack_dir) if p.endswith(".idx") and p[: -len(".idx")] not in skip_packs
+        ) if pack_dir.is_dir() else []
+        if any(len(name) == 2 for name in os.listdir(staging / "objects")):
+            raise OSError("loose_objects")
+        content = self.content_dir(key)
+        await self._init(content)
+        target = content / "objects" / "pack"
+        try:
+            target.mkdir(exist_ok=True)
+        except FileNotFoundError:
+            raise OSError("content_gone") from None
+        arrived: set[str] = set()
+        moved: list[str] = []
+        received = 0
+        for idx in indexes:
+            # Outside a repository git 2.47 (Debian 13) segfaults in show-index unless it is told the hash; staging is always sha1.
+            listed = await run_git(
+                ["show-index", "--object-format=sha1"], env=git_env(self._home, reads=True), stdin=(pack_dir / idx).read_bytes(),
+                git_bin=self._git,
+            )
+            if listed.returncode != 0:
+                raise OSError("show_index")
+            shas = [line.split()[1] for line in listed.stdout.decode("ascii", "replace").splitlines() if line.strip()]
+            arrived.update(shas)
+            base = idx[: -len(".idx")]
+            received += (pack_dir / f"{base}.pack").stat().st_size
+            manifest = {s: list((members or {}).get(s, ())) for s in shas if s in (members or {})}
+            manifest_path = target / f"{base}{MEMBERS_SUFFIX}"
+            _write_json(manifest_path, {"version": 1, "members": merged_members(manifest_path, manifest)})
+            for suffix in _PACK_PARTS:  # the index last: git sees a pack only through it
+                part = pack_dir / f"{base}{suffix}"
+                if part.exists():
+                    os.replace(part, target / part.name)
+            moved.append(base)
+        return frozenset(arrived), tuple(moved), received
+
 
     # -- eviction -----------------------------------------------------------------------------------------------
     def pack_members(self, key: RepoKey) -> list[PackMembers]:
@@ -567,23 +690,33 @@ class ContentCache:
         self._servers.pop(key, None)
         return None
 
-    def _drop_server(self, key: RepoKey) -> None:
-        server = self._servers.pop(key, None)
-        if server is not None:
-            kill_group(server.process.pid)
-            task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
-            self._closing.add(task)
-            task.add_done_callback(self._closing.discard)
-
-    async def restart_server(self, key: RepoKey) -> None:
+    def _drop_server(self, key: RepoKey) -> asyncio.Future[None] | None:
         server = self._servers.pop(key, None)
         if server is None:
+            return None
+        kill_group(server.process.pid)
+        task = asyncio.ensure_future(server.aclose())  # reaped and its pipes closed in the background
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        return task
+
+    async def restart_server(self, key: RepoKey) -> None:
+        if key not in self._servers:
             return
-        lock = self._locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            kill_group(server.process.pid)
-            await server.aclose()
+        # The server stays tracked until the lock is held (a cancel while waiting leaves it to close()); once it is killed, its
+        # clean-up is tracked in ``_closing`` even if this wait is cancelled.
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            closing = self._drop_server(key)
+            if closing is None:
+                return
+            await asyncio.shield(closing)
         self.server_restarts += 1
+
+    async def trim_servers(self, at_most: int, *, keep: RepoKey | None = None) -> None:
+        """Stops the oldest object servers until at most ``at_most`` run (``keep``'s stays): one is started per repository read,
+        and a process that reads many repositories must not keep one for each."""
+        for key in [k for k in self._servers if k != keep][: max(0, len(self._servers) - at_most)]:
+            await self.restart_server(key)
 
     async def close(self) -> None:
         for key in list(self._servers):
@@ -658,16 +791,7 @@ class _Server:
 
 def _merged(once: _Once | ChunkResult, dropped: Sequence[str], deferred: Sequence[str]) -> ChunkResult:
     result = once.result if isinstance(once, _Once) else once
-    return ChunkResult(
-        result.fetched,
-        result.missing,
-        result.bytes_received,
-        result.failure,
-        result.sizes,
-        tuple(dropped),
-        result.deferred or tuple(deferred),
-        result.packs,
-    )
+    return replace(result, not_our_ref=tuple(dropped), deferred=result.deferred or tuple(deferred))
 
 
 def _p99(values: list[int]) -> int:
@@ -692,6 +816,18 @@ def merged_members(path: Path, fresh: Mapping[str, Sequence[str]]) -> dict[str, 
                 known = merged.setdefault(sha, [])
                 known.extend(i for i in ids if isinstance(i, str) and i not in known)
     return merged
+
+
+def _footprint_of(paths: Iterable[Path]) -> tuple[int, int]:
+    """Bytes and count of those of ``paths`` that exist."""
+    total = files = 0
+    for path in paths:
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+        files += 1
+    return total, files
 
 
 def _write_json(path: Path, data: object) -> None:

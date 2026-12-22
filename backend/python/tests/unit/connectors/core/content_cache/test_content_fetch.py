@@ -316,6 +316,28 @@ async def test_eviction_restarts_the_server_so_the_unlinked_pack_is_unmapped(rig
         await cache.close()
 
 
+async def test_a_trim_cancelled_while_a_read_holds_the_lock_leaves_the_server_for_close(rig: Rig) -> None:
+    cache = rig.cache()
+    await cache.fetch_chunk(KEY, rig.plan("a.txt"), stop=Never(), budget=BUDGET)
+    assert await cache.read_blob(KEY, rig.sha["a.txt"]) == rig.blobs["a.txt"]
+    server = cache._servers[KEY]
+    try:
+        async with cache._locks[KEY]:  # a read of this repository is in progress
+            trim = asyncio.ensure_future(cache.trim_servers(0))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            trim.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await trim
+        await cache.close()
+        assert server.process.returncode is not None, "the server left the registry alive: nothing stops it any more"
+    finally:
+        if server.process.returncode is None:
+            server.process.kill()
+            await server.process.wait()
+        await cache.close()
+
+
 async def test_every_pack_carries_a_members_manifest_a_later_run_can_evict_from(rig: Rig) -> None:
     """at the cache: a new process (no RepoIndex, no chunk map) evicts earlier chunks from their manifests."""
     first = rig.cache()

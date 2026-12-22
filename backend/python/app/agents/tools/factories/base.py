@@ -9,6 +9,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, Optional
 
 from app.modules.agents.qna.chat_state import ChatState
+from app.sources.client.config_error import ClientConfigError
 
 
 class ToolsetAuthError(Exception):
@@ -24,6 +25,12 @@ class ToolsetAuthError(Exception):
     def __init__(self, message: str, *, title: str | None = None) -> None:
         super().__init__(message)
         self.title = title
+
+
+class ToolsetMisconfiguredError(ClientConfigError):
+    """Raised by a toolset client factory when the toolset's saved settings can never build a
+    client (a Jira Cloud site URL that is not an Atlassian site). Only an administrator can fix
+    it, so callers name the toolset with ``str(error)``, which the factory writes for the admin."""
 
 
 class ClientFactory(ABC):
@@ -133,4 +140,11 @@ class ClientFactory(ABC):
         message) when the setup is unusable — e.g. the OAuth token can reach multiple
         sites and none is selected. Default: no-op, so toolsets that don't implement
         it are unaffected."""
+        return
+
+    def check_settings(self, auth_type: str, settings: dict[str, Any]) -> None:
+        """Refuse settings, when they are saved, that ``create_client`` would refuse later.
+
+        No network calls: it runs on every save. Override to raise ``ToolsetMisconfiguredError``.
+        Default: no-op."""
         return

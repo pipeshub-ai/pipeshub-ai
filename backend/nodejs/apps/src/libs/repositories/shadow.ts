@@ -11,7 +11,7 @@
  */
 import { Logger } from '../services/logger.service';
 import { jsonDiff } from './json-compare';
-import { docstoreMetrics } from './metrics';
+import { emitPlatformEvent } from '../platform-events';
 
 export const shadowEnabled = (): boolean =>
   (process.env.DOC_STORE ?? '').trim().toLowerCase() === 'shadow';
@@ -42,6 +42,7 @@ function unordered(v: unknown): unknown {
 export const READ_METHODS: ReadonlySet<string> = new Set([
   'count',
   'countActiveAdmins',
+  'countLive',
   'countByProject',
   'countFor',
   'countForOrg',
@@ -151,6 +152,11 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listBranches',
   'listDeletedSessions',
   'listCarriedAttachments',
+  'listCitedRecordIds',
+  'listReadRecordIds',
+  'listRedactedRecordIds',
+  'listUnfinishedRedactions',
+  'redactionsSince',
   'listPurgeable',
   'listPurgeDue',
   'listRevocationOwed',
@@ -198,7 +204,9 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
   'listNamedActiveMembers',
   'listOwned',
   'listRemovedIdsByEmail',
+  'listRemovedSincePage',
   'listServiceAccounts',
+  'listSessionEndingPage',
   'listSessionEndingSince',
   'listSessions',
   'listSet',
@@ -346,7 +354,7 @@ async function shadowRead(
   cfg: ShadowConfig,
 ): Promise<void> {
   const count = (result: string): void => {
-    docstoreMetrics.shadowReads.inc({ repo, result });
+    emitPlatformEvent('docstore.shadow_read.compared', { repo, result });
   };
   const onPg = async (): Promise<unknown> => {
     const impl = pg();

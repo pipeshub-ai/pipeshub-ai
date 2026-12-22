@@ -101,7 +101,7 @@ export function createOrgPurgeTask(
       }
 
       const cutoff = new Date(ctx.now.getTime() - graceMs(ctx));
-      const due = await repo.listEraseDue(cutoff, ERASE_BATCH);
+      const due = await repo.listEraseDue(cutoff, ERASE_BATCH, ctx.now);
       for (const org of due) {
         result.processed += 1;
         const item = `org:${org.id}`;

@@ -30,6 +30,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     permission_sync_licensed,
 )
 from app.connectors.core.base.data_store.graph_data_store import _OPEN_TRANSACTION
+from app.connectors.core.sync.run_context import permission_skip_scope
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.models.entities import AppUser
@@ -40,6 +41,7 @@ from tests.unit.connectors.core.test_permission_sync_gate import (
     _config,
     _connector,
     _gate_processor,
+    _in_run,
     _real_write,
     _runner_graph,
     _wire,
@@ -112,12 +114,81 @@ async def test_two_connectors_on_one_processor_keep_their_own_skips_and_lifts() 
         return AppUser(app_name=Connectors.JIRA, connector_id=connector_id, source_user_id="s", email="a@x.com",
                        full_name="A")
 
-    await proc.on_new_app_users([user("A")])                   # skipped, noted for A
+    with _in_run("run-A"):
+        await proc.on_new_app_users([user("A")])               # skipped, noted for A's run
     proc.config_service = _config(LICENSED)
     assert await proc.apply_licence_gate("B", full_sync=True) is True
     assert await proc.lift_access_limit("A", PermissionModel.RECORD_LEVEL) is False, "A skipped a write this run"
     assert await proc.lift_access_limit("B", PermissionModel.RECORD_LEVEL) is True
     proc.clear_access_limit.assert_awaited_once_with("B", PermissionModel.RECORD_LEVEL)
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_skipped_keeps_skipping_after_the_licence_returns_until_it_ends() -> None:
+    """A source read skipped while unlicensed answers "no access"; written after the licence returns, that answer
+    would remove the stored grants. So a sync run or a reindex batch keeps skipping to its end, and the next one reads
+    the licence again."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is True
+        proc.config_service = _config(LICENSED)
+        assert await proc.skips_permission_writes("A") is True, "same scope: still skipped"
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is False, "the next scope reads the licence again"
+
+
+@pytest.mark.asyncio
+async def test_overlapping_scopes_of_one_connector_each_keep_their_own_skip() -> None:
+    """A sync and a reindex of one connector share its processor and may overlap: one scope's skip, or its end,
+    never releases the other's."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    sync_skipped, licence_back = asyncio.Event(), asyncio.Event()
+
+    async def sync_run() -> bool:
+        with permission_skip_scope():
+            assert await proc.skips_permission_writes("A") is True
+            sync_skipped.set()
+            await licence_back.wait()
+            return await proc.skips_permission_writes("A")
+
+    sync = asyncio.create_task(sync_run())
+    await sync_skipped.wait()
+    with permission_skip_scope():  # the reindex batch, in this task
+        assert await proc.skips_permission_writes("A") is True
+    proc.config_service = _config(LICENSED)
+    licence_back.set()
+    assert await sync is True, "the sync still skips after the reindex skipped and ended"
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is False
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_skip_beside_a_licensed_full_sync_does_not_stop_it_lifting_the_limit() -> None:
+    """Only the run's own skips count at its end: a reindex batch that skipped during a brief lapse, and kept
+    skipping after the licence came back, does not leave the sync's members and limit as they were."""
+    proc, _ = _gate_processor(LICENSED, _app(limit=AccessLimit.CREATOR.value))
+    with _in_run():
+        assert await proc.apply_licence_gate("A", full_sync=True) is True
+    proc.config_service = _config(UNLICENSED)
+    with permission_skip_scope():  # the reindex batch, beside the run and outside it
+        assert await proc.skips_permission_writes("A") is True
+        proc.config_service = _config(LICENSED)
+        assert await proc.skips_permission_writes("A") is True, "the batch still holds its skip"
+    with _in_run():
+        assert await proc.skips_permission_writes("A") is False, "the run itself never skipped"
+        assert await proc.lift_access_limit("A", PermissionModel.RECORD_LEVEL) is True
+    proc.clear_access_limit.assert_awaited_once_with("A", PermissionModel.RECORD_LEVEL)
+
+
+@pytest.mark.asyncio
+async def test_a_write_outside_a_run_reads_the_licence_every_time() -> None:
+    """A webhook's write, after a run that skipped: once the licence is back it is written, not dropped."""
+    proc, _ = _gate_processor(UNLICENSED, _app(limit=AccessLimit.CREATOR.value))
+    with permission_skip_scope():
+        assert await proc.skips_permission_writes("A") is True
+    assert await proc.skips_permission_writes("A") is True, "still unlicensed"
+    proc.config_service = _config(LICENSED)
+    assert await proc.skips_permission_writes("A") is False
 
 
 @pytest.mark.asyncio
@@ -146,7 +217,7 @@ async def test_the_end_of_a_run_limits_a_connector_whose_limit_at_the_first_skip
     await proc.limit_after_skipped_writes("conn-1")
     proc.limit_unlicensed.assert_not_awaited()          # nothing skipped yet
 
-    with pytest.raises(ConnectionError):
+    with _in_run(), pytest.raises(ConnectionError):
         await proc.skips_permission_writes("conn-1")
     await proc.limit_after_skipped_writes("conn-1")
     assert proc.limit_unlicensed.await_count == 2, "the end of the run set the limit the first skip owed"
@@ -298,7 +369,7 @@ async def test_inside_a_store_transaction_a_skip_owing_the_limit_raises_instead_
     proc.limit_unlicensed = AsyncMock()
     token = _OPEN_TRANSACTION.set(True)
     try:
-        with pytest.raises(AccessLimitOwed):
+        with _in_run(), pytest.raises(AccessLimitOwed):
             await proc.skips_permission_writes("conn-1")
     finally:
         _OPEN_TRANSACTION.reset(token)

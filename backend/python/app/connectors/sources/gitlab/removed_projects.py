@@ -18,6 +18,9 @@ from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
 
+from .code_scheme import delete_code_scheme
+from .work_periods import ITERATIONS_SUFFIX, MILESTONES_SUFFIX
+
 if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
     from gitlab.v4.objects import Project
@@ -120,7 +123,12 @@ class RemovedProjects:
         ):
             c.note_sync_problem(f"could not remove project {project_path} after GitLab answered 404")
             return
-        for suffix in (*_PROJECT_GROUP_SUFFIXES, "-work-items-deletion-check", "-merge-requests-deletion-check"):
+        for suffix in (
+            *_PROJECT_GROUP_SUFFIXES, "-work-items-deletion-check", "-merge-requests-deletion-check",
+            MILESTONES_SUFFIX, ITERATIONS_SUFFIX,
+        ):
             await c.record_sync_point.delete_sync_point(
                 generate_record_sync_point_key(Connectors.GITLAB.value, f"{project_id}{suffix}", ""))
         await c.record_sync_point.delete_sync_point(_ref_key(project_path))
+        # Its key is not of the f"{project_id}{suffix}" form above.
+        await delete_code_scheme(c.record_sync_point, project_id)

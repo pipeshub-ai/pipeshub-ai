@@ -1,0 +1,9 @@
+{
+  "name": "pipeshub-ocr-liteparse",
+  "private": true,
+  "description": "LiteParse CLI (Apache-2.0), the runtime of the optional OCRia-nano-1 OCR backend. Installed only when an admin enables that backend.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@llamaindex/liteparse": "2.22.0"
+  }
+}

@@ -1,4 +1,4 @@
-"""The default harness edition, pinned: for shared tests of a port's default, whichever edition the build binds.
+"""The default harness edition, pinned: for shared tests of a port's default, whichever implementation the build binds.
 
 ``app.edition_services.harness_edition`` is the one place every reader asks (no module binds it by name), so pinning
 it there gives each port its default: ``pytestmark = pytest.mark.usefixtures("default_harness_edition")`` after

@@ -74,15 +74,19 @@ def unwrap_call(arguments: Mapping[str, JsonValue]) -> tuple[str, Mapping[str, J
 def shown_tool(tool: str, arguments: Mapping[str, JsonValue], *, prefix: str = "") -> str:
     """The name an engine's activity line shows: for a ``call_tool`` through the gateway (``prefix``: the engine's
     name for the gateway's server), the tool it calls; any other tool as the engine named it."""
+    if tool.removeprefix(prefix) not in (CALL_TOOL, CALL_TOOL_SPEC):
+        return tool
+    target = _unwrap(arguments)
+    if isinstance(target, tuple):
+        return target[0]
     name = arguments.get("name")
-    called = tool.removeprefix(prefix) in (CALL_TOOL, CALL_TOOL_SPEC)
-    return name if called and isinstance(name, str) and name else tool
+    return name if isinstance(name, str) and name else tool
 
 
 def shown_arguments(tool: str, arguments: Mapping[str, JsonValue] | None) -> Mapping[str, JsonValue] | None:
     """The arguments of the tool an activity line shows (``shown_tool``'s): a ``call_tool`` wrapper's inner ones when
     ``arguments`` wrap a call of ``tool``, else ``arguments`` as they are."""
-    if not arguments or arguments.get("name") != tool:
+    if not arguments or arguments.get("name") not in (tool, CALL_TOOL):
         return arguments
     unwrapped = unwrap_call(arguments)
     return unwrapped[1] if isinstance(unwrapped, tuple) and unwrapped[0] == tool else arguments

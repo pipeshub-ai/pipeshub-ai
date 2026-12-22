@@ -2,13 +2,14 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box, Checkbox } from '@radix-ui/themes';
+import { Flex, Text, TextField, Button, Spinner, Select, AlertDialog, Box } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useAuthStore, GuestGuard } from '@/config';
+import { useAuthStore, GuestGuard, useSignUpNotice } from '@/config';
 import { isValidEmail, validatePassword } from '@/lib/utils/validators';
 import { toast } from '@/lib/store/toast-store';
 import { LoadingScreen } from '@/app/components/ui/auth-guard';
 import { getOrgExists } from '@/lib/api/org-exists-public';
+import type { OrgExistsAnswer } from './sign-up-notice';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
 import { fetchAndSetCurrentUser } from '@/lib/auth/hydrate-user';
@@ -20,8 +21,6 @@ import FormPanel from '../components/form-panel';
 import AuthTitleSection from '../components/auth-title-section';
 import { PasswordField } from '../forms/form-components';
 import { AuthApi } from '../api';
-
-const TELEMETRY_DOCS_URL = 'https://docs.pipeshub.com/security-and-privacy#telemetry';
 
 const LANGUAGES = Object.values(SUPPORTED_LANGUAGES) as { value: Language; menuName: string }[];
 
@@ -49,27 +48,26 @@ export default function SignUpPage() {
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({}); 
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
-  const [showTelemetryNotice, setShowTelemetryNotice] = useState(false);
-  const [contactOptOut, setContactOptOut] = useState(false);
+  const [orgAnswer, setOrgAnswer] = useState<OrgExistsAnswer>(undefined);
+  const notice = useSignUpNotice(orgAnswer, loading);
 
   useEffect(() => {
     if (!isHydrated) return;
     let cancelled = false;
 
     void getOrgExists()
-      .then(({ exists, telemetry }) => {
+      .then((answer) => {
         if (cancelled) return;
-        if (exists) {
+        if (answer.exists) {
           router.replace('/login');
           return;
         }
-        setShowTelemetryNotice(telemetry === true);
+        setOrgAnswer(answer);
         setOrgAllowsSignUp(true);
       })
       .catch(() => {
         if (cancelled) return;
-        // Unknown is treated as collecting (the edition default), so the disclosure is never skipped.
-        setShowTelemetryNotice(true);
+        setOrgAnswer(null);
         setOrgAllowsSignUp(true);
       });
 
@@ -128,7 +126,7 @@ export default function SignUpPage() {
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         registeredName: registeredName.trim(),
-        contactOptOut: showTelemetryNotice && contactOptOut,
+        contactOptOut: notice.contactOptOut,
       });
     } catch (err: unknown) {
       const msg = getUserFacingErrorMessage(err, t('auth.signUp.failToast'));
@@ -160,7 +158,8 @@ export default function SignUpPage() {
       else void fetchAndSetCurrentUser();
       toast.dismiss(toastId);
       toast.success(t('auth.signUp.successToast'));
-      router.push('/onboarding');
+      // Setup happens when an action needs it, not in a wizard up front.
+      router.push('/');
     } catch {
       // The account exists; only the automatic sign-in failed.
       toast.dismiss(toastId);
@@ -418,30 +417,7 @@ export default function SignUpPage() {
                   </Select.Root>
                 </Flex>
 
-                {showTelemetryNotice && (
-                  <Flex direction="column" gap="2">
-                    <Text size="1" style={{ color: 'var(--gray-11)', lineHeight: '18px' }}>
-                      {t('auth.signUp.telemetryNotice')}
-                    </Text>
-                    <Flex align="center" gap="3" wrap="wrap">
-                      <Text as="label" size="1" style={{ color: 'var(--gray-12)', cursor: 'pointer' }}>
-                        <Flex align="center" gap="2">
-                          <Checkbox
-                            checked={contactOptOut}
-                            onCheckedChange={(c) => setContactOptOut(c === true)}
-                            disabled={loading}
-                          />
-                          {t('auth.signUp.telemetryOptOut')}
-                        </Flex>
-                      </Text>
-                      <Text size="1">
-                        <a href={TELEMETRY_DOCS_URL} target="_blank" rel="noopener noreferrer">
-                          {t('auth.signUp.telemetryLearnMore')}
-                        </a>
-                      </Text>
-                    </Flex>
-                  </Flex>
-                )}
+                {notice.node}
 
                 {/* Submit */}
                 <Button

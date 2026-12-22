@@ -2,6 +2,7 @@ import { NextFunction, Response } from 'express';
 import type { StoreSession } from '../../../libs/repositories/agent-harness/durable-transaction';
 import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
+  ForbiddenError,
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
@@ -11,6 +12,10 @@ import { WorkspaceError } from '../../agent-harness/domain/workspace';
 import { transportError } from '../../agent-harness/transport/errors';
 import { workspaceRefusal } from '../../agent-harness/transport/workspace-controller';
 import { getCurrentOrgId } from '../../../libs/context/orgContext';
+import {
+  conversationGrantOf,
+  extendedTurnFor,
+} from '../services/conversation/http/conversation-context';
 
 /** The fork service where the harness is on for the request's org; undefined otherwise. */
 export type SessionForkSource = () =>
@@ -53,12 +58,19 @@ export const forkConversation =
         agentKey?: string;
       };
       const { idempotencyKey } = req.body as { idempotencyKey: string };
+      // A group chat (a guard's extended policy) forks as its `fork` operation allows: its owners only. Its rows may
+      // be hidden from someone in ways only that policy knows, so another person's turn is never copied, only stubbed.
+      const groupChat = extendedTurnFor(req);
+      if (groupChat && conversationGrantOf(req).role !== 'owner') {
+        throw new ForbiddenError('Only the conversation owner can fork it');
+      }
       const outcome = await service.fork({
         orgId,
         actorId,
         sessionId: conversationId,
         ...(agentKey !== undefined ? { agentKey } : {}),
         requestKey: idempotencyKey,
+        ...(groupChat ? { stubOthers: true } : {}),
         authorization: req.headers.authorization,
         ...(req.context?.requestId !== undefined
           ? { requestId: req.context.requestId }

@@ -103,6 +103,22 @@ describe('CPD-6 bindChangeNotifier', () => {
     }
   });
 
+  it("the pin's AI mode source is the live layer's too: the org's current mode is in the layer every run reads", async () => {
+    const container = new Container();
+    const base = context(container, null, false);
+    const aiMode = { read: async () => ({ locality: 'local_only' as const, builtAgents: false }) };
+    bindChangeNotifier({ ...base, dependencies: { ...base.dependencies, pin: { aiMode } } } as unknown as HarnessBindingContext);
+    sinon.stub(MongoHeadRevisions.prototype, 'head').resolves(4);
+    try {
+      const layer = await container.get<LiveLayerService>(AGENT_HARNESS_LIVE_LAYERS).read(ORG);
+      expect(layer?.layers).to.deep.include({
+        layer: { schemaVersion: 1, scope: { kind: 'live' }, aiMode: { locality: 'local_only', builtAgents: false } },
+      });
+    } finally {
+      sinon.restore();
+    }
+  });
+
   it('keeps a notifier and a live-layer service bound before it', () => {
     const container = new Container();
     const notifier = { marker: 'notifier' };

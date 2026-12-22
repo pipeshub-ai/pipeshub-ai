@@ -13,6 +13,7 @@ from app.services.embeddings.multimodal.interface import (
     IMultimodalEmbeddingProvider,
 )
 from app.utils.error_class import failure_reason
+from app.utils.model_call_events import note_usage
 
 _CONCURRENCY_LIMIT = 5
 _BATCH_SIZE = 32
@@ -84,8 +85,10 @@ class JinaMultimodalProvider(IMultimodalEmbeddingProvider):
                     # "data" key, and the batch would return nothing at all
                     # for its valid images instead of one error per index.
                     resp.raise_for_status()
+                    body = resp.json()
+                    note_usage(body)
                     valid_results = map_embedding_response(
-                        resp.json().get("data", []), [index for index, _ in valid],
+                        body.get("data", []), [index for index, _ in valid],
                     )
                     return valid_results + invalid_results
                 except Exception as e:
@@ -97,7 +100,10 @@ class JinaMultimodalProvider(IMultimodalEmbeddingProvider):
                         for idx, _ in valid
                     ] + invalid_results
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        from app.ai_mode.guard import install_ai_mode_guards
+
+        # The mode is checked on each request, so a batch queued behind a switch to a Private mode is never sent.
+        async with install_ai_mode_guards(httpx.AsyncClient(timeout=60.0), "embedding", self.provider_name, None) as client:
             batches = [
                 (start, image_base64s[start:start + _BATCH_SIZE])
                 for start in range(0, len(image_base64s), _BATCH_SIZE)

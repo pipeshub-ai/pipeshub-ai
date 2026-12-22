@@ -15,10 +15,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
-from app.connectors.sources.atlassian.core.jira_issue_security import IssueSecurityContext, SchemeKnowledge
+from app.ee.permission_sync.jira_issue_security import IssueSecurityContext, SchemeKnowledge
 from app.config.constants.arangodb import Connectors, ProgressStatus
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.jira_cloud.connector import (
@@ -43,6 +44,7 @@ from app.models.entities import (
     TicketRecord,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 
 # ===========================================================================
@@ -55,12 +57,12 @@ def _make_mock_deps():
     dep = MagicMock()
     dep.org_id = "org-jira-1"
     dep.on_new_app_users = AsyncMock()
-    dep.open_app_to_org_team = AsyncMock(return_value=True)
     dep.withdraw_team_app_edge = AsyncMock()
-    dep.org_team_app_edge_exists = AsyncMock(return_value=False)
+    dep.unlink_authenticator = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_new_app_roles = AsyncMock()
     dep.on_record_deleted = AsyncMock()
     dep.on_record_content_update = AsyncMock()
@@ -68,6 +70,9 @@ def _make_mock_deps():
         MagicMock(email="user@example.com"),
     ])
     dep.get_record_by_external_id = AsyncMock(return_value=None)
+    # Read when the field list is unknown, to keep the sprints and points stored: a stored ticket reads back
+    # (an untyped stand-in, so nothing is kept). None would mean a stored ticket that cannot be built.
+    dep.get_typed_record_by_external_id = AsyncMock(return_value=MagicMock())
     dep.get_record_by_issue_key = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.on_records_deleted_cascade = AsyncMock(return_value={
@@ -2098,6 +2103,20 @@ class TestCacheAuthenticatedProfile:
         )
         assert connector._jql_timezone is not None
 
+    def test_an_answer_hiding_the_email_does_not_keep_an_earlier_accounts(self) -> None:
+        """The id and the email come from the same answer: B's hidden email is hidden, not A's left from before, so
+        the link is not written to A's email under B's id."""
+        connector = _make_connector()
+        connector._cache_authenticated_jira_profile(_resp(200, {"accountId": "acc-a", "emailAddress": "a@b.com"}))
+        connector._cache_authenticated_jira_profile(_resp(200, {"accountId": "acc-b"}))
+        assert (connector._authenticated_jira_account_id, connector._authenticated_jira_email) == ("acc-b", None)
+
+    def test_a_failed_answer_keeps_what_was_read(self) -> None:
+        connector = _make_connector()
+        connector._cache_authenticated_jira_profile(_resp(200, {"accountId": "acc-a", "emailAddress": "a@b.com"}))
+        connector._cache_authenticated_jira_profile(_resp(503, {}))
+        assert (connector._authenticated_jira_account_id, connector._authenticated_jira_email) == ("acc-a", "a@b.com")
+
 
 class TestMapBoundedEmpty:
 
@@ -2253,6 +2272,28 @@ class TestCallWithRetryRateLimit:
             result = await connector._call_with_retry(call, ctx="test", max_attempts=2)
 
         assert result.status == 429
+
+
+class TestCallWithRetryTransportErrorLog:
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [httpx.ReadTimeout(""), httpx.ConnectError("refused")])
+    async def test_the_retry_warning_names_the_error_type(self, error: Exception, caplog: pytest.LogCaptureFixture) -> None:
+        connector = _make_connector()
+        connector._get_fresh_datasource = AsyncMock(return_value=MagicMock())
+        call = AsyncMock(side_effect=[error, _resp(200, {"ok": True})])
+
+        with caplog.at_level(logging.WARNING, logger="test.jira.deep"), patch(
+            "app.connectors.sources.atlassian.jira_cloud.connector.asyncio.sleep",
+            new_callable=AsyncMock,
+        ):
+            result = await connector._call_with_retry(call, ctx="role admin for project P")
+
+        assert result.status == 200
+        logged_line(
+            caplog.records, logging.WARNING,
+            "Transient transport error (role admin for project P, attempt 1/4)", type(error).__name__, str(error),
+        )
 
 
 class TestCleanupSwallowsErrors:

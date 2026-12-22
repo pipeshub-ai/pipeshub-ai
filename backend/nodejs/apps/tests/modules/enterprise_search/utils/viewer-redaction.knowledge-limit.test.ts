@@ -2,7 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { readableRecordIds } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import {
   runWithRequestContext,
@@ -45,10 +45,10 @@ const asCaller = <T>(limit: unknown, fn: () => Promise<T>): Promise<T> =>
   })
 
 describe("a read held to its token's knowledge limit", () => {
-  beforeEach(() => accessCheckBreaker.reset())
+  beforeEach(() => accessCheckBreakers.reset())
   afterEach(() => {
     sinon.restore()
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
   })
 
   it('sends the limit with the access request of the caller’s own read', async () => {

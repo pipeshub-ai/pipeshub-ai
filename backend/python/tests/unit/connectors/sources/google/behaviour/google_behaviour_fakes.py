@@ -41,6 +41,7 @@ from app.services.graph_db.common.record_visibility import (
     is_live_record,
     matches_visibility,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     import pytest
@@ -293,6 +294,9 @@ class FakeEntitiesProcessor:
     Methods the Google connectors never call are not defined, so an unexpected
     call fails loudly.
     """
+
+    async def skips_permission_writes(self, connector_id: str | None) -> bool:
+        return False  # licensed: the licence gate has its own tests
 
     def __init__(self, org_id: str = "org-1") -> None:
         self.org_id = org_id
@@ -880,3 +884,6 @@ class FakeConfigService:
 
     async def delete_config(self, path: str) -> bool:
         return self.locks.pop(path, None) is not None
+
+
+bridge_cas_class(FakeConfigService)

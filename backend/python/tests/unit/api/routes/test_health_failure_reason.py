@@ -175,6 +175,31 @@ async def test_provider_text_naming_internals_is_dropped() -> None:
         assert "said:" not in body["message"], leaked
 
 
+async def test_provider_text_naming_a_local_file_path_is_dropped() -> None:
+    from google.auth.exceptions import DefaultCredentialsError
+
+    body = await _check_as("gemini", DefaultCredentialsError("File /home/app/creds/sa.json was not found."))
+    assert "said:" not in body["message"]
+    assert "sa.json" not in json.dumps(body)
+    for leaked in (
+        "cannot read /var/run/secrets/token",
+        "cannot read /data/creds/sa.json",
+        r"cannot open C:\keys\sa.json",
+        "cannot open C:/vault/sa.json",
+    ):
+        _, body = await _check(_openai_error(openai.InternalServerError, 500, leaked))
+        assert "said:" not in body["message"], leaked
+
+
+async def test_provider_text_with_an_api_path_is_kept() -> None:
+    for reason in (
+        "Invalid URL (POST /v1/chat/completions); see https://platform.openai.com/docs/app/usage",
+        "Model /v1/models/gpt-4.1 is not enabled; see /app/usage.",
+    ):
+        _, body = await _check(_openai_error(openai.InternalServerError, 500, reason))
+        assert 'said: "' + reason.split(";")[0] in body["message"], reason
+
+
 class _StatuslessProviderError(Exception):
     pass
 
@@ -199,7 +224,7 @@ async def test_a_provider_5xx_that_mentions_a_refused_connection_is_not_an_unrea
     status, body = await _check(_openai_error(openai.InternalServerError, 502, "upstream connection refused"))
     assert status == 502
     assert body["details"]["error_code"] == "provider_error"
-    assert "Check the endpoint address" not in body["message"]
+    assert "Couldn't reach" not in body["message"]
 
 
 async def _check_with(provider: str, endpoint: str) -> dict:
@@ -430,3 +455,143 @@ async def test_the_embedding_check_gives_the_same_status_and_a_reason_as_chat(ki
 async def test_an_embedding_failure_of_our_own_is_still_a_generic_500() -> None:
     code, body = await _embedding_check(RuntimeError("boom in our code"))
     assert code == 500 and body["status"] == "not healthy" and "boom" not in json.dumps(body)
+
+
+# Why a model endpoint could not be reached. The chains are the ones the guarded Ollama client raised
+# against a real unknown name, a real closed port, and a real port behind a firewall that drops packets.
+
+_ON_THE_HOST = {"provider": "ollama", "configuration": {"model": "qwen", "endpoint": "http://host.docker.internal:11434"}}
+
+
+def _chained(*errors: BaseException) -> BaseException:
+    for outer, inner in zip(errors, errors[1:]):
+        outer.__cause__ = inner
+    return errors[0]
+
+
+def _unresolved() -> BaseException:
+    import socket
+
+    return _chained(
+        httpx.ConnectError("Model endpoint 'ollama.internal' does not resolve"),
+        socket.gaierror(socket.EAI_NONAME, "Name or service not known"),
+    )
+
+
+def _refused() -> BaseException:
+    return _chained(
+        httpx.ConnectError("All connection attempts failed"),
+        ConnectionRefusedError(111, "Connect call failed ('172.17.0.1', 11434)"),
+    )
+
+
+def _dropped() -> BaseException:
+    return _chained(httpx.ConnectTimeout(""), TimeoutError())
+
+
+async def _unreachable(config: dict, error: BaseException) -> tuple[int, dict]:
+    from unittest.mock import AsyncMock, patch
+
+    from app.api.routes import health
+
+    with patch.object(health, "_probe_outbound_connectivity", AsyncMock(return_value=True)):
+        response = await _model_setup_failed_response("chat model", config, "qwen", error)  # type: ignore[arg-type]
+    return response.status_code, json.loads(response.body)
+
+
+async def test_a_hostname_that_does_not_resolve_is_named_as_the_fault() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _unresolved())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "did not resolve" in body["message"] and "spelling" in body["message"]
+    assert "firewall" not in body["message"] and "127.0.0.1" not in body["message"]
+
+
+async def test_a_lookup_failure_without_a_gaierror_is_still_a_name_that_does_not_resolve() -> None:
+    _, body = await _unreachable(_ON_THE_HOST, httpx.ConnectError("Model endpoint 'x' does not resolve to any address"))
+    assert "did not resolve" in body["message"]
+
+
+async def test_a_local_model_behind_a_firewall_is_unreachable_not_slow() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _dropped())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "firewall" in body["message"]
+    assert "try again" not in body["message"]
+
+
+async def test_a_refused_local_model_points_at_where_it_listens_not_at_a_firewall() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _refused())
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "127.0.0.1" in body["message"] and "firewall" not in body["message"]
+
+
+async def test_a_hosted_provider_that_never_connected_still_times_out_and_gets_no_docker_advice() -> None:
+    status, body = await _unreachable(_CONFIG, _dropped())
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
+    status, body = await _unreachable(_CONFIG, _refused())
+    assert status == 400
+    assert "firewall" not in body["message"] and "127.0.0.1" not in body["message"]
+
+
+async def test_a_local_model_that_connected_and_then_ran_out_of_time_is_still_a_slow_model() -> None:
+    status, body = await _unreachable(_ON_THE_HOST, httpx.ReadTimeout(""))
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Timed out looking up model endpoint 'ollama.internal'",  # app.utils.model_egress
+        "timed out looking up a local model endpoint",  # app.ai_mode.guard
+    ],
+)
+async def test_a_hostname_lookup_that_timed_out_is_neither_a_wrong_name_nor_a_firewall(text: str) -> None:
+    status, body = await _unreachable(_ON_THE_HOST, _chained(httpx.ConnectTimeout(text), TimeoutError()))
+    assert (status, body["details"]["error_code"]) == (504, "timeout")
+    message = body["message"]
+    assert "could not be looked up" in message
+    assert "did not resolve" not in message and "spelling" not in message and "firewall" not in message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Temporary DNS failure looking up model endpoint 'ollama.internal'",  # app.utils.model_egress
+        "a local model endpoint does not resolve",  # app.ai_mode.guard, which words every lookup failure alike
+    ],
+)
+async def test_a_lookup_the_resolver_failed_for_now_is_not_a_wrong_name(text: str) -> None:
+    import socket
+
+    error = _chained(httpx.ConnectError(text), socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution"))
+    status, body = await _unreachable(_ON_THE_HOST, error)
+    assert (status, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    message = body["message"]
+    assert "could not be looked up" in message
+    assert "did not resolve" not in message and "spelling" not in message and "firewall" not in message
+
+
+async def test_the_real_ollama_check_answers_a_connect_that_never_completes_with_the_firewall_sentence(monkeypatch) -> None:
+    """End to end through the real Ollama client: its own timeout is None, so only the wire hook's connect cap
+    (app.services.llm_gateway.wire) turns a dropped connection into a ConnectTimeout before the check's own wait."""
+    import functools
+    import logging
+
+    import anyio
+
+    from app.api.routes import health
+    from app.services.llm_gateway import wire
+
+    async def never_answers(*_args, **_kwargs) -> None:  # a firewall that drops the SYN
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(anyio, "connect_tcp", never_answers)
+    monkeypatch.setattr(wire, "cap_connect_timeout", functools.partial(wire.cap_connect_timeout, cap=0.2))
+    # Without the cap the check would wait this long and answer 504 health_check_timeout instead.
+    monkeypatch.setattr(health, "_LLM_HEALTH_TIMEOUT_S", 3.0)
+    config = {"provider": "ollama", "configuration": {"model": "qwen3.5:2b", "endpoint": "http://10.255.255.1:11434"}}
+
+    response = await health.perform_llm_health_check(config, logging.getLogger("test"))
+
+    body = json.loads(response.body)
+    assert (response.status_code, body["details"]["error_code"]) == (400, "endpoint_unreachable")
+    assert "got no reply at all" in body["message"] and "firewall" in body["message"]

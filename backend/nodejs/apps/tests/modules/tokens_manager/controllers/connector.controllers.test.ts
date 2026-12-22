@@ -1661,6 +1661,53 @@ describe('tokens_manager/controllers/connector.controllers', () => {
       expect(res.json.firstCall.args[0]).to.deep.equal({ redirectUrl: 'http://json-redirect.com' })
     })
 
+    for (const [error, status] of [['server_error', 400], ['temporarily_unavailable', 503], ['invalid_state', 400], ['constructor', 400], ['__proto__', 400]] as const) {
+      it(`answers ${status} when the sign-in fails with ${error}`, async () => {
+        const handler = handleOAuthCallback(mockAppConfig)
+        req.query = { code: 'auth-code', state: 'state-token' }
+        sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+          statusCode: 200,
+          data: { success: false, error, error_message: 'nope', redirect_url: 'http://r?oauth_error=x' },
+        })
+
+        await handler(req, res, next)
+
+        expect(res.status.calledWith(status)).to.be.true
+        expect(res.json.firstCall.args[0]).to.include({ success: false, error, errorMessage: 'nope', message: 'nope' })
+      })
+    }
+
+    it('answers 400 for a provider refusal and gives a generic message when none was sent', async () => {
+      const handler = handleOAuthCallback(mockAppConfig)
+      req.query = { code: 'auth-code', state: 'state-token' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: false, error: 'access_denied', redirect_url: 'http://r?oauth_error=access_denied' },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(400)).to.be.true
+      const body = res.json.firstCall.args[0]
+      expect(body).to.include({ success: false, error: 'access_denied' })
+      expect(body.message).to.be.a('string').and.not.equal('')
+      expect(body).to.not.have.property('errorMessage')
+    })
+
+    it('keeps a successful sign-in at 200 with success true', async () => {
+      const handler = handleOAuthCallback(mockAppConfig)
+      req.query = { code: 'auth-code', state: 'state-token' }
+      sinon.stub(connectorUtils, 'executeConnectorCommand').resolves({
+        statusCode: 200,
+        data: { success: true, redirect_url: 'http://r/connectors/c1' },
+      })
+
+      await handler(req, res, next)
+
+      expect(res.status.calledWith(200)).to.be.true
+      expect(res.json.firstCall.args[0]).to.deep.equal({ redirectUrl: 'http://r/connectors/c1', success: true })
+    })
+
     it('should handle normal response without redirect', async () => {
       const handler = handleOAuthCallback(mockAppConfig)
       req.query = { code: 'auth-code', state: 'state-token' }
@@ -1780,7 +1827,8 @@ describe('tokens_manager/controllers/connector.controllers', () => {
           markReconcilePending: sinon.stub().resolves(),
           clearReconcilePending: sinon.stub().resolves(),
         }
-        const handler = toggleConnectorInstance(mockAppConfig, scheduler as any)
+        // The settings are read with a service token minted from scopedJwtSecret.
+        const handler = toggleConnectorInstance({ ...mockAppConfig, scopedJwtSecret: 'test' }, scheduler as any)
         req.params = { connectorId: 'conn-1' }
         req.body = { type: 'sync' }
         sinon.stub(UserGroups, 'find').returns({ select: sinon.stub().resolves([{ type: 'admin' }]) } as any)

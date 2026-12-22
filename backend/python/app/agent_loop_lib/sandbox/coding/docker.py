@@ -130,12 +130,13 @@ __all__ = ["DockerCodingSandbox"]
 logger = logging.getLogger(__name__)
 
 _ENTRY_FILES: dict[CodingLanguage, str] = {"typescript": "main.ts", "python": "main.py"}
-# `npx tsx` (not the local sandbox's bootstrap-and-run-a-binary approach):
-# the sandbox image is expected to ship a global Node/npx/tsx toolchain, so
-# there is no per-sandbox TypeScript runtime bootstrap step here — matching
-# the existing `docker_executor.py`'s behavior exactly.
+# The image's own `tsx` (not the local sandbox's bootstrap-and-run-a-binary approach):
+# the sandbox image ships a global Node/tsx toolchain, so there is no per-sandbox
+# TypeScript runtime bootstrap step here — matching `docker_executor.py`. Not
+# `npx tsx`: npx puts the directory of `node` first on PATH, so a program that runs
+# `python3` could get another Python than a Python run does.
 _RUN_COMMANDS: dict[CodingLanguage, str] = {
-    "typescript": "npx tsx {file}",
+    "typescript": "tsx {file}",
     "python": "python3 {file}",
 }
 _LISTING_IGNORED_DIRS = {"node_modules", "deps_python", "__pycache__", ".git"}
@@ -201,6 +202,18 @@ _PIP_INSTALL_SCRIPT = (
     'need=$(python3 -c "$filter" "$@") || exit $?; '
     '[ -z "$need" ] && exit 0; '
     'pip install --quiet --no-cache-dir --target /deps --index-url "$index" $need'
+)
+
+# `sh -c SCRIPT IMAGE_MODULES REGISTRY AUTH SPEC...`: /node_modules sits ahead of the image's tree on NODE_PATH and
+# its install ignores the image's lock and overrides, so a reinstalled exceljs loaded glob 7.2.3 where the image
+# ships 14. A bare name the image's tree has is left out, as pip's filter does; a spec with a version still installs.
+_NPM_INSTALL_SCRIPT = (
+    'set -f; image="$0"; registry="$1"; auth="$2"; shift 2; need=; '
+    'for spec in "$@"; do '
+    'case "${spec#@}" in *@*) ;; *) [ -n "$image" ] && [ -f "$image/$spec/package.json" ] && continue ;; esac; '
+    'need="$need $spec"; done; '
+    '[ -z "$need" ] && exit 0; '
+    'mkdir -p /install && npm install --prefix /install --no-save --loglevel=error --registry="$registry" $auth $need'
 )
 
 _NETWORK_UNAVAILABLE_NOTE = (
@@ -795,7 +808,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
         self._image_node_modules = image_node_modules
         self._egress_allow_cidrs = parse_cidrs(egress_allow_cidrs)
         self._sandbox_user = sandbox_user
-        self._installed: dict[str, set[str]] = {"typescript": set(), "python": set()}
+        # Per language: package key -> the spec last installed for it.
+        self._installed: dict[str, dict[str, str]] = {"typescript": {}, "python": {}}
         self._reflection = ReflectionEngine(
             memory_limit_mb=memory_limit_mb, process_limit=pids_limit,
         )
@@ -1052,7 +1066,11 @@ class DockerCodingSandbox(CodingSandboxBackend):
                 return InstallResult(success=False, stderr=f"package {name!r} is denylisted")
             if self._allowlist is not None and not matches_package_set(name, self._allowlist, language):
                 return InstallResult(success=False, stderr=f"package {name!r} is not in the configured allowlist")
-            if canonical_package_key(name, language) not in self._installed[language]:
+            # A bare name is met by any earlier install of the package; a pin only by that same pin, since a
+            # bare name the image had was skipped without installing and a later pin replaces an earlier one.
+            name_key, spec_key = canonical_package_key(name, language), canonical_package_key(spec, language)
+            last = self._installed[language].get(name_key)
+            if last is None or spec_key not in (last, name_key):
                 to_install.append(spec)
 
         if not to_install:
@@ -1071,7 +1089,12 @@ class DockerCodingSandbox(CodingSandboxBackend):
 
         if success:
             for spec in to_install:
-                self._installed[language].add(canonical_package_key(package_name(spec, language), language))
+                name_key, spec_key = canonical_package_key(package_name(spec, language), language), canonical_package_key(spec, language)
+                if spec_key == name_key:
+                    # A bare name next to a pin of the same package in one batch does not replace the pin's record.
+                    self._installed[language].setdefault(name_key, spec_key)
+                else:
+                    self._installed[language][name_key] = spec_key
         return InstallResult(
             success=success,
             installed=[package_name(s, language) for s in to_install] if success else [],
@@ -1365,7 +1388,14 @@ class DockerCodingSandbox(CodingSandboxBackend):
             raise
 
     def _run_env(self, *, has_py_deps: bool, has_node_deps: bool) -> dict[str, str]:
-        env = {"OUTPUT_DIR": "/output", "WORKSPACE_DIR": f"/src/{WORKSPACE_DIR_NAME}"}
+        # Math libraries start one thread per host CPU, not per CPU the container may use: on a big host a numpy
+        # import (openpyxl pulls it in) in two processes passes the container's process limit and fails to start.
+        threads = str(max(1, math.ceil(self._cpu_limit)))
+        env = {
+            "OUTPUT_DIR": "/output", "WORKSPACE_DIR": f"/src/{WORKSPACE_DIR_NAME}",
+            "OMP_NUM_THREADS": threads, "OPENBLAS_NUM_THREADS": threads, "MKL_NUM_THREADS": threads,
+            "NUMEXPR_NUM_THREADS": threads,
+        }
         if has_py_deps:
             env["PYTHONPATH"] = "/deps"
         node_paths: list[str] = []
@@ -1389,13 +1419,8 @@ class DockerCodingSandbox(CodingSandboxBackend):
             index = proxied.pip_url() if proxied is not None else self._pip.url
             cmd = ["sh", "-c", _PIP_INSTALL_SCRIPT, _PIP_ALREADY_INSTALLED, index, *to_install]
             return (proxied.command(cmd) if proxied else cmd), "/deps", self._deps_python_dir
-        auth = f"{proxied.npm_auth_flag()} " if proxied is not None else ""
-        cmd = [
-            "sh", "-c",
-            "mkdir -p /install && npm install --prefix /install --no-save "
-            f"--loglevel=error --registry={self._npm.url} {auth}"
-            + _shell_words(to_install),
-        ]
+        auth = proxied.npm_auth_flag() if proxied is not None else ""
+        cmd = ["sh", "-c", _NPM_INSTALL_SCRIPT, self._image_node_modules or "", self._npm.url, auth, *to_install]
         return (proxied.command(cmd) if proxied else cmd), "/install/node_modules", self._deps_node_dir
 
     def _has_deps(self) -> tuple[bool, bool]:
@@ -1839,13 +1864,6 @@ def _merge_tree(src: str, dst: str) -> None:
             if os.path.isdir(target) and not os.path.islink(target):
                 shutil.rmtree(target)
             os.replace(os.path.join(dirpath, name), target)
-
-
-def _shell_words(specs: list[str]) -> str:
-    """Package specs as literal ``sh`` words: a version range like
-    ``numpy>=1.26`` would otherwise be read as a redirection, and an npm
-    ``lodash@4.*`` as a glob."""
-    return " ".join(shlex.quote(spec) for spec in specs)
 
 
 def _read_file_nofollow(path: str) -> bytes | None:

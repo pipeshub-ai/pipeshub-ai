@@ -78,7 +78,7 @@ export interface NotificationRepository {
    */
   insertNew(rows: readonly NewNotification[]): Promise<InsertNewResult>;
   /** The fields of `row` this store would refuse (a missing or malformed id, a value outside its set); empty when it would store it. */
-  invalidPaths(row: NewNotification): string[];
+  invalidPaths(row: NewNotification): Promise<string[]>;
   /** Removes these notifications of the org outright, not as a soft delete, which frees their `dedupeKey`. Returns how many. */
   deleteByIds(orgId: string, ids: readonly string[]): Promise<number>;
   /**

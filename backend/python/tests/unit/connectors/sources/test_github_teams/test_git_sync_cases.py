@@ -17,11 +17,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.connectors.core.base.content_cache import layout, size_budget
+from app.connectors.core.base.content_cache import layout, size_budget, sweeper
 from app.connectors.core.base.content_cache.size_budget import ChunkPlan
 from app.connectors.core.base.content_cache.types import RepoKey
-from app.connectors.sources.github_teams import git_sync
+from app.connectors.sources.github_teams import git_source, git_sync
 from app.connectors.sources.github_teams.git_source import map_diff
+from app.modules.parsers.code_parser.path_policy import PathPolicy
 from tests.support.git_host import git
 from tests.support.git_sync_rig import SyncRig, blobs_of, make_rig
 from tests.support.setpriv import needs_setpriv
@@ -279,11 +280,21 @@ async def test_a_missing_listing_repository_is_rebuilt_by_one_tree_only_fetch_an
 
 
 # -- the empty-listing guard ------------------------------------------------------------------------------------------------
-async def test_a_listing_with_nothing_in_it_never_prunes_the_stored_records(rig: SyncRig) -> None:
+async def test_empty_listing_rule(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One rule for an empty listing. Git proves an empty branch only when the head's tree is the empty tree: then the records
+    go. An empty answer for a branch that is not empty keeps every record and withholds the checkpoint (False)."""
     repos = rig.repos()[0]
     repo = rig.source.repo()
     assert await repos._full_sync(repo, rig.source.head()) is True
     stored = dict(rig.proc.records)
+    # (a) the listing comes back empty although the head has files: nothing is pruned and the checkpoint is withheld
+    real = git_source.ListingRepo.list_tree
+    monkeypatch.setattr(git_source.ListingRepo, "list_tree", lambda self, listing: iter(()))
+    assert await repos._full_sync(repo, rig.source.head()) is False, "an unproved empty listing advanced the checkpoint"
+    assert rig.proc.deleted == [] and set(rig.proc.records) == set(stored), "an unproved empty listing pruned records"
+    assert rig.proc.kept >= {r.id for r in stored.values() if "/blob/" in r.external_record_id}, "the kept records were not noted"
+    monkeypatch.setattr(git_source.ListingRepo, "list_tree", real)
+    # (b) the branch is emptied by a commit: its head tree is the empty tree, so the records go
     seed = rig.source.seed
     for child in seed.iterdir():
         if child.name != ".git":
@@ -291,8 +302,22 @@ async def test_a_listing_with_nothing_in_it_never_prunes_the_stored_records(rig:
     new = rig.source.commit("everything removed")
     assert not git("ls-tree", "-r", new, cwd=seed)
     assert await repos._full_sync(repo, new) is True
-    assert rig.proc.deleted == [], "an empty listing pruned records"
+    assert not blobs_of(rig.proc, 1), "the emptied branch kept its records"
+
+
+# -- the filter guard (the REST walk's FilterTally, applied to a git listing) -------------------------------------------------
+async def test_filters_that_leave_no_file_refuse_and_prune_nothing_as_the_rest_walk_does(rig: SyncRig) -> None:
+    repos, c = rig.repos()
+    repo = rig.source.repo()
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    stored = dict(rig.proc.records)
+    c.record_sync_point = SimpleNamespace(update_sync_point=AsyncMock(), read_sync_point=AsyncMock(return_value=None))
+    repos._policy = PathPolicy(include_specs=("nothing/",))  # an entry that selects no file of the repository
+    assert await repos._full_sync(repo, rig.source.head()) is False  # the checkpoint must not advance
+    assert rig.proc.deleted == [], "a refused filter change pruned records"
     assert set(rig.proc.records) == set(stored)
+    written = [call.args[0] for call in c.record_sync_point.update_sync_point.await_args_list]
+    assert any("code-refusal" in key for key in written), "the refusal is remembered for this commit and these filters"
 
 
 # -- -----------------------------------------------------------------------------------------------------------------
@@ -355,9 +380,17 @@ async def test_a_stalled_listing_is_retried_in_the_same_sync_with_the_limit_the_
         return await real(self, repo, sha, stop=stop)  # type: ignore[arg-type]
 
     monkeypatch.setattr(git_source.GitFetchRunner, "__call__", stall_first)
+    real_sweep = sweeper.Sweeper.run_once
+
+    async def sweep_late(self: sweeper.Sweeper, now: float, live: Any) -> Any:  # noqa: ANN401
+        # a loaded host: the sweep runs a second after the retry published its listing
+        return await real_sweep(self, now + 1.0, live)
+
+    monkeypatch.setattr(sweeper.Sweeper, "run_once", sweep_late)
     assert await repos.git.full_sync(rig.source.repo(), rig.source.head()) is True
     assert len(calls) == 2 and calls[1] > calls[0], calls
     assert not rig.rest.await_count, "the sync fell back to REST"
+    assert "sync_gap_s" not in repos.git.rates.to_dict(), "the retry was counted as a second sync of the repository"
 
 
 async def test_a_listing_that_stalls_twice_falls_back_and_the_delta_path_learns_too(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1358,3 +1391,71 @@ async def test_a_base_url_the_token_could_reach_the_wrong_host_through_is_refuse
     repos.git.c.external_client = SimpleNamespace(client=SimpleNamespace(get_base_url=lambda: base))
     with pytest.raises(ValueError, match=why):
         repos.git._web_base()
+
+
+# -- evicting packs on incremental runs -------------------------------------------------------------------------------
+async def test_pack_eviction_on_delta(rig: SyncRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every incremental run that fetches changed blobs adds one pack to ``content.git``. Once the records a pack served are
+    past indexing it goes with the next run, so the pack count stays bounded however many runs there are."""
+    repos, head = await _synced(rig)
+    g = repos.git
+
+    async def git_is_cheaper(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(source=SimpleNamespace(value="git"))
+
+    monkeypatch.setattr(g, "_price", git_is_cheaper)
+    roomy = size_budget.Budget(10**12, 10**12, 10**12, 10**9)  # the host's memory and disk are not what this test measures
+    monkeypatch.setattr(g, "_measure", lambda sample=False: roomy)
+    key = g.key_of(1)
+    counts: list[int] = []
+    for i in range(50):
+        (rig.source.seed / "d0/s0/f0.py").write_bytes((f"change {i} " * 400).encode())
+        new = rig.source.commit(f"c{i}")
+        assert await repos._incremental_sync(rig.source.repo(), head, new) is True
+        rig.proc.complete_all()
+        head = new
+        counts.append(len(g.content.pack_members(key)))
+    assert counts[-1] >= 1, f"the control: the runs fetched blobs into content.git: {counts}"
+    assert max(counts) <= 3, f"packs grew with the runs: {counts}"
+
+
+# -- the coverage rule of a platform full sync -------------------------------------------------------------------------
+async def test_full_sync_notes_every_stored_record_it_does_not_write(rig: SyncRig) -> None:
+    """A second full sync with nothing changed writes no record (they are unchanged): each is noted kept, so the unlink after
+    the sync leaves its links. Including a file over the size limit and one with an empty name part."""
+    big = b"x" * (5 * 1024 * 1024 + 1)
+    rig.source.write({"big/huge.py": big, "empty.py": b""})
+    rig.source.commit("big and empty")
+    repos = rig.repos()[0]
+    repo = rig.source.repo()
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    rig.proc.complete_all()
+    stored = {r.id for r in rig.proc.records.values()}
+    rig.proc.kept.clear()
+    log_before = len(rig.proc.log)
+    assert await repos._full_sync(repo, rig.source.head()) is True
+    assert not [e for e, _ in rig.proc.log[log_before:] if "/blob/" in e], "the control: nothing changed, so no file record was written"
+    blobs = {r.id for r in rig.proc.records.values() if "/blob/" in r.external_record_id}
+    assert blobs and blobs <= rig.proc.kept, f"unwritten records not noted kept: {len(blobs - rig.proc.kept)} of {len(blobs)}"
+    assert rig.proc.kept <= stored
+
+
+async def test_a_pack_with_pending_records_is_kept(rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    repos, head = await _synced(rig)
+    g = repos.git
+
+    async def git_is_cheaper(*_a: object, **_k: object) -> object:
+        return SimpleNamespace(source=SimpleNamespace(value="git"))
+
+    monkeypatch.setattr(g, "_price", git_is_cheaper)
+    roomy = size_budget.Budget(10**12, 10**12, 10**12, 10**9)
+    monkeypatch.setattr(g, "_measure", lambda sample=False: roomy)
+    key = g.key_of(1)
+    counts: list[int] = []
+    for i in range(4):
+        (rig.source.seed / f"d0/s0/p{i}.py").write_bytes((f"pending {i} " * 400).encode())
+        new = rig.source.commit(f"p{i}")
+        assert await repos._incremental_sync(rig.source.repo(), head, new) is True
+        head = new  # nothing is indexed: every record written stays QUEUED
+        counts.append(len(g.content.pack_members(key)))
+    assert counts[-1] >= 3, f"packs serving records still pending indexing were evicted: {counts}"
