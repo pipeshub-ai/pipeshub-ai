@@ -1560,6 +1560,36 @@ describe('tokens_manager/routes/health.routes', () => {
       clearServiceHealthChecks()
     })
 
+    it('a required service down for five minutes is one ERROR; an optional one never alerts', async () => {
+      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
+      try {
+        let indexingUp = false
+        sinon.stub(axiosModule, 'get').callsFake((url: string) =>
+          (url.includes(':8091') && !indexingUp) || url.includes(':8002')
+            ? Promise.reject(new Error('connect ECONNREFUSED'))
+            : Promise.resolve({ status: 200, data: { status: 'healthy' } }),
+        )
+        const LoggerModule = require('../../../../src/libs/services/logger.service')
+        const errorStub = sinon.stub(LoggerModule.Logger.prototype, 'error')
+        const handler = findHandler('/services', 'get')
+        const probe = async (): Promise<string[]> => {
+          await handler({}, mockRes(), sinon.stub())
+          clock.tick(15_000)
+          return errorStub.getCalls().filter((c: any) => c.args[0] === 'health.service.down').map((c: any) => c.args[1].service)
+        }
+        for (let i = 0; i < 20; i += 1) await probe() // 0 to 285 s down
+        expect(await probe()).to.deep.equal(['indexing']) // 300 s
+        for (let i = 0; i < 10; i += 1) expect(await probe()).to.deep.equal(['indexing'])
+        indexingUp = true
+        await probe()
+        indexingUp = false
+        for (let i = 0; i < 20; i += 1) await probe()
+        expect(await probe()).to.deep.equal(['indexing', 'indexing']) // a new outage alerts again
+      } finally {
+        clock.restore()
+      }
+    })
+
     it('reports no added check by default, and the answer carries no details', async () => {
       sinon.stub(axiosModule, 'get').callsFake(() => Promise.resolve({ status: 200, data: { status: 'healthy' } }))
       const handler = findHandler('/services', 'get')

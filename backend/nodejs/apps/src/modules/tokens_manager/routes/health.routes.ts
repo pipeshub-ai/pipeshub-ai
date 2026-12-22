@@ -9,6 +9,7 @@ import { ICacheService } from '../../../libs/services/cache/cacheService.interfa
 import { TokenEventProducer } from '../services/token-event.producer';
 import { Logger }  from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
+import { OutageLevel } from '../../../libs/utils/outage-level';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -115,6 +116,39 @@ const probeFailure = (error: unknown): Record<string, unknown> =>
 const logger = Logger.getInstance({
   service: 'HealthStatus'
 });
+
+// The services the container's own health check requires. One down this long (as long as the container's start period,
+// so a normal start never alerts) is one ERROR: its own outage lines are warnings, so nothing else would page.
+const ALERTING_SERVICES = new Set([
+  'query',
+  'connector',
+  'indexing',
+  'docling',
+]);
+const SERVICE_DOWN_ALERT_MS = 5 * 60_000;
+
+/** One ERROR per outage of an alerting service, once it has stayed down `SERVICE_DOWN_ALERT_MS`. */
+const downAlerter = () => {
+  const outages = new Map<string, OutageLevel>();
+  return (services: Record<string, string>): void => {
+    for (const [service, state] of Object.entries(services)) {
+      if (!ALERTING_SERVICES.has(service)) continue;
+      let outage = outages.get(service);
+      if (!outage) {
+        outage = new OutageLevel(SERVICE_DOWN_ALERT_MS);
+        outages.set(service, outage);
+      }
+      if (state === 'healthy') outage.recovered();
+      else if (outage.failed() === 'error') {
+        logger.error('health.service.down', {
+          service,
+          state,
+          down_s: Math.round(outage.downMs() / 1000),
+        });
+      }
+    }
+  };
+};
 
 type CheckState = 'healthy' | 'unhealthy' | 'unknown';
 
@@ -348,6 +382,7 @@ export function createHealthRouter(
   // Resolved here, at startup: from source it shells out to git once.
   const build = getBuildInfo();
   const noteCheck = stateLogger();
+  const noteServices = downAlerter();
   // Warning sources whose last read failed: probes call this route every few seconds, so warn once, then debug.
   const failingWarningSources = new Set<string>();
 
@@ -828,6 +863,8 @@ export function createHealthRouter(
         services.parsing = isServiceHealthy(parsingResp) ? 'healthy' : 'unhealthy';
         services.extraction = isServiceHealthy(extractionResp) ? 'healthy' : 'unhealthy';
       }
+
+      noteServices(services);
 
       const details: Record<string, string> = {};
       for (const { check, view } of extra) {

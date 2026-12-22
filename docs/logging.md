@@ -329,6 +329,9 @@ the auth middleware bound.
   is still cancelled before it reads.
 - Node writes the same event and fields (`HttpAccess`, `access-log.middleware.ts`). Node also logs the error on its own
   `http.request.error` line; Python logs it on this one.
+- Node: `http.request.error` has `error_message`, the error's message on one line, redacted and cut at 160 characters, so
+  the first line says why (a Slack preview shows little more). It is the one free-text field in Node's ` | k=v` suffix; the
+  full error stays in `metadata.error`.
 - Node: a request a route's schema refuses (`ValidationMiddleware`: the zod schema, the array/key/depth guard, the
   stack-overflow net, and a value a schema callback can't read, which gets a fixed message and no field) writes no line
   of its own. `http.request.error` (WARNING, `bad_request`) names each issue in
@@ -513,6 +516,20 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
 - Work a handler starts in its own context (the sync task manager) keeps the message's ids; `message.end` is written when the
   delivery ends, not when that work does. The connector link passes started by `userAdded` run as an org job instead
   (`ctx_kind=job ctx_source=job:connector_link`), with only `connector_id`.
+
+### Node consumers, stores and reconnects
+
+- **Redis Streams.** A delivery that fails stays pending, so `Error processing Redis stream message` (a new entry, `attempt=1`)
+  and `Error recovering pending message` (a claimed one, `attempt` its delivery count) are WARNING, with `stream` and `entryId`.
+  The give-up is the one ERROR: `Set aside a message after its last delivery failed`, after `maxDeliveries` (3). The broadcast
+  subscriber's `Error processing Redis stream message` stays ERROR: it passes the message, and no other process gets that copy.
+- **Kafka.** `Error processing message` is WARNING when the offset is left uncommitted, so the message comes again (a frozen or
+  absent store, or a handler failure under manual commit), and ERROR when it is skipped (an unreadable or refused message, or any
+  failure under auto-commit). It has `topic`, `partition` and `offset`.
+- **Something that retries by itself** (the Redis client's reconnects, the Redis Streams read and broadcast loops, and the Mongo,
+  Kafka and Redis Streams health checks) is WARNING on each failure, and one ERROR once it has been failing for 30 seconds
+  (`OUTAGE_ERROR_AFTER_MS`, about as long as a Python consume loop takes to escalate), with `down_ms`. A success ends the
+  outage, and so do 30 seconds without a failure; the next outage alerts again (`libs/utils/outage-level.ts`).
 
 ## Indexing
 
@@ -1337,6 +1354,10 @@ outcome is its own event on the upload's stream, not a line; a file's failure is
 
 ## Chat streams (Node)
 
+The other conversation, search-history and agent routes (`es_controller.ts`) write no line of their own for a failure they
+pass on: the error middleware's `http.request.error` is the one failure line, at its class's level, so a 404 the query service
+answered is a WARNING, not an ERROR.
+
 Each enterprise-search chat stream (`streamChat`, `addMessageStream`, `streamAgentConversation`,
 `addMessageStreamToAgentConversation`, the two regenerate routes, and the `*Internal` routes that call them) writes exactly one
 `chat_stream.end` line, from `backend/nodejs/apps/src/modules/enterprise_search/utils/chat-stream-run.ts`. Once the conversation
@@ -1545,6 +1566,12 @@ line has `status` (the check's HTTP status), `error_class` and `reason` (`timeou
 services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of the probe goes to the error
 middleware: one `http.request.error` and a 500.
 
+`GET /api/v1/health/services` (the container's own health check, every 15 seconds) writes one ERROR `health.service.down`
+with `service`, `state` and `down_s` when `query`, `connector`, `indexing` or `docling` has answered unhealthy for 5 minutes,
+the container's start period, so a normal start never alerts. It is the alert for a Python service that is down entirely, whose
+own lines are warnings. One per outage: a healthy answer ends it, as do 5 minutes without a probe. `embedding`, `parsing` and
+`extraction` never alert (embedding may be absent, or download its model for minutes).
+
 `GET /api/v1/health/ready` (the Helm readiness probe, for an image that lists `ready-probes`) writes
 `health.ready.service_up` (INFO) once per local service, the first time it answers `healthy` or `degraded` with a 2xx, and
 `health.ready.open` (INFO) once, when the last one has; both carry `waited_ms` (since the route was set up, after the
@@ -1650,7 +1677,7 @@ with `TS_MODULE=backend/nodejs/apps/node_modules/typescript python3 -m unittest 
   `mcp_server_id`, `toolset_id`, `job`, `template_id`, `workload`, `target_user_id`, `source_user_id`, `duration_ms`, `status`, `error_class`,
   `error_type`, `outcome`, `method`, `route`, `client_ip`, `reason`, `topic`, `message_id`, `event_type`, `disposition`. Node
   audit lines also have `actor`, `target`, `group_id` and `auth_method`. Python also has `ctx_kind`, `ctx_source`, `target_org_id` (the org a cross-org job acted on, outside its bound context), `error_message`
-  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`). Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
+  and `cause_type`, plus `upstream` (on `service.health_check_failed` and `service.call_failed`) and `operation` (on `service.call_failed`); Node's `error` is an object (`error.message`), and Node has `error_message` on `http.request.error` only. Node also has `caused_by_request_id` (see below), `smtp_code` and `email_template_type` (on `mail.send.end`), `upstream` and `network_code` (on
   `upstream.call.end`), and `code`, `events`, `bytes`, `ttfb_ms` and `frame` (on `chat_stream.*`). A Node name that is not a
   typed field (`target_user_id` and `admitted` on the connector explain line; `files`, `succeeded` and `failed` on
   `kb.upload.batch.end`) is kept in the JSON `metadata`, not the ` | k=v`

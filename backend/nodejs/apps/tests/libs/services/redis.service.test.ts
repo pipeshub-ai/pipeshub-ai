@@ -154,11 +154,20 @@ describe('RedisService', () => {
       expect(service.isConnected()).to.be.true;
     });
 
-    it('should set connected=false and log error on error event', () => {
-      const testError = new Error('redis error');
-      mockClient.emit('error', testError);
-      expect(service.isConnected()).to.be.false;
-      expect(mockLogger.error.called).to.be.true;
+    it('a client error is a WARNING, and one ERROR once the client has been failing for 30 s', () => {
+      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+      try {
+        mockClient.emit('error', new Error('redis error'));
+        expect(service.isConnected()).to.be.false;
+        expect(mockLogger.warn.calledWithMatch('Redis client error')).to.be.true;
+        for (let s = 2; s <= 40; s += 2) {
+          clock.tick(2_000);
+          mockClient.emit('error', new Error('redis error'));
+        }
+        expect(mockLogger.error.withArgs('Redis client error').callCount).to.equal(1);
+      } finally {
+        clock.restore();
+      }
     });
 
     it('should log info on ready event', () => {

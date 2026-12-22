@@ -9,6 +9,7 @@ import {
 import { ConnectionError } from '../errors/database.errors';
 import { BadRequestError, InternalServerError } from '../errors/http.errors';
 import { Logger } from './logger.service';
+import { OutageLevel } from '../utils/outage-level';
 import { emitPlatformEvent } from '../platform-events';
 
 const logger = Logger.getInstance({
@@ -68,6 +69,7 @@ export function configureMongoose(): void {
 export class MongoService {
   private connection: Connection | null = null;
   private isInitialized: boolean = false;
+  private readonly healthOutage = new OutageLevel();
 
   constructor(private config: MongooseConfig) {
     configureMongoose();
@@ -282,9 +284,14 @@ export class MongoService {
 
     try {
       await this.connection.db.command({ ping: 1 });
+      this.healthOutage.recovered();
       return true;
     } catch (error) {
-      logger.error('MongoDB health check failed:', error);
+      // Each probe of an outage fails: a WARNING each, one ERROR if it stays down.
+      logger[this.healthOutage.failed()]('MongoDB health check failed', {
+        error,
+        down_ms: this.healthOutage.downMs(),
+      });
       return false;
     }
   }

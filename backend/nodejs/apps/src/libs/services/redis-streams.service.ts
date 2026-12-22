@@ -22,6 +22,7 @@ import {
 } from '../types/messaging.types';
 import { REQUIRED_TOPICS } from './kafka-admin.service';
 import { laneCount } from '../utils/lane.utils';
+import { OutageLevel } from '../utils/outage-level';
 import {
   contextFromEnvelope,
   injectEnvelope,
@@ -194,6 +195,7 @@ export abstract class BaseRedisStreamsProducerConnection
   protected maxLen: number | undefined;
   /** The connect under way, which every other caller waits for: a client refuses a second one meanwhile. */
   private connecting: Promise<void> | undefined;
+  private readonly outage = new OutageLevel();
 
   constructor(
     @unmanaged() protected readonly config: RedisBrokerConfig,
@@ -389,11 +391,16 @@ export abstract class BaseRedisStreamsProducerConnection
           timestamp: Date.now(),
         },
       });
+      this.outage.recovered();
       return true;
     } catch (error) {
-      this.logger.error('Redis Streams producer health check failed', {
-        error: (error as Error).message,
-      });
+      this.logger[this.outage.failed()](
+        'Redis Streams producer health check failed',
+        {
+          error: (error as Error).message,
+          down_ms: this.outage.downMs(),
+        },
+      );
       return false;
     }
   }
@@ -422,6 +429,8 @@ export abstract class BaseRedisStreamsConsumerConnection
   private readonly maxDeliveries: number;
   private reclaimedAt = 0;
   protected readonly planner: StreamReadPlanner;
+  protected readonly outage = new OutageLevel();
+  private readonly healthOutage = new OutageLevel();
   private consumeLoopPromise: Promise<void> | null = null;
 
   constructor(
@@ -584,11 +593,12 @@ export abstract class BaseRedisStreamsConsumerConnection
    * A claim counts as a delivery. An entry claimed more often than
    * `maxDeliveries` has failed or outlived its handler that many times: it is
    * acknowledged and logged, so one message cannot be retried forever.
+   * Returns this delivery's number, or null once the entry is set aside.
    */
   private async setAsideIfOverDelivered(
     topic: string,
     entryId: string,
-  ): Promise<boolean> {
+  ): Promise<number | null> {
     const pending = (await this.ackRedis.xpending(
       topic,
       this.groupId,
@@ -599,7 +609,7 @@ export abstract class BaseRedisStreamsConsumerConnection
       [id: string, consumer: string, idleMs: number, deliveries: number]
     >;
     const deliveries = pending[0]?.[3] ?? 0;
-    if (deliveries <= this.maxDeliveries) return false;
+    if (deliveries <= this.maxDeliveries) return deliveries;
     await this.ackRedis.xack(topic, this.groupId, entryId);
     this.logger.error('Set aside a message after its last delivery failed', {
       stream: topic,
@@ -607,7 +617,7 @@ export abstract class BaseRedisStreamsConsumerConnection
       id: entryId,
       deliveries: deliveries - 1,
     });
-    return true;
+    return null;
   }
 
   /**
@@ -652,8 +662,12 @@ export abstract class BaseRedisStreamsConsumerConnection
             // a store move (F3): a recovered entry waits as a new one does, and stays pending if the consumer stops
             if (!(await untilMongoWritable(() => this.running))) return;
             const entryId = entry[0];
+            let attempt: number | undefined;
             try {
-              if (await this.setAsideIfOverDelivered(topic, entryId)) continue;
+              attempt =
+                (await this.setAsideIfOverDelivered(topic, entryId)) ??
+                undefined;
+              if (attempt === undefined) continue;
               const parsedMessage = decodeEntry<T>(entry[1], {
                 broker: 'redis',
                 topic,
@@ -671,8 +685,11 @@ export abstract class BaseRedisStreamsConsumerConnection
                 id: entryId,
               });
             } catch (error) {
-              this.logger.error('Error recovering pending message', {
+              // Still pending: claimed again later, and set aside (one ERROR) after its last delivery.
+              this.logger.warn('Error recovering pending message', {
+                stream: topic,
                 entryId,
+                attempt,
                 error: (error as Error).message,
               });
             }
@@ -783,6 +800,7 @@ export abstract class BaseRedisStreamsConsumerConnection
         }
 
         const xreadResult = await this.xreadGroupGrouped();
+        this.outage.recovered();
 
         if (
           xreadResult === null ||
@@ -834,8 +852,11 @@ export abstract class BaseRedisStreamsConsumerConnection
 
               await this.ackRedis.xack(streamName, this.groupId, entryId);
             } catch (error) {
-              this.logger.error('Error processing Redis stream message', {
+              // Left pending: claimed again later, and set aside (one ERROR) after its last delivery.
+              this.logger.warn('Error processing Redis stream message', {
+                stream: streamName,
                 entryId,
+                attempt: 1,
                 error: (error as Error).message,
               });
             }
@@ -843,9 +864,13 @@ export abstract class BaseRedisStreamsConsumerConnection
         }
       } catch (error) {
         if (!this.running) break;
-        this.logger.error('Error in Redis Streams consume loop', {
-          error: (error as Error).message,
-        });
+        this.logger[this.outage.failed()](
+          'Error in Redis Streams consume loop',
+          {
+            error: (error as Error).message,
+            down_ms: this.outage.downMs(),
+          },
+        );
         await this.sleep(REDIS_STREAMS_DEFAULTS.errorBackoffMs);
       }
     }
@@ -863,11 +888,16 @@ export abstract class BaseRedisStreamsConsumerConnection
     try {
       await this.ensureConnection();
       await this.redis.ping();
+      this.healthOutage.recovered();
       return true;
     } catch (error) {
-      this.logger.error('Redis Streams consumer health check failed', {
-        error: (error as Error).message,
-      });
+      this.logger[this.healthOutage.failed()](
+        'Redis Streams consumer health check failed',
+        {
+          error: (error as Error).message,
+          down_ms: this.healthOutage.downMs(),
+        },
+      );
       return false;
     }
   }
@@ -932,11 +962,16 @@ export class RedisStreamsBroadcastConsumer extends BaseRedisStreamsConsumerConne
         for (const group of groups) {
           await this.deliver(await this.read(group, blockMs), handler);
         }
+        this.outage.recovered();
       } catch (error) {
         if (this.stopped()) break;
-        this.logger.error('Error in Redis Streams broadcast loop', {
-          error: (error as Error).message,
-        });
+        this.logger[this.outage.failed()](
+          'Error in Redis Streams broadcast loop',
+          {
+            error: (error as Error).message,
+            down_ms: this.outage.downMs(),
+          },
+        );
         await this.sleep(REDIS_STREAMS_DEFAULTS.errorBackoffMs);
       }
     }

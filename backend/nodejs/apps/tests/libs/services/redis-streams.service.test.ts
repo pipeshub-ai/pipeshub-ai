@@ -530,7 +530,7 @@ describe('Redis Streams Service', () => {
         mockRedis.xadd.rejects(new Error('xadd error'));
         const result = await producer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Redis Streams producer health check failed')).to.be.true;
       });
     });
   });
@@ -1108,7 +1108,8 @@ describe('Redis Streams Service', () => {
         expect(mockRedis.xack.calledOnce).to.be.true;
       });
 
-      it('should log error when entry processing fails and continue', async () => {
+      it('a recovered entry that fails again is a WARNING with its delivery number, and the drain continues', async () => {
+        mockRedis.xpending.resolves([['1-0', 'consumer', 60_000, 2]]);
         mockRedis.xautoclaim
           .onFirstCall()
           .resolves([
@@ -1128,7 +1129,8 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error recovering pending message')).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Error recovering pending message', { attempt: 2 })).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
       });
 
       it('should handle XAUTOCLAIM errors and break', async () => {
@@ -1283,7 +1285,7 @@ describe('Redis Streams Service', () => {
         expect(mockLogger.debug.calledWithMatch('Skipping message without value field')).to.be.true;
       });
 
-      it('should log error when handler throws and continue', async () => {
+      it('a handler that fails on the first delivery is a WARNING (the entry stays pending), and the loop continues', async () => {
         const xreadResult = [
           [
             'test-stream',
@@ -1303,7 +1305,8 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error processing Redis stream message')).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Error processing Redis stream message', { attempt: 1 })).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
       });
 
       it('should warn and continue on unexpected xreadgroup result shape', async () => {
@@ -1323,7 +1326,7 @@ describe('Redis Streams Service', () => {
         expect(handler.called).to.be.false;
       });
 
-      it('should handle xreadgroup errors with backoff', async () => {
+      it('a read that fails is a WARNING and the loop goes on after a backoff', async () => {
         let callCount = 0;
         mockRedis.xreadgroup.callsFake(async () => {
           callCount++;
@@ -1336,7 +1339,8 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.error.calledWithMatch('Error in Redis Streams consume loop')).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Error in Redis Streams consume loop')).to.be.true;
+        expect(mockLogger.error.called).to.be.false;
       });
 
       it('should sleep when no topics are subscribed', async () => {
@@ -1376,7 +1380,7 @@ describe('Redis Streams Service', () => {
         mockRedis.ping.rejects(new Error('ping failed'));
         const result = await consumer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.error.called).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Redis Streams consumer health check failed')).to.be.true;
       });
     });
   });
