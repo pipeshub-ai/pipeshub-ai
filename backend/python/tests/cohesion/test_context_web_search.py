@@ -143,3 +143,28 @@ async def test_expired_deadline_never_sends(recipient):
         with pytest.raises(TimedOut):
             await provider.search("public example", Deadline(expires_at=0, clock=lambda: 1))
     assert recipient["received"] == []
+
+
+async def test_transport_failure_does_not_retain_credentials(recipient):
+    class UnavailableTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            raise httpx.ConnectError(f"Synthetic unavailable connection: {KEY!r}", request=request)
+
+    async with httpx.AsyncClient(transport=UnavailableTransport()) as http:
+        provider = spec_for("context").build({"apiKey": KEY}, http)
+        with pytest.raises(WebError) as failure:
+            await provider.search("public example", Deadline.after(2))
+    assert failure.value.error_type == "unreachable"
+    assert failure.value.__cause__ is None
+    assert failure.value.__context__ is None
+    assert KEY not in "".join(traceback.format_exception(failure.value))
+    assert repr(KEY) not in "".join(traceback.format_exception(failure.value))
+
+
+async def test_rotated_configuration_uses_new_key(recipient):
+    async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
+        first = spec_for("context").build({"apiKey": KEY}, http)
+        second = spec_for("context").build({"apiKey": "synthetic-rotated-key"}, http)
+        assert first.cooldown_key != second.cooldown_key
+        await second.search("public example", Deadline.after(2))
+    assert recipient["received"][0][1] == "Bearer synthetic-rotated-key"
