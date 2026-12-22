@@ -80,7 +80,7 @@ from app.utils.confidence_trailer import (
 from app.utils.confidence_trailer import (
     strip_partial_confidence_trailer as strip_partial_confidence_trailer,
 )
-from app.utils.error_class import log_failure
+from app.utils.error_class import classify_error, log_failure, model_key_level
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
 from app.utils.is_truncated import TruncatedReplyError, is_truncated
 from app.utils.llm import LLMUnavailableError
@@ -1297,6 +1297,15 @@ def _raise_oversized_number(message: BaseMessage) -> None:
         pass
 
 
+def _is_key_refusal(exc: BaseException) -> bool:
+    return answer_error_class(exc) is None and classify_error(exc) == "misconfigured"
+
+
+def _model_call_level(exc: BaseException) -> int | None:
+    """A refused key alerts once an hour per org (``model_key_level``); a reply that did not fit the schema keeps its class's level."""
+    return None if answer_error_class(exc) else model_key_level(classify_error(exc))
+
+
 def answer_error_class(exc: BaseException) -> str | None:
     """``bad_request`` for a model answer that did not fit the schema; None lets ``classify_error`` decide."""
     return "bad_request" if isinstance(exc, _ANSWER_PARSE_ERRORS) or _is_oversized_number(exc) else None
@@ -1477,7 +1486,7 @@ async def invoke_with_structured_output_and_reflection(
             raise
         log_failure(
             logger, "structured_llm.failed", e, include_error_text=False,
-            error_class=answer_error_class(e), schema=schema.__name__, attempt=0,
+            error_class=answer_error_class(e), level=_model_call_level(e), schema=schema.__name__, attempt=0,
         )
         return None
 
@@ -1553,6 +1562,7 @@ Respond only with valid JSON that matches the schema."""
 
         reflection_messages.append(HumanMessage(content=reflection_prompt))
 
+        key_refused: bool | None = None  # True once every failed reflection call was a refused key: their own lines alerted
         for attempt in range(max_retries):
             # Unset when the call itself fails (timeout, network): there is no
             # reply to show the model on the next attempt.
@@ -1617,9 +1627,10 @@ Respond only with valid JSON that matches the schema."""
                 # last word was a starved call, not a reply that did not fit the schema.
                 if raise_call_errors and isinstance(reflection_error, TimeoutError) and attempt == max_retries - 1:
                     raise
+                key_refused = key_refused is not False and _is_key_refusal(reflection_error)
                 log_failure(
                     logger, "structured_llm.failed", reflection_error, include_error_text=False,
-                    error_class=answer_error_class(reflection_error), schema=schema.__name__, attempt=attempt + 1,
+                    error_class=answer_error_class(reflection_error), level=_model_call_level(reflection_error), schema=schema.__name__, attempt=attempt + 1,
                 )
                 # A call that failed outright left no reply to correct, and
                 # the pending request already asks for valid JSON.
@@ -1627,5 +1638,5 @@ Respond only with valid JSON that matches the schema."""
                     reflection_messages.append(AIMessage(content=reflection_content))
                     reflection_messages.append(HumanMessage(content=f"Still incorrect. Error: {str(reflection_error)}. Please try again."))
 
-        logger.error("All reflection attempts failed")
+        logger.log(logging.WARNING if key_refused is True else logging.ERROR, "All reflection attempts failed")
         return None
