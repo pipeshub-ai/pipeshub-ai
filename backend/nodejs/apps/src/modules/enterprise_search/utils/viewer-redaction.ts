@@ -1,7 +1,8 @@
 /**
  * A chat answer is shown only while its reader can still read every record it
- * used (citations, attachments, reference data, applied filters). If any one is
- * out of reach, the WHOLE answer (text, reasoning, citations, follow-up
+ * used (citations, attachments, reference data, applied filters), except that its
+ * asker keeps one whose only missing records were deleted. If any other is out of
+ * reach, the WHOLE answer (text, reasoning, citations, follow-up
  * suggestions, tool steps and results) is replaced by a marker, for the owner
  * and for shared viewers alike: a blended answer cannot be cut sentence by
  * sentence. The user's own question stays. If the access check cannot answer,
@@ -917,6 +918,12 @@ export interface RedactOptions<M> {
    * nothing they can't open now. What the answer names itself, a source named with @, and a file still count.
    */
   agentChat?: boolean;
+  /**
+   * The asker keeps their own answer when the only sources it lost were deleted, as the label check rules
+   * (`withSourceStates` then labels which): what they were shown stays readable. Only for a chat being displayed. Never for
+   * the history sent to the model or for a file the answer made, where a deleted source counts as lost.
+   */
+  askerKeepsDeleted?: boolean;
 }
 
 /**
@@ -1358,11 +1365,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deps = (named ? namedDeps : turnDeps)[t];
     const ids = [...own.ids, ...(deps?.ids ?? [])];
     const urls = [...own.urls, ...(deps?.urls ?? [])];
+    const keepsDeleted = opts.askerKeepsDeleted === true && !isOthers(m);
+    const lost = (id: string): boolean =>
+      readable.asked.has(`i:${id}`) &&
+      !ok(id) &&
+      !(keepsDeleted && readable.deleted?.has(id) === true);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
       deps?.denied === true ||
-      ids.some((id) => readable.asked.has(`i:${id}`) && !ok(id)) ||
+      ids.some(lost) ||
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
       return ANSWER_LOST;
@@ -1552,6 +1564,8 @@ export interface TurnViewOptions {
   provenance?: boolean;
   /** The rows are an agent's chat (`RedactOptions.agentChat`). */
   agentChat?: boolean;
+  /** The rows are being displayed (`RedactOptions.askerKeepsDeleted`). */
+  askerKeepsDeleted?: boolean;
 }
 
 const turnReadDeadline = (opts: TurnViewOptions): number =>
@@ -1677,6 +1691,7 @@ export const redactWithTurns = async <M extends object>(
       ...(leadUnknown && { leadUnknown }),
       ...(opts.provenance === true && { provenance: true }),
       ...(opts.agentChat === true && { agentChat: true }),
+      ...(opts.askerKeepsDeleted === true && { askerKeepsDeleted: true }),
     });
   const placed = msgs.every(
     (m) => seqOf(m) !== undefined && sessionOf(m) !== undefined,
@@ -2095,6 +2110,7 @@ export const redactConversationFor = async <C extends { messages?: unknown }>(
               fresh.has((m._id as { toString(): string }).toString()),
             provenance: true,
             ...view,
+            askerKeepsDeleted: true,
           },
         ),
     },

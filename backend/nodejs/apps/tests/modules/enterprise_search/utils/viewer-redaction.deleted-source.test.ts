@@ -1,0 +1,138 @@
+import 'reflect-metadata'
+import { expect } from 'chai'
+import sinon from 'sinon'
+import { Types } from 'mongoose'
+import { FakeAIBackend, InMemoryChatStore } from '../controller/chat-test-harness'
+import { configureVisibility, resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import {
+  historyForModel,
+  newReadable,
+  redactConversationFor,
+  redactMessagesFor,
+  viewerOf,
+  type RedactOptions,
+  type ViewerMessage,
+} from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { accessCheckBreakers } from '../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
+
+/**
+ * Deleting a cited file does not take back the answer from the person who asked: it stays, and its citation says
+ * "Source deleted". A source that is only closed to them, another reader, and the history sent to the model are
+ * judged as before.
+ */
+
+const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
+const ROOM = 'bbbbbbbbbbbbbbbbbbbbbbbb'
+const ASKER = 'd00000000000000000000001'
+const OTHER = 'c00000000000000000000002'
+const DELETED = 'rec-deleted'
+const CLOSED = 'rec-closed'
+const LOST = { redacted: true, reason: 'no_longer_accessible' }
+const TEXT = 'Hotels are capped at 180 EUR a night [1].'
+const appConfig: any = undefined
+
+const known = () => {
+  const readable = newReadable()
+  for (const id of [DELETED, CLOSED]) readable.asked.add(`i:${id}`)
+  readable.deleted?.add(DELETED)
+  return readable
+}
+const ownerOf = (m: ViewerMessage): string | undefined =>
+  (m as { authorUserId?: string }).authorUserId ?? (m as { requestedBy?: string }).requestedBy
+const citing = (...ids: string[]) => ids.map((recordId) => ({ citationData: { metadata: { recordId } } }))
+const rows = (cited: string[], asked: Record<string, unknown> = {}): ViewerMessage[] =>
+  [
+    { _id: 'q1', sessionId: ROOM, seq: 1, messageType: 'user_query', content: 'What is the hotel cap?', authorUserId: ASKER, ...asked },
+    { _id: 'a2', sessionId: ROOM, seq: 2, messageType: 'bot_response', content: TEXT, requestedBy: ASKER, citations: citing(...cited) },
+  ] as unknown as ViewerMessage[]
+const read = async (
+  messages: ViewerMessage[],
+  viewer = ASKER,
+  opts: Partial<RedactOptions<ViewerMessage>> = { askerKeepsDeleted: true },
+) => (await redactMessagesFor(appConfig, viewerOf(viewer, ORG), messages, ownerOf, { known: known(), ...opts }))[1] as ViewerMessage & { answerHidden?: unknown }
+
+describe('an answer whose cited source was deleted', () => {
+  it('stays for the person who asked', async () => {
+    const shown = await read(rows([DELETED]))
+
+    expect(shown.answerHidden).to.equal(undefined)
+    expect(shown.content).to.equal(TEXT)
+  })
+
+  it('stays when the deleted file was attached to the question', async () => {
+    const shown = await read(rows([], { attachments: [{ recordId: DELETED, recordName: 'policy.md' }] }))
+
+    expect(shown.answerHidden).to.equal(undefined)
+  })
+
+  it('is hidden from them when another source is closed to them', async () => {
+    expect((await read(rows([DELETED, CLOSED]))).answerHidden).to.deep.equal(LOST)
+  })
+
+  it('is hidden when its source exists and is closed to them', async () => {
+    expect((await read(rows([CLOSED]))).answerHidden).to.deep.equal(LOST)
+  })
+
+  it('is hidden from another reader', async () => {
+    expect((await read(rows([DELETED]), OTHER)).answerHidden).to.deep.equal(LOST)
+  })
+
+  it('is hidden where the caller does not display a chat', async () => {
+    expect((await read(rows([DELETED]), ASKER, {})).answerHidden).to.deep.equal(LOST)
+  })
+
+  it('is not sent to the model', async () => {
+    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), rows([DELETED]), known())
+
+    expect((out[1] as { answerHidden?: unknown }).answerHidden).to.deep.equal(LOST)
+  })
+})
+
+describe('the same answer in its conversation (redactConversationFor)', () => {
+  const ai = { aiBackend: 'http://ai.test', iamBackend: 'http://iam.test', jwtSecret: 'test-jwt-secret', scopedJwtSecret: 'test-scoped-secret' } as never
+  const ASKER_ID = new Types.ObjectId().toHexString()
+  const ORG_ID = new Types.ObjectId().toHexString()
+
+  beforeEach(() => {
+    configureVisibility({ switchAt: async () => undefined, labelRule: async () => true, closures: undefined })
+    accessCheckBreakers.reset()
+    registerAppUpstreams(ai)
+  })
+  afterEach(() => {
+    sinon.restore()
+    resetVisibility()
+    registerUpstreams({})
+  })
+
+  const open = async (deleted: string[]) => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const backend = new FakeAIBackend()
+    backend.install()
+    backend.replyWith(/\/api\/v1\/chat\/records\/access$/, () => ({
+      status: 200,
+      body: { accessible: [], deleted, accessibleUrls: [], unmatchedUrls: [] },
+    }))
+    const session = store.addSession({ orgId: ORG_ID, userId: ASKER_ID, initiator: ASKER_ID, isShared: false, sharedWith: [], aclVersion: 0 })
+    store.addMessage(session, { messageType: 'user_query', content: 'What is the hotel cap?', authorUserId: ASKER_ID, attachments: [{ recordId: DELETED, recordName: 'policy.md' }] })
+    const written = store.addMessage(session, { messageType: 'bot_response', content: TEXT, requestedBy: ASKER_ID })
+    const out = await redactConversationFor(ai, viewerOf(ASKER_ID, ORG_ID), {
+      ...(session.toObject() as object),
+      messages: store.messagesOf(session._id),
+    } as never)
+    return (out as { messages: Array<Record<string, unknown>> }).messages.find((m) => String(m._id) === String(written._id))
+  }
+
+  it('is shown to its asker once the access check says the source was deleted', async () => {
+    const shown = await open([DELETED])
+
+    expect(shown).to.not.have.property('answerHidden')
+    expect(shown?.content).to.equal(TEXT)
+  })
+
+  it('is hidden when the access check only says they cannot open it', async () => {
+    expect((await open([]))?.answerHidden).to.deep.equal(LOST)
+  })
+})

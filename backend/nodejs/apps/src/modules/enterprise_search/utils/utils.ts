@@ -785,6 +785,7 @@ export const redactRunConversationFor = async (
             checkFailed: opts.checkFailed,
             provenance: true,
             ...chat,
+            askerKeepsDeleted: true,
           },
         )) as unknown as R[],
     },

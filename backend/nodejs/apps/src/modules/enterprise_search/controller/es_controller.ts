@@ -906,7 +906,13 @@ const redactForViewer = async <M extends object>(
             ownerOf as unknown as (
               message: ViewerMessage,
             ) => string | undefined,
-            { known: settled, run: rows, sessionId: sid, ...chat },
+            {
+              known: settled,
+              run: rows,
+              sessionId: sid,
+              ...chat,
+              askerKeepsDeleted: true,
+            },
           ),
       },
     );
@@ -1023,6 +1029,7 @@ const redactPageForViewer = async <M extends object>(
               checkFailed,
               provenance: true,
               ...chat,
+              askerKeepsDeleted: true,
               // The harness decided the citations of this page's messages for the viewer; rows read past its edges it never saw.
               ...(citationsDecided && {
                 citationsDecided: (m: ViewerMessage) => page.has(m),
