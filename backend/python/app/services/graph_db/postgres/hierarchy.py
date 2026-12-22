@@ -890,8 +890,7 @@ class HubMixin(PgBase):
         if not names_only and page:
             async def roles(tx: Tx) -> list:
                 return [await self._app_role(tx, org, user_key, r["id"]) for r in page]
-            # One plan per server connection (the three reads of _app_role): planned each time, the edges statement cost 6.5 ms against 0.2 ms to run.
-            for r, role in zip(page, await self._q(roles, transaction, generic_plan=True), strict=True):
+            for r, role in zip(page, await self._q(roles, transaction), strict=True):
                 r["userRole"] = role
         return {"partitions": [{"partitionId": "__root__", "partitionKind": "ROOT", "appId": None, "rows": page,
                                 "ids": [{"id": r["id"], "nodeType": r["nodeType"]} for r in wanted] if include_ids else [], "hasMore": has_more, "exhausted": not has_more,

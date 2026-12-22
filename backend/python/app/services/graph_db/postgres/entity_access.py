@@ -469,8 +469,8 @@ class EntityAccessMixin(PgBase):
                 WHERE w.depth >= 1 AND c.doc->>'orgId' = $4 AND coalesce((c.doc->>'isDeleted')::boolean, false) = false AND c.doc->>'connectorId' = ANY($5::text[])""",
                                      org, [r["id"] for r in roots], CONTAINER_INHERIT_MAX_DEPTH, org_id, levels, [r["cid"] for r in roots])
             return {"user_key": uk, "apps": apps, "record_group_ids": sorted({r["id"] for r in seeds} | {r["id"] for r in nested})}
-        # Every entity search runs this: the apps and seeds statements cost 5-16 ms to plan each time and well under 1 ms to run.
-        return await self._q(go, transaction, generic_plan=True)
+        # Planned each time (no generic_plan): one plan for any org reads every grant of a large org instead of the user's.
+        return await self._q(go, transaction)
 
     # ---- the entity index --------------------------------------------------------------------------------------
     async def get_entity_index_candidate(self, collection: str, marker: str, *, sweep_before: int | None = None, transaction: str | None = None,

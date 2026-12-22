@@ -81,6 +81,8 @@ WHERE n.cid IS NOT NULL AND (h.cids IS NULL OR n.cid = ANY(h.cids))"""
 # ekey's order, which the primary key (same leading columns) cannot give, and the statement runs under kg.reader.seeks (no sorts), so the planner takes this
 # index whatever the statistics say, stale ones included; the other arms' seeks by key can turn into reads by org and kind on stale statistics. The primary key puts to_coll after to_id, so a grantee's range there also holds its grants on records (an organization's: every record shared
 # with the whole org); read from each app instead, the arm walked every grant edge into every app (about 10k buffers at 3k users).
+# Its plan is generic, so it is made without knowing how large the org is. Two forms keep each check of a node a seek by its key: OFFSET 0 in an EXISTS (as a join,
+# it read every node of the org), and a collection named by a subquery (a literal 'users' lets an index bounded by the org alone look as cheap: every user was read).
 # Rows by kind:
 # ``grantee``: the user and the groups, roles and teams it holds a USER permission on and its organizations, each one a node of the graph;
 # ``link``: the source accounts (a User or a SourceAccount, not withdrawn) the user authenticated as that are nodes of the graph, with their connector;
@@ -95,10 +97,10 @@ _GATE_SQL = """/* pipeshub:graph.access_gate_one */ WITH via AS MATERIALIZED (SE
         UNION SELECT to_coll, to_id FROM via WHERE coll = 'permission' AND to_coll IN ('groups', 'roles', 'teams') AND t = 'USER'
         UNION SELECT to_coll, to_id FROM via WHERE coll = 'belongsTo' AND to_coll = 'organizations'),
     gr AS MATERIALIZED (SELECT q.c, q.id FROM cand q WHERE EXISTS (SELECT 1 FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = q.c AND n.id = q.id
-        AND coalesce(n.doc->>'state', '') <> 'withdrawn')),
+        AND coalesce(n.doc->>'state', '') <> 'withdrawn' OFFSET 0)),
     lk AS MATERIALIZED (SELECT e.to_coll, e.to_id, e.doc->>'connectorId' AS cid, row_number() OVER (ORDER BY e.to_id, e.to_coll, e.ekey) AS n FROM graph.edges e WHERE e.org_id = $1 AND e.coll = 'authenticatedAs'
         AND e.from_coll = 'users' AND e.from_id = $2 AND e.to_coll = ANY($5::text[]) AND EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = e.to_coll
-        AND u.id = e.to_id AND coalesce(u.doc->>'state', '') <> 'withdrawn')
+        AND u.id = e.to_id AND coalesce(u.doc->>'state', '') <> 'withdrawn' OFFSET 0)
         AND __USER_OF_ORG__),
     ap AS MATERIALIZED (SELECT e.to_id FROM (SELECT DISTINCT id FROM gr) g CROSS JOIN unnest($3::text[]) fc(c) CROSS JOIN (VALUES ('permission'), ('userAppRelation')) k(coll)
         CROSS JOIN LATERAL (SELECT e.coll, e.from_coll, e.from_id, e.to_id, e.ekey, e.doc FROM graph.edges e
@@ -117,10 +119,10 @@ UNION ALL SELECT 'gated', 'apps', id, NULL, NULL, 0 FROM ga
 UNION ALL SELECT 'link', to_coll, to_id, cid, NULL, n FROM lk
 UNION ALL SELECT 'linked_group', b.to_coll, b.to_id, lk.cid, lk.to_id, lk.n FROM lk CROSS JOIN LATERAL (SELECT b.to_coll, b.to_id FROM graph.edges b WHERE b.org_id = $1
         AND b.coll = 'permission' AND b.from_coll = lk.to_coll AND b.from_id = lk.to_id AND b.to_coll IN ('groups', 'roles', 'teams') AND b.doc->>'type' = 'USER' OFFSET 0) b
-    WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id)
+    WHERE lk.cid IN (SELECT id FROM ga) AND EXISTS (SELECT 1 FROM graph.nodes g WHERE g.org_id = $1 AND g.coll = b.to_coll AND g.id = b.to_id OFFSET 0)
 ORDER BY kind, n, id""".replace("__APP_OF_ORG__", access_sql.app_of_org("a", "$1")).replace(
-    "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
-    "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = 'users' AND u.id = $2)", "$2"))
+    "__USER_OF_ORG__", "EXISTS (SELECT 1 FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2 AND u.doc->>'orgId' = $1)").replace(
+    "__LIMIT_ADMITS__", access_sql.limit_admits("a", "$1", "(SELECT u.doc->>'userId' FROM graph.nodes u WHERE u.org_id = $1 AND u.coll = (SELECT 'users'::text) AND u.id = $2)", "$2"))
 # Every arm needs the user's own row of this org (__USER_OF_ORG__: its orgId names the org), as ``kh_user_ok`` on ArangoDB and ``cypher_user_in_org``
 # on Neo4j: without it the user is no grantee, holds no link and gates nothing, so ``_gate_rows`` answers None. A limited app (accessLimit set)
 # ignores the edges and links above and is gated for whom the limit admits, when it is this org's (access_sql.app_of_org: its orgId, or none

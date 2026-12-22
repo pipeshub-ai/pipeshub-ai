@@ -707,8 +707,8 @@ class LookupsMixin(PgBase):
                 WHERE up.d = 0 OR (g.id IS NOT NULL AND g.doc->>'orgId' = $3) OR a.id IS NOT NULL
                 UNION SELECT r.doc->>'connectorId' FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = ANY($2::text[])
                   AND r.doc->>'orgId' = $3 AND r.doc->>'connectorId' IS NOT NULL"""
-            # One plan per server connection: planned each time, it cost 6.5 ms against 2.6 ms to run.
-            rows = await self._q(lambda tx: tx.fetch(closure, org, list(record_ids), org_id, depth), transaction, generic_plan=True)
+            # Planned each time (no generic_plan): one plan for any org reads every group and belongsTo edge of a large org.
+            rows = await self._q(lambda tx: tx.fetch(closure, org, list(record_ids), org_id, depth), transaction)
             keys = [r["id"] for r in rows]
             keys += [k for k in record_ids if k not in set(keys)]
             det = await self._lrows("""/* pipeshub:graph.get_record_parent_adjacency_detail */ SELECT k.id,
