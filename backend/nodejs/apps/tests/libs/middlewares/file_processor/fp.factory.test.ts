@@ -135,6 +135,7 @@ describe('FileProcessorFactory', () => {
         json: sinon.stub().returnsThis(),
         setHeader: sinon.stub(),
         getHeader: sinon.stub(),
+        once: sinon.stub(),
         headersSent: false,
       }
 
@@ -167,6 +168,7 @@ describe('FileProcessorFactory', () => {
         json: sinon.stub().returnsThis(),
         setHeader: sinon.stub(),
         getHeader: sinon.stub(),
+        once: sinon.stub(),
         headersSent: false,
       }
 

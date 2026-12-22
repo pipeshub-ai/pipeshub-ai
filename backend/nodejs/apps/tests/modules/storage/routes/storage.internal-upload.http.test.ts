@@ -27,6 +27,7 @@ import { FakeBackend } from '../../tokens_manager/routes/connectors-http-harness
 import { FakeKeyValueStore } from '../../knowledge_base/routes/kb-http-harness'
 import { useInertWriteState } from '../../../support/inert-write-state'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
+import { processUploadGuard } from '../../../../src/libs/utils/upload-budget'
 
 const JWT_SECRET = 'storage-http-test-jwt-secret'
 const SCOPED_JWT_SECRET = 'storage-http-test-scoped-secret'
@@ -207,6 +208,38 @@ describe('Storage internal upload over HTTP: the local disk path', () => {
     expect(r.status).to.equal(503)
     expect(r.body.error).to.deep.include({ code: 'HTTP_SERVICE_UNAVAILABLE', message: STORAGE_WRITE_FAILED_MESSAGE })
     expect(documents.size).to.equal(0)
+  })
+
+  // The indexing services retry a storage write for about a second and ignore Retry-After, so a 503 would fail indexing.
+  it('a service storage write takes no share of the upload memory budget: it is not refused while the budget is full', async () => {
+    const { budget } = processUploadGuard()
+    const full = budget.tryReserve(budget.limitBytes + 1)
+    // The budget is the process's own: other files in this worker may have left shares on it.
+    const holders = budget.holderCount
+    try {
+      expect(budget.tryReserve(1), 'the budget is full').to.equal(null)
+      const r = await upload()
+      expect(r.status).to.equal(200)
+
+      // The other two service writes reach their handlers: the unknown document is theirs to refuse, not the budget's.
+      const send = async (route: string, method: string): Promise<number> => {
+        const form = new FormData()
+        form.append('file', new Blob(['%PDF-1.4 tiny'], { type: 'application/pdf' }), 'report.pdf')
+        const res = await fetch(`${baseUrl}${route}`, {
+          method,
+          headers: { authorization: `Bearer ${scopedStorageServiceJwtGenerator(ORG_ID, SCOPED_JWT_SECRET, USER_ID)}` },
+          body: form,
+        })
+        await res.text()
+        return res.status
+      }
+      const unknown = '64d000000000000000000c01'
+      expect(await send(`/internal/${unknown}/buffer`, 'PUT')).to.not.equal(503)
+      expect(await send(`/internal/${unknown}/uploadNextVersion`, 'POST')).to.not.equal(503)
+      expect(budget.holderCount).to.equal(holders)
+    } finally {
+      full?.release()
+    }
   })
 
   const configCalls = () => backend.callsTo('GET', '/api/v1/configurationManager/internal/storageConfig')

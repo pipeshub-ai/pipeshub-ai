@@ -213,6 +213,7 @@ export class FileProcessorService implements IFileUploadService {
     this.multerUpload = createMulter({
       storage,
       limits,
+      memoryBudget: this.configuration.memoryBudget,
       fileFilter: (_req, file, callback) => {
         if (this.configuration.partialUpload) {
           // Defer ALL acceptance decisions (type AND size) to the post-parse
