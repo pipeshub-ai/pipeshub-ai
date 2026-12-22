@@ -1320,11 +1320,11 @@ def test_a_wait_bound_to_a_removed_repository_ends_at_once_while_the_replacement
     try:
         with patch.object(store.Repo, "_run_builds", held):
             replacement.store([{"path": "z.py", "sha256": sha("z = 1\n"), "content": "z = 1\n"}])
-            replacement.request_commit()  # its build is held running
-            started = time.monotonic()
+            held_epoch = replacement.request_commit()["requestedEpoch"]  # its build is held running
             with pytest.raises(FileNotFoundError):
                 repo.wait_commit(status["requestedEpoch"] + 5, None, status["incarnation"])
-            assert time.monotonic() - started < 5
+            # An order, not a duration: the wait ended while the replacement's build was still held.
+            assert replacement.commit_status()["committedEpoch"] < held_epoch
     finally:
         release.set()
 
