@@ -81,6 +81,7 @@ services:
         max-file: "${LOG_MAX_FILE:-15}"
         compress: "true"
     environment:
+      - PIPESHUB_DATA_DIR=${PIPESHUB_DATA_DIR:-/data/pipeshub}
       # Core environment settings
       - NODE_ENV=${NODE_ENV:-development}
       - LOG_LEVEL=${LOG_LEVEL:-info}
@@ -752,6 +753,8 @@ services:
       - "8529:8529"
     environment:
       - ARANGO_ROOT_PASSWORD=${ARANGO_PASSWORD:-your_password}
+      # ArangoDB sizes itself from the host's RAM, not the container's; tell it the limit set below (the same literal).
+      - ARANGODB_OVERRIDE_DETECTED_TOTAL_MEMORY=4G
     volumes:
       - arango_data:/var/lib/arangodb3
     healthcheck:

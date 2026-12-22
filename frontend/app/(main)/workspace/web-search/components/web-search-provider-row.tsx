@@ -127,7 +127,7 @@ export function WebSearchProviderRow({
             whiteSpace: 'nowrap',
           }}
         >
-          {meta.description}
+          {t(meta.descriptionKey)}
         </Text>
         {meta.warningKey && (
           <Flex align="start" gap="1" style={{ marginTop: 4 }}>

@@ -148,7 +148,6 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         org_id, connector_id = f"org-jiradc-{run}", f"jiradc-{run}"
         user_keys: list[str] = []
         cleanup.push_async_callback(_remove, graph, org_id, connector_id, user_keys)
-
         yield await new_world(graph, run, org_id, connector_id, user_keys)
 
 
@@ -192,7 +191,7 @@ async def new_world(graph: IGraphDBProvider, run: str, org_id: str, connector_id
     connector._epic_link_field_id = EPIC_FIELD
     connector._parent_link_field_id = ""
     return {"graph": graph, "processor": processor, "connector": connector, "run": run,
-           "org_id": org_id, "connector_id": connector_id, "user_ids": user_ids}
+            "org_id": org_id, "connector_id": connector_id, "user_ids": user_ids, "user_keys": user_keys}
 
 
 def _user_holder(name: str) -> dict[str, Any]:

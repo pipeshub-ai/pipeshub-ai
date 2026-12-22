@@ -12,7 +12,8 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
 import { OrgAuthConfig } from '../../../../src/modules/auth/schema/orgAuthConfiguration.schema';
-import { eventBuffer } from '../../../../src/libs/services/telemetry/event-buffer';
+import { useTelemetryPlugin } from '../../../helpers/telemetry-plugin';
+import { eventBuffer } from '../../../../src/plugins/telemetry/event-buffer';
 import * as outboxDispatcher from '../../../../src/libs/services/outbox/outbox.dispatcher';
 import { MongoUnitOfWork } from '../../../../src/libs/repositories/mongo';
 import {
@@ -22,8 +23,15 @@ import {
 } from '../../../../src/libs/errors/http.errors'
 import { ORG_DELETE_QUERY_SERVICE_PAGES } from '../../../../src/modules/user_management/controller/org.controller';
 import { installOrgLifecycle, resetOrgLifecycle } from '../../../../src/libs/org-lifecycle';
+import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 
 describe('OrgController', () => {
+  useTelemetryPlugin();
+
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -1595,6 +1603,10 @@ describe('OrgController', () => {
 });
 
 describe('OrgController - additional coverage', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {
@@ -2420,6 +2432,10 @@ describe('OrgController - additional coverage', () => {
 })
 
 describe('OrgController - additional coverage 2', () => {
+  // The delete reads the admins to mail; there is no database here.
+  beforeEach(() => {
+    sinon.stub(userAdminService, 'findOrgAdminUserIds').resolves([]);
+  });
   // Org deletion removes the org's Slack links (ADR-SLACKID-01); in memory here.
   let slackLinks: InMemorySlackUserLinks
   beforeEach(() => {

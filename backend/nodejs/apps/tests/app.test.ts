@@ -5,6 +5,11 @@ import {
 } from '../src/libs/utils/session-end-replay';
 import { setSeatGuard } from '../src/libs/edition/seat-guard';
 import { setSignInGate } from '../src/libs/edition/sign-in-gate';
+import {
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+  type StorageReplicaProblemReader,
+} from '../src/modules/storage/utils/replicas';
 import { recordOrgHarnessReader } from '../src/modules/agent-harness/config';
 import { installOrgLifecycleService } from '../src/modules/user_management/services/org-lifecycle.service';
 import { installOrgEraser } from '../src/modules/user_management/janitor/org-purge.task';
@@ -24,8 +29,11 @@ import {
 } from '../src/modules/enterprise_search/utils/active-runs';
 import { createMockLogger, MockLogger } from './helpers/mock-logger';
 import { Logger } from '../src/libs/services/logger.service';
-import * as telemetryModule from '../src/libs/services/telemetry/telemetry.service';
-import * as metricsRefreshModule from '../src/modules/user_management/services/metrics.refresh.service';
+import * as telemetryModule from '../src/plugins/telemetry-push/telemetry.service';
+import telemetryPushPlugin from '../src/plugins/telemetry-push';
+import { plugins as builtPlugins } from '../src/plugins.generated';
+import { resetPlugins } from '../src/libs/plugins';
+import * as metricsRefreshModule from '../src/plugins/telemetry/metrics.refresh.service';
 import { KeyValueStoreService } from '../src/libs/services/keyValueStore.service';
 import * as dataEditionModule from '../src/libs/config/data-edition';
 import { OutboxDispatcher } from '../src/libs/services/outbox/outbox.dispatcher';
@@ -58,6 +66,7 @@ import { StoreType } from '../src/libs/keyValueStore/constants/KeyValueStoreType
 
 // Route factory modules — stubbed so configureRoutes() doesn't resolve real DI services
 import * as healthRoutes from '../src/modules/tokens_manager/routes/health.routes';
+import * as buildInfoRoutes from '../src/modules/tokens_manager/routes/build-info.routes';
 import * as userRoutes from '../src/modules/user_management/routes/users.routes';
 import * as userGroupRoutes from '../src/modules/user_management/routes/userGroups.routes';
 import * as orgRoutes from '../src/modules/user_management/routes/org.routes';
@@ -206,6 +215,7 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  sandbox.stub(buildInfoRoutes, 'createBuildInfoRouter').returns(dummyRouter);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -317,8 +327,14 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
   // Telemetry — never start the real push loop / Mongo-backed gauge refresh
   sandbox.stub(telemetryModule, 'startTelemetry');
   sandbox.stub(metricsRefreshModule, 'startOrgMetricsRefresh');
+  // Its timer would outlive the test and write the shared gauges.
+  sandbox.stub(metricsRefreshModule, 'startInstallMetricsRefresh');
   // OutboxDispatcher.start is stubbed for every case in the suite's beforeEach.
   sandbox.stub(KeyValueStoreService, 'getInstance').returns({} as any);
+  // A build without the push plug-in reads and watches the stored Data Collection setting.
+  const kv = KeyValueStoreService.getInstance(undefined as any) as any;
+  kv.get = async () => null;
+  kv.watchKey = async () => undefined;
 
   const containers: Record<string, Container> = {};
   const containerClasses = [
@@ -422,6 +438,8 @@ describe('Application', () => {
   let mockLogger: MockLogger;
 
   beforeEach(() => {
+    // Each case loads the build's plug-ins afresh, under its own environment.
+    resetPlugins();
     sandbox = sinon.createSandbox();
     mockLogger = createMockLogger();
     sandbox.stub(Logger, 'getInstance').returns(mockLogger as any);
@@ -433,6 +451,9 @@ describe('Application', () => {
     // A started dispatcher polls the outbox every 2 s for the rest of the worker's life and would
     // claim the rows of a later real-Mongo test file in the same mocha worker.
     sandbox.stub(OutboxDispatcher.prototype, 'start');
+    // initialize() starts the licence check: one run at once, then one every 5 minutes, which would log into a later
+    // test file in the same mocha worker.
+    sandbox.stub(editionBoot, 'startWorkers');
     // start() begins the rewrite of session-end records, which polls the store for the rest of the worker's life; it may start
     // again for each case and is stopped after it.
     resetSessionEndReplay();
@@ -441,9 +462,11 @@ describe('Application', () => {
   afterEach(() => {
     stopSessionEndReplay();
     sandbox.restore();
+    resetPlugins();
     // initialize() installs the edition's seat and sign-in gates; later tests in this worker expect the no-op ones.
     setSeatGuard();
     setSignInGate();
+    setStorageReplicaProblemReader();
     // and the per-org harness reader and the org erase services, which reach the live stores; later tests in this
     // worker expect none
     recordOrgHarnessReader(null);
@@ -516,7 +539,7 @@ describe('Application', () => {
       const initialize = sandbox.stub(editionBoot, 'initialize').resolves();
       const mountRawRoutes = sandbox.stub(editionBoot, 'mountRawRoutes');
       const mountRoutes = sandbox.stub(editionBoot, 'mountRoutes');
-      const startWorkers = sandbox.stub(editionBoot, 'startWorkers');
+      const startWorkers = editionBoot.startWorkers as sinon.SinonStub;
 
       await app.initialize();
 
@@ -525,6 +548,32 @@ describe('Application', () => {
       expect(mountRawRoutes.calledBefore(mountRoutes)).to.be.true;
       expect(mountRoutes.calledOnce).to.be.true;
       expect(startWorkers.calledOnce).to.be.true;
+    });
+
+    it("installs the boot hooks' storage replica reader before the storage container's start-up check", async () => {
+      const app = new Application();
+      stubAllContainers(sandbox);
+      sandbox.stub(oauthProviderModule, 'registerOAuthTokenService');
+      const reader = sinon.stub<
+        Parameters<StorageReplicaProblemReader>,
+        ReturnType<StorageReplicaProblemReader>
+      >().resolves('the boot hooks reader answered');
+      // The container's start-up log asks the shared check, as StorageContainer.initialize does.
+      let startUpAnswer: string | null = null;
+      (StorageContainer.initialize as sinon.SinonStub).callsFake(async () => {
+        startUpAnswer = await storageReplicaProblem({} as never);
+        return createMockInversifyContainer();
+      });
+      const boot = editionBoot as { storageReplicaProblemReader?: StorageReplicaProblemReader };
+      boot.storageReplicaProblemReader = reader;
+      try {
+        await app.initialize();
+      } finally {
+        delete boot.storageReplicaProblemReader;
+      }
+
+      expect(startUpAnswer).to.equal('the boot hooks reader answered');
+      expect(reader.calledOnce).to.be.true;
     });
 
     it('should initialize all containers and configure the app', async () => {
@@ -694,10 +743,11 @@ describe('Application', () => {
 
       await app.initialize();
 
+      // The push plug-in starts it, in a build that has the plug-in.
       expect(
-        (telemetryModule.startTelemetry as sinon.SinonStub).calledOnce,
+        (telemetryModule.startTelemetry as sinon.SinonStub).callCount,
         'startTelemetry should be called once during initialize',
-      ).to.be.true;
+      ).to.equal(builtPlugins.includes(telemetryPushPlugin) ? 1 : 0);
       expect(
         (metricsRefreshModule.startOrgMetricsRefresh as sinon.SinonStub)
           .calledOnce,

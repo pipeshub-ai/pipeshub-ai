@@ -3,7 +3,8 @@
 import { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { KnowledgeBaseApi } from '@/knowledge-base/api';
-import { useUploadStore, generateUploadId } from '@/lib/store/upload-store';
+import { useUploadStore, generateUploadId, dropRefusedUpload } from '@/lib/store/upload-store';
+import { SETUP_REQUIRED } from '@/lib/api/setup-required';
 import { onSessionEnd } from '@/lib/api/session-cache';
 
 interface StreamedFileEventData {
@@ -160,6 +161,10 @@ export function useKbStreamUpload({ getKbId, onUploaded }: UseKbStreamUploadOpti
         stopOnSessionEnd();
       }
       if (upload.signal.aborted) return false;
+      if ((streamError as { code?: string } | null)?.code === SETUP_REQUIRED) {
+        dropRefusedUpload(uploadId, entries.map((e) => e.storeId));
+        return false;
+      }
 
       // Never mark a row completed unless the server confirmed the batch
       // finished (`done`) with no error — a row whose terminal event was

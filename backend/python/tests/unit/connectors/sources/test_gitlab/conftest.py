@@ -5,11 +5,18 @@ duplicating the mock-connector setup.
 """
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.connectors.core.base.connector.failure_notices import SyncRunState
+from app.connectors.sources.gitlab.runtime import RuntimeHelper
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 # ---------------------------------------------------------------------------
 # Connector mock factory
@@ -61,6 +68,8 @@ def make_mock_connector() -> MagicMock:
     dep.on_record_metadata_update = AsyncMock()
     dep.on_records_moved = AsyncMock()
     dep.on_record_deleted = AsyncMock()
+    dep.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
+    dep.get_records_by_external_ids = AsyncMock(return_value={})
     dep.get_record_by_external_id = AsyncMock(return_value=None)
     dep.get_records_by_parent = AsyncMock(return_value=[])
     dep.get_user_by_user_id = AsyncMock(return_value=None)
@@ -101,6 +110,16 @@ def make_mock_connector() -> MagicMock:
     rsp.read_sync_point = AsyncMock(return_value=None)
     rsp.update_sync_point = AsyncMock()
     c.record_sync_point = rsp
+
+    # No stored code records, so the code-id check finds nothing to move; a test that reads the store sets its own.
+    stored = MagicMock()
+    stored.get_nodes_by_filters = AsyncMock(return_value=[])
+
+    @asynccontextmanager
+    async def _transaction(*_: object, **__: object) -> AsyncIterator[MagicMock]:
+        yield stored
+
+    c.data_store_provider = MagicMock(transaction=_transaction)
 
     # datetime_range_from_sync_filter returns (None, None) by default
     c.datetime_range_from_sync_filter = MagicMock(return_value=(None, None))
@@ -224,3 +243,62 @@ def _reset_deletion_check_state() -> None:
 
     deleted_work_items._PACERS.clear()
     deletion_index._LRU.clear()
+
+
+# ---------------------------------------------------------------------------
+# Fake clock for rate-limit waits
+# ---------------------------------------------------------------------------
+
+class FakeTime:
+    """A monotonic clock that only the fake sleep moves, and the list of every wait asked for."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.waits: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+
+@pytest.fixture()
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    """Every ``asyncio.sleep`` returns at once and moves the fake clock by what it was asked."""
+    t = FakeTime()
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float, result: object = None) -> object:
+        t.waits.append(seconds)
+        t.now += seconds
+        await real_sleep(0)
+        return result
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    return t
+
+
+def _runtime(c: MagicMock, fake_time: FakeTime) -> RuntimeHelper:
+    runtime = RuntimeHelper(c)
+    runtime._monotonic = fake_time.monotonic
+    c.runtime = runtime
+    return runtime
+
+
+@pytest.fixture(autouse=True)
+def _gitlab_resolves_to_a_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git checks the GitLab host before it connects (``git_destination``); no test here looks a name up. A test of the check
+    patches the resolver itself."""
+    import ipaddress
+
+    from app.connectors.sources.gitlab import git_destination
+    from app.utils.url_fetcher import PublicTarget
+
+    monkeypatch.setattr(
+        git_destination, "resolve_public_http_target",
+        lambda url, **_: PublicTarget("https", "gitlab.test", 443, (ipaddress.ip_address("198.51.100.7"),)),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _api_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These suites test the API path; the git path has its own (``test_git_sync_gitlab.py`` and the git glsim tests)."""
+    monkeypatch.setenv("GITLAB_GIT_MODE", "api")

@@ -35,6 +35,7 @@ import {
   prependOlderRows,
   reconcilePendingAfterPrepend,
   threadMatchesRows,
+  ATTACHMENT_ONLY_STREAM_QUERY,
 } from './runtime';
 import {
   answersFor,
@@ -44,7 +45,9 @@ import {
 import { i18n } from '@/lib/i18n';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { toast } from '@/lib/store/toast-store';
-import { showNoModelToast } from './utils/no-model-toast';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { lockedSetupOf, missingSetupOf } from '@/lib/api/setup-required';
+import { mentionedNodes } from '@/app/(main)/chat/utils/node-mentions';
 import {
   useFeatureFlagsStore,
   selectAgentHarnessEnabled,
@@ -53,6 +56,7 @@ import {
 import { notifyAnswerFinishedInBackground } from './utils/background-finish';
 import { hasAnyFilter } from './utils/tree-selection';
 import { hasComposerApplied } from './stores/composer-filters-store';
+import { noteDateRefusal } from './utils/date-refusal';
 import { noteQuestionsSentHere } from './utils/restore-applied-filters';
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import { chatHarnessField, turnHarnessChoice } from './assistant-harness';
@@ -123,6 +127,8 @@ import {
 } from './utils/follow-dropped-run';
 import {
   holdQueue,
+  keepHeldQuestion,
+  queuedItemOf,
   refusedQueuedSend,
   requeueFirst,
 } from './utils/queued-send';
@@ -2156,6 +2162,60 @@ export async function streamMessageForSlot(
         }
         if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
         cancelPendingStatus();
+        // Refused for missing setup before the answer began: the setup card holds the question, the thread stays as it was.
+        const missing = !resumeAskUserQuestion && !reuseRowId ? missingSetupOf(error) : null;
+        if (missing) {
+          // A queued question goes back to its queue, and nothing behind it goes out to be refused too.
+          const queued = queuedItemOf(request);
+          const attachments = request.attachments;
+          const mentionIds = mentionedNodes(request.appliedFilters).map((node) => node.id);
+          const { gates, codingEngine, repository } = request;
+          const turn =
+            gates || codingEngine || repository
+              ? { ...(gates ? { gates } : {}), ...(codingEngine ? { codingEngine } : {}), ...(repository ? { repository } : {}) }
+              : undefined;
+          const { held } = useSetupRequiredStore.getState();
+          // The same words with other files or sources are another question.
+          const sameAsHeld =
+            held &&
+            JSON.stringify([held.slotId, held.question, held.attachments ?? [], held.mentionIds ?? [], held.turn ?? {}]) ===
+              JSON.stringify([slotId, query, attachments ?? [], mentionIds, turn ?? {}]);
+          if (held && !sameAsHeld) keepHeldQuestion(held);
+          useSetupRequiredStore.getState().show(
+            missing,
+            queued || (query === ATTACHMENT_ONLY_STREAM_QUERY && !attachments?.length)
+              ? null
+              : {
+                  slotId,
+                  question: query,
+                  ...(attachments?.length ? { attachments } : {}),
+                  ...(mentionIds.length ? { mentionIds } : {}),
+                  ...(turn ? { turn } : {}),
+                },
+            lockedSetupOf(error),
+          );
+          useChatStore.getState().updateSlot(slotId, {
+            isStreaming: false,
+            streamingContent: '',
+            streamingQuestion: '',
+            currentStatusMessage: null,
+            streamingCitationMaps: null,
+            streamingParts: [],
+            pendingCollections: [],
+            abortController: null,
+            runId: null,
+            stopping: false,
+            durableRun: null,
+            routePending: false,
+            messages: messagesWithPreviousCard,
+          });
+          if (queued) requeueFirst(slotId, queued, i18n.t(`setupRequired.${missing[0]}.title`));
+          // What waits behind would only be refused too, and would take the held question's place.
+          holdQueue(slotId);
+          if (isNewConversation) useChatStore.getState().clearPendingConversation(slotId);
+          debugLog.flush('stream-setup-required', { slotId });
+          return;
+        }
         if (
           !resumeAskUserQuestion &&
           !reuseRowId &&
@@ -2191,7 +2251,9 @@ export async function streamMessageForSlot(
         const slotNow = useChatStore.getState().slots[slotId];
         const pendingNow = slotNow?.pendingAskUserQuestion;
         const currentMessages = slotNow?.messages ?? [];
+        const dateRefusal = noteDateRefusal(slotId, error, request.filters?.dates);
         const err =
+          dateRefusal ??
           refusedTurnText(error as { code?: string }) ??
           chatExtension.stream.refusalText?.(error) ??
           failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
@@ -2306,6 +2368,7 @@ export async function streamMessageForSlot(
     const pendingNow = slotNow?.pendingAskUserQuestion;
     const currentMessages = slotNow?.messages ?? [];
     const errorMessage =
+      noteDateRefusal(slotId, error, request.filters?.dates) ??
       chatExtension.stream.refusalText?.(error) ??
       failedRowText(error, i18n.t('chatStream.errorFallback'), chatExtension.stream.knowsErrorCode);
     useChatStore.getState().updateSlot(slotId, {
@@ -2421,10 +2484,7 @@ export async function streamRegenerateForSlot(
       console.warn('[streaming] Failed to fetch models for context, proceeding with defaults:', error);
     }
   }
-  if (!resolvedModel) {
-    showNoModelToast();
-    resolvedModel = { modelKey: '', modelName: '', modelFriendlyName: '' };
-  }
+  resolvedModel ??= { modelKey: '', modelName: '', modelFriendlyName: '' };
 
   const abortController = new AbortController();
   const runId = generateRunId();
@@ -2905,6 +2965,8 @@ export async function streamRegenerateForSlot(
         modelFriendlyName: resolvedModel.modelFriendlyName,
         chatMode,
         filters: originalFilters ?? buildAssistantApiFilters(store.settings.filters),
+        // A project question stored with no place was asked with every project source off (`noSources` in runtime.ts).
+        ...(regenProjectId && originalFilters && !hasAnyFilter(originalFilters) ? { noSources: true } : {}),
         ...(regenStreamTools !== undefined ? { agentStreamTools: regenStreamTools } : {}),
         ...(isUniversalAgent ? { agentCapabilities: regenCaps } : {}),
         ...(assistantRegenReasoningEffort ? { reasoningEffort: assistantRegenReasoningEffort } : {}),

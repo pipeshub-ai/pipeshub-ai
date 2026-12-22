@@ -24,6 +24,7 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
+from app.modules.code_graph.subtokens import subtokenise
 from app.modules.code_graph.version import EMBED_UNITS_VERSION, PARSER_VERSION
 from app.modules.parsers import parse_pool
 from app.modules.parsers.code_parser.engine import parse_code
@@ -65,7 +66,6 @@ _PY_SIG_COLON_RE = re.compile(r":[^\S\n]*(?:#[^\n]*)?\n")
 # comment inside the previous declaration (Groovy) would hand every member the
 # next member's documentation.
 _BLOCK_DOC_RE = re.compile(r"\A\s*/\*\*(.*?)\*/", re.DOTALL)
-_SUBTOKEN_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|\d+")
 
 # Lines that precede a signature rather than being one: comments, decorators,
 # annotations and the attribute syntaxes of Rust, C# and Swift.
@@ -116,12 +116,6 @@ def _never_the_binding(sym: ParsedSymbol) -> bool:
 
 def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
-
-
-def _subtokenise(text: str) -> str:
-    """camelCase / snake_case splits, appended to improve BM25 recall."""
-    tokens = {t.lower() for t in _SUBTOKEN_RE.findall(text) if len(t) > 2}
-    return " ".join(sorted(tokens))
 
 
 def _extract_signature(text: str) -> str | None:
@@ -443,7 +437,7 @@ class CodeFileParser:
             content_hash=_content_hash(text),
             data={
                 "text": text,
-                "subtokens": _subtokenise(text),
+                "subtokens": subtokenise(text),
                 "kind": sym.kind,
                 "start_line": sym.start_line,
                 "end_line": sym.end_line,

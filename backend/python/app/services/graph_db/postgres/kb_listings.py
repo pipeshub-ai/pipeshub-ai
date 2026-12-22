@@ -17,6 +17,7 @@ from app.services.graph_db.postgres.base import PgBase, _arango, _doc
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import kb_folder as kg_kb_folder
 from app.services.graph_db.postgres.kg import kb_root as kg_kb_root
+from app.services.graph_db.postgres.kg.reader import seeks
 from app.utils import error_class
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -99,13 +100,25 @@ _ROOT_RECORDS = """/* pipeshub:graph.children_records */ WITH recs AS (
                     WHERE se.org_id = $1 AND se.coll = 'isOfType' AND se.from_coll = 'records' AND se.from_id = x.id ORDER BY sf.id LIMIT 1) END) DESC, x.id) AS rn
                                FROM recs x ORDER BY rn OFFSET $11 LIMIT $12) q) p ON true ORDER BY p.rn"""
 # The records in the folder $2 (each child by a PARENT_CHILD relation from it, read from its relations) that are not folders, as the root's statement lists them.
-_FOLDER_RECORDS = """/* pipeshub:graph.children_folder_records */ WITH recs AS (
-      SELECT r.id, r.doc FROM graph.nodes r WHERE r.org_id = $1 AND r.coll = 'records' AND coalesce((r.doc->>'isDeleted')::boolean, false) = false
-        AND r.id IN (SELECT p.to_id FROM graph.edges p JOIN graph.nodes pn ON pn.org_id = p.org_id AND pn.coll = 'records' AND pn.id = p.from_id
-                     WHERE p.org_id = $1 AND p.coll = 'nodeRelations' AND p.doc->>'relationshipType' = 'PARENT_CHILD' AND p.from_coll = 'records'
-                       AND p.from_id = $2 AND p.to_coll = 'records')
-        AND NOT EXISTS (SELECT 1 FROM graph.edges te JOIN graph.nodes ff ON ff.org_id = te.org_id AND ff.coll = 'files' AND ff.id = te.to_id AND ff.doc->>'isFile' = 'false'
-                        WHERE te.org_id = r.org_id AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = r.id)
+# Every read is a seek on its key whatever the statistics say, run under kg.reader.seeks (no sort, bitmap or sequential scan), as hierarchy.HUB_ROOT_KB_CHILDREN: a
+# leaf whose statistics hold a few rows on all its pages (a large delete vacuumed, then a bulk load into the free space) makes every index on the org look as
+# cheap as the key, and the planner took the smallest: each child's folder test read every isOfType edge of the org and, for each, every file (36 s for one
+# page of a 520-file folder, 13 ms once analysed). The folder's relations and each record's isOfType edges are a range of one value in the primary key's order,
+# which only that index gives without a sort; the collections come from ``c``, which no partial index's predicate (``coll = 'records'``, ``'files'``) is proved
+# from, so nodes are read by the primary key; OFFSET 0 keeps each read on its row. A record's file (the page's and the size order's) is the one of lowest id.
+_FOLDER_RECORDS = """/* pipeshub:graph.children_folder_records */ WITH c AS MATERIALIZED (SELECT 'records'::text AS rec, 'files'::text AS fil),
+  kids AS MATERIALIZED (
+      SELECT DISTINCT p.to_id AS id FROM c
+      CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes pn WHERE pn.org_id = $1 AND pn.coll = c.rec AND pn.id = $2 OFFSET 0) pn
+      CROSS JOIN LATERAL (SELECT p.to_id FROM graph.edges p WHERE p.org_id = $1 AND p.coll = 'nodeRelations' AND p.from_id >= $2 AND p.from_id <= $2 AND p.from_coll = 'records'
+                            AND p.to_coll = 'records' AND p.doc->>'relationshipType' = 'PARENT_CHILD' ORDER BY p.from_id OFFSET 0) p),
+  recs AS (
+      SELECT r.id, r.doc FROM c CROSS JOIN kids k
+      CROSS JOIN LATERAL (SELECT n.id, n.doc FROM graph.nodes n WHERE n.org_id = $1 AND n.coll = c.rec AND n.id = k.id OFFSET 0) r
+      WHERE coalesce((r.doc->>'isDeleted')::boolean, false) = false
+        AND NOT EXISTS (SELECT 1 FROM (SELECT te.to_id FROM graph.edges te WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_id >= r.id AND te.from_id <= r.id
+                                         AND te.from_coll = 'records' ORDER BY te.from_id OFFSET 0) te
+                        CROSS JOIN LATERAL (SELECT 1 FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = c.fil AND f.id = te.to_id AND f.doc->>'isFile' = 'false' OFFSET 0) ff)
         AND ($3::text IS NULL OR position(lower($3::text) IN lower(r.doc->>'recordName')) > 0 OR position(lower($3::text) IN lower(r.doc->>'externalRecordId')) > 0)
         AND ($4::text[] IS NULL OR r.doc->>'recordType' = ANY($4::text[])) AND ($5::text[] IS NULL OR r.doc->>'origin' = ANY($5::text[]))
         AND ($6::text[] IS NULL OR r.doc->>'connectorName' = ANY($6::text[])) AND ($7::text[] IS NULL OR r.doc->>'indexingStatus' = ANY($7::text[])))
@@ -115,17 +128,20 @@ _FOLDER_RECORDS = """/* pipeshub:graph.children_folder_records */ WITH recs AS (
               coalesce(array_agg(DISTINCT doc->>'origin') FILTER (WHERE doc->>'origin' IS NOT NULL), '{}') AS origins,
               coalesce(array_agg(DISTINCT coalesce(doc->>'connectorName', 'KNOWLEDGE_BASE')), '{}') AS connectors,
               coalesce(array_agg(DISTINCT doc->>'indexingStatus') FILTER (WHERE doc->>'indexingStatus' IS NOT NULL), '{}') AS statuses FROM recs) s
-      LEFT JOIN LATERAL (SELECT q.doc, q.rn, (SELECT ff.doc FROM graph.edges te JOIN graph.nodes ff ON ff.org_id = te.org_id AND ff.coll = 'files' AND ff.id = te.to_id
-                                              WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_coll = 'records' AND te.from_id = q.id ORDER BY ff.id LIMIT 1) AS fdoc
-                         FROM (SELECT x.id, x.doc, row_number() OVER (ORDER BY
+      LEFT JOIN LATERAL (SELECT q.doc, q.rn, (SELECT ff.doc FROM (SELECT te.from_id, te.from_coll, te.to_id FROM graph.edges te WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_id >= q.id
+          AND te.from_id <= q.id AND te.from_coll = 'records' ORDER BY te.from_id, te.from_coll, te.to_id OFFSET 0) te
+        CROSS JOIN LATERAL (SELECT f.doc FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = c.fil AND f.id = te.to_id OFFSET 0) ff ORDER BY te.from_id, te.from_coll, te.to_id LIMIT 1) AS fdoc
+                         FROM c, (SELECT x.id, x.doc, row_number() OVER (ORDER BY
             (CASE WHEN $8::int = 1 AND $9::boolean THEN x.doc->>'recordName' END) COLLATE "C" ASC, (CASE WHEN $8::int = 1 AND NOT $9::boolean THEN x.doc->>'recordName' END) COLLATE "C" DESC,
             (CASE WHEN $8::int = 2 AND $9::boolean THEN x.doc->'createdAtTimestamp' END) ASC, (CASE WHEN $8::int = 2 AND NOT $9::boolean THEN x.doc->'createdAtTimestamp' END) DESC,
             (CASE WHEN $8::int = 3 AND $9::boolean THEN x.doc->'updatedAtTimestamp' END) ASC, (CASE WHEN $8::int = 3 AND NOT $9::boolean THEN x.doc->'updatedAtTimestamp' END) DESC,
-            (CASE WHEN $8::int = 4 AND $9::boolean THEN (SELECT sf.doc->'sizeInBytes' FROM graph.edges se JOIN graph.nodes sf ON sf.org_id = se.org_id AND sf.coll = 'files' AND sf.id = se.to_id
-                    WHERE se.org_id = $1 AND se.coll = 'isOfType' AND se.from_coll = 'records' AND se.from_id = x.id ORDER BY sf.id LIMIT 1) END) ASC,
-            (CASE WHEN $8::int = 4 AND NOT $9::boolean THEN (SELECT sf.doc->'sizeInBytes' FROM graph.edges se JOIN graph.nodes sf ON sf.org_id = se.org_id AND sf.coll = 'files' AND sf.id = se.to_id
-                    WHERE se.org_id = $1 AND se.coll = 'isOfType' AND se.from_coll = 'records' AND se.from_id = x.id ORDER BY sf.id LIMIT 1) END) DESC, x.id) AS rn
-                               FROM recs x ORDER BY rn OFFSET $10 LIMIT $11) q) p ON true ORDER BY p.rn"""
+            (CASE WHEN $8::int = 4 AND $9::boolean THEN (SELECT ff.doc FROM (SELECT te.from_id, te.from_coll, te.to_id FROM graph.edges te WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_id >= x.id
+          AND te.from_id <= x.id AND te.from_coll = 'records' ORDER BY te.from_id, te.from_coll, te.to_id OFFSET 0) te
+        CROSS JOIN LATERAL (SELECT f.doc FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = c.fil AND f.id = te.to_id OFFSET 0) ff ORDER BY te.from_id, te.from_coll, te.to_id LIMIT 1)->'sizeInBytes' END) ASC,
+            (CASE WHEN $8::int = 4 AND NOT $9::boolean THEN (SELECT ff.doc FROM (SELECT te.from_id, te.from_coll, te.to_id FROM graph.edges te WHERE te.org_id = $1 AND te.coll = 'isOfType' AND te.from_id >= x.id
+          AND te.from_id <= x.id AND te.from_coll = 'records' ORDER BY te.from_id, te.from_coll, te.to_id OFFSET 0) te
+        CROSS JOIN LATERAL (SELECT f.doc FROM graph.nodes f WHERE f.org_id = $1 AND f.coll = c.fil AND f.id = te.to_id OFFSET 0) ff ORDER BY te.from_id, te.from_coll, te.to_id LIMIT 1)->'sizeInBytes' END) DESC, x.id) AS rn
+                               FROM c, recs x ORDER BY rn OFFSET $10 LIMIT $11) q) p ON true ORDER BY p.rn"""
 
 
 def _file(f: Any) -> dict | None:  # noqa: ANN401
@@ -204,7 +220,11 @@ class KbListingsMixin(PgBase):
                     rskip, rlimit = skip - total_folders, limit
                 filters = (search or None, record_types or None, origins or None, connectors or None, indexing_status or None, key, asc, rskip, rlimit)
                 if folder_id is not None:
-                    recs = await (tx.fetch(_FOLDER_RECORDS, org, folder_id, *filters) if fold is None else tx.fetch(kg_kb_folder.RECORDS_PAGE, org, fold[0], fold[1], *filters))
+                    if fold is None:
+                        async with seeks(tx):
+                            recs = await tx.fetch(_FOLDER_RECORDS, org, folder_id, *filters)
+                    else:
+                        recs = await tx.fetch(kg_kb_folder.RECORDS_PAGE, org, fold[0], fold[1], *filters)
                     if fold:
                         kg_kb_folder.checked(recs, "odd")
                 else:

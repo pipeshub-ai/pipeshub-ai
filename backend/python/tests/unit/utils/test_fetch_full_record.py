@@ -442,7 +442,28 @@ class TestApplyLiveTicketContextMetadata:
             frontend_url="http://frontend",
             config_service=config_service,
             readable_issue_ids=ANY,
+            public_only_for=ANY,
         )
+
+    @pytest.mark.asyncio
+    async def test_the_scope_of_the_saved_connector_is_asked_from_the_graph(self) -> None:
+        from app.utils.fetch_full_record import _apply_live_ticket_context_metadata
+
+        ticket = MagicMock(spec=TicketRecord)
+        ticket.to_llm_context_with_live_fields = AsyncMock(return_value="live context")
+        graph_provider = AsyncMock()
+        graph_provider.get_document = AsyncMock(return_value={"scope": "personal"})
+        with patch("app.utils.fetch_full_record.create_record_instance_from_dict", return_value=ticket):
+            await _apply_live_ticket_context_metadata(
+                {"id": "ticket-1", "record_type": "TICKET"},
+                config_service=MagicMock(),
+                graph_provider=graph_provider,
+                frontend_url="http://frontend",
+            )
+        ask = ticket.to_llm_context_with_live_fields.await_args.kwargs["public_only_for"]
+        assert await ask("conn-1") is True
+        graph_provider.get_document.return_value = {"scope": "team"}
+        assert await ask("conn-1") is False
 
     @pytest.mark.asyncio
     async def test_readable_issue_ids_checks_the_viewer_in_one_batch(self) -> None:

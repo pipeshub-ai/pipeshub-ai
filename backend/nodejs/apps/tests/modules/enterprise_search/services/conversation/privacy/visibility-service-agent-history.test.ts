@@ -6,7 +6,7 @@ import { FakeAIBackend, InMemoryChatStore, RecordedCall } from '../../../control
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, includableRows, resetVisibility } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { historyForModel, viewerOf } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
-import { accessCheckBreaker } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
+import { accessCheckBreakers } from '../../../../../../src/modules/enterprise_search/utils/access-check-breaker'
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../../../src/modules/tokens_manager/config/config'
 
@@ -112,7 +112,7 @@ describe("a service agent's answer the history filter emptied", () => {
   beforeEach(() => {
     // Answers are judged by their labels; there are no rows from before them.
     configureVisibility({ switchAt: async () => undefined, labelRule: async () => true, closures: undefined })
-    accessCheckBreaker.reset()
+    accessCheckBreakers.reset()
     registerAppUpstreams(appConfig)
   })
   afterEach(() => {

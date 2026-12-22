@@ -1,7 +1,7 @@
 'use client';
 
 import { Flex } from '@radix-ui/themes';
-import { usePathname, useSearchParams } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
@@ -9,7 +9,7 @@ import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useMobileSidebarStore } from '@/lib/store/mobile-sidebar-store';
 import { selectAgentHarnessOn, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useNeedsYouCount, useWorkingJobsCount } from '@/lib/harness-jobs/inbox-store';
-import { JOBS_HREF, jobsViewOf } from '@/app/(main)/jobs/url-params';
+import { JOBS_HREF } from '@/app/(main)/jobs/url-params';
 import { SidebarItem } from './sidebar-item';
 
 const NAV_ICON_COLOR = 'var(--neutral-11)';
@@ -62,8 +62,9 @@ export function WorkingJobsCount({ count }: { count: number }) {
 }
 
 /**
- * "Needs you" and "Jobs" under New chat and Search (classic jobs D6): every sidebar that starts chats shows them,
- * whenever the harness is on (D1).
+ * "Tasks" under New chat and Search (classic jobs D6): one entry for the page whose two tabs are Needs you and Jobs.
+ * Every sidebar that starts chats shows it whenever the harness is on (D1). While something waits it shows the amber
+ * count and opens on Needs you; otherwise the quiet working count, and the Jobs tab.
  */
 export function JobsNavEntries() {
   const { t } = useTranslation();
@@ -71,47 +72,25 @@ export function JobsNavEntries() {
   const waiting = useNeedsYouCount();
   const working = useWorkingJobsCount();
   const pathname = usePathname() ?? '';
-  const params = useSearchParams();
   const isMobile = useIsMobile();
   const closeMobileSidebar = useMobileSidebarStore((s) => s.close);
   if (!harness) return null;
 
-  const onJobs = pathname.startsWith('/jobs');
-  const view = onJobs ? jobsViewOf(params, waiting) : null;
-  const close = isMobile ? closeMobileSidebar : undefined;
-
   return (
-    <>
-      <SidebarItem
-        icon={<MaterialIcon name="pan_tool" size={ICON_SIZE_DEFAULT} color={waiting > 0 ? 'var(--amber-11)' : NAV_ICON_COLOR} />}
-        label={
-          <Flex align="center" gap="2" style={{ minWidth: 0, width: '100%' }}>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('nav.needsYou')}
-            </span>
-            <NeedsYouBadge count={waiting} />
-          </Flex>
-        }
-        textColor={NAV_ICON_COLOR}
-        href={JOBS_HREF.needsYou}
-        onClick={close}
-        isActive={view === 'needs-you'}
-      />
-      <SidebarItem
-        icon={<MaterialIcon name="work_history" size={ICON_SIZE_DEFAULT} color={NAV_ICON_COLOR} />}
-        label={
-          <Flex align="center" gap="2" style={{ minWidth: 0, width: '100%' }}>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t('nav.jobs')}
-            </span>
-            <WorkingJobsCount count={working} />
-          </Flex>
-        }
-        textColor={NAV_ICON_COLOR}
-        href={JOBS_HREF.all}
-        onClick={close}
-        isActive={view === 'all'}
-      />
-    </>
+    <SidebarItem
+      icon={<MaterialIcon name="work_history" size={ICON_SIZE_DEFAULT} color={waiting > 0 ? 'var(--amber-11)' : NAV_ICON_COLOR} />}
+      label={
+        <Flex align="center" gap="2" style={{ minWidth: 0, width: '100%' }}>
+          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {t('nav.tasks')}
+          </span>
+          {waiting > 0 ? <NeedsYouBadge count={waiting} /> : <WorkingJobsCount count={working} />}
+        </Flex>
+      }
+      textColor={NAV_ICON_COLOR}
+      href={waiting > 0 ? JOBS_HREF.needsYou : JOBS_HREF.all}
+      onClick={isMobile ? closeMobileSidebar : undefined}
+      isActive={pathname.startsWith('/jobs')}
+    />
   );
 }
