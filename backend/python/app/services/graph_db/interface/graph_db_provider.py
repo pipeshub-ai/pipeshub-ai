@@ -4566,6 +4566,8 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         connector_id: str,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector.
@@ -4573,6 +4575,9 @@ class IGraphDBProvider(ABC):
         Args:
             org_id: Organization ID
             connector_id: Connector (app) ID
+            include_entities: False when the caller does not read ``entitiesStatus``: a store
+                may then skip its lookup per record and leave those counts at zero. Every
+                other count is the same.
 
         Returns:
             Dict: success, message, data (stats and byRecordType)

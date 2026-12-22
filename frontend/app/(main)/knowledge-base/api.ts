@@ -1,7 +1,8 @@
 // Knowledge Base API - Action Operations (CRUD)
 
 import type { AxiosRequestConfig } from 'axios';
-import { parseRetryAfter } from '@/lib/api/api-error';
+import { isTransientError, parseRetryAfter } from '@/lib/api/api-error';
+import { isSessionReconnecting } from '@/lib/api/refresh-retry';
 import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from './knowledge-hub-viewer';
 import { asArray } from '@/lib/utils/safe';
 import { PEOPLE_LOOKUP_LIMIT } from '@/app/(main)/chat/types';
@@ -23,6 +24,8 @@ import { DEFAULT_PAGE_SIZE } from './store';
 import { isKbCollectionsHubApp } from './utils/all-records-transformer';
 import { getReindexNodeFromHubItem, isKbCollectionNode } from './utils/reindex-label';
 import { normalizeKbId } from './utils/resolve-root-kb-id';
+import { isElectron } from '@/lib/electron';
+import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { quietRejectedCursor } from './utils/cursor-recovery';
 import { ConnectorsApi } from '../workspace/connectors/api';
 import type { ReindexStage } from '../workspace/connectors/types';
@@ -41,6 +44,7 @@ function quietListingRefusals(cursor: string | null | undefined, quietBadRequest
 /** How often a listing answered 503 (the database briefly unavailable or busy) is asked again before the failure is shown. */
 export const BUSY_RETRIES = 3;
 const DEFAULT_BUSY_WAIT_S = 5;
+const DOWNLOAD_LINK_TIMEOUT_MS = 15_000;
 
 /**
  * A Knowledge Hub read that the server answers 503 is asked again by itself, after the seconds its Retry-After asked for,
@@ -65,6 +69,16 @@ async function getRetryingBusy<T>(url: string, config: AxiosRequestConfig, retri
       await waitUnlessAborted(seconds * 1000, config.signal);
     }
   }
+}
+
+/** Saves `href` through an anchor click, as the file name given (cross-origin, the server's name wins). */
+function clickDownloadLink(href: string, fileName?: string): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = fileName || 'download';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts; the next request then rejects as cancelled without being sent. */
@@ -860,7 +874,7 @@ export const KnowledgeBaseApi = {
     return ConnectorsApi.reindexConnector(kbId, statusFilters, stages);
   },
 
-  // Download a record file via stream endpoint
+  // Download a record's file: from a link the browser saves itself when the server gives one, else through the stream
   async streamDownloadRecord(
     recordId: string,
     fileName?: string,
@@ -869,6 +883,36 @@ export const KnowledgeBaseApi = {
     const params: Record<string, number> = {};
     if (options?.version !== undefined) {
       params.version = options.version;
+    }
+    // The desktop app opens a link to another origin in the system browser, so it keeps the stream.
+    if (!isElectron()) {
+      const suppress = options?.suppressErrorToast;
+      let data: { url: string | null } | undefined;
+      try {
+        ({ data } = await apiClient.get<{ url: string | null }>(`${BASE_URL}/record/${recordId}/download-link`, {
+          params,
+          // A small JSON answer: a hung call falls back to the stream soon, whose own timeout covers the transfer.
+          timeout: DOWNLOAD_LINK_TIMEOUT_MS,
+          // A failure that falls back to the stream stays quiet: the stream's own failure is the one to show.
+          suppressErrorToast: (error) =>
+            isTransientError(error) || (typeof suppress === 'function' ? suppress(error) : suppress === true),
+        }));
+      } catch (error) {
+        // No answer or a server failure: the stream, the path before links, may still serve the file. A refusal stands,
+        // and so does a session that could not be renewed: the stream would only wait through another renewal.
+        if (!isTransientError(error) || isSessionReconnecting()) throw error;
+      }
+      if (data?.url) {
+        // The browser's download manager writes the file: no Blob in the tab and no request timeout.
+        // A path is on the API (local storage): joined to its base as apiClient joins one, so a base with a path keeps it.
+        const href = /^\/(?!\/)/.test(data.url) ? `${getApiBaseUrl().replace(/\/+$/, '')}${data.url}` : data.url;
+        // A secure page's download from an http link (a storage endpoint without TLS) is blocked by the browser.
+        const blocked = window.location.protocol === 'https:' && new URL(href, window.location.href).protocol === 'http:';
+        if (!blocked) {
+          clickDownloadLink(href, fileName);
+          return;
+        }
+      }
     }
     const response = await apiClient.get(`${BASE_URL}/stream/record/${recordId}`, {
       responseType: 'blob',
@@ -879,16 +923,8 @@ export const KnowledgeBaseApi = {
 
     // response.data is already a Blob with the correct MIME type when responseType is 'blob'
     const blob: Blob = response.data;
-
-    const downloadName = fileName || 'download';
-
     const url = window.URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = downloadName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    clickDownloadLink(url, fileName);
     window.URL.revokeObjectURL(url);
   },
 
