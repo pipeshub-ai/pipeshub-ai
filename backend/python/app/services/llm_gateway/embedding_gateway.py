@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 _R = TypeVar("_R")
 
+_BAD_REQUEST = 400
+_REQUEST_TIMEOUT = 408
 _TOO_MANY_REQUESTS = 429
 _SERVER_ERROR = 500
 
@@ -149,6 +151,16 @@ class EmbeddingGateway:
         if status is None and _is_connection_failure(exc):
             return RetryKind.TRANSIENT
         return None
+
+    @classmethod
+    def is_refusal(cls, exc: BaseException) -> bool:
+        """Whether the provider answered that it will not serve this request (a 4xx: a rejected key, an unknown model, input
+        it does not take). Not a throttle or a timeout, which a later attempt can pass, nor an empty balance, which
+        ``is_quota_exhausted`` names."""
+        if is_quota_exhausted(exc) or cls.retry_kind(exc) is not None:
+            return False
+        status = _status_of(exc)
+        return status is not None and _BAD_REQUEST <= status < _SERVER_ERROR and status != _REQUEST_TIMEOUT
 
     def decide(self, attempt: int, exc: BaseException, *, slept_s: float = 0.0) -> RetryDecision:
         """After the failed attempt number ``attempt`` (0 for the first): send again, and after how long (full jitter, or

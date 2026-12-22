@@ -448,6 +448,35 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     });
 
     describe('projects', () => {
+      it('a move given up between its two statements leaves the owner and the members as they were', async () => {
+        const [org, from, to] = [newId(), newId(), newId()];
+        const p = await inOrg(org, () =>
+          projects.create(org, from, { name: 'kept', tools: [] }),
+        );
+        await inOrg(org, () =>
+          projects.upsertMembers(
+            p._id,
+            [{ principalId: to, principalType: 'user', role: 'viewer' }],
+            from,
+          ),
+        );
+        let checks = 0;
+        const givenUp = {
+          throwIfAborted: () => {
+            checks += 1;
+            if (checks === 2) throw new Error('batch given up');
+          },
+        } as AbortSignal;
+        const failure = await inOrg(org, () =>
+          projects.transferOwner(org, from, to, undefined, givenUp),
+        ).catch((e: unknown) => e);
+        expect(failure).to.be.instanceOf(Error);
+        expect((failure as Error).message).to.contain('batch given up');
+        const kept = await inOrg(org, () => projects.getLive(p._id));
+        expect(kept?.userId).to.equal(from);
+        expect(kept?.members.map((m) => m.principalId)).to.deep.equal([to]);
+      });
+
       it('ten people added at once: all ten members, ten distinct positions, __v moved by ten', async () => {
         const org = newId(),
           owner = newId();
