@@ -38,5 +38,7 @@ LINEAR_DECLARATION = ConnectorDeclaration(
             # A project links to each of its issues (project -> issue), one hop.
             membership=Membership.link(RecordRelations.LINKED_TO.value, LinkDirection.OUT),
         ),
+        # A cycle's issues name it in iterationIds by its external id.
+        RecordTypeDeclaration(RecordType.ITERATION.value, membership=Membership.in_property("iterationIds")),
     ),
 )

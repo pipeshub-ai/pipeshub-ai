@@ -149,7 +149,7 @@ class TestPublish:
         graph = _graph()
         graph.set_connector_declaration.side_effect = ConnectionError("graph down")
         assert await _Declaring(graph).publish_declaration() is False
-        assert "connector_declaration.write_failed" in caplog.messages
+        failure_line(caplog.records, "connector_declaration.write_failed", "unavailable", logging.WARNING, "graph down")
 
     async def test_a_write_that_hangs_gives_up_at_its_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import asyncio
