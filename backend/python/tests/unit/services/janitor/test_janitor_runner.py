@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import logging
 from typing import Any, Never
 from unittest.mock import MagicMock
 
@@ -281,6 +282,20 @@ async def test_batch_timeout_is_a_failure(lock, metrics) -> None:
     raw = _Config()
     assert await _runner(task, raw=raw, max_tick_seconds=0.01).tick(task) == Outcome.FAILED
     assert raw.values[state_key("fakeTask")]["consecutiveFailures"] == 1
+
+
+@pytest.mark.parametrize(("failure", "error_class", "level"), [
+    (TimeoutError(), "timeout", logging.WARNING),  # an outage: it resumes from its cursor next tick
+    (RuntimeError("boom"), "internal", logging.ERROR),
+])
+async def test_a_failed_batch_is_logged_at_its_class(lock, metrics, caplog, failure, error_class, level) -> None:
+    task = _Task([failure])
+    runner = _runner(task)
+    runner.logger = logging.getLogger("janitor-test")
+    with caplog.at_level(logging.WARNING, logger="janitor-test"):
+        assert await runner.tick(task) == Outcome.FAILED
+    (line,) = [r for r in caplog.records if r.getMessage() == "janitor.batch_failed"]
+    assert (line.levelno, line.error_class, line.janitor_task) == (level, error_class, "fakeTask")
 
 
 async def test_settings_unreadable_runs_nothing(lock, metrics) -> None:

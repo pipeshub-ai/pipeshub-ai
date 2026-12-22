@@ -265,10 +265,8 @@ class JanitorRunner:
         state.last_counts = dict(counts)
         backoff_ms = min(interval_ms, BACKOFF_BASE_SECONDS * 1000 * 2 ** state.consecutive_failures)
         state.next_at = self._now_ms() + int(backoff_ms)
-        self.logger.error(
-            "Janitor %s batch failed (%d in a row); it resumes from its cursor: %s",
-            task.name, state.consecutive_failures, exc, exc_info=exc,
-        )
+        # It resumes from its cursor: an outage is a WARNING on each tick, our own bug an ERROR.
+        log_failure(self.logger, "janitor.batch_failed", exc, janitor_task=task.name, consecutive=state.consecutive_failures)
         await self._save(task, state)
         return Outcome.FAILED
 
@@ -291,7 +289,7 @@ class JanitorRunner:
                     except asyncio.CancelledError:
                         raise
                     except Exception as e:
-                        log_failure(self.logger, "janitor.tick_failed", e, task=task.name)
+                        log_failure(self.logger, "janitor.tick_failed", e, janitor_task=task.name)
                         platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.FAILED)
                 await self.sleep(tick_seconds)
         finally:

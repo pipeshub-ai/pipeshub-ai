@@ -9,6 +9,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.modules.code_graph import edge_build_reconciler
 from app.modules.code_graph.build_state import sync_point_key_for
+from tests.support.log_capture import logged_line
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
 NOW_MS = 10_000_000
@@ -244,9 +245,7 @@ async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(m
 
     assert sweeps.await_count == 2
     # Our own bug (a RuntimeError): one ERROR; a graph outage would be a WARNING.
-    assert [(r.levelno, r.error_class) for r in caplog.records if r.getMessage() == "code_edge_reconcile.sweep_failed"] == [
-        (logging.ERROR, "internal"),
-    ]
+    assert logged_line(caplog.records, logging.ERROR, "code_edge_reconcile.sweep_failed").error_class == "internal"
     assert 30 <= sleeps[0] <= 90
     assert all(100 <= s <= 110 for s in sleeps[1:])
 

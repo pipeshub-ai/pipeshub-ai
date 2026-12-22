@@ -122,6 +122,7 @@ class ConnectorSweep(ABC):
         if not await self.lock.try_acquire():
             return "not_leader"
         outcome: list[str] = []
+        errors: list[BaseException] = []
         any_apps = False
 
         async def one_org(org_id: str) -> None:
@@ -144,16 +145,18 @@ class ConnectorSweep(ABC):
                 if pending:
                     outcome.append(await self._page(pending[0]))
             except Exception as e:
-                # The class and, for our own bug, the stack; for_each_org's line names the org and goes on.
-                log_failure(self.logger, "connector_sweep.org_failed", e, sweep=self.name)
-                raise
+                # The one line for this org (bound to it), at its class's level: an outage is a WARNING. Not re-raised, so
+                # for_each_org adds no second line. No text, as for_each_org's: an org's error can carry its data.
+                log_failure(self.logger, "connector_sweep.org_failed", e, include_error_text=False, sweep=self.name)
+                errors.append(e)
 
-        failed = await for_each_org(self.graph, self.name, one_org, self.logger, raise_on_error=True)
+        await for_each_org(self.graph, self.name, one_org, self.logger, raise_on_error=True)
         if outcome:
             return outcome[0]
-        if failed:
-            # Never "idle": that would end the loop with these orgs' connectors not done.
-            raise RuntimeError(f"{self.name}: {len(failed)} org(s) failed this tick")
+        if errors:
+            # Never "idle": that would end the loop with these orgs' connectors not done. Raised from the first org's error,
+            # already logged, so the loop's line keeps that class and drops to DEBUG.
+            raise RuntimeError(f"{self.name}: {len(errors)} org(s) failed this tick") from errors[0]
         return "idle" if any_apps else "no_apps"
 
     async def _connectors(self) -> list[dict[str, Any]]:

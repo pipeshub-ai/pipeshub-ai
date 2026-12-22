@@ -301,3 +301,34 @@ class TestSupersededDocumentCleanup:
             await bs._delete_replaced_document("org-1", "doc-old", "vr-1")
 
         bs.logger.warning.assert_called_once()
+
+
+class TestAnOutageIsNotLoggedByTheStore:
+    """A storage outage (503) is retried and then raised: the retries are WARNINGs, and the failure is the caller's line."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("call", ["signed URL request", "signed URL upload"])
+    async def test_a_503_writes_no_error_before_the_caller(self, call: str, caplog: pytest.LogCaptureFixture) -> None:
+        import logging
+
+        resp = AsyncMock()
+        resp.status = 503
+        resp.json = AsyncMock(return_value={"error": {"message": "busy"}})
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        session = MagicMock()
+        session.post = MagicMock(return_value=resp)
+        session.put = MagicMock(return_value=resp)
+        bs = _make_bs()
+        bs.logger = logging.getLogger("blob-outage-test")
+
+        with caplog.at_level(logging.WARNING, logger=bs.logger.name), \
+             patch("app.modules.transformers.blob_storage.asyncio.sleep", AsyncMock()), \
+             pytest.raises(TransientStorageError):
+            if call == "signed URL request":
+                await bs._get_signed_url(session, "http://node/upload", {}, {})
+            else:
+                await bs._upload_to_signed_url(session, "https://s3/signed?sig=x", b"{}")
+
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.WARNING]  # one per retry, not per failure

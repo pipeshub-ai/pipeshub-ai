@@ -15,8 +15,8 @@ import pytest_asyncio
 
 from app.config.constants.arangodb import CollectionNames, EventTypes
 from app.core.org_context import for_org
+from app.modules.indexing import points_repair, vrid_guard
 from app.modules.indexing import run as run_mod
-from app.modules.indexing import vrid_guard
 from app.modules.indexing.points_repair import (
     RepairResult,
     RepairSettings,
@@ -28,6 +28,7 @@ from app.modules.transformers.vectorstore import VectorStore
 from app.services.principal_lifecycle.purge_results import org_requested_key
 from app.services.vector_db.models import CollectionConfig, VectorPoint
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.support.log_capture import logged_line
 from tests.support.vector_db import make_collection_registry
 from tests.support.vrid_race_world import DUP, TWIN, V, World, bind_leases
 
@@ -84,11 +85,14 @@ class Graph:
 class KV:
     def __init__(self) -> None:
         self.data: dict[str, Any] = {}
+        self.refuse_writes = False
 
     async def get_config(self, key: str, default: Any = None, **_k: object) -> Any:  # noqa: ANN401
         return self.data.get(key, default)
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
+        if self.refuse_writes:  # as ConfigurationService answers a failed write: False, not raised
+            return False
         self.data[key] = value
         return True
 
@@ -151,6 +155,7 @@ class Sweep:
 
 @pytest.fixture(autouse=True)
 def _fresh_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(points_repair, "_unsaved_reported", {})
     monkeypatch.setattr(VectorStore, "vrid_leases", None)
 
 
@@ -270,8 +275,9 @@ async def test_one_attempt_per_content_rev(sweep: Sweep, caplog: pytest.LogCaptu
     assert (second.given_up, second.requeued) == (1, 0)
     assert (third.given_up, third.requeued) == (1, 0)
     assert sweep.published_keys() == ["r1"]
-    reports = [rec for rec in caplog.records if "points_repair.given_up: record r1" in rec.getMessage()]
-    assert [rec.levelno for rec in reports] == [logging.WARNING], "reported once, one record's content: not an alert"
+    # Reported once, one record's content: not an alert.
+    logged_line(caplog.records, logging.WARNING, "points_repair.given_up: record r1")
+    assert not [rec for rec in caplog.records if "points_repair.given_up: record r1" in rec.getMessage() and rec.levelno != logging.WARNING]
     assert sweep.state()["reported"] == ["r1"]
 
     sweep.graph.records["r1"]["contentRev"] = "rev-2"
@@ -552,3 +558,34 @@ async def test_the_sweep_requeues_the_duplicate_an_unguarded_delete_stranded(mon
     assert sweep.published_keys() == [DUP]
     assert sweep.published[0]["payload"]["forceReindex"] is True
     assert world.dup()["indexingStatus"] == "QUEUED" and world.dup()["virtualRecordId"] == V
+
+
+async def test_a_report_whose_state_write_failed_is_not_repeated(sweep: Sweep, caplog: pytest.LogCaptureFixture) -> None:
+    sweep.graph.records["r1"] = record("r1", "v1")
+    await sweep.run()
+    sweep.graph.records["r1"]["indexingStatus"] = "COMPLETED"  # the re-index ran and again wrote no points
+
+    with caplog.at_level(logging.WARNING, logger="repair"):
+        sweep.kv.refuse_writes = True
+        await sweep.run(now=NOW + HOUR_MS)  # reported; its state write fails
+        sweep.kv.refuse_writes = False
+        await sweep.run(now=NOW + 2 * HOUR_MS)  # not reported again; this save lands
+
+    assert len([r for r in caplog.records if "points_repair.given_up: record r1" in r.getMessage()]) == 1
+    assert sweep.state()["reported"] == ["r1"]
+
+
+async def test_a_pass_that_gives_up_on_many_records_alerts_once(sweep: Sweep, caplog: pytest.LogCaptureFixture) -> None:
+    for n in range(3):
+        sweep.graph.records[f"r{n}"] = record(f"r{n}", f"v{n}")
+    await sweep.run(alert_given_up=3)
+    for n in range(3):
+        sweep.graph.records[f"r{n}"]["indexingStatus"] = "COMPLETED"  # every re-index wrote no points: a store loss
+
+    with caplog.at_level(logging.WARNING, logger="repair"):
+        first = await sweep.run(now=NOW + HOUR_MS, alert_given_up=3)
+        await sweep.run(now=NOW + 2 * HOUR_MS, alert_given_up=3)
+
+    assert first is not None and first.newly_given_up == 3
+    surges = [r for r in caplog.records if r.getMessage().startswith("points_repair.given_up_surge")]
+    assert [r.levelno for r in surges] == [logging.ERROR], "one alert for the pass that found them, none for the next"

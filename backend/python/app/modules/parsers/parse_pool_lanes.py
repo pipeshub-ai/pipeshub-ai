@@ -589,7 +589,6 @@ class LanePool:
                 if idle is not None:
                     return idle, 0
                 if time.monotonic() >= deadline:
-                    _logger.error("No worker could be started for %s in time", job.label)
                     raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable")
                 self.closed.wait(_ADMIT_POLL_SECONDS)
         finally:
@@ -632,7 +631,6 @@ class LanePool:
                     budget.note_growth(job.kind, delta)
                     return
                 if time.monotonic() >= deadline:
-                    _logger.error("No memory was admitted for %s in time", job.label)
                     raise ParseWorkerError(PARSE_WORKER_UNAVAILABLE, "unavailable")
                 self.closed.wait(_ADMIT_POLL_SECONDS)
         finally:

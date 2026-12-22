@@ -427,14 +427,15 @@ class _Lane:
                 at_limit_since = now
             elif now - at_limit_since >= _AT_DATA_LIMIT_SECONDS:
                 self._drop_worker()
-                _logger.warning(
+                # The pool's own event (its worker was replaced); the record's failure is the raised error's line.
+                _logger.info(
                     "Parsing %s (%d bytes) sat at its memory limit for %.0fs; its worker was replaced",
                     job.label, job.size, _AT_DATA_LIMIT_SECONDS,
                 )
                 raise ParseWorkerError(PARSE_WORKER_OUT_OF_MEMORY, "at_memory_limit")
             if now >= deadline:
                 self._drop_worker()
-                _logger.warning(
+                _logger.info(
                     "Parsing %s (%d bytes) was stopped after %.0fs; its worker was replaced",
                     job.label, job.size, timeout,
                 )

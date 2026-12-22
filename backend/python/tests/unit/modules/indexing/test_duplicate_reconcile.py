@@ -31,6 +31,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.graph_db.interface.graph_db_provider import (
     DUPLICATE_RECONCILE_TOKEN_FIELD as TOKEN,
 )
+from tests.support.log_capture import logged_line
 from tests.support.platform_event_capture import event_calls
 
 RECORDS = CollectionNames.RECORDS.value
@@ -432,7 +433,8 @@ class TestRetrySweep:
         assert doc[DUPLICATE_RECONCILE_PENDING_FIELD] is False
         assert doc[RECONCILE_ATTEMPTS_FIELD] == MAX_RECONCILE_ATTEMPTS
         # One record, healed when it is next indexed: a WARNING, not an alert.
-        assert [r.levelno for r in caplog.records if "giving up on record p1" in r.getMessage()] == [logging.WARNING]
+        logged_line(caplog.records, logging.WARNING, "giving up on record p1")
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
     async def test_an_error_counts_as_a_failed_attempt(self) -> None:
         """Otherwise a record the sweep cannot read is retried every tick."""

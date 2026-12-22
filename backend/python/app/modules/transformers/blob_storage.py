@@ -1309,14 +1309,12 @@ class BlobStorage(Transformer):
 
         else:
             # Unknown format
-            self.logger.error("Unknown record format in S3")
             raise Exception("Unknown record format")
 
     def _decompressed_payload(self, data: dict) -> bytes:
         """The msgpack bytes of a compressed envelope: base64 and zstd decode."""
         compressed_base64 = data.get("record")
         if not compressed_base64:
-            self.logger.error("isCompressed is true but no record found")
             raise Exception("Missing record in compressed record")
         try:
             return self._decompress_bytes(base64.b64decode(compressed_base64))
@@ -2485,8 +2483,6 @@ class BlobStorage(Transformer):
                 error_detail = ""
                 try:
                     error_response = await response.json()
-                    self.logger.error("Failed to get signed URL. Status: %d, Error: %s",
-                                    response.status, error_response)
                     if isinstance(error_response, dict):
                         error_obj = error_response.get("error")
                         if isinstance(error_obj, dict):
@@ -2502,8 +2498,6 @@ class BlobStorage(Transformer):
                 except aiohttp.ContentTypeError:
                     error_text = await response.text()
                     error_detail = error_text[:200].strip()
-                    self.logger.error("Failed to get signed URL. Status: %d, Response: %s",
-                                    response.status, error_text[:200])
                 if error_detail:
                     raise _storage_status_error(
                         response.status, f"Failed with status {response.status}: {error_detail}"
@@ -2586,14 +2580,7 @@ class BlobStorage(Transformer):
                 skip_auto_headers={'Content-Type'}
             ) as response:
                 if not _upload_succeeded(response.status):
-                    try:
-                        error_response = await response.json()
-                        self.logger.error("Failed to upload to signed URL. Status: %d, Error: %s",
-                                        response.status, error_response)
-                    except aiohttp.ContentTypeError:
-                        error_text = await response.text()
-                        self.logger.error("Failed to upload to signed URL. Status: %d, Response: %s",
-                                        response.status, error_text[:200])
+                    # Raised, not logged: the caller's outcome line writes it once (a retried 5xx would page per attempt).
                     raise _storage_status_error(
                         response.status, f"Failed to upload with status {response.status}"
                     )
@@ -2624,7 +2611,7 @@ class BlobStorage(Transformer):
             ) as response:
                 if not _upload_succeeded(response.status):
                     response_text = (await response.text())[:200]
-                    self.logger.error(
+                    self.logger.debug(
                         "Failed to upload raw content. Status: %d, Response: %s",
                         response.status,
                         response_text,
@@ -2666,14 +2653,12 @@ class BlobStorage(Transformer):
             async with session.post(url, json=data, headers=create_headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     try:
-                        error_response = await response.json()
-                        self.logger.error("Failed to create placeholder. Status: %d, Error: %s",
-                                        response.status, error_response)
+                        error_body: object = await response.json()
                     except aiohttp.ContentTypeError:
-                        error_text = await response.text()
-                        self.logger.error("Failed to create placeholder. Status: %d, Response: %s",
-                                        response.status, error_text[:200])
-                    raise _storage_status_error(response.status, f"Failed with status {response.status}")
+                        error_body = await response.text()
+                    raise _storage_status_error(
+                        response.status, f"Failed with status {response.status}", _storage_error_detail(error_body)
+                    )
 
                 response_data = await response.json()
                 return response_data
@@ -2722,12 +2707,8 @@ class BlobStorage(Transformer):
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
                                 error_body: object = await response.json()
-                                self.logger.error("Failed to upload record. Status: %d, Error: %s",
-                                                response.status, error_body)
                             except aiohttp.ContentTypeError:
                                 error_body = await response.text()
-                                self.logger.error("Failed to upload record. Status: %d, Response: %s",
-                                                response.status, error_body[:200])
                             raise _storage_status_error(
                                 response.status, "Failed to upload record", _storage_error_detail(error_body)
                             )
@@ -2735,7 +2716,6 @@ class BlobStorage(Transformer):
                         response_data = await response.json()
                         document_id = response_data.get('_id')
                         if not document_id:
-                            self.logger.error("No document ID in upload response")
                             raise Exception("No document ID in upload response")
                         return document_id
 
@@ -2778,7 +2758,6 @@ class BlobStorage(Transformer):
 
                         document_id = document.get("_id")
                         if not document_id:
-                            self.logger.error("No document ID found in placeholder response")
                             raise Exception("No document ID found in placeholder response")
 
                         upload_url = f"{nodejs_endpoint}{Routes.STORAGE_DIRECT_UPLOAD.value.format(documentId=document_id)}"
@@ -2787,7 +2766,6 @@ class BlobStorage(Transformer):
 
                             signed_url = upload_result.get('signedUrl')
                             if not signed_url:
-                                self.logger.error("No signed URL in response for document: %s", document_id)
                                 raise Exception("No signed URL in response for document")
 
                             await self._upload_to_signed_url(session, signed_url, json_data)
@@ -2849,7 +2827,7 @@ class BlobStorage(Transformer):
                                 raise TransientStorageError("Binary upload still in progress")
                             if response.status != HttpStatusCode.SUCCESS.value:
                                 text = await response.text()
-                                self.logger.error(
+                                self.logger.debug(
                                     "Failed to upload binary to storage: %d %s", response.status, text[:200]
                                 )
                                 # Raised, not returned, so a 502/503/504 is retried; a
@@ -3062,7 +3040,6 @@ class BlobStorage(Transformer):
                          'record_metadata_doc_id' if found, else None.
         """
         if not self.graph_provider:
-            self.logger.error("GraphProvider not initialized, cannot get document ID by virtual record ID.")
             raise Exception("GraphProvider not initialized, cannot get document ID by virtual record ID.")
 
 
@@ -3177,7 +3154,6 @@ class BlobStorage(Transformer):
         an id being absent.
         """
         if not self.graph_provider:
-            self.logger.error("GraphProvider not initialized, cannot resolve virtual record IDs.")
             raise Exception("GraphProvider not initialized, cannot resolve virtual record IDs.")
 
         unique_ids = list(dict.fromkeys(vrid for vrid in virtual_record_ids if vrid))
@@ -3593,7 +3569,6 @@ class BlobStorage(Transformer):
                 )
                 if record is not None:
                     return record
-            self.logger.error("No record found for virtual_record_id: %s", virtual_record_id)
             raise Exception("No record found for virtual_record_id")
         finally:
             if lease is not None:
@@ -3657,14 +3632,8 @@ class BlobStorage(Transformer):
                     ) as response:
                         if response.status != HttpStatusCode.SUCCESS.value:
                             error_response = None
-                            try:
+                            with contextlib.suppress(aiohttp.ContentTypeError):
                                 error_response = await response.json()
-                                self.logger.error("Failed to upload next version. Status: %d, Error: %s",
-                                                response.status, error_response)
-                            except aiohttp.ContentTypeError:
-                                error_text = await response.text()
-                                self.logger.error("Failed to upload next version. Status: %d, Response: %s",
-                                                response.status, error_text[:200])
                             if (
                                 response.status == HttpStatusCode.BAD_REQUEST.value
                                 and isinstance(error_response, dict)
@@ -3946,14 +3915,12 @@ class BlobStorage(Transformer):
                             raise TransientStorageError("Metadata upload still in progress")
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
-                                error_response = await response.json()
-                                self.logger.error("Failed to create metadata. Status: %d, Error: %s",
-                                                response.status, error_response)
+                                error_body = await response.json()
                             except aiohttp.ContentTypeError:
-                                error_text = await response.text()
-                                self.logger.error("Failed to create metadata. Status: %d, Response: %s",
-                                                response.status, error_text[:200])
-                            raise _storage_status_error(response.status, "Failed to create metadata document")
+                                error_body = await response.text()
+                            raise _storage_status_error(
+                                response.status, "Failed to create metadata document", _storage_error_detail(error_body)
+                            )
 
                         response_data = await response.json()
                         document_id = response_data.get('_id')
@@ -4064,13 +4031,13 @@ class BlobStorage(Transformer):
                         if response.status != HttpStatusCode.SUCCESS.value:
                             try:
                                 error_body = await response.json()
-                                self.logger.error(
+                                self.logger.debug(
                                     "Conversation file upload failed. Status: %d, Error: %s",
                                     response.status, error_body,
                                 )
                             except Exception:
                                 error_text = await response.text()
-                                self.logger.error(
+                                self.logger.debug(
                                     "Conversation file upload failed. Status: %d, Response: %s",
                                     response.status, error_text[:500],
                                 )
@@ -4198,7 +4165,7 @@ class BlobStorage(Transformer):
                 async with session.post(upload_url, data=form_data, headers=headers) as response:
                     if response.status != HttpStatusCode.SUCCESS.value:
                         error_text = (await response.text())[:500]
-                        self.logger.error(
+                        self.logger.debug(
                             "Versioned artifact upload failed. Status: %d, Response: %s",
                             response.status, error_text,
                         )
@@ -4413,7 +4380,7 @@ class BlobStorage(Transformer):
             async with session.post(upload_url, data=form_data, headers=headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     error_text = (await response.text())[:500]
-                    self.logger.error(
+                    self.logger.debug(
                         "Artifact version upload failed. Status: %d, Response: %s",
                         response.status, error_text,
                     )
@@ -4493,7 +4460,7 @@ class BlobStorage(Transformer):
             async with session.get(url, headers=headers) as response:
                 if response.status != HttpStatusCode.SUCCESS.value:
                     error_text = (await response.text())[:500]
-                    self.logger.error(
+                    self.logger.debug(
                         "Failed to fetch document version history for %s. Status: %d, Response: %s",
                         document_id, response.status, error_text,
                     )
@@ -4518,9 +4485,9 @@ class BlobStorage(Transformer):
         """
         try:
             if not self.graph_provider:
-                self.logger.error("ArangoService not initialized")
                 if raise_on_error:
                     raise ReconciliationMetadataUnavailable("no graph provider")
+                self.logger.error("ArangoService not initialized")
                 return None
 
             try:
@@ -4553,12 +4520,12 @@ class BlobStorage(Transformer):
                             if signed_resp.status == HttpStatusCode.SUCCESS.value:
                                 data = _decode_json(await signed_resp.read())
                             else:
+                                if raise_on_error:
+                                    raise ReconciliationMetadataUnavailable(f"the signed URL answered HTTP {signed_resp.status}")
                                 self.logger.warning(
                                     "Failed to fetch metadata from signed URL: status %s, virtual_record_id: %s",
                                     signed_resp.status, virtual_record_id
                                 )
-                                if raise_on_error:
-                                    raise ReconciliationMetadataUnavailable("the signed URL answered with an error status")
                                 return None
                     # Handle both compressed (from upload_next_version) and uncompressed formats
                     if data.get("isCompressed"):
@@ -4573,12 +4540,12 @@ class BlobStorage(Transformer):
                     )
                     return record
                 else:
+                    if raise_on_error:
+                        raise ReconciliationMetadataUnavailable(f"the download answered HTTP {resp.status}")
                     self.logger.warning(
                         "Failed to retrieve metadata: status %s, virtual_record_id: %s",
                         resp.status, virtual_record_id
                     )
-                    if raise_on_error:
-                        raise ReconciliationMetadataUnavailable("the download answered with an error status")
                     return None
 
         except ReconciliationMetadataUnavailable:

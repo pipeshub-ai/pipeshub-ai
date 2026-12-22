@@ -41,7 +41,6 @@ from app.utils.aimodels import (
 from app.utils.env_config import env_int, env_positive_int
 from app.utils.error_class import (
     classify_error,
-    key_refusal_level,
     log_failure,
     model_key_level,
 )
@@ -441,10 +440,9 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
                 return await self._create_llm_from_config(first_multimodal_config)
 
             error_msg = (
-                "❌ No multimodal LLM found in configuration. "
+                "No multimodal LLM found in configuration. "
                 "VLM OCR requires a multimodal LLM. Please configure at least one multimodal LLM."
             )
-            self.logger.error(error_msg)
             raise MultimodalModelNotConfiguredError(
                 error_msg,
                 details={"required": "multimodal LLM"},
@@ -937,9 +935,8 @@ Return ONLY the extracted markdown. No preamble, no explanations, no commentary.
 
         if pages and last_unreadable is not None and unreadable_count == len(pages):
             # Every page yielding no text at all (no rendered images, every answer a loop) is
-            # systemic: an empty document would be indexed as a success. Fail the record.
-            self.logger.log(key_refusal_level(last_unreadable) or logging.ERROR,
-                            "VLM OCR could not read any of the %d pages", len(pages))
+            # systemic: an empty document would be indexed as a success. Fail the record (its outcome line says so, once).
+            self.logger.info("VLM OCR could not read any of the %d pages", len(pages))
             raise last_unreadable
 
         doc_markdown = "\n\n---\n\n".join([page["markdown"] for page in pages_results])

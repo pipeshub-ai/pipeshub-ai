@@ -46,6 +46,10 @@ TRIED_CAP = 5000
 
 Publish = Callable[[str, dict], Awaitable[Any]]
 
+# The records reported as given up whose state write failed (the store answered False or raised), by org: kept so the next
+# pass does not report them again and its save retries them.
+_unsaved_reported: dict[str, set[str]] = {}
+
 STATE_DIRECTORY = "/services/indexing/pointsRepair/"
 # Daily: the virtual record guard keeps new records from losing their points, so the sweep heals an old backlog or a vector
 # store loss, and an hourly pass over every organisation buys nothing for its cost.
@@ -64,6 +68,8 @@ class RepairSettings:
     max_requeues: int = 20
     page_size: int = 500
     max_pages: int = 4
+    # One pass newly giving up on this many records is a loss of vector data, not one record's content: one ERROR for it.
+    alert_given_up: int = 20
 
     @classmethod
     def from_env(cls) -> RepairSettings:
@@ -75,6 +81,7 @@ class RepairSettings:
             max_requeues=int(_env_float("POINTS_REPAIR_MAX_REQUEUES", 20)),
             page_size=max(1, int(_env_float("POINTS_REPAIR_PAGE_SIZE", 500))),
             max_pages=max(1, int(_env_float("POINTS_REPAIR_MAX_PAGES", 4))),
+            alert_given_up=max(1, int(_env_float("POINTS_REPAIR_ALERT_GIVEN_UP", 20))),
         )
 
 
@@ -93,6 +100,8 @@ class RepairResult:
     requeued: int = 0
     skipped_budget: int = 0
     given_up: int = 0
+    # Of those, the records reported for the first time this pass.
+    newly_given_up: int = 0
 
 
 def _key(record: dict[str, Any]) -> str:
@@ -160,7 +169,7 @@ async def repair_completed_without_points(
     )
     tried = state.get("tried")
     tried = {str(k): str(v) for k, v in tried.items()} if isinstance(tried, dict) else {}
-    reported = {str(k) for k in state.get("reported") or [] if str(k) in tried}
+    reported = {str(k) for k in [*(state.get("reported") or []), *_unsaved_reported.get(org_id, ())] if str(k) in tried}
     result = RepairResult()
     if not apps:
         await _save(config_service, org_id, None, None, now, tried, reported)
@@ -198,6 +207,12 @@ async def repair_completed_without_points(
         # Also on a failure part-way: the re-indexes already sent must not be sent again next run.
         await _save(config_service, org_id, apps[index], after, now, run.tried, run.reported)
     logger.info("points_repair org=%s mode=%s %s", org_id, settings.mode, asdict(result))
+    if result.newly_given_up >= settings.alert_given_up:
+        logger.error(
+            "points_repair.given_up_surge: org %s: %d records still have no vector points after their repair this pass "
+            "(a vector store loss?); each is reported once above",
+            org_id, result.newly_given_up,
+        )
     return result
 
 
@@ -258,6 +273,7 @@ async def _repair_page(page: list[dict[str, Any]], after: str | None, run: _Pass
             result.given_up += 1
             if _key(record) not in run.reported:
                 run.reported.add(_key(record))
+                result.newly_given_up += 1
                 # One record's content; the next content change tries it again.
                 run.logger.warning(
                     "points_repair.given_up: record %s (virtual record %s) still has no vector points after its repair; "
@@ -341,12 +357,16 @@ async def _save(
     config_service: ConfigurationService, org_id: str, connector_id: str | None, after: str | None, now: int,
     tried: dict[str, str], reported: set[str],
 ) -> None:
-    await config_service.set_config(
+    kept = {k for k in reported if k in tried}
+    # Remembered until a write lands: a failed one (False, or raised) must not make the next pass report these again.
+    _unsaved_reported[org_id] = kept
+    if await config_service.set_config(
         state_key(org_id), {
             "connectorId": connector_id, "afterKey": after, "lastRunAt": now, "tried": tried,
-            "reported": sorted(k for k in reported if k in tried),
+            "reported": sorted(kept),
         },
-    )
+    ) is not False:
+        _unsaved_reported.pop(org_id, None)
 
 
 __all__ = [

@@ -93,6 +93,20 @@ def _own_nodes(body: list[ast.stmt]) -> list[ast.AST]:
     return found
 
 
+def _branch_nodes(body: list[ast.stmt]) -> list[ast.AST]:
+    """The nodes of an ``if`` branch, without nested branches, handlers or functions: each nested branch is checked on its own,
+    so a status check that logs and raises is found once, and a branch that only logs beside one that only raises is not."""
+    found: list[ast.AST] = []
+    pending: list[ast.AST] = list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.If, ast.ExceptHandler, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        found.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    return found
+
+
 def _level_name(level: ast.AST | None) -> str | None:
     """``logging.WARNING`` and an imported ``WARNING`` alike; None for anything else (a variable, a conditional)."""
     if isinstance(level, ast.Attribute):
@@ -138,11 +152,12 @@ def _what_it_logs(call: ast.Call) -> str:
 
 
 def log_and_reraise_blocks(source: str) -> list[tuple[int, str]]:
-    """(line, handler) of each ``except`` block that logs at WARNING+ and raises. The handler is named by its function and
-    what it logs first (``process_event:'index.status_write_failed'``): stable across edits elsewhere in the file."""
+    """(line, handler) of each ``except`` block, and each ``if`` branch outside one, that logs at WARNING+ and raises (a
+    status check that logs the answer and raises it is the same double line). Each is named by its function and what it
+    logs first (``process_event:'index.status_write_failed'``): stable across edits elsewhere in the file."""
     found: list[tuple[int, str]] = []
 
-    def visit(node: ast.AST, function: str) -> None:
+    def visit(node: ast.AST, function: str, inside_handler: bool = False) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(child, child.name)
@@ -152,7 +167,13 @@ def log_and_reraise_blocks(source: str) -> list[tuple[int, str]]:
                 loud = _loud_call(own)
                 if loud is not None and any(isinstance(n, ast.Raise) for n in own):
                     found.append((child.lineno, f"{function}:{_what_it_logs(loud)}"))
-            visit(child, function)
+            if isinstance(child, ast.If) and not inside_handler:
+                for branch in (child.body, child.orelse):
+                    own = _branch_nodes(branch)
+                    loud = _loud_call(own)
+                    if branch and loud is not None and any(isinstance(n, ast.Raise) for n in own):
+                        found.append((branch[0].lineno, f"{function}:{_what_it_logs(loud)}"))
+            visit(child, function, inside_handler or isinstance(child, ast.ExceptHandler))
 
     visit(ast.parse(source), "<module>")
     return found
@@ -252,7 +273,24 @@ def k():
         except Exception as e:
             log_failure(logger, "k.inner_failed", e)
             raise
+def m():
+    if status != 200:
+        try:
+            body = read()
+            logger.error("m.status_failed %s", body)
+        except ValueError:
+            body = None
+        raise StatusError(status)
+def n():
+    if status != 200:
+        if strict:
+            raise StatusError(status)
+        logger.warning("n.fallback")
+    elif status == 204:
+        logger.info("fine")
+        raise Empty()
 '''
     assert [handler for _, handler in log_and_reraise_blocks(source)] == [
         "a:x.failed", "b:x", "e:f", "f:f", "h:h.failed", "j:j.failed", "k:k.inner_failed",  # k's outer block is not counted again
+        "m:m.status_failed %s",  # a status check that logs the answer and raises it; n's branches each only log or only raise
     ]
