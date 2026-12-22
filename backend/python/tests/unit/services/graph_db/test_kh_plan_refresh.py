@@ -59,11 +59,14 @@ async def test_the_grantee_lookup_keeps_its_plan_and_is_planned_again_off_the_re
     monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
     p, client = provider()
     await p._kh_v3_connector_grantees("u1", "c1", None)
-    [first] = client.calls
-    assert first["query"].startswith("CYPHER replan=skip MATCH (u:User {id: $user_key})")
-    assert first["parameters"] == {"user_key": "u1", "connector_id": "c1"}
+    planning, first = client.calls  # a cold statement is planned, then read
+    assert planning["query"].startswith("CYPHER replan=skip EXPLAIN MATCH (u:User {id: $user_key})")
+    assert first["query"] == planning["query"].replace("EXPLAIN ", "", 1)
+    assert first["parameters"] == planning["parameters"] == {"user_key": "u1", "connector_id": "c1"}
     age(p, 7200)
+    client.calls.clear()
     await p._kh_v3_connector_grantees("u2", "c2", None)
+    assert [c["query"] for c in client.calls] == [first["query"]]  # the plan is kept: only the read
     client.calls.clear()
     assert await p.kh_refresh_plans(max_age=3600) == 1
     [call] = client.calls
@@ -81,7 +84,10 @@ async def test_the_grantee_lookup_inside_a_transaction_runs_in_it_as_written() -
 
 
 @pytest.mark.asyncio
-async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_planned_again_by_the_keeper() -> None:
+async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_planned_again_by_the_keeper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
     p, client = provider()
 
     async def open_connector(user_key: str, transaction: str | None = None) -> tuple:
@@ -94,13 +100,17 @@ async def test_the_grants_read_of_an_opened_connector_keeps_its_plan_and_is_plan
 
     client.execute_query = answer
     assert await open_connector("u1") == (["r1", "r2"], [{"ownGroups": ["g1"], "ids": ["r1"]}])
-    [sent] = [c for c in client.calls if "byGroups" in c["query"]]
-    assert sent["query"].startswith("CYPHER replan=skip MATCH (u:User") and sent["plain"] is True
-    assert sent["parameters"] == {"user_key": "u1", "connector_id": "app1", "org_id": "org1", "only_group": None}
+    planning, sent = [c for c in client.calls if "byGroups" in c["query"]]  # a cold statement is planned, then read
+    assert planning["query"].startswith("CYPHER replan=skip EXPLAIN MATCH (u:User")
+    assert sent["query"] == planning["query"].replace("EXPLAIN ", "", 1) and sent["plain"] is True
+    assert sent["parameters"] == planning["parameters"] == {"user_key": "u1", "connector_id": "app1", "org_id": "org1", "only_group": None}
 
     age(p, 7200)
+    client.calls.clear()
     assert await open_connector("u2") == (["r1", "r2"], [{"ownGroups": ["g1"], "ids": ["r1"]}])
-    assert client.calls[-1]["parameters"] == {**sent["parameters"], "user_key": "u2"}
+    [again] = [c for c in client.calls if "byGroups" in c["query"]]  # the plan is kept: only the read
+    assert again["query"] == sent["query"]
+    assert again["parameters"] == {**sent["parameters"], "user_key": "u2"}
     client.calls.clear()
     assert await p.kh_refresh_plans(max_age=3600) == 1
     [call] = client.calls
