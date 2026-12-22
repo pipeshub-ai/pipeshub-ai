@@ -17,10 +17,10 @@ from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import person_links
 from app.connectors.sources.gitlab.issues import IssuesSync
 from app.models.entities import RecordType, TicketRecord
-from app.models.work_state import StateCategory
 from app.models.permission import EntityType, Permission, PermissionType
+from app.models.work_state import StateCategory
 
-from .conftest import make_mock_connector, failed_res
+from .conftest import failed_res, make_mock_connector
 
 pytestmark = pytest.mark.anyio
 
@@ -186,8 +186,8 @@ class TestFetchIssuesBatched:
 
     async def test_persist_failure_returns_false_and_keeps_watermark_clean(self) -> None:
         """process_new_records reports the failure and leaves no watermark for it."""
+
         from app.connectors.sources.gitlab.models import RecordUpdate
-        from unittest.mock import ANY
 
         c = make_mock_connector()
         issues_sync = IssuesSync(c)
@@ -405,7 +405,6 @@ class TestIssueIndexingFilters:
 
     def test_issues_disabled_by_filter(self) -> None:
         c = make_mock_connector()
-        from app.connectors.core.registry.filters import IndexingFilterKey
         filters_mock = MagicMock()
         filters_mock.is_enabled = MagicMock(return_value=False)
         c.indexing_filters = filters_mock
@@ -535,8 +534,8 @@ class TestBuildIssueRecords:
         issue = _make_issue(iid=3)
         issue.description = ""
 
-        from app.connectors.sources.gitlab.models import RecordUpdate
         from app.config.constants.arangodb import ProgressStatus
+        from app.connectors.sources.gitlab.models import RecordUpdate
         ru = MagicMock(spec=RecordUpdate)
         ru.record = MagicMock()
         ru.record.indexing_status = None
@@ -723,8 +722,11 @@ class TestConfidentialIssueRouting:
     ``access_level >= 15`` instead of the Guest-readable work-items group.
     """
 
-    async def _ticket_for(self, issue: MagicMock, readers: set[int] | None = None, members: object = None) -> object:
+    async def _ticket_for(
+        self, issue: MagicMock, readers: set[int] | None = None, members: object = None, *, tokens_known: bool = True,
+    ) -> object:
         c = make_mock_connector()
+        c.token_ids_known.return_value = tokens_known
         # Project 42's members at Guest or above, as this run's member read left them.
         c._project_reader_ids = {} if readers is None else {42: readers}
         c.runtime.ds_call = AsyncMock(return_value=members or MagicMock(success=False, data=None))
@@ -736,8 +738,8 @@ class TestConfidentialIssueRouting:
         c.data_store_provider = MagicMock()
         c.data_store_provider.transaction = MagicMock(return_value=ctx)
         c.projects = MagicMock()
-        c.projects._create_permission_from_principal = AsyncMock(
-            side_effect=lambda _t, pid, _p, **_k: Permission(
+        c.projects._exception_holder_permission = AsyncMock(
+            side_effect=lambda pid: Permission(
                 email=f"user{pid}@example.com",
                 type=PermissionType.OWNER.value,
                 entity_type=EntityType.USER,
@@ -775,6 +777,16 @@ class TestConfidentialIssueRouting:
         result = await self._ticket_for(_make_issue(confidential=True, author_id=7, assignee_ids=[8]))
         assert result.new_permissions == []
         assert result.record.external_record_group_id == "42-confidential-work-items"
+        # Who may read it is unknown: the author and assignee grants it has are withheld until a run reads them.
+        assert result.record.rewrite_permissions is True
+
+    async def test_no_exception_is_granted_while_the_accounts_the_token_signs_in_as_are_unknown(self) -> None:
+        # Any author may be the token's own account, whose id is never resolved to a user.
+        result = await self._ticket_for(
+            _make_issue(confidential=True, author_id=7, assignee_ids=[8]), readers={7, 8}, tokens_known=False,
+        )
+        assert result.new_permissions == []
+        assert result.record.rewrite_permissions is True
 
     async def test_a_failed_author_lookup_leaves_the_issue_unwritten(self) -> None:
         """A rewrite without the author's grant would drop it: the issue is retried instead."""

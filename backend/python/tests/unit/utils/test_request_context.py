@@ -299,3 +299,15 @@ class TestChannel:
     def test_an_envelope_brings_its_channel(self) -> None:
         assert rc.context_from_envelope({"requestId": "r", "channel": "sdk"}).channel == "sdk"
         assert rc.context_from_envelope({"requestId": "r", "channel": "x"}).channel is None
+
+
+class TestDetachedRoot:
+    @pytest.mark.asyncio
+    async def test_detached_work_keeps_a_given_root_else_gets_a_system_one(self) -> None:
+        from app.core.org_context import spawn_detached
+
+        async def root() -> str | None:
+            return rc.current_request_id()
+
+        assert await spawn_detached(root(), root_id="web-chat-1") == "web-chat-1"
+        assert (await spawn_detached(root(), name="run")).startswith("sys-run-")

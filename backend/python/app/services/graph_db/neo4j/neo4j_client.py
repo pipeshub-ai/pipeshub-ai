@@ -27,6 +27,7 @@ from neo4j import (
 from neo4j.exceptions import (
     ClientError,
     ConnectionAcquisitionTimeoutError,
+    DatabaseUnavailable,
     ForbiddenOnReadOnlyDatabase,
     Neo4jError,
     NotALeader,
@@ -943,10 +944,15 @@ class Neo4jClient:
                 return await self._run_autocommit(
                     query, parameters, plain=plain, timeout=timeout, bulk=marked, notices=notices
                 )
-            except (ServiceUnavailable, SessionExpired) as first:
+            except (ServiceUnavailable, SessionExpired, NotALeader, DatabaseUnavailable) as first:
                 # One dead connection is not a dead driver: the pool opens a
                 # fresh connection for the retry, so try that before doing
-                # anything to the driver other coroutines are using.
+                # anything to the driver other coroutines are using. A moved
+                # leader or a database briefly offline refused it before it ran.
+                # An IN TRANSACTIONS statement may have committed batches first:
+                # running it again would apply them twice.
+                if isinstance(first, (NotALeader, DatabaseUnavailable)) and COMMITS_IN_BATCHES.search(query):
+                    raise
                 log_event(self.logger, "db.query.retry", level=logging.WARNING, backend="neo4j", op="execute_query",
                           reason="connection_lost", error_type=type(first).__name__)
                 try:
@@ -1009,6 +1015,12 @@ class Neo4jClient:
         try:
             server_ms = _server_ms(read)
             if server_ms is not None:       # a summary that gives no time notes nothing: an unknown time is not 0 ms
+                # What else the summary says about the statement, for the slow-query record.
+                from app.utils.db_query_log import note_statement_facts
+                note_statement_facts(
+                    int(server_ms), rows=len(rows), database=getattr(read, "database", None), query_type=getattr(read, "query_type", None),
+                    available_ms=getattr(read, "result_available_after", None),
+                )
                 note_server_ms(int(server_ms))
         except Exception as e:
             error_class.log_failure(logger or logging.getLogger(__name__), "graph.provider.step_failed", e, level=logging.DEBUG,

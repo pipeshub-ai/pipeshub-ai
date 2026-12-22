@@ -14,6 +14,11 @@ import {
   auditSettingsChange,
   ConfigAction,
 } from '../../configuration_manager/utils/config-audit';
+import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
+import {
+  OAUTH_APP_TOKENS_REVOKED,
+  notifyOwner,
+} from '../../notification/registry/account-events';
 
 const callerIsAdmin = (userId: unknown, orgId: unknown): Promise<boolean> =>
   isUserOrgAdmin(userId as string, orgId as string);
@@ -382,6 +387,18 @@ export class OAuthAppController {
       );
       await this.oauthTokenService.revokeAllTokensForApp(app.clientId)
       auditAppChange('update', appId, 'tokens_revoked');
+      void getOAuthAppRepository()
+        .findByClientId(app.clientId)
+        .then((record) => {
+          if (record)
+            notifyOwner(
+              OAUTH_APP_TOKENS_REVOKED,
+              orgId as string,
+              record.createdBy,
+              { subjectId: appId, name: record.name },
+            );
+        })
+        .catch(() => undefined);
 
       res.json({
         message: 'All tokens revoked successfully',
