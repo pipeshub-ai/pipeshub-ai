@@ -214,6 +214,8 @@ function stubAllRouteFactories(sandbox: sinon.SinonSandbox) {
   const dummyRouter = express.Router();
 
   sandbox.stub(healthRoutes, 'createHealthRouter').returns(dummyRouter);
+  // Its probe timer would outlive the test and call real URLs.
+  sandbox.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
   sandbox.stub(userRoutes, 'createUserRouter').returns(dummyRouter);
   sandbox.stub(userGroupRoutes, 'createUserGroupRouter').returns(dummyRouter);
   sandbox.stub(orgRoutes, 'createOrgRouter').returns(dummyRouter);
@@ -353,6 +355,8 @@ function stubAllContainers(sandbox: sinon.SinonSandbox) {
 
   for (const { cls, name } of containerClasses) {
     const c = createMockInversifyContainer();
+    // configureRoutes reads it to start the service watcher.
+    if (name === 'token') c.bind('AppConfig').toConstantValue(createMockAppConfig());
     containers[name] = c;
     sandbox.stub(cls, 'initialize').resolves(c);
   }

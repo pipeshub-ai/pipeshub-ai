@@ -7,6 +7,7 @@ import express from 'express';
 import sinon from 'sinon';
 import { Application } from '../../src/app';
 import { editionBoot } from '../../src/config';
+import * as healthRoutes from '../../src/modules/tokens_manager/routes/health.routes';
 import { internalListenerConfig } from '../../src/modules/agent-harness/transport/internal-listener';
 import { noopHarnessEdition } from '../../src/modules/agent-harness/edition';
 import { ConfigService } from '../../src/modules/tokens_manager/services/cm.service';
@@ -108,6 +109,8 @@ function servedRoutes(): string[] {
   // The edition boot's own routes need the services its initialize() starts, which this test
   // does not; the agent-harness routes this test reads are mounted by the app itself.
   singletons.stub(editionBoot, 'mountRoutes');
+  // configureRoutes starts the service watcher; its timer would outlive this test and call real URLs.
+  singletons.stub(healthRoutes, 'watchServiceOutages').returns(undefined as never);
   // Every DI container the Application reads (any field named *Container) is the stub,
   // so a container added to app.ts later needs no change here.
   const server = new Proxy(Object.create(Application.prototype) as Record<string, unknown>, {
