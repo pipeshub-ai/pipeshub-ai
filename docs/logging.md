@@ -1,7 +1,8 @@
 # Logging
 
 Goal: from the logs alone, tell **what** happened, **why**, and **with whom**. This page is the contract every logging change
-follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names.
+follows. The Python side is `backend/python/app/utils/logger.py`; Node mirrors the line shape and field names, except
+the order of the fields after ` | ` (see "Text" below).
 
 ## Configuration (Python)
 
@@ -46,8 +47,9 @@ Text (default):
 
 The `[req:…]` part appears only while a request, message or job context is bound. Fields come after ` | ` as `key=value`,
 separated by single spaces: first the line's own fields in the order they were passed, then the bound context (org, user,
-topic, message and record ids), so a reader, and an alert preview cut at a few hundred characters, sees what happened first. A field whose value is `None` is left out. A traceback follows on
-the next lines.
+topic, message and record ids), so a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+That order is Python's; Node still prints the bound identity first. A field whose value is `None` is left out. A traceback
+follows on the next lines.
 
 JSON (`LOG_FORMAT=json`): one object per line.
 
