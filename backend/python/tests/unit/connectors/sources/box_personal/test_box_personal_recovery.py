@@ -437,9 +437,12 @@ async def test_a_reindex_whose_filters_cannot_be_read_changes_nothing(
 # ---- signed in as another Box account while a sync runs ----
 
 
-def _switch_account_on(world: World, name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def _switch_account_on(
+    world: World, name: str, monkeypatch: pytest.MonkeyPatch, *, before_it_leaves: bool = False,
+) -> None:
     """At the next call of ``name`` Box stops taking the token, and the stored sign-in is another account's, whose Box
-    holds one file."""
+    holds one file. With ``before_it_leaves`` a download running beside it has already put the new token in the client
+    they share, so Box answers the call as the other account and refuses nothing."""
     answer = getattr(world.box, name)
 
     async def switched(*args: object, **kwargs: object) -> BoxResponse:
@@ -452,19 +455,29 @@ def _switch_account_on(world: World, name: str, monkeypatch: pytest.MonkeyPatch)
         for item_id in [i for i in world.box.items if i != "0"]:
             del world.box.items[item_id]
         world.box.add("other-file", "file", "other.pdf")
+        if before_it_leaves:
+            await world.connector.tokens.renew(world.box.token)
+            assert world.box.token == "other-1"
         return await answer(*args, **kwargs)
 
     monkeypatch.setattr(world.box, name, switched)
 
 
-@pytest.mark.parametrize("synced_before", [True, False], ids=["a-later-sync", "the-first-sync"])
+@pytest.mark.parametrize(
+    ("synced_before", "call", "before_it_leaves"),
+    [
+        pytest.param(True, "events_get_events", False, id="a-later-sync"),
+        pytest.param(False, "events_get_events", False, id="the-first-sync"),
+        pytest.param(False, "folders_get_folder_items", True, id="as-the-first-walk-asks-for-a-folder"),
+    ],
+)
 async def test_a_sync_stops_when_the_sign_in_becomes_another_box_account(
-    world: World, monkeypatch: pytest.MonkeyPatch, synced_before: bool,
+    world: World, monkeypatch: pytest.MonkeyPatch, synced_before: bool, call: str, before_it_leaves: bool,
 ) -> None:
     _account(world)
     if synced_before:
         await world.sync()
-    _switch_account_on(world, "events_get_events", monkeypatch)
+    _switch_account_on(world, call, monkeypatch, before_it_leaves=before_it_leaves)
     before = dict(world.store.records)
 
     with pytest.raises(AccountChangedError, match="another Box account"):
@@ -480,13 +493,14 @@ async def test_a_sync_stops_when_the_sign_in_becomes_another_box_account(
     assert [g.external_group_id for g in world.store.groups] == ["u-other"]
 
 
+@pytest.mark.parametrize("before_it_leaves", [False, True], ids=["refused-first", "as-it-asks-for-the-file"])
 async def test_a_reindex_stops_when_the_sign_in_is_now_another_box_account(
-    world: World, monkeypatch: pytest.MonkeyPatch,
+    world: World, monkeypatch: pytest.MonkeyPatch, before_it_leaves: bool,
 ) -> None:
     _account(world)
     await world.sync()
     before = dict(world.store.records)
-    _switch_account_on(world, "files_get_file_by_id", monkeypatch)
+    _switch_account_on(world, "files_get_file_by_id", monkeypatch, before_it_leaves=before_it_leaves)
 
     with pytest.raises(AccountChangedError):
         await world.connector.reindex_records([before["f1"]])

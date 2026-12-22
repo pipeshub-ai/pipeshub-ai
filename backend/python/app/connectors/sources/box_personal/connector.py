@@ -461,26 +461,30 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         the sign-in, not an expired token: ``ReconnectRequiredError``."""
         if self.data_source is None or self.tokens is None:
             raise connector_not_ready(self.display_name)
-        if name != WHO_IS_SIGNED_IN:
+        confirms = name != WHO_IS_SIGNED_IN
+        if confirms:
             await self._confirm_account()
         sent = self._sent_token()
         response: BoxResponse = await getattr(self.data_source, name)(*args, **kwargs)
-        if response.success or response.status != 401:
-            return response
-        await self.tokens.renew(sent)
-        if name != WHO_IS_SIGNED_IN:
-            await self._confirm_account()
-        response = await getattr(self.data_source, name)(*args, **kwargs)
         if not response.success and response.status == 401:
-            raise ReconnectRequiredError(SIGN_IN_AGAIN)
+            await self.tokens.renew(sent)
+            if confirms:
+                await self._confirm_account()
+            response = await getattr(self.data_source, name)(*args, **kwargs)
+            if not response.success and response.status == 401:
+                raise ReconnectRequiredError(SIGN_IN_AGAIN)
+        if confirms:
+            # The request reads the token when it leaves, which can be after a wait for the rate limit. A download or a
+            # reindex may have put another account's token in by then: its answer, or its refusal, must not be used.
+            await self._confirm_account()
         return response
 
     async def _confirm_account(self) -> None:
         """Stop the run when the token it now sends belongs to another Box account than the one it began with.
 
         The user may sign in again, as someone else, while a run is going. Read with that account, what this run knows
-        of the first one would look gone, and what the second one sees would be written in the first one's drive. Asked
-        once for each new token, before anything else is read with it."""
+        of the first one would look gone, and what the second one sees would be written in the first one's drive. Box
+        is asked once for each new token; while the token is the same this only compares it."""
         if self._run_user is None:
             return
         async with self._confirming:

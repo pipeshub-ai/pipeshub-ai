@@ -165,7 +165,15 @@ async def test_a_read_begun_before_a_renewal_does_not_put_the_old_token_back(
     """A sync loads its token while a reindex renews it: the older read must not undo the renewal."""
     await world.sign_in()
     tokens, read = world.connector.tokens, world.config.get_config
-    started, held = asyncio.Event(), asyncio.Event()
+    started, held, renewal_settled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class SaysWhenItWaits(asyncio.Lock):
+        async def acquire(self) -> bool:
+            if self.locked():
+                renewal_settled.set()
+            return await super().acquire()
+
+    tokens._lock = SaysWhenItWaits()
 
     async def slow_first_read(*args: object, **kwargs: object) -> object:
         monkeypatch.setattr(world.config, "get_config", read)
@@ -178,8 +186,8 @@ async def test_a_read_begun_before_a_renewal_does_not_put_the_old_token_back(
     load = asyncio.create_task(tokens.load())
     await started.wait()
     renewal = asyncio.create_task(tokens.renew("access-1"))
-    for _ in range(50):  # long enough for a renewal that does not wait for the read to finish first
-        await asyncio.sleep(0)
+    renewal.add_done_callback(lambda _: renewal_settled.set())
+    await renewal_settled.wait()  # it waits for the read or, were the read not to hold the lock, has finished
     held.set()
 
     await load
