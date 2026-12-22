@@ -119,7 +119,7 @@ class PgLikeGraph(FakeGraph):
         org = current_org_id()
         return next((dict(d) for o, d in self.apps if o == org and d["_key"] == key), None)
 
-    async def get_edges_to_node(self, node_id: str, edge_collection: str) -> list[dict]:
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, **_: object) -> list[dict]:
         current_org_id()
         return []
 

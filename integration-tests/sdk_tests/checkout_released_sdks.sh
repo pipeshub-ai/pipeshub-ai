@@ -23,4 +23,11 @@ for lang in "${LANGS[@]}"; do
   rm -rf "$DEST/pipeshub-sdk-$lang"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$tag" \
     "https://github.com/pipeshub-ai/pipeshub-sdk-$lang.git" "$DEST/pipeshub-sdk-$lang"
+
+  # Speakeasy writes a placeholder as the client id, and the v2.0.1 tag still has it, so its
+  # test can never sign in. Same patch generate_sdks.sh applies; a tag without it is unchanged.
+  if [ "$lang" = typescript ] && [ -d "$DEST/pipeshub-sdk-$lang/src/__tests__" ]; then
+    find "$DEST/pipeshub-sdk-$lang/src/__tests__" -name '*.ts' -exec sed -i \
+      's#clientID: "<YOUR_CLIENT_ID_HERE>",#clientID: process.env["PIPESHUB_CLIENT_ID"] ?? "value",#g' {} +
+  fi
 done

@@ -73,6 +73,8 @@ describe('outbox relay over real Redis Streams (JRN-15 itest)', function () {
       input: { query: secret, recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
     });
 
+    // Only the run's dispatch is relayed here: the turn's conversation change row is not what this test is about.
+    await OutboxEvent.deleteMany({ topic: 'conversation-changes' });
     const dispatcher = new OutboxDispatcher(producer, Logger.getInstance({ service: 'outbox-relay-itest' }));
     expect(await dispatcher.drain()).to.equal(1);
     expect((await OutboxEvent.findOne({ orderingKey: run.run.runId }).lean())?.status).to.equal('published');

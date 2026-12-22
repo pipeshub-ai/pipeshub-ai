@@ -257,9 +257,8 @@ async def backfill_symbol_unit_kind(
         return page_skipped
 
     async def save_position(org_id: str, after: str) -> None:
-        if not await config_service.set_config(
-            POSITION_KEY, {"org": org_id, "after": after, "collections": sorted(collections), "held": [list(h) for h in held[:_MAX_HELD]]},
-        ):
+        position = {"org": org_id, "after": after, "collections": sorted(collections), "held": [list(h) for h in held[:_MAX_HELD]]}
+        if not await config_service.update_config(POSITION_KEY, lambda _current: position):
             raise RuntimeError("the position of the symbol unit kind back-fill could not be saved")
 
     # The records an earlier pass could not read are tried again first, on their own: the walk below has gone past them.
