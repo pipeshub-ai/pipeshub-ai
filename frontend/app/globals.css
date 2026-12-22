@@ -2552,3 +2552,7 @@ th code {
 .rt-BaseButton.view-activity-chip:where(:hover, [aria-expanded='true']) {
   color: var(--accent-12);
 }
+
+/* Setup list: the highlight follows the pointer (and keyboard focus). */
+.setup-list-row { background: transparent; }
+.setup-list-row:hover, .setup-list-row:focus-visible { background: var(--gray-4); }

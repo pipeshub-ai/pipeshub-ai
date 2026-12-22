@@ -112,8 +112,10 @@ async def sync_team_cycles(
     connector_id: str,
     now_ms: int,
     in_scope: Callable[[WorkPeriod], bool],
+    indexing_off: bool = False,
 ) -> WorkPeriodSaveStats:
     """List the team's cycles to the end, write the changed ones and withdraw the gone ones.
+    ``indexing_off``: the connector's indexing filter leaves the team's issues out, and so these.
 
     A listing that fails raises before anything is written or withdrawn.
     """
@@ -124,7 +126,7 @@ async def sync_team_cycles(
     periods = [p for p in (cycle_period(c, now_ms) for c in cycles) if p is not None and in_scope(p)]
     stats = await save_work_periods(
         processor, periods, connector_name=connector_name, connector_id=connector_id,
-        group_external_id=team_id, group_type=team.group_type,
+        group_external_id=team_id, group_type=team.group_type, indexing_off=indexing_off,
     )
     await withdraw_unlisted_work_periods(
         processor, sync_point, cycles_sync_point_key(team_id), [p.external_id for p in periods],

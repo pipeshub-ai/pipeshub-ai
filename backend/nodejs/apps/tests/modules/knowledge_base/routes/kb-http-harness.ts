@@ -138,6 +138,14 @@ export const startKbHarness = async (): Promise<KbHarness> => {
 
   const kv = new FakeKeyValueStore()
   kv.values.set(ENDPOINTS_KEY, JSON.stringify({ storage: { endpoint: backend.url } }))
+  // Adding files needs a chosen embedding model.
+  const cm = loadConfigurationManagerConfig()
+  kv.values.set(
+    configPaths.aiModels,
+    EncryptionService.getInstance(cm.algorithm, cm.secretKey).encrypt(
+      JSON.stringify({ embedding: [{ provider: 'default' }] }),
+    ),
+  )
 
   const tokens = new AuthTokenService(JWT_SECRET, SCOPED_JWT_SECRET)
   const oauthGrants = new Map<string, { userId: string; orgId: string; scope: string }>()
