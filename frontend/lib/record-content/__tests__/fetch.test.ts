@@ -64,7 +64,13 @@ describe('fetchRecordContent', () => {
     expect(config.headers['x-request-id']).toBeTruthy();
     expect(config.headers['client-name']).toBe('pipeshub-ai');
     expect(config.headers.Authorization).toMatch(/^Bearer /);
-    expect(config.timeout).toBe(apiClient.defaults.timeout);
+  });
+
+  it('a whole record has no total time cap: only a stall fails it (fetch-progress-xhr.test.ts)', async () => {
+    const api = fakeApi({ [`GET ${STREAM}`]: { status: 200, data: new Blob(['x']) } });
+    await fetchRecordContent(args());
+    expect(apiClient.defaults.timeout).toBe(90_000);
+    expect(api.sent[0].config.timeout).toBe(0);
   });
 
   it('shows a refusal like any other apiClient call', async () => {

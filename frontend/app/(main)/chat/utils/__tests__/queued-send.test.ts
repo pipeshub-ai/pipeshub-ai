@@ -56,6 +56,7 @@ const {
   dropQueuedFor,
   editQueued,
   heldSendsOf,
+  keepHeldQuestion,
   keepHeldSends,
   queueOf,
   queueSend,
@@ -169,6 +170,22 @@ describe('the queue', () => {
     expect(queueOf(slot(slotId))[0]).not.toHaveProperty('failed');
     expect(sendNextQueued(slotId)).toBe(true);
     expect(streamed.calls.map((c) => c.query)).toEqual(['refused']);
+  });
+});
+
+describe('a question the setup card lets go of', () => {
+  it('waits first in line with its files and sources, even when the queue is full', () => {
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    for (let i = 0; i < MAX_QUEUED_SENDS; i += 1) queueSend(slotId, { query: `q ${i}` });
+
+    const attachments = [{ recordId: 'r-1' }] as never;
+    keepHeldQuestion({ slotId, question: 'held', attachments, mentionIds: ['kb-1'] });
+
+    expect(queueOf(slot(slotId))).toHaveLength(MAX_QUEUED_SENDS + 1);
+    expect(queueOf(slot(slotId))[0]).toMatchObject({ query: 'held', attachments, mentionIds: ['kb-1'] });
+    expect(queueOf(slot(slotId))[0].failed).toBeTruthy();
+    keepHeldSends('conv-1', queueOf(slot(slotId)));
+    expect(heldSendsOf('conv-1')).toHaveLength(MAX_QUEUED_SENDS + 1);
   });
 });
 

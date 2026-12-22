@@ -75,6 +75,7 @@ from app.services.graph_db.entity_index_queries import (
 )
 from app.services.messaging.record_titles import clean_record_title
 from app.services.messaging.utils import MessagingUtils
+from app.utils.error_class import log_failure
 from app.utils.loop_share import LoopShare
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -1296,8 +1297,8 @@ async def run_entity_index_rebuild_loop(
                         await pacer.pause()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                logger.exception("entity_index_rebuild: tick failed")
+            except Exception as e:
+                log_failure(logger, "entity_index_rebuild.tick_failed", e, include_error_text=False)
                 if lock is not None:
                     await lock.close()
                     lock = None

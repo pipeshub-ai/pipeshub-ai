@@ -136,7 +136,7 @@ def resolve_block_cap(requested_max: int | None) -> int:
 # "try again shortly" is not buried among ids that will never resolve.
 _UNAVAILABLE_PHRASING = {
     "not_indexed_yet": "exists, but its content is not indexed yet",
-    "content_being_prepared": "exists, and its content is being prepared — ask again shortly",
+    "content_being_prepared": "exists, and its content is being prepared — read it again a little later",
     "storage_error": "could not be read right now (storage error) — retrying may work",
     "not_available": "not available",
     "publication_answer_only": "published for answers only — use what search returned, it cannot be opened in full",
@@ -192,7 +192,9 @@ def _unavailable_note(
             block = entry.get("context") or f"Record ID: {record_id}"
             if record_id_shortener is not None:
                 block = record_id_shortener.shorten_record_ids_in_text(block)
-            note = not_indexed_note(entry.get("status"), preparing=entry.get("preparing"), name=entry.get("name"))
+            note = not_indexed_note(
+                entry.get("status"), preparing=entry.get("preparing"), name=entry.get("name"), waited=entry.get("waited"),
+            )
             described.append(f"{block}\n{note}")
             continue
         # `shorten_if_known` never mints a label for an id the model has not
@@ -214,30 +216,32 @@ def _unavailable_note(
 def _index_not_ready(
     not_available: list[str],
     reasons: dict[str, str],
-    not_indexed: dict[str, dict[str, str]],
+    not_indexed: dict[str, dict[str, Any]],
     record_id_shortener: Any = None,  # noqa: ANN401
 ) -> dict[str, Any] | None:
     """The typed ``index_not_ready`` answer when every id of a fetch that read nothing is a record the caller may
     read that is still being indexed (KN-09), or whose content this read asked indexing to prepare and that was not
-    ready in time; ``None`` otherwise. Only ids past the access check are described, so a record the caller
-    may not read never lands here (ADR-OWD-02)."""
+    ready in time (with ``waitedSeconds``, how long ago its parse was asked for); ``None`` otherwise. Only ids past
+    the access check are described, so a record the caller may not read never lands here (ADR-OWD-02). Neither is
+    a failure: a preparation can outlast many reads, and three failures in a row block the tool for the turn."""
     from app.utils.fetch_full_record import NOT_INDEXED_YET, PREPARING
     from app.utils.not_indexed import INDEX_NOT_READY, is_index_pending
 
     if not not_available:
         return None
-    records: list[dict[str, str]] = []
+    records: list[dict[str, Any]] = []
     for record_id in not_available:
-        entry = not_indexed.get(record_id)
+        entry = not_indexed.get(record_id) or {}
         reason = reasons.get(record_id)
-        if entry is None or not (
-            reason == PREPARING or (reason == NOT_INDEXED_YET and is_index_pending(entry.get("status")))
-        ):
+        if reason != PREPARING and (reason != NOT_INDEXED_YET or not is_index_pending(entry.get("status"))):
             return None
         shown = (
             record_id_shortener.shorten_if_known(record_id) if record_id_shortener is not None else record_id
         )
-        records.append({"recordId": shown, "name": entry.get("name") or "", "indexingStatus": entry["status"]})
+        records.append({
+            "recordId": shown, "name": entry.get("name") or "", "indexingStatus": entry.get("status") or "unknown",
+            **({"waitedSeconds": entry["waited"]} if "waited" in entry else {}),
+        })
     return {"status": INDEX_NOT_READY, "records": records}
 
 
@@ -1037,7 +1041,7 @@ async def _execute_fetch_record(
             result["not_available_ids"], reasons, result.get("not_indexed_records") or {}, record_id_shortener,
         )
         if pending is not None:
-            # KN-09: the records exist and may be read; they are not indexed yet. A distinct answer, not a failure.
+            # KN-09: the records exist and may be read; they are not indexed yet, or are being prepared. Not a failure.
             return ToolOutput(success=True, data=json.dumps({**pending, "message": message})), citation_ref_mapper
         # Missing, unreadable and outside the turn's scope read alike (QA27); the person sees the code's words.
         hidden = all(reasons.get(rid, UNAVAILABLE) == UNAVAILABLE for rid in result["not_available_ids"])
