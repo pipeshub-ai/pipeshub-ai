@@ -5,6 +5,7 @@ The interleaving itself, on each graph store: tests/integration/graph_db/test_re
 from __future__ import annotations
 
 import contextlib
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock
@@ -26,6 +27,7 @@ from app.connectors.core.sync.run_context import (
 from app.connectors.core.sync.sync_runner import _run_sync_alone
 from app.connectors.services.event_service import EventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.log_capture import failure_line
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -303,24 +305,21 @@ async def test_a_record_the_connector_withheld_is_not_requeued_by_the_batch_reco
     processor.reindex_existing_records.assert_awaited_once_with([left])
 
 
-async def test_a_failed_batch_logs_how_many_recovery_events_reached_the_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_failed_batch_logs_how_many_recovery_events_reached_the_broker(caplog: pytest.LogCaptureFixture) -> None:
     from app.connectors.services import event_service
 
     graph = AsyncMock(get_document=AsyncMock(return_value=IDLE))
     graph.get_records_by_status = AsyncMock(return_value=[_record("r1")])
     graph.get_typed_records_batch = AsyncMock(return_value={"r1": SimpleNamespace(id="r1", indexing_status="NOT_STARTED")})
     processor = MagicMock(reindex_existing_records=AsyncMock(return_value=[]))  # the broker refused the event
-    logged: list[dict] = []
-    monkeypatch.setattr(
-        event_service.error_class, "log_failure",
-        lambda _logger, event, _exc, **fields: logged.append({"event": event, **fields}),
-    )
     connector = SimpleNamespace(reindex_records=AsyncMock(side_effect=RuntimeError("source down")), data_entities_processor=processor)
-    with pytest.raises(event_service.ReindexBatchesFailed):
+    with caplog.at_level(logging.DEBUG), pytest.raises(event_service.ReindexBatchesFailed):
         await EventService._reindex_batches(
-            SimpleNamespace(graph_provider=graph, logger=MagicMock()), connector, "drive", "c8", "o1", None, None, 0, None, ["FAILED"],
+            SimpleNamespace(graph_provider=graph, logger=logging.getLogger("test.reindex_batch_failed")), connector,
+            "drive", "c8", "o1", None, None, 0, None, ["FAILED"],
         )
-    assert [entry["requeued"] for entry in logged if entry["event"] == "reindex.batch_failed"] == [0]
+    fields = failure_line(caplog.records, "reindex.batch_failed", "internal", logging.ERROR, "source down")
+    assert fields["requeued"] == 0
 
 
 @pytest.mark.parametrize("soft_delete", [False, True])
