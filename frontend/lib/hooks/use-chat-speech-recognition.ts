@@ -83,7 +83,11 @@ export function useChatSpeechRecognition(
 
   // While the capabilities request is still loading we default to the browser
   // hook so the mic button never locks up waiting on a backend round-trip.
-  const useServer = hasStt && !isLoading;
+  // A dictation the browser recognizer is running stays with it until it
+  // stops: the capabilities answer can arrive in the middle of one (late, or
+  // on a retry after a failed check), and switching then would leave the
+  // recognizer running with nothing showing it or reading its transcript.
+  const useServer = hasStt && !isLoading && !browser.isListening;
   const active = useServer ? server : browser;
 
   // In Electron the browser path is non-functional regardless of what
