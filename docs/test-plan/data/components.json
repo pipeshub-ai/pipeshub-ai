@@ -849,6 +849,8 @@
         "backend/nodejs/apps/tests/modules/agent-harness/org-policy-defaults.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/memory-admission.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/support/memory-admission-contract.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.ts",
+        "backend/nodejs/apps/tests/modules/agent-harness/support/memory-policy-analysis.cli.ts",
         "backend/nodejs/apps/tests/integration/agent-harness/mongo-admission.integration.test.ts",
         "backend/nodejs/apps/tests/modules/agent-harness/claim-admission.mongo.bench.ts",
         "backend/nodejs/apps/tests/modules/enterprise_search/adapters/harness-agent-access.test.ts",
@@ -2396,6 +2398,7 @@
         "backend/python/tests/unit/harness/sandbox_broker/test_bu04_*.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_c907_broker_metrics.py",
         "backend/python/tests/unit/harness/sandbox_broker/test_ops07_engine_registry.py",
+        "backend/python/tests/unit/harness/sandbox_broker/test_warm_sweep_log_level.py",
         "backend/nodejs/apps/tests/modules/agent-harness/http-sandbox-reaper.test.ts",
         "scripts/test_pf09_runtime_bench.py"
       ]

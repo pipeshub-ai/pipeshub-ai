@@ -29,6 +29,8 @@ class _Recorder:
 
     async def __call__(self, query: str, *args: object, **kwargs: object) -> object:
         params = kwargs.get("parameters") or kwargs.get("bind_vars") or (args[0] if args else {}) or {}
+        if "EXPLAIN " in query:
+            return []  # Neo4j planning a cold statement: it reads nothing, and the read itself follows
         self.calls.append((query, dict(params)))
         return self._answers.pop(0) if self._answers else []
 

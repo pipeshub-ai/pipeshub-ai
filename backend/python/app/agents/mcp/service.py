@@ -21,9 +21,18 @@ from app.agents.constants.mcp_server_constants import (
     get_mcp_credentials_prefix,
     get_mcp_instance_path,
     get_mcp_instances_prefix,
+    get_mcp_oauth_client_config_path,
     get_mcp_org_user_instances_prefix,
     get_mcp_user_instance_path,
     get_mcp_user_instances_prefix,
+)
+from app.agents.credential_target import (
+    FINGERPRINT_FIELD,
+    fingerprint,
+    judge,
+    normalise_url,
+    purge_if_refused,
+    stamp_if_unstamped,
 )
 from app.agents.mcp.models import MCPAuthMode, MCPServerConfig, MCPServerTemplate
 from app.agents.mcp.naming import (
@@ -32,11 +41,15 @@ from app.agents.mcp.naming import (
     namespace_key,
 )
 from app.agents.mcp.registry import get_mcp_registry
-from app.agents.mcp.runner_fields import runner_fields
-from app.config.configuration_service import ConfigurationService
+from app.agents.mcp.runner_fields import DECLARED_EGRESS_HOSTS, runner_fields
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.core.org_context import org_of
 from app.services.featureflag.platform_settings import is_mcp_enabled
 from app.utils.concurrency import gather_with_concurrency
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.log_redaction import redact_values
 from harness_core.refusals import HarnessRefusal
 
@@ -80,12 +93,20 @@ __all__ = [
 # ---------------------------------------------------------------------------
 
 
-class MCPInstancesUnavailable(HarnessRefusal):
+class MCPInstancesUnavailable(HarnessRefusal, ConfigStoreUnavailable):
     """The instance store could not be read: the org's MCP servers are unknown, not absent (CPD-7 FB-3). An empty
-    list here made a config-store outage look like "no MCP servers": their tools vanished from runs unannounced."""
+    list here made a config-store outage look like "no MCP servers": their tools vanished from runs unannounced.
+    A ``ConfigStoreUnavailable`` too, so a route that does not name it answers 503."""
 
     reason_code = "mcp_instances_unavailable"
     http_status = 503
+
+    def __init__(self, message: str) -> None:
+        ConfigStoreUnavailable.__init__(self, get_mcp_instances_prefix(), read=True)
+        self.message = message
+
+    def __str__(self) -> str:
+        return self.message
 
 
 SCOPE_ORG = "org"
@@ -125,15 +146,22 @@ _PREFIX_READ_CONCURRENCY = 16
 # `strict` raises a failed read instead of leaving the record out: a check that must see every
 # record (no two servers share a name) can't pass on a partial list.
 async def _load_instance_key(
-    config_service: ConfigurationService, key: str, failures: Optional[list[Exception]] = None, *, strict: bool = False,
+    config_service: ConfigurationService, key: str, failures: Optional[list[Exception]] = None, *,
+    strict: bool = False, skip_unreadable: bool = False,
 ) -> Optional[dict[str, Any]]:
     try:
-        # The service answers `default` for a failed store read unless asked to raise; only a
-        # strict read asks, so every other caller and test double keeps the plain call.
+        data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
+    except SecretUnavailable:
+        # Stored but unreadable: the list must not quietly lose the instance. Only a removal of what is readable
+        # (the owner was deleted) skips it; it deals with the unreadable keys itself.
+        if skip_unreadable:
+            logger.warning(f"Skipping the unreadable MCP instance at {key}")
+            return None
+        raise
+    except ConfigStoreUnavailable as e:
         if strict:
-            data = await config_service.get_config(key, default=None, use_cache=False, raise_on_error=True)
-        else:
-            data = await config_service.get_config(key, default=None, use_cache=False)
+            raise
+        raise MCPInstancesUnavailable("The MCP instances could not be read: the store is unavailable") from e
     except Exception as e:
         if strict:
             raise
@@ -144,20 +172,31 @@ async def _load_instance_key(
     return data if isinstance(data, dict) else None
 
 
-async def _load_prefix(config_service: ConfigurationService, prefix: str, *, strict: bool = False) -> list[dict[str, Any]]:
+async def _load_prefix(
+    config_service: ConfigurationService, prefix: str, *, strict: bool = False, skip_unreadable: bool = False,
+) -> list[dict[str, Any]]:
     """Raises ``MCPInstancesUnavailable`` when the store cannot be listed, or when it lists instances none of
-    which can be read; one unreadable record among readable ones is skipped. ``strict`` raises the store's own
-    error for either instead."""
+    which can be read; one unreadable record among readable ones is skipped. A store outage raises it
+    for a record too; a record stored but undecryptable raises as itself, unless ``skip_unreadable``. ``strict`` raises the store's own error for either
+    instead."""
     try:
         keys = await config_service.list_keys_in_directory(prefix)
+    except SecretUnavailable:
+        raise
     except Exception as e:
         if strict:
             raise
+        # An outage is never "no instances". Callers that must carry on regardless (background cleanup) catch this
+        # themselves; see app/agents/mcp/lifecycle.py and the Kafka/agent-delete handlers that log it.
         logger.error(f"Failed to list MCP instance keys under {prefix}: {e}", exc_info=True)
         raise MCPInstancesUnavailable(f"MCP instances could not be listed: {type(e).__name__}") from e
     failures: list[Exception] = []
     records = await gather_with_concurrency(
-        _PREFIX_READ_CONCURRENCY, *[_load_instance_key(config_service, key, failures, strict=strict) for key in keys],
+        _PREFIX_READ_CONCURRENCY,
+        *[
+            _load_instance_key(config_service, key, failures, strict=strict, skip_unreadable=skip_unreadable)
+            for key in keys
+        ],
     )
     loaded = [record for record in records if record is not None]
     if failures and not loaded:
@@ -166,19 +205,25 @@ async def _load_prefix(config_service: ConfigurationService, prefix: str, *, str
 
 
 async def load_org_instances(
-    config_service: ConfigurationService, org_id: str, *, strict: bool = False,
+    config_service: ConfigurationService, org_id: str, *, strict: bool = False, skip_unreadable: bool = False,
 ) -> list[dict[str, Any]]:
     """Every org-wide MCP instance of `org_id` (no secrets)."""
-    records = await _load_prefix(config_service, get_mcp_instances_prefix(), strict=strict)
+    records = await _load_prefix(
+        config_service, get_mcp_instances_prefix(), strict=strict, skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and not is_personal(r)]
 
 
 
 async def load_user_instances(
     config_service: ConfigurationService, org_id: str, user_id: str, *, strict: bool = False,
+    skip_unreadable: bool = False,
 ) -> list[dict[str, Any]]:
     """`user_id`'s own personal instances. Stored under the user, so this reads only theirs."""
-    records = await _load_prefix(config_service, get_mcp_user_instances_prefix(org_id, user_id), strict=strict)
+    records = await _load_prefix(
+        config_service, get_mcp_user_instances_prefix(org_id, user_id), strict=strict,
+        skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and is_personal(r) and _owned_by(r, user_id)]
 
 
@@ -239,10 +284,14 @@ async def popular_org_servers(
     return rows
 
 
-async def load_personal_instances_for_admin(config_service: ConfigurationService, org_id: str) -> list[dict[str, Any]]:
+async def load_personal_instances_for_admin(
+    config_service: ConfigurationService, org_id: str, *, skip_unreadable: bool = False,
+) -> list[dict[str, Any]]:
     """Every user's personal instances in `org_id`, for org-wide work: cleanup when the org goes,
     and checks that span users (an agent shared with others mustn't use one)."""
-    records = await _load_prefix(config_service, get_mcp_org_user_instances_prefix(org_id))
+    records = await _load_prefix(
+        config_service, get_mcp_org_user_instances_prefix(org_id), skip_unreadable=skip_unreadable,
+    )
     return [r for r in records if belongs_to_org(r, org_id) and is_personal(r)]
 
 
@@ -331,8 +380,7 @@ async def _load_credential(
 
     if not credentials_switch_on():
         record = await config_service.get_config(
-            get_mcp_credentials_path(instance.get("_id"), owner_id), default=None, use_cache=False,
-            **({"raise_on_error": True} if raise_on_error else {}),
+            get_mcp_credentials_path(instance.get("_id"), owner_id), default=None, use_cache=False, raise_on_error=True,
         )
         return record if isinstance(record, dict) else None
     from app.harness.credentials.legacy_records import legacy_records
@@ -340,7 +388,7 @@ async def _load_credential(
 
     try:
         return await legacy_records(config_service).load(
-            "mcp", org_of(instance) or "", instance.get("_id"), owner_id, raise_on_error=raise_on_error,
+            "mcp", org_of(instance) or "", instance.get("_id"), owner_id, raise_on_error=True,
         )
     except CredentialRevoked:
         return None
@@ -363,13 +411,15 @@ async def resolve_effective_user_auth(
     user_id: str,
     config_service: ConfigurationService,
     *,
+    settle: bool = True,
     raise_on_error: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Resolve which credential record actually backs `instance` for `user_id`.
 
     A shared credential saved before it had its own slot is read where it is, at the creator's
     path. A read never moves it: a move racing an admin disconnect could write it back after the
-    disconnect answered success, and the store has no compare-and-set to fence that write.
+    disconnect answered success. `settle=False` also writes no target stamp or purge, for a check
+    that must not write.
 
     - authMode == none: no record needed; returns {} (trivially authenticated).
     - otherwise the record of `credential_owner_id` — the creator's for a shared admin
@@ -381,10 +431,129 @@ async def resolve_effective_user_auth(
 
     owner_id = credential_owner_id(instance, user_id)
     record = await _load_credential(instance, owner_id, config_service, raise_on_error=raise_on_error)
-    if isinstance(record, dict):
+    if not isinstance(record, dict) and owner_id == SHARED_CREDENTIAL_OWNER:
+        record = await legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
+    if not isinstance(record, dict):
+        return None
+    path = get_mcp_credentials_path(instance.get("_id"), owner_id)
+    return await _credential_for_current_target(instance, record, path, config_service, settle=settle)
+
+
+def effective_connection(instance: dict[str, Any], registry: Optional[Any] = None) -> dict[str, Any]:  # noqa: ANN401
+    """Everything that decides where a credential of `instance` goes, as the runtime connects: a catalog server takes its
+    launch and OAuth settings from its template, except the URL an administrator supplies (``url_editable``); any other
+    instance, and a catalog server whose template is gone, from its own record. The stored copy of a template's fields can
+    trail a release, so it does not count when the template decides."""
+    type_id = instance.get("typeId")
+    if instance.get("isCustom") or not type_id:
+        template = None
+    else:
+        template = registry.get_template(type_id) if registry is not None else catalog_template(type_id)
+    if template is None:
+        return {field: instance.get(field) for field in _CONNECTION_FIELDS}
+    fields = template_connection_fields(template)
+    if template.url_editable is True:
+        fields["url"] = instance.get("url")
+    return {**fields, "authMode": instance.get("authMode")}
+
+
+# The runner hands a STDIO server's secrets to every host it may reach, so a new declared host is a new target too.
+_CONNECTION_FIELDS = (
+    "transport", "url", "command", "args", "authMode", "tokenUrl", "authorizationUrl", DECLARED_EGRESS_HOSTS,
+)
+_URL_FIELDS = ("url", "tokenUrl", "authorizationUrl")
+
+
+def connection_target(instance: dict[str, Any], registry: Optional[Any] = None) -> list[Any]:  # noqa: ANN401
+    """What the credentials of `instance` are tied to, in a form that compares equal when the target is the same: the
+    effective server URL, the token and authorization URLs, the transport, the launch command and the auth mode, whatever
+    their source (template or administrator). Never the template's identity alone."""
+    connection = effective_connection(instance, registry)
+    return [normalise_url(connection.get(f)) if f in _URL_FIELDS else (connection.get(f) or None) for f in _CONNECTION_FIELDS]
+
+
+async def static_oauth_client_id(config_service: ConfigurationService, instance_id: Optional[str]) -> Optional[str]:
+    """The client ID of the OAuth app an administrator configured for the instance, if any."""
+    if not instance_id:
+        return None
+    config = await config_service.get_config(get_mcp_oauth_client_config_path(instance_id), default=None, use_cache=False)
+    if not isinstance(config, dict) or not config.get("clientId"):
+        # An inherited instance has its OAuth app with the org that owns it.
+        from app.edition_config import resolve_instance_owner_config_service
+
+        owner_svc = await resolve_instance_owner_config_service(instance_id, config_service)
+        if owner_svc is not None and owner_svc is not config_service:
+            config = await owner_svc.get_config(get_mcp_oauth_client_config_path(instance_id), default=None, use_cache=False)
+    client_id = config.get("clientId") if isinstance(config, dict) else None
+    return client_id if isinstance(client_id, str) and client_id else None
+
+
+async def current_target_fingerprint(instance: dict[str, Any], config_service: ConfigurationService) -> str:
+    """The fingerprint to stamp on a credential saved now, and to compare a stored one with: the connection target, plus
+    the OAuth client for an OAuth server."""
+    client = await static_oauth_client_id(config_service, instance.get("_id")) if instance.get("authMode") == MCPAuthMode.OAUTH.value else None
+    return fingerprint(connection_target(instance), client)
+
+
+async def credential_verdict(
+    instance: dict[str, Any], record: dict[str, Any], config_service: ConfigurationService,
+) -> tuple[str, str]:
+    """``("match" | "adopt" | "refuse", the instance's current fingerprint)`` for a stored credential record."""
+    current = await current_target_fingerprint(instance, config_service)
+    verdict = judge(
+        record.get(FINGERPRINT_FIELD), current,
+        target_changed_at=instance.get("targetChangedAt"),
+        credential_obtained_at=_obtained_at(record),
+    )
+    return verdict, current
+
+
+UNKNOWN = object()  # `instance_record`: the credential does not say which org it is in, so its instance cannot be found
+
+
+async def instance_record(
+    instance_id: str, owner_id: str, org_id: Optional[str], config_service: ConfigurationService,
+) -> Optional[dict[str, Any]] | object:
+    """The stored instance a credential of `owner_id` belongs to, read directly (no scan): the org instance, else the
+    owner's own personal one under `org_id`. None when it does not exist; ``UNKNOWN`` when it is not an org instance and
+    `org_id` (the credential's, else the caller's) is not known, so a personal one cannot be looked for."""
+    data = await config_service.get_config(get_mcp_instance_path(instance_id), default=None, use_cache=False)
+    if isinstance(data, dict):
+        return data
+    if not org_id:
+        return UNKNOWN
+    personal = await config_service.get_config(
+        get_mcp_user_instance_path(org_id, owner_id, instance_id), default=None, use_cache=False,
+    )
+    return personal if isinstance(personal, dict) else None
+
+
+def _obtained_at(record: dict[str, Any]) -> Optional[int]:
+    """When the credential was obtained: ``connectedAt``, set by a sign-in and moved by no refresh. ``updatedAt`` is not it:
+    a refresh, a strike or a de-authentication writes it too."""
+    connected = record.get("connectedAt")
+    return connected if isinstance(connected, int) and not isinstance(connected, bool) else None
+
+
+async def _credential_for_current_target(
+    instance: dict[str, Any], record: dict[str, Any], path: str, config_service: ConfigurationService, *, settle: bool = True,
+) -> Optional[dict[str, Any]]:
+    """`record`, unless it was obtained for another target than the instance's current one: then None (as if absent).
+    ``settle=False`` writes nothing. With CONTROL_PLANE_CREDENTIALS on nothing is stamped or purged either: the record is
+    a binding's, and writing the old path would only make the binding's copy look stale."""
+    from app.harness.credentials.read_through import credentials_switch_on
+
+    settle = settle and not credentials_switch_on()
+    verdict, current = await credential_verdict(instance, record, config_service)
+    if verdict == "match":
         return record
-    if owner_id == SHARED_CREDENTIAL_OWNER:
-        return await legacy_shared_credential(instance, config_service, raise_on_error=raise_on_error)
+    if verdict == "adopt":
+        if settle:
+            await stamp_if_unstamped(config_service, path, current)
+        return record
+    logger.warning(f"MCP instance {instance.get('_id')}: a stored credential was obtained for another target and is not used")
+    if settle:
+        await purge_if_refused(config_service, path, current)
     return None
 
 
@@ -530,7 +699,7 @@ async def get_authenticated_mcp_servers(
             return []
         try:
             instances = await load_visible_instances(config_service, org_id, owner_id)
-        except MCPInstancesUnavailable:
+        except (SecretUnavailable, ConfigStoreUnavailable, MCPInstancesUnavailable):
             raise
         except Exception as e:
             logger.error(f"Failed to load MCP instances: {e}", exc_info=True)
@@ -541,6 +710,8 @@ async def get_authenticated_mcp_servers(
     async def _auth_for(instance: dict[str, Any]) -> Optional[dict[str, Any]]:
         try:
             return await resolve_effective_user_auth(instance, owner_id, config_service)
+        except (SecretUnavailable, ConfigStoreUnavailable):
+            raise  # an unreadable or unreachable store is not "not authenticated"
         except Exception as e:
             logger.warning(f"Failed to resolve MCP auth for instance {instance.get('_id')}: {e}")
             return None

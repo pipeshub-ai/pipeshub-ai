@@ -122,8 +122,8 @@ vi.mock('@/chat/utils/fetch-models-for-context', () => ({
 }));
 
 vi.mock('@/app/components/file-preview', () => ({
-  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string }; onClose: () => void }) => (
-    <aside aria-label="Preview panel">
+  FilePreviewInlinePanel: ({ file, onClose }: { file: { name: string; rangeSource?: unknown }; onClose: () => void }) => (
+    <aside aria-label="Preview panel" data-range-read={file.rangeSource ? 'yes' : 'no'}>
       {file.name}
       <button type="button" onClick={onClose}>Close preview</button>
     </aside>
@@ -181,6 +181,22 @@ vi.mock('@/chat/project-api', () => ({
 }));
 vi.mock('@/chat/hooks/use-project-scope-hydration', () => ({ useProjectScopeHydration: () => {} }));
 vi.mock('@/chat/hooks/use-hydrate-unread-conversations', () => ({ useHydrateUnreadConversations: () => {} }));
+
+// The setup chat has its own tests; here only where the page puts it.
+let setupChatVisible = false;
+vi.mock('../setup-chat/use-setup-chat', () => ({
+  useSetupChat: () => ({
+    visible: setupChatVisible,
+    current: 'model',
+    lines: [],
+    mailDone: false,
+    close: vi.fn(),
+    skip: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+vi.mock('../setup-chat/setup-conversation', () => ({ SetupConversation: () => <div>Setup conversation</div> }));
+vi.mock('../setup-chat/setup-step-card', () => ({ SetupStepCard: () => <div>Setup step card</div> }));
 
 const toastError = vi.fn();
 vi.mock('@/lib/store/toast-store', () => ({
@@ -320,6 +336,7 @@ beforeEach(() => {
   useServicesHealthStore.setState({ apiServerReachable: true });
   demoDataActive = false;
   demoDataStatus = null;
+  setupChatVisible = false;
   window.history.replaceState(null, '', '/chat/');
   fetchConversations.mockResolvedValue({ conversations: [], pagination: PAGINATION });
   fetchModelsForContext.mockResolvedValue(undefined);
@@ -360,6 +377,43 @@ describe('Chat page — new chat', () => {
     expect(screen.getByText('Hey, Asha Rao 👋')).toBeTruthy();
     expect(screen.getByText('What do you want to explore today?')).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a workspace still being set up shows the setup chat in place of the greeting, its question above the composer', () => {
+    setupChatVisible = true;
+    renderPage();
+    expect(screen.getByText('Setup conversation')).toBeTruthy();
+    expect(screen.getByText('Setup step card')).toBeTruthy();
+    expect(screen.queryByText('What do you want to explore today?')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Message composer' })).toBeTruthy();
+  });
+
+  it('a project chat keeps its own new-chat view, without the setup chat', () => {
+    setupChatVisible = true;
+    useFeatureFlagsStore.setState({ flags: { ENABLE_PROJECTS: true } } as never);
+    renderPage('projectId=p1');
+    expect(screen.queryByText('Setup conversation')).toBeNull();
+    expect(screen.queryByText('Setup step card')).toBeNull();
+  });
+
+  it('tells a member what they can ask on their first new chat only; an admin never gets that line', () => {
+    const member = (text: string) => text.startsWith('Ask about your team\'s docs, tickets and conversations.');
+    const base = { firstName: 'Sam', lastName: null, fullName: 'Sam', email: 'sam@acme.test', avatarUrl: null, hasLoggedIn: true };
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:member-1');
+    useUserStore.setState({ profile: { ...base, userId: 'member-1', isAdmin: false } });
+    renderPage();
+    expect(screen.getByText(member)).toBeTruthy();
+    cleanup();
+
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    cleanup();
+
+    window.localStorage.removeItem('pipeshub:member-welcome:seen:admin-1');
+    useUserStore.setState({ profile: { ...base, userId: 'admin-1', isAdmin: true } });
+    renderPage();
+    expect(screen.queryByText(member)).toBeNull();
+    expect(window.localStorage.getItem('pipeshub:member-welcome:seen:admin-1')).toBeNull();
   });
 
   it('falls back to the email name, then to a neutral greeting', () => {
@@ -1836,7 +1890,44 @@ describe('Chat page — projects and previews', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
     // It slides out before it goes.
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).textContent).toContain('handbook.pdf');
     await waitFor(() => expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull());
+  });
+
+  it('a Close in fullscreen right after leaving the docked pane does not mount the docked viewer again', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // Inside the docked pane's slide-out: the Close has destroyed the range source the docked viewer would read.
+    act(() => useChatStore.getState().clearPreview());
+
+    expect(screen.queryByLabelText('Fullscreen preview')).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
+  });
+
+  it('moving a range-read file to fullscreen leaves one viewer: the docked panel goes in the same render', () => {
+    renderPage();
+    const rangeSource = { length: 1, destroy: vi.fn() };
+    act(() =>
+      useChatStore.setState({
+        previewFile: { id: 'f1', name: 'big.pdf', url: '', type: 'application/pdf', size: 1, rangeSource },
+        previewMode: 'sidebar',
+      } as Partial<ReturnType<typeof useChatStore.getState>>),
+    );
+    expect(screen.getByRole('complementary', { name: 'Preview panel' }).getAttribute('data-range-read')).toBe('yes');
+
+    act(() => useChatStore.getState().setPreviewMode('fullscreen'));
+
+    // No waiting for the slide-out: two viewers would share the file's one byte-range connection.
+    expect(screen.getByLabelText('Fullscreen preview').textContent).toBe('big.pdf');
+    expect(screen.queryByRole('complementary', { name: 'Preview panel' })).toBeNull();
   });
 
   it('shows the fullscreen preview when asked for it', () => {

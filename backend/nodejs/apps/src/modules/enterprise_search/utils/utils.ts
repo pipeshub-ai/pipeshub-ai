@@ -88,6 +88,7 @@ import { Response } from 'express';
 import { AccessView } from '../services/conversation/domain/types';
 import {
   conversationExtensions,
+  extensionRelays,
   PreviousToolResult,
   viewMessages,
 } from '../services/conversation/conversation-extensions';
@@ -3644,9 +3645,7 @@ const regenerationRelays = new WeakMap<Response, StreamRelay>();
 const regenerationRelayFor = (res: Response): StreamRelay => {
   let relay = regenerationRelays.get(res);
   if (!relay) {
-    relay = new StreamRelay(
-      (name) => conversationExtensions().turns.toolCardFor(name) !== undefined,
-    );
+    relay = new StreamRelay(extensionRelays);
     regenerationRelays.set(res, relay);
   }
   return relay;
