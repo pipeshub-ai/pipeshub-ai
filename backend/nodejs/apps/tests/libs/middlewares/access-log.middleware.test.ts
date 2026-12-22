@@ -334,6 +334,9 @@ describe('matchedBaseUrl: the mount of the matched route', () => {
       res.json({ ok: true })
     })
     router.get('/fail', (_req, _res, next) => next(new Error('down')))
+    router.use('/refused', (_req, res) => {
+      res.status(401).end()
+    })
     app.use('/api/v1/things', router)
     app.use((err: unknown, _req: Request, res: express.Response, next: express.NextFunction) => {
       if (res.headersSent) next(err)
@@ -358,7 +361,18 @@ describe('matchedBaseUrl: the mount of the matched route', () => {
     expect((await mountsAfter(true, '/api/v1/things/ok')).matched).to.equal('/api/v1/things')
   })
 
-  it('falls back to req.baseUrl when no route matched or nothing recorded one', async () => {
+  it('falls back to req.baseUrl inside a mount when no route matched or nothing recorded one', async () => {
+    expect(await mountsAfter(true, '/api/v1/things/refused')).to.deep.equal({
+      express: '/api/v1/things/refused',
+      matched: '/api/v1/things/refused',
+    })
+    expect(await mountsAfter(false, '/api/v1/things/ok')).to.deep.equal({
+      express: '/api/v1/things',
+      matched: '/api/v1/things',
+    })
+  })
+
+  it('falls back to req.baseUrl at the root too', async () => {
     for (const [tracked, path] of [[true, '/nowhere'], [false, '/api/v1/things/fail']] as const) {
       const mounts = await mountsAfter(tracked, path)
       expect(mounts.matched).to.equal(mounts.express)
