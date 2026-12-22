@@ -530,7 +530,11 @@ describe('Redis Streams Service', () => {
         mockRedis.xadd.rejects(new Error('xadd error'));
         const result = await producer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.warn.calledWithMatch('Redis Streams producer health check failed')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Redis Streams producer health check failed',
+          ),
+        ).to.be.true;
       });
     });
   });
@@ -1108,6 +1112,28 @@ describe('Redis Streams Service', () => {
         expect(mockRedis.xack.calledOnce).to.be.true;
       });
 
+      it('pending entries the retention trimmed are one ERROR with their count', async () => {
+        mockRedis.xautoclaim
+          .onFirstCall()
+          .resolves(['0-0', [], ['1-0', '2-0']]);
+        mockRedis.xreadgroup.callsFake(async () => {
+          consumer.running = false;
+          return null;
+        });
+
+        await consumer.consume(sinon.stub().resolves());
+        await consumer.consumeLoopPromise;
+
+        const trimmed = mockLogger.error.withArgs(
+          'Pending messages were trimmed before they were handled',
+        );
+        expect(trimmed.callCount).to.equal(1);
+        expect(trimmed.firstCall.args[1]).to.include({
+          stream: 'test-stream',
+          count: 2,
+        });
+      });
+
       it('a recovered entry that fails again is a WARNING with its delivery number, and the drain continues', async () => {
         mockRedis.xpending.resolves([['1-0', 'consumer', 60_000, 2]]);
         mockRedis.xautoclaim
@@ -1129,7 +1155,11 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.warn.calledWithMatch('Error recovering pending message', { attempt: 2 })).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch('Error recovering pending message', {
+            attempt: 2,
+          }),
+        ).to.be.true;
         expect(mockLogger.error.called).to.be.false;
       });
 
@@ -1305,7 +1335,12 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.warn.calledWithMatch('Error processing Redis stream message', { attempt: 1 })).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Error processing Redis stream message',
+            { attempt: 1 },
+          ),
+        ).to.be.true;
         expect(mockLogger.error.called).to.be.false;
       });
 
@@ -1339,7 +1374,11 @@ describe('Redis Streams Service', () => {
         await consumer.consume(handler);
         await consumer.consumeLoopPromise;
 
-        expect(mockLogger.warn.calledWithMatch('Error in Redis Streams consume loop')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Error in Redis Streams consume loop',
+          ),
+        ).to.be.true;
         expect(mockLogger.error.called).to.be.false;
       });
 
@@ -1380,7 +1419,11 @@ describe('Redis Streams Service', () => {
         mockRedis.ping.rejects(new Error('ping failed'));
         const result = await consumer.healthCheck();
         expect(result).to.be.false;
-        expect(mockLogger.warn.calledWithMatch('Redis Streams consumer health check failed')).to.be.true;
+        expect(
+          mockLogger.warn.calledWithMatch(
+            'Redis Streams consumer health check failed',
+          ),
+        ).to.be.true;
       });
     });
   });

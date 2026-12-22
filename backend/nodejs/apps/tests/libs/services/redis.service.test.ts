@@ -159,12 +159,15 @@ describe('RedisService', () => {
       try {
         mockClient.emit('error', new Error('redis error'));
         expect(service.isConnected()).to.be.false;
-        expect(mockLogger.warn.calledWithMatch('Redis client error')).to.be.true;
+        expect(mockLogger.warn.calledWithMatch('Redis client error')).to.be
+          .true;
         for (let s = 2; s <= 40; s += 2) {
           clock.tick(2_000);
           mockClient.emit('error', new Error('redis error'));
         }
-        expect(mockLogger.error.withArgs('Redis client error').callCount).to.equal(1);
+        expect(
+          mockLogger.error.withArgs('Redis client error').callCount,
+        ).to.equal(1);
       } finally {
         clock.restore();
       }

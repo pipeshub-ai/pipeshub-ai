@@ -35,7 +35,7 @@ import {
 } from '../repositories/errors';
 import { mongoStoreMoving, untilMongoWritable } from '../repositories/fence';
 import { spawnDetached } from '../context/orgContext';
-import { OutageLevel } from '../utils/outage-level';
+import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../utils/outage-level';
 import {
   announcePublished,
   announceUnparseable,
@@ -108,7 +108,9 @@ export abstract class BaseKafkaProducerConnection
   implements IKafkaProducer, IMessageProducer
 {
   protected producer: Producer;
-  private readonly healthOutage = new OutageLevel();
+  private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
 
   constructor(@unmanaged() config: KafkaConfig, @unmanaged() logger: Logger) {
     super(config, logger);
@@ -252,7 +254,11 @@ export abstract class BaseKafkaConsumerConnection
 {
   protected consumer: Consumer;
   private readonly groupId: string;
-  private readonly healthOutage = new OutageLevel();
+  private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
+  // A partition whose message keeps coming back failed: retried with no give-up, so it alerts once it has lasted.
+  private readonly stuckPartitions = new Map<string, OutageLevel>();
 
   constructor(@unmanaged() config: KafkaConfig, @unmanaged() logger: Logger) {
     super(config, logger);
@@ -398,8 +404,12 @@ export abstract class BaseKafkaConsumerConnection
                 (manualCommit &&
                   handling &&
                   !(error instanceof EnvelopeRejected));
-              // Delivered again: a WARNING. Skipped: nothing else records the message, so an ERROR.
-              this.logger[again ? 'warn' : 'error'](
+              // Delivered again: a WARNING, and one ERROR once the partition has been stuck on failures for 30 s (KafkaJS
+              // retries it with no give-up). Skipped: nothing else records the message, so an ERROR.
+              const stuck = again
+                ? this.stuckPartition(topic, partition)
+                : undefined;
+              this.logger[stuck ? stuck.failed() : 'error'](
                 'Error processing message',
                 {
                   topic,
@@ -407,10 +417,12 @@ export abstract class BaseKafkaConsumerConnection
                   offset: message.offset,
                   messageKey: message.key?.toString(),
                   error: (error as Error).message,
+                  ...(stuck && { stuck_ms: stuck.downMs() }),
                 },
               );
               if (again) throw error;
             }
+            this.stuckPartitions.delete(`${topic}:${partition}`);
             if (manualCommit) {
               await this.consumer.commitOffsets([
                 {
@@ -428,6 +440,16 @@ export abstract class BaseKafkaConsumerConnection
         details: (error as Error).message,
       });
     }
+  }
+
+  private stuckPartition(topic: string, partition: number): OutageLevel {
+    const key = `${topic}:${partition}`;
+    let stuck = this.stuckPartitions.get(key);
+    if (!stuck) {
+      stuck = new OutageLevel(OUTAGE_ERROR_AFTER_MS, { seesRecovery: true });
+      this.stuckPartitions.set(key, stuck);
+    }
+    return stuck;
   }
 
   pause(topics: string[]): void {

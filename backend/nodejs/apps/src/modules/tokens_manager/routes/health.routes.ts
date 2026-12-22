@@ -10,6 +10,7 @@ import { TokenEventProducer } from '../services/token-event.producer';
 import { Logger }  from '../../../libs/services/logger.service';
 import { classifyError } from '../../../libs/utils/error-class';
 import { OutageLevel } from '../../../libs/utils/outage-level';
+import { SERVING_STATUSES } from './health-ready.route';
 import { safeCause } from '../../../libs/errors/backend-error';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import axios from 'axios';
@@ -135,7 +136,7 @@ const downAlerter = () => {
       if (!ALERTING_SERVICES.has(service)) continue;
       let outage = outages.get(service);
       if (!outage) {
-        outage = new OutageLevel(SERVICE_DOWN_ALERT_MS);
+        outage = new OutageLevel(SERVICE_DOWN_ALERT_MS, { seesRecovery: true });
         outages.set(service, outage);
       }
       if (state === 'healthy') outage.recovered();
@@ -177,9 +178,14 @@ export function watchServiceOutages(
           const res = await axios.get(url, {
             timeout: SERVICE_HEALTH_TIMEOUT_MS,
           });
+          // Serving as readiness counts it: a connector service still syncing answers 200 `degraded`.
+          const status: unknown = res.data?.status;
           return [
             service,
-            res.status === 200 && res.data?.status === 'healthy'
+            res.status >= 200 &&
+            res.status < 300 &&
+            typeof status === 'string' &&
+            SERVING_STATUSES.includes(status)
               ? 'healthy'
               : 'unhealthy',
           ] as const;

@@ -22,7 +22,7 @@ import {
 } from '../types/messaging.types';
 import { REQUIRED_TOPICS } from './kafka-admin.service';
 import { laneCount } from '../utils/lane.utils';
-import { OutageLevel } from '../utils/outage-level';
+import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../utils/outage-level';
 import {
   contextFromEnvelope,
   injectEnvelope,
@@ -195,7 +195,9 @@ export abstract class BaseRedisStreamsProducerConnection
   protected maxLen: number | undefined;
   /** The connect under way, which every other caller waits for: a client refuses a second one meanwhile. */
   private connecting: Promise<void> | undefined;
-  private readonly outage = new OutageLevel();
+  private readonly outage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
 
   constructor(
     @unmanaged() protected readonly config: RedisBrokerConfig,
@@ -429,8 +431,12 @@ export abstract class BaseRedisStreamsConsumerConnection
   private readonly maxDeliveries: number;
   private reclaimedAt = 0;
   protected readonly planner: StreamReadPlanner;
-  protected readonly outage = new OutageLevel();
-  private readonly healthOutage = new OutageLevel();
+  protected readonly outage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
+  private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
   private consumeLoopPromise: Promise<void> | null = null;
 
   constructor(
@@ -649,6 +655,19 @@ export abstract class BaseRedisStreamsConsumerConnection
           // ioredis returns [nextStartId, [[id, fields], ...], deletedIds]
           const nextId = result[0] as string;
           const claimed = result[1] as RedisStreamEntry[];
+          // Pending entries the stream's retention trimmed: delivered, never acknowledged, now gone. Nothing will set
+          // them aside, so this is their one ERROR.
+          const trimmed = (result[2] as string[] | undefined)?.length ?? 0;
+          if (trimmed > 0) {
+            this.logger.error(
+              'Pending messages were trimmed before they were handled',
+              {
+                stream: topic,
+                group: this.groupId,
+                count: trimmed,
+              },
+            );
+          }
 
           // XAUTOCLAIM scans at most COUNT*10 pending entries per call, so an
           // empty page with a live cursor can still have stale entries past it.

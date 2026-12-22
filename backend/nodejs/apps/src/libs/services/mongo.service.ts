@@ -9,7 +9,7 @@ import {
 import { ConnectionError } from '../errors/database.errors';
 import { BadRequestError, InternalServerError } from '../errors/http.errors';
 import { Logger } from './logger.service';
-import { OutageLevel } from '../utils/outage-level';
+import { OUTAGE_ERROR_AFTER_MS, OutageLevel } from '../utils/outage-level';
 import { emitPlatformEvent } from '../platform-events';
 
 const logger = Logger.getInstance({
@@ -69,7 +69,9 @@ export function configureMongoose(): void {
 export class MongoService {
   private connection: Connection | null = null;
   private isInitialized: boolean = false;
-  private readonly healthOutage = new OutageLevel();
+  private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
+    seesRecovery: true,
+  });
 
   constructor(private config: MongooseConfig) {
     configureMongoose();
