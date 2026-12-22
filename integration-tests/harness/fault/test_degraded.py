@@ -185,7 +185,13 @@ def test_ix_dd_3b_run_ready_degrades_to_polling_while_redis_is_down(rig: Rig) ->
     failed = [r for r in node_events(rig, "run_ready.publish_failed") if run.run_id in r.text]
     assert failed, "Node did not log the notice it could not publish"
     claimed = [r for r in worker_events(run, "slots.claimed") if run.run_id in r.text]
-    assert claimed and "via=poll" in claimed[0].text, [c.text for c in claimed]
+    assert claimed, "the worker never claimed the run"
+    # With the Redis broker the dispatch hint travels on Redis Streams, so with Redis down only the poll can find the run.
+    # The Kafka broker's hint does not touch Redis: it reaches a worker whose consumer has joined its group as fast as
+    # it does with Redis up, and whether the hint or the poll claims first is a race the test cannot pin (a worker that
+    # starts its consumer before the outage always has it joined by the admission). Either way it is not run_ready.
+    expected = ("via=poll",) if rig.broker == "redis" else ("via=poll", "via=hint")
+    assert any(via in claimed[0].text for via in expected), [c.text for c in claimed]
 
 
 def worker_events_at(run_dir: Path, event: str, mark: int = 0) -> list[stack.LogRecord]:

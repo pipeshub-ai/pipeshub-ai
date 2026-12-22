@@ -204,6 +204,36 @@ async def test_a_service_agent_uses_its_own_connections_and_knowledge_identity(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("agent", "reader"),
+    [
+        pytest.param({"isServiceAccount": True, "createdBy": "creator-key"}, "creator-1", id="unbound"),
+        pytest.param({"isServiceAccount": True, "createdBy": "creator-key", "serviceAccountUserId": "svc-1"},
+                     "svc-1", id="bound"),
+    ],
+)
+async def test_a_service_agent_run_searches_as_its_identity_with_self_the_person(
+    agent: dict[str, Any], reader: str
+) -> None:
+    """A durable service-agent run: its knowledge search runs as the agent's identity, and ``self`` in the turn's
+    people filter is the person whose token started the run."""
+    from app.agents.actions.knowledge_graph.ops.search import execute_search
+
+    services = w.Services(agent_doc(**agent))
+    _people(services)
+    state = await _built_state(services)
+    retrieval = AsyncMock()
+    retrieval.search_with_filters = AsyncMock(return_value={"status_code": 200, "searchResults": [], "virtual_to_record_map": {}})
+    state = {**state, "retrieval_service": retrieval, "graph_provider": AsyncMock(), "config_service": MagicMock(),
+             "filters": {**(state.get("filters") or {}), "people": [{"roles": ["author"], "self": True}]}}
+    with patch("app.agents.actions.knowledge_graph.ops.search.run_pattern_match_with_llm_grep"):
+        await execute_search(state, "my notes")
+    kwargs = retrieval.search_with_filters.await_args.kwargs
+    assert kwargs["user_id"] == reader
+    assert kwargs["people_self_user_id"] == w.ACTOR
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("agent", "people"),
     [
         pytest.param({"isServiceAccount": True, "createdBy": "creator-key"},

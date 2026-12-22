@@ -33,6 +33,7 @@ class AccessGraph(InMemoryGraph):
     def __init__(self, *, fallback: str | None = None) -> None:
         super().__init__()
         self.fallback = fallback
+        self.add_apps("c-ok", "kb-ok")
 
     async def get_accessible_containers(self, user_id: str, org_id: str, **_: object) -> AccessibleContainers:
         self._enter("get_accessible_containers", user_id, org_id)

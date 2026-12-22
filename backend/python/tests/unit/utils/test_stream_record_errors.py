@@ -667,6 +667,15 @@ class TestOutageStatusFor:
     def test_no_cause(self) -> None:
         assert outage_status_for(self._wrapped(None)) is None
 
+    def test_a_refused_host_is_not_an_outage(self) -> None:
+        """A personal database connector pointed at a private host: the client wraps the guard's
+        refusal in a ConnectionError, which read as an outage (502, then a 500 "try again")."""
+        from app.utils.url_fetcher import HostCheckError
+
+        connect = ConnectionError("Failed to connect to PostgreSQL")
+        connect.__cause__ = HostCheckError("10.0.0.5 is not a public server address.")
+        assert outage_status_for(self._wrapped(connect)) is None
+
     def test_only_the_explicit_cause_counts(self) -> None:
         error = self._wrapped(None)
         error.__context__ = _httpx_status(503)

@@ -10,7 +10,8 @@ It removes:
 
 The status of a connector comes from ``live_app_status`` (a graph read with ``raise_on_error``): None means gone, an
 exception means unknown, and unknown connectors are skipped whole. ``EBUSY``/``ENOTEMPTY`` on removal is a retry on
-the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts).
+the next run, never an error. It never touches ``content.git``'s packs for a live connector (the content part evicts), nor a
+live connector's ``history.git`` (the commit-date backfill removes it once it is no longer needed).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from typing import TYPE_CHECKING, Final, Protocol
 from urllib.parse import unquote
 
 from app.connectors.core.base.content_cache import layout
+from app.connectors.core.base.content_cache.access import CacheAccess
 from app.connectors.core.base.content_cache.lifecycle import APP_STATUS_DELETING
 from app.connectors.core.base.content_cache.owner import (
     HeartbeatWatcher,
@@ -36,6 +38,7 @@ from app.connectors.core.base.content_cache.owner import (
     owner_gone_here,
     read_owner,
 )
+from app.connectors.core.base.content_cache.source_choice import ledger_root
 from app.connectors.core.base.content_cache.tombstone import Tombstones
 
 if TYPE_CHECKING:
@@ -49,8 +52,9 @@ logger = logging.getLogger(__name__)
 UNOWNED_GRACE_S: Final = 300.0
 STALE_TOMBSTONE_GRACE_S: Final = 300.0
 GONE_TOMBSTONE_TTL_S: Final = 7 * 86400.0
-# Part 3's owed-calls ledger: ``<root>/<account>/<org>/<connector>/<repo>``, each segment percent-encoded.
-OWED_ROOT: Final = "/services/connectors/github/owed"
+# Part 3's owed-calls ledger: ``<root>/<account>/<org>/<connector>/<repo>``, each segment percent-encoded. One root per
+# connector type (``source_choice.ledger_root``); this is GitHub's.
+OWED_ROOT: Final = ledger_root("github")
 _RETRY: Final = {errno.EBUSY, errno.ENOTEMPTY, errno.EACCES, errno.ESTALE}
 
 
@@ -82,8 +86,17 @@ class Sweeper:
         watcher: HeartbeatWatcher | None = None,
         owed: OwedKeys | None = None,
         idle_repo_s: float | None = None,
+        own: tuple[str, str] | None = None,
+        connector_type: str = "github",
     ) -> None:
-        self.idle_repo_s = idle_repo_s  # a repository's cache untouched for longer than this is removed (None: never by age)
+        """``idle_repo_s``: a repository's cache untouched for longer than this is removed (None: never by age). It is the
+        age of ``own`` (the (org, connector) this sweeper runs for): any other connector's directory is judged by the age
+        its own owner wrote in it (``layout.idle_age_file``), or never by age when it wrote none, so a connector sharing the
+        cache root never removes another's repository inside that one's idle age. ``own=None`` applies ``idle_repo_s`` to
+        every directory (a cache only one connector type uses). ``connector_type`` picks the owed-calls ledger swept."""
+        self.idle_repo_s = idle_repo_s
+        self.own = own
+        self.owed_root = ledger_root(connector_type)
         self.owed = owed
         self.cache = cache
         self.scratch = scratch
@@ -95,7 +108,10 @@ class Sweeper:
         self, now: float, live_app_status: Callable[[str, str], Awaitable[str | None]]
     ) -> SweepReport:
         report = SweepReport()
+        if self.own is not None:
+            self.write_idle_age(*self.own)
         connectors = self._connectors()
+        self._empty_trash(connectors)
         for org, connector, directory in connectors:
             try:
                 status = await live_app_status(org, connector)
@@ -106,7 +122,7 @@ class Sweeper:
             if status is None or status == APP_STATUS_DELETING:
                 self._remove_connector(directory, report)
             else:
-                self._sweep_live(directory, now, report)
+                self._sweep_live(directory, now, report, self._idle_age_of(org, connector, directory))
         await self._sweep_tombstones(now, live_app_status, report)
         if self.owed is not None:
             await self._sweep_owed(live_app_status, report)
@@ -115,6 +131,23 @@ class Sweeper:
         if self.ledger is not None:
             report.ledger_rows_reaped = self.ledger.reap()
         return report
+
+    def _empty_trash(self, connectors: list[tuple[str, str, Path]]) -> None:
+        """Repositories the access check could not delete in place (``.trash`` of the cache, ``.trash.*`` beside the
+        repositories): removed here, with write permission given back to what the sweeper's own user owns."""
+        paths = _children(self.cache / layout.TRASH_DIR) + [
+            e for _o, _c, directory in connectors for e in _children(directory) if e.name.startswith(f"{layout.TRASH_DIR}.")
+        ]
+        for path in paths:
+            shutil.rmtree(path, ignore_errors=True)
+            if path.exists():
+                for root, dirs, _files in os.walk(path):
+                    for name in dirs:
+                        with contextlib.suppress(OSError):
+                            (Path(root) / name).chmod(0o700)
+                with contextlib.suppress(OSError):
+                    path.chmod(0o700)
+                shutil.rmtree(path, ignore_errors=True)
 
     def _connectors(self) -> list[tuple[str, str, Path]]:
         found: list[tuple[str, str, Path]] = []
@@ -139,23 +172,47 @@ class Sweeper:
                 report.killed_groups += 1
         return verdict.live
 
-    def _sweep_live(self, connector_dir: Path, now: float, report: SweepReport) -> None:
+    def _idle_age_of(self, org: str, connector: str, directory: Path) -> float | None:
+        """The idle age that governs one connector's repositories: this sweeper's own for its own connector, else what the
+        connector's owner wrote in its directory."""
+        if self.own is None or self.own == (org, connector):
+            return self.idle_repo_s
+        try:
+            value = float(layout.idle_age_file(directory).read_text("ascii").strip())
+        except (OSError, ValueError):
+            return None
+        return value if value > 0 else None
+
+    def write_idle_age(self, org: str, connector: str) -> None:
+        """The owner records its age in its own directory, for the sweepers of the connectors that share the cache."""
+        directory = layout.connector_dir(self.cache, org, connector)
+        if self.idle_repo_s is None or not directory.is_dir():
+            return
+        target = layout.idle_age_file(directory)
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        with contextlib.suppress(OSError):
+            tmp.write_text(repr(float(self.idle_repo_s)), "ascii")
+            os.replace(tmp, target)
+
+    def _sweep_live(self, connector_dir: Path, now: float, report: SweepReport, idle_repo_s: float | None) -> None:
+        CacheAccess.clear_leftovers(connector_dir)
         for repo in _children(connector_dir):
             if not repo.is_dir():
                 continue
-            if self._idle(repo, now, report):
+            if self._idle(repo, now, report, idle_repo_s):
                 continue
             self._sweep_staging(repo / "staging", now, report)
             self._sweep_listing(repo / "listing", now, report)
 
-    def _idle(self, repo: Path, now: float, report: SweepReport) -> bool:
-        """Removes a repository's whole cache (listing, staging, ``content.git``) when nothing in it has been touched for the
+    def _idle(self, repo: Path, now: float, report: SweepReport, idle_repo_s: float | None) -> bool:
+        """Removes a repository's whole cache (listing, staging, ``content.git``, ``history.git``) when nothing in it has been touched for the
         age budget and no live owner uses it: a repository taken out of scope, or no longer synced, does not keep its private
         source code on the disk for ever. True when it was removed."""
-        if self.idle_repo_s is None:
+        if idle_repo_s is None:
             return False
         newest = 0.0
-        for path in (repo, repo / "listing", repo / "content.git", repo / "content.git" / "objects" / "pack"):
+        history = repo / "history.git"
+        for path in (repo, repo / "listing", repo / "content.git", repo / "content.git" / "objects" / "pack", history, history / "objects" / "pack"):
             try:
                 newest = max(newest, path.stat().st_mtime)
             except OSError:
@@ -163,9 +220,11 @@ class Sweeper:
         pointer = repo / "listing" / layout.LISTING_POINTER
         with contextlib.suppress(OSError):
             newest = max(newest, pointer.stat().st_mtime)
-        if newest == 0.0 or now - newest <= self.idle_repo_s:
+        if newest == 0.0 or now - newest <= idle_repo_s:
             return False
-        if any(self._in_use(d, report) for d in [repo, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
+        if any(self._in_use(d, report) for d in [repo, history, *[e for e in _children(repo / "staging") if e.is_dir()], *[e for e in _children(repo / "listing") if e.is_dir()]]):
+            return False
+        if CacheAccess.foreign_claim(repo):  # the access check holds a young claim of another host as live, and so does this
             return False
         self._rmtree(repo, report)
         return not repo.exists()  # busy (EBUSY): the rest of its cleanup still runs, the next sweep retries the removal
@@ -248,15 +307,15 @@ class Sweeper:
         left alone. The keys' owners delete their own on drain; this is for owners that no longer exist."""
         assert self.owed is not None
         try:
-            keys = await self.owed.list_keys_in_directory(OWED_ROOT + "/")
+            keys = await self.owed.list_keys_in_directory(self.owed_root + "/")
         except Exception as exc:
             logger.warning("sweeper.owed_unreadable error_class=%s", type(exc).__name__)
             return
         verdict: dict[tuple[str, str], bool] = {}
         for full in keys:
-            if not full.startswith(OWED_ROOT + "/"):
+            if not full.startswith(self.owed_root + "/"):
                 continue
-            parts = full[len(OWED_ROOT) + 1 :].split("/")
+            parts = full[len(self.owed_root) + 1 :].split("/")
             if len(parts) != 4 or not all(parts):
                 continue
             org, connector = unquote(parts[1]), unquote(parts[2])
@@ -308,8 +367,11 @@ def _children(directory: Path) -> list[Path]:
 def _working_dirs(connector_dir: Path) -> list[Path]:
     dirs: list[Path] = []
     for repo in _children(connector_dir):
+        if not repo.is_dir():
+            continue
         dirs += [d for d in _children(repo / "staging") if d.is_dir()]
         dirs += [d for d in _children(repo / "listing") if d.is_dir()]
+        dirs.append(repo / "history.git")
         dirs.append(repo)
     return dirs
 

@@ -2,8 +2,10 @@ import { InternalServerError } from "../errors/http.errors";
 import {
   injectRequestHeaders,
   HEADER_REQUEST_ID,
+  HEADER_CHANNEL,
   HEADER_MCP_RELAY,
 } from "../context/request-context";
+import { outboundCarrierHeaderNames } from '../context/outbound-carriers';
 import {
   checkUpstreamUrl,
   isUpstreamRefusal,
@@ -93,10 +95,13 @@ export abstract class BaseCommand<T> implements ICommand<T> {
       'content-type',
       'authorization',
       HEADER_REQUEST_ID,
+      HEADER_CHANNEL,
       HEADER_MCP_RELAY,
       'client-name',
       // Opts a record read into the stored-version checks (a deleted or disabled connector is refused).
       'x-record-content-open',
+      // Headers a registered outbound context carrier added just above.
+      ...outboundCarrierHeaderNames(),
       // The data explorer's session grant; only the query service reads it, and it is worthless without the caller's own token.
       'x-data-explorer-session',
     ]);

@@ -17,6 +17,8 @@ from app.connectors.core.registry.auth_builder import (
 from app.connectors.core.registry.code_indexing_flags import (
     branch_filter_field,
     exclude_paths_filter_field,
+    include_paths_filter_field,
+    pinned_revisions_filter_field,
 )
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -219,6 +221,8 @@ class GitLabPersonalProjectsSync(ProjectsSync):
             )
         )
         .add_filter_field(exclude_paths_filter_field())
+        .add_filter_field(include_paths_filter_field(nested=True))
+        .add_filter_field(pinned_revisions_filter_field(nested=True))
         .add_filter_field(
             FilterField(
                 name=IndexingFilterKey.CODE_FILES.value,

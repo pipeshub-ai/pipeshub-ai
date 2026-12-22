@@ -30,8 +30,9 @@ export function useSeenMarks(session: SessionRoute | null, running: boolean): vo
 }
 
 /**
- * The seen mark for the chat the URL has open, with the harness on. Mounted once, by the chat sidebar, which every
- * page with a chat shows.
+ * The seen mark for the chat the URL has open, with the harness on and the chat on it (`durable`, from the chat's read
+ * or the harness admitting a turn): the unseen dot counts harness runs only, and the harness knows no other chat.
+ * Mounted once, by the chat sidebar, which every page with a chat shows.
  */
 export function useOpenChatSeenMark(): void {
   const params = useSearchParams();
@@ -39,7 +40,14 @@ export function useOpenChatSeenMark(): void {
   const sessionId = params?.get('conversationId')?.trim() || null;
   const agentId = params?.get('agentId')?.trim() || null;
   const running = useChatStore((s) => (sessionId ? isConversationStreamingInScope(s.slots, sessionId, agentId) : false));
-  const session = harness && sessionId ? { sessionId, ...(agentId ? { agentId } : {}) } : null;
+  const durable = useChatStore((s) =>
+    sessionId
+      ? Object.values(s.slots).some(
+          (slot) => slot.convId === sessionId && (agentId ? slot.threadAgentId === agentId : !slot.threadAgentId) && slot.durable === true,
+        )
+      : false,
+  );
+  const session = harness && sessionId && durable ? { sessionId, ...(agentId ? { agentId } : {}) } : null;
   useSeenMarks(session, running);
 }
 

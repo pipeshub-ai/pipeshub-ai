@@ -4,6 +4,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as controller from '../../../../src/modules/enterprise_search/controller/es_controller'
 import { FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 
 /**
  * The detail carries the conversation's `rev`, read before its rows: a reader that later asks
@@ -20,7 +21,8 @@ async function detail(conversationId: string, agentKey?: string): Promise<{ rev?
   const next = sinon.stub()
   const req = withOwnerGrant({ headers: {}, params: { conversationId, ...(agentKey && { agentKey }) }, query: {}, body: {}, user: { userId: OWNER, orgId: ORG }, context: {} })
   const handler = agentKey ? controller.getAgentConversationById(appConfig) : controller.getConversationById(appConfig)
-  await handler(req as never, res as never, next as never)
+  // Behind the auth middleware, in the owner's org.
+  await inRequestOrg(handler)(req as never, res as never, next as never)
   await settle()
   expect(next.called, `handler failed: ${String(next.firstCall?.args[0])}`).to.equal(false)
   return (res.jsonBody as { conversation: { rev?: number } }).conversation

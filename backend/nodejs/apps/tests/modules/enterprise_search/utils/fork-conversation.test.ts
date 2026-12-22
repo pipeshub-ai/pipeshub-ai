@@ -13,20 +13,29 @@ import {
   FORK_TITLE_MAX_LENGTH,
   FORK_TITLE_PREFIX,
   stripMessageForCopy,
-  copyArtifactsForFork,
-  copySessionUpToMessage,
+  copyArtifactsForFork as copyArtifactsForForkUnbound,
+  copySessionUpToMessage as copySessionUpToMessageUnbound,
   resolveForkProjectId,
   resolveForkOrigin,
   resolveForks,
   expirePendingApprovals,
   FORK_COPY_BATCH_SIZE,
   replaceTurnWithBranch,
+  redactMarkedCitationRows,
 } from '../../../../src/modules/enterprise_search/utils/fork-conversation'
-import { fakeReplicaSetSession, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import { fakeReplicaSetSession, FakeQuery, InMemoryChatStore, oid } from '../controller/chat-test-harness'
+import Citation from '../../../../src/modules/enterprise_search/schema/citation.schema'
 import { labelContentHash, labelStateOf } from '../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { configureVisibility, rememberAnswerClosures, resetVisibility, visibleRows, type ReaderRow } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { memoryClosureStore, type Row } from '../services/conversation/privacy/closure-world'
 import type { ChatSessionDto } from '../../../../src/libs/repositories/conversation/types'
+import { asRequestUser } from '../../../helpers/request-org-context'
+
+// As the fork route runs them: in the org of the request, which is the org each is given (the copy's, the source's).
+const copySessionUpToMessage = ((...args: Parameters<typeof copySessionUpToMessageUnbound>) =>
+  asRequestUser({ orgId: args[3] }, () => copySessionUpToMessageUnbound(...args))) as typeof copySessionUpToMessageUnbound
+const copyArtifactsForFork = ((...args: Parameters<typeof copyArtifactsForForkUnbound>) =>
+  asRequestUser({ orgId: String(args[0].orgId) }, () => copyArtifactsForForkUnbound(...args))) as typeof copyArtifactsForForkUnbound
 
 describe('fork-conversation helpers', () => {
   it('buildForkTitle prefixes the original title', () => {
@@ -113,6 +122,72 @@ describe('copySessionUpToMessage', () => {
       'Q3 sales were 4M.',
     ])
     expect(forked.every((m) => String(m.sessionId) === String(result.conversation._id))).to.equal(true)
+  })
+
+  it('a citation already redacted: rows that cite or read its record, or cannot say what they read, lose their tool results', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Redacted', sessionType: 'chat' })
+    const marked = store.addCitation({
+      content: '', chunkIndex: 0, citationType: 'vectordb|document',
+      metadata: { origin: 'UPLOAD', mimeType: 'application/pdf', recordId: 'gone-1', orgId: String(orgId), recordName: '', recordDeleted: true },
+    })
+    sinon.stub(Citation, 'find').callsFake(((filter: { _id: { $in: unknown[] } }) => {
+      const ids = filter._id.$in.map(String)
+      return new FakeQuery(() => store.citations.filter((c) => ids.includes(String(c._id))).map((c) => c.toObject()))
+    }) as never)
+    const preview = 'deleted record preview'
+    const parts = [{ type: 'tool', toolName: 'search', resultPreview: preview }]
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }], parts, sourcesRead: { recordIds: ['gone-1'] } })
+    store.addMessage(source, { messageType: 'bot_response', content: 'read it', parts, sourcesRead: { recordIds: ['gone-1'] } })
+    store.addMessage(source, { messageType: 'bot_response', content: 'other', parts, sourcesRead: { recordIds: ['kept'] } })
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'unknown', parts })
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const kept = store.messagesOf(result.conversation._id)
+      .filter((m) => JSON.stringify(m.parts ?? []).includes(preview))
+      .map((m) => m.content)
+    expect(kept).to.deep.equal(['other'])
+  })
+
+  it('a row that read a record and was copied with its tool results before a later page showed the record redacted fails the fork', async () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Redacted later', sessionType: 'chat' })
+    const marked = store.addCitation({
+      content: '', chunkIndex: 0, citationType: 'vectordb|document',
+      metadata: { origin: 'UPLOAD', mimeType: 'application/pdf', recordId: 'gone-1', orgId: String(orgId), recordName: '', recordDeleted: true },
+    })
+    sinon.stub(Citation, 'find').callsFake(((filter: { _id: { $in: unknown[] } }) => {
+      const ids = filter._id.$in.map(String)
+      return new FakeQuery(() => store.citations.filter((c) => ids.includes(String(c._id))).map((c) => c.toObject()))
+    }) as never)
+    const parts = [{ type: 'tool', toolName: 'search', resultPreview: 'deleted record preview' }]
+    store.addMessage(source, { messageType: 'user_query', content: 'q' })
+    // A full first page of answers that read the record and cite nothing: no redacted citation is seen yet.
+    for (let i = 0; i < FORK_COPY_BATCH_SIZE; i++) {
+      store.addMessage(source, { messageType: 'bot_response', content: `read it ${i}`, parts, sourcesRead: { recordIds: ['gone-1'] } })
+    }
+    // A later page links the record's redacted citation.
+    const last = store.addMessage(source, { messageType: 'bot_response', content: 'cites', citations: [{ citationId: marked._id }] })
+    // The failed fork is discarded with its answers' closures, which the in-memory store does not hold.
+    sinon.stub(ChatAnswerClosure, 'deleteMany').resolves({ deletedCount: 0 } as never)
+
+    let failure: unknown
+    try {
+      await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).to.be.instanceOf(ConflictError)
+    // No fork is left: the half-made one is discarded.
+    expect(store.sessions.map((x) => String(x._id))).to.deep.equal([String(source._id)])
   })
 
   it('leaves behind another person’s answer from before labels that the forker reads through the view the chat had then', async () => {
@@ -332,6 +407,58 @@ describe('copySessionUpToMessage', () => {
       const { rows } = await w.fork()
 
       expect(rows.map((r) => r.messageType)).to.deep.equal([])
+    })
+  })
+
+  describe('the people a turn was filtered to', () => {
+    afterEach(() => resetVisibility())
+    const PEOPLE = [{ roles: ['author'], ids: ['person-1'], labels: ['Priya Shah'] }]
+    const applied = () => ({ people: PEOPLE, apps: [{ id: 'app-1', name: 'Drive', nodeType: 'app', connector: 'DRIVE' }], records: [] })
+
+    const forkOf = async (forker: 'owner' | 'other') => {
+      const store = new InMemoryChatStore()
+      store.install()
+      const orgId = oid()
+      const owner = oid()
+      const other = oid()
+      const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Shared', sessionType: 'chat' })
+      // Sent by the owner (no sender stored), as the owner's first question.
+      configureVisibility({
+        labelRule: async () => true,
+        readable: async (_who, ids) => ({ readable: new Set<string>(), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+      })
+      store.addMessage(source, { messageType: 'user_query', content: 'Q', appliedFilters: applied() } as any)
+      // Answered, with an answer the owner shared: a fork leaves out another person's question that has no answer.
+      const content = 'A'
+      const parts = [{ type: 'text', content }]
+      const ver = String(oid())
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      const last = store.addMessage(source, {
+        messageType: 'bot_response', requestedBy: owner, content, parts, labelVer: ver,
+        provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        consent: { by: owner, ver, scope: 'everyone' },
+      } as never)
+      const result = await copySessionUpToMessage(
+        source as unknown as ChatSessionDto,
+        String(last._id),
+        String(forker === 'owner' ? owner : other),
+        String(orgId),
+        { sessionType: 'chat' },
+      )
+      return store.messagesOf(result.conversation._id)[0] as any
+    }
+
+    it('the asker forks and keeps their people and place chips', async () => {
+      const copy = await forkOf('owner')
+      expect(copy.appliedFilters.people).to.deep.equal(PEOPLE)
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
+    })
+
+    it('someone who did not ask forks and gets no people, but keeps the place chips', async () => {
+      const copy = await forkOf('other')
+      expect(copy.appliedFilters).to.not.have.property('people')
+      expect(JSON.stringify(copy)).to.not.contain('Priya Shah')
+      expect(copy.appliedFilters.apps).to.deep.equal(applied().apps)
     })
   })
 
@@ -1000,5 +1127,140 @@ describe('replaceTurnWithBranch', () => {
     await replaceTurnWithBranch(target, branch, 2, undefined, repo as never)
     expect(repo.deleteMessages.calledOnce).to.equal(true)
     expect(repo.deleteMessages.firstCall.args[0]).to.deep.equal(['q0', 'a0', 'q-legacy', 'a-legacy'])
+  })
+})
+
+describe('redactMarkedCitationRows: a copy committed after a redaction read the thread', () => {
+  const repoOf = (requested: string[], redact: sinon.SinonStub) => ({
+    listMessages: async () => [
+      { dto: { citations: [{ citationId: 'c1' }], sourcesRead: { recordIds: ['live'] } } },
+      { dto: { citations: [{ citationId: 'c2' }], sourcesRead: { recordIds: ['read-only'] } } },
+      { dto: { content: 'no citations, no reads' } },
+    ],
+    // Neither citation is marked yet: the redaction that was requested has not committed its marks.
+    getCitations: async () => [
+      { _id: 'c1', metadata: { recordId: 'gone' } },
+      { _id: 'c2', metadata: { recordId: 'kept' } },
+    ],
+    listRedactedRecordIds: async (_org: string, ids: string[]) => ids.filter((id) => requested.includes(id)),
+    redactRecordText: redact,
+  }) as never
+
+  it('redacts again every record its rows name that a redaction was requested for, by a linked citation (marked or not) or a read', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 2 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf(['gone', 'read-only'], redact))
+    expect(redact.calledOnce).to.equal(true)
+    expect(redact.firstCall.args[0]).to.equal('o1')
+    expect([...(redact.firstCall.args[1] as string[])].sort()).to.deep.equal(['gone', 'read-only'])
+  })
+
+  it('redacts nothing when no record its rows name was requested', async () => {
+    const redact = sinon.stub().resolves({ citations: 0, messages: 0 })
+    await redactMarkedCitationRows('s1', 'o1', repoOf([], redact))
+    expect(redact.called).to.equal(false)
+  })
+})
+
+describe("a fork of the forker's own answers built with an agent", () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  // As a deployment that checks agent use against the request does: a read with no request behind it cannot say.
+  const agentUseByRequest = (usable: boolean) =>
+    configureVisibility({
+      labelRule: async () => true,
+      canUseAgent: async (reader) => (reader.identity === undefined ? undefined : usable),
+    })
+
+  const agentChat = () => {
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Agent chat', sessionType: 'agent', agentKey: 'helper' })
+    const content = 'The helper says the launch is on track.'
+    const parts = [{ type: 'text', content }]
+    const ver = String(oid())
+    const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [{ key: 'helper', kind: 'config' }], chat: [], projects: [], marks: [] }
+    store.addMessage(source, { messageType: 'user_query', content: 'Is the launch on track?', authorUserId: owner })
+    const answer = store.addMessage(source, {
+      messageType: 'bot_response',
+      requestedBy: owner,
+      content,
+      parts,
+      labelVer: ver,
+      provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+    } as never)
+    const identity = { userId: String(owner), orgId: String(orgId), authHeaders: {}, requestKey: {} }
+    return { store, orgId, owner, source, answer, identity }
+  }
+
+  it("copies the answer when the forker's request is passed and they may use the agent", async () => {
+    agentUseByRequest(true)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(result.messageCount).to.equal(2)
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query', 'bot_response'])
+  })
+
+  it('still leaves the answer behind when the forker may no longer use the agent', async () => {
+    agentUseByRequest(false)
+    const { store, orgId, owner, source, answer, identity } = agentChat()
+
+    const result = await copySessionUpToMessage(
+      source, String(answer._id), String(owner), String(orgId), { sessionType: 'agent', agentKey: 'helper' },
+      undefined, undefined, {}, identity,
+    )
+
+    expect(store.messagesOf(result.conversation._id).map((m) => m.messageType)).to.deep.equal(['user_query'])
+  })
+})
+
+describe('who a copied row is by', () => {
+  afterEach(() => {
+    resetVisibility()
+    sinon.restore()
+  })
+
+  it("the forker's own questions and card answers name them; another person's rows name nobody", async () => {
+    configureVisibility({ labelRule: async () => true })
+    const store = new InMemoryChatStore()
+    store.install()
+    const orgId = oid()
+    const owner = oid()
+    const bob = oid()
+    const source = store.addSession({ orgId, userId: owner, initiator: owner, title: 'Room', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] })
+    const labelled = (content: string) => {
+      const ver = String(oid())
+      const parts = [{ type: 'text', content }]
+      const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] }
+      return { content, parts, labelVer: ver, provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false } }
+    }
+    store.addMessage(source, { messageType: 'user_query', content: 'Which deck leads?', authorUserId: owner })
+    store.addMessage(source, { messageType: 'tool_call', content: '', requestedBy: owner })
+    // A row with no author stored is the owner's, the forker here.
+    store.addMessage(source, { messageType: 'user_query', content: 'User selections:\n1. "Which deck?" → Board', answersCard: 'card' })
+    store.addMessage(source, { messageType: 'bot_response', requestedBy: owner, ...labelled('The board deck leads.') } as never)
+    store.addMessage(source, { messageType: 'user_query', content: 'And the budget?', authorUserId: bob })
+    const last = store.addMessage(source, { messageType: 'bot_response', requestedBy: bob, ...labelled('The budget is flat.') } as never)
+
+    const result = await copySessionUpToMessage(source, String(last._id), String(owner), String(orgId), { sessionType: 'chat' })
+
+    const copied = store.messagesOf(result.conversation._id) as unknown as Array<Record<string, unknown>>
+    const byContent = new Map(copied.map((m) => [m.content, m]))
+    expect(copied.map((m) => m.content)).to.include.members(['And the budget?', 'The budget is flat.'])
+    expect(String(byContent.get('Which deck leads?')?.authorUserId)).to.equal(String(owner))
+    expect(String(byContent.get('User selections:\n1. "Which deck?" → Board')?.authorUserId)).to.equal(String(owner))
+    // An answer is by whoever asked for it, as before.
+    expect(byContent.get('The board deck leads.')).to.not.have.property('authorUserId')
+    expect(String(byContent.get('The board deck leads.')?.requestedBy)).to.equal(String(owner))
+    expect(byContent.get('And the budget?')).to.not.have.property('authorUserId')
   })
 })

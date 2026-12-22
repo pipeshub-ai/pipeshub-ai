@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import logging
 from collections.abc import Callable, Iterator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
@@ -1448,7 +1449,13 @@ def _applied_lines(logger: MagicMock) -> list[str]:
 
 
 def _transaction_errors(logger: MagicMock) -> list[str]:
-    return [str(c.args[0]) for c in logger.error.call_args_list if "Transaction error" in str(c.args[0])]
+    # GraphDataStore logs a rollback at its error class's level through logger.log.
+    return [str(c.args[1]) for c in logger.log.call_args_list
+            if c.args[0] >= logging.ERROR and "Transaction failed" in str(c.args[1])]
+
+
+def _error_lines(logger: MagicMock) -> list[object]:
+    return [*logger.error.call_args_list, *(c for c in logger.log.call_args_list if c.args[0] >= logging.ERROR)]
 
 
 class TestUpdateTeamIsAllOrNothing:
@@ -1483,9 +1490,10 @@ class TestUpdateTeamIsAllOrNothing:
         _bump.assert_not_awaited()
         logger = _logger(req)
         assert _transaction_errors(logger) == []
-        # PEOPLE_GONE keeps main's one lookup line; no other refusal logs at ERROR.
+        # A refusal is the caller's to fix, so nothing reaches ERROR; gone members are named once at WARNING.
+        assert _error_lines(logger) == []
         expected = ["Team member lookup failed: %s"] if detail == PEOPLE_GONE else []
-        assert [c.args[0] for c in logger.error.call_args_list] == expected
+        assert [c.args[0] for c in logger.warning.call_args_list if c.args[0].startswith("Team member")] == expected
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("fail", "detail"), [
@@ -1504,7 +1512,7 @@ class TestUpdateTeamIsAllOrNothing:
         assert (exc.value.status_code, exc.value.detail) == (500, detail)
         assert (graph.team["name"], graph.perms) == ("Old", _OWNER_AND_READERS)
         # Logged once, by the transaction that rolled back.
-        assert len(_logger(req).error.call_args_list) == 1
+        assert len(_error_lines(_logger(req))) == 1
         assert len(_transaction_errors(_logger(req))) == 1
         assert _applied_lines(_logger(req)) == []      # nothing reported as done for the attempt that rolled back
 
@@ -1890,11 +1898,57 @@ class TestGetUserTeams:
         gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
         gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
 
-        await get_user_teams(req, search=None, page=1, limit=100, created_by=None)
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
 
         kwargs = gp.get_user_teams.await_args.kwargs
         assert kwargs["is_org_admin"] is True
         assert kwargs["org_id"] == "org-1"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scopes,all_teams", [
+        (["project:read"], False),
+        (["conversation:chat", "agent:execute"], False),
+        (["team:read"], True),
+    ])
+    async def test_an_admin_token_without_team_read_gets_only_memberships(
+        self, _caller_is_a_member, scopes: list[str], all_teams: bool,
+    ) -> None:
+        # Node treats every team id returned to a project, conversation or agent check as a membership.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": scopes}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+        gp.get_user_teams.return_value = ([{"name": "T1"}], 1)
+
+        await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=False)
+
+        kwargs = gp.get_user_teams.await_args.kwargs
+        assert kwargs["is_org_admin"] is all_teams
+        assert kwargs["include_service_accounts"] is all_teams
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, ["team:read"], ["team:read", "project:read"]])
+    async def test_members_only_gives_an_admin_only_their_own_teams(self, _caller_is_a_member, token: list[str] | None) -> None:
+        # Node's project, conversation and agent checks ask for membersOnly: a session or a team:read token included.
+        _as_admin(_caller_is_a_member)
+        req = _make_request()
+        if token is not None:
+            req.state.user = {**req.state.user, "isOAuth": True, "oauthScopes": token}
+        gp = _graph_provider(req)
+        gp.get_user_by_user_id.return_value = {"_key": "uk", "orgId": "org-1"}
+
+        async def teams(**kwargs: object) -> tuple[list[dict], int]:
+            # The admin directory lists every org team; the membership query only the ones the caller joined.
+            rows = [{"id": "joined"}, {"id": "not-joined"}] if kwargs["is_org_admin"] else [{"id": "joined"}]
+            return rows, len(rows)
+
+        gp.get_user_teams.side_effect = teams
+
+        resp = await get_user_teams(req, search=None, page=1, limit=100, created_by=None, members_only=True)
+
+        assert [t["id"] for t in json.loads(resp.body.decode())["teams"]] == ["joined"]
+        assert gp.get_user_teams.await_args.kwargs["include_service_accounts"] is False
 
     @pytest.mark.asyncio
     async def test_empty_results(self):

@@ -7,6 +7,8 @@ PostgreSQL graph store.
 from __future__ import annotations
 
 import contextlib
+import copy
+import inspect
 import logging
 import os
 import uuid
@@ -187,6 +189,19 @@ class _Config:
 
     async def set_config(self, key: str, value: Any) -> bool:  # noqa: ANN401
         self.values[key] = value
+        return True
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
+        return True
+
+    async def update_config(self, key: str, mutate: Any, *, default: Any = None, **options: Any) -> bool:  # noqa: ANN401
+        # The configuration service's read-modify-write; the migration saves its entries through it.
+        updated = mutate(copy.deepcopy(self.values.get(key, default)))
+        self.values[key] = await updated if inspect.isawaitable(updated) else updated
         return True
 
     async def delete_config(self, key: str) -> bool:

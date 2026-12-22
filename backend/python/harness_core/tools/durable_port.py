@@ -239,6 +239,10 @@ class RegistryToolPort:
             effect = self._late(name)
             if effect is not None:
                 self._effects[name] = effect
+                # The constructor refuses a granted tool without a rule; a late one still runs (recorded as unknown),
+                # but the gap is logged when the tool is admitted, even where no result is ever stamped.
+                if self._provenance is not None:
+                    _ = self._provenance.warn_if_undeclared(name)
                 integrity = self._late_integrity(name) if self._late_integrity is not None else None
                 if integrity is not None and name not in self._integrity:
                     self._integrity[name] = integrity
@@ -319,7 +323,8 @@ class RegistryToolPort:
             slots=slots,
             answer=answer,
             confidence=confidence,
-            error_code=(known_code(result.error_code) or "failed") if result.is_error else None,
+            # A hook's refusal is no failure: nothing ran, and its step is shown blocked (legacy's TOOL_BLOCKED).
+            error_code=(known_code(result.error_code) or "failed") if result.is_error and not result.denied else None,
             retry_after_s=result.retry_after_s if result.is_error else None,
             meta=(
                 cast("dict[str, JsonValue]", result.artifact_meta.model_dump(mode="json"))

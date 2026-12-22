@@ -87,6 +87,8 @@ def _seed(g: InMemoryGraph) -> None:
     g.add_agent("shared", "alice", share_with_org=True)
     g.add_agent("sa", "alice", share_with_org=True, isServiceAccount=True)
     g.add_node("agentSkills", {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice"), "name": "mine"})
+    # The org's sources the scenarios attach as knowledge: an agent may only be given sources that exist.
+    g.add_apps("c1", "c2", "c9")
 
 
 def _seed_attachments(g: InMemoryGraph) -> None:
@@ -273,7 +275,8 @@ def _run(scenario: tuple[str, Setup, str, str, str | None, Any]) -> dict[str, An
         "body": payload,
         # The collection list of begin_transaction is the edition's whole schema, not route behaviour.
         "calls": [[m, ["<collections>"] if m == "begin_transaction" else list(a), k] for m, a, k in graph.calls],
-        "nodes": graph.nodes,
+        # The org's apps are seeded and only read, never written, by these routes.
+        "nodes": {collection: docs for collection, docs in graph.nodes.items() if collection != "apps"},
         "edges": graph.edges,
         "committed": len(graph.committed),
         "rolled_back": len(graph.rolled_back),
@@ -320,3 +323,18 @@ def test_update_response_shape() -> None:
     assert set(body) == {"status", "message", "version"}
     assert (body["status"], body["message"]) == ("success", "Agent updated successfully")
     assert body["version"]["agentKey"] == "private"
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+def test_a_save_keeps_a_switched_off_skill_the_agent_already_has() -> None:
+    """Saving dropped every skill that was not active: the link was gone for good, and re-enabling did not bring it back."""
+    def setup(g: InMemoryGraph) -> None:
+        g.add_node("agentSkills", {
+            "_key": "org-1_off", "orgId": "org-1", "createdBy": user_key("alice"), "name": "off", "status": "disabled",
+        })
+        g.add_edge("agentHasSkill", {"_from": f"{AGENTS}/private", "_to": "agentSkills/org-1_off", "skillName": "off"})
+
+    record = _run(("keep-off", setup, "PUT", "/private", "alice", {"skills": ["off", "mine"]}))
+
+    assert record["status"] == 200
+    assert sorted(e["skillName"] for e in record["edges"]["agentHasSkill"]) == ["mine", "off"]

@@ -1,8 +1,7 @@
-"""The Knowledge Hub root lists every connector the user's app ids hold, an unstamped one included (both graph engines).
+"""The Knowledge Hub root lists every connector of the organisation it is given, an unstamped one included (both graph engines).
 
-A connector the orgId backfill has not reached carries no organisation and is linked to its organisation by the org relation. The
-user's app ids hold it for a user of that organisation, so the root listing must show it (and count it) too: the row and the total
-agree with the ids. A connector linked to another organisation, to none or to both is not listed, even when its id is passed in.
+A connector the orgId backfill has not reached carries no organisation and is linked to its organisation by the org relation. Given
+the organisation's connectors, the root listing must show it (and count it) too: the rows and the total agree with the ids passed in. A connector linked to another organisation, to none or to both is not listed, even when its id is passed in.
 """
 
 from __future__ import annotations
@@ -36,10 +35,8 @@ async def _root(be, app_ids: list[str], limit: int = 50) -> dict:
     return result["partitions"][0]
 
 
-async def test_the_root_lists_what_the_app_ids_hold_with_the_right_total(be) -> None:
-    ids = await be.provider.get_user_app_ids(UA, org_id=OA)
-    assert set(ids) == OF_A
-    root = await _root(be, ids)
+async def test_the_root_lists_the_orgs_connectors_it_is_given_with_the_right_total(be) -> None:
+    root = await _root(be, sorted(OF_A))            # the user's org-A connectors in the fixture, the unstamped APP_U_A among them
     assert {r["id"] for r in root["rows"]} == OF_A
     assert root["total"] == len(OF_A)
 

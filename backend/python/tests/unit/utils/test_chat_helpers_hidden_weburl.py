@@ -58,6 +58,20 @@ def test_graph_records_carry_the_flag_into_the_record_dict(hidden: bool) -> None
     assert merged["hide_weburl"] is hidden
 
 
+def test_a_rebuilt_record_holds_its_own_source_fields_never_a_stored_copys() -> None:
+    """They are one record's own, kept in the graph; the stored content is shared by every record with its bytes."""
+    own, others = {"k": "this record"}, {"k": "another record"}
+    doc = {**_graph_doc(False), "editionFields": own}
+    assert ch._build_record_dict_from_graph_base(doc)["edition_fields"] == own
+    stored = {"id": "rec-2", "record_name": "x", "edition_fields": others}
+    assert ch._merge_graph_into_blob_record(stored, doc)["edition_fields"] == own
+    assert ch._merge_graph_into_blob_record(stored, _graph_doc(False))["edition_fields"] is None
+    for type_doc in (None, {"status": "Done"}):
+        rebuilt = ch.create_record_instance_from_dict({**_record_dict(False), "edition_fields": own}, type_doc)
+        assert rebuilt is not None and rebuilt.edition_fields == own
+        assert ch.create_record_instance_from_dict(_record_dict(False), type_doc).edition_fields is None
+
+
 def test_a_missing_flag_reads_as_visible() -> None:
     doc = _graph_doc(False)
     del doc["hideWeburl"]

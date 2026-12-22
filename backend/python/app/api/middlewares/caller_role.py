@@ -28,8 +28,10 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import ssl
@@ -96,6 +98,8 @@ async def nodejs_endpoint(config_service: ConfigurationService) -> str:
             "object",
             await config_service.get_config(config_node_constants.ENDPOINTS.value, use_cache=False),
         )
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not read service endpoints (%s); using the default Node endpoint",
@@ -130,6 +134,9 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
             "object",
             await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True),
         )
+    except SecretUnavailable:
+        # Stored but unreadable (a wrong SECRET_KEY) is not "no secret": the caller gets 503.
+        raise
     except Exception as exc:
         logger.warning("Could not read the service secret (%s)", type(exc).__name__)
         return {}
@@ -175,7 +182,7 @@ async def fetch_caller_role(
         return _UNKNOWN
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=ssl_context) as client:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=inject_request_headers(headers))
     except httpx.HTTPError as exc:
         logger.warning("Caller role lookup failed: %s", type(exc).__name__)
         return _UNKNOWN
@@ -225,7 +232,7 @@ async def fetch_own_identity(
     )
     url = f"{await nodejs_endpoint(config_service)}{path}"
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=_ssl_context()) as client:
-        response = await client.get(url, headers={"authorization": f"Bearer {token}"})
+        response = await client.get(url, headers=inject_request_headers({"authorization": f"Bearer {token}"}))
     if response.status_code == HttpStatusCode.NOT_FOUND.value:
         return None
     response.raise_for_status()
@@ -260,16 +267,30 @@ class CallerRoleCache:
         self._answers.clear()
         self._in_flight.clear()
 
+    def drop_answers(self) -> None:
+        """Forgets every remembered answer. Lookups in flight are kept, so concurrent callers still share them."""
+        self._answers.clear()
+
     def forget(self, token: str) -> None:
         """Drops what is remembered about one token, so the next request asks Node again."""
         self._answers.pop(hashlib.sha256(token.encode()).digest(), None)
 
-    async def get(self, token: str, lookup: Callable[[], Awaitable[CallerRole]]) -> CallerRole:
+    async def get(
+        self,
+        token: str,
+        lookup: Callable[[], Awaitable[CallerRole]],
+        *,
+        use_cached: bool = True,
+    ) -> CallerRole:
+        """Node's answer for a token: the one remembered while it is fresh, else a lookup (shared by concurrent callers).
+
+        With ``use_cached=False`` a remembered answer is not used, but the answer the lookup brings is still remembered.
+        """
         key = hashlib.sha256(token.encode()).digest()
         cached = self._answers.get(key)
         if cached is not None:
             expires_at, answer = cached
-            if self._clock() < expires_at:
+            if use_cached and self._clock() < expires_at:
                 return answer
             del self._answers[key]
 

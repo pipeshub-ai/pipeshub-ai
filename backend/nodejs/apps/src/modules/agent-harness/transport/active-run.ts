@@ -7,13 +7,17 @@ import {
   silentHarnessLogger,
 } from '../application/harness-log';
 import { identityString } from './request-identity';
+import { maySharedWatch } from './shared-run-watch';
+import { runViewAudience } from '../domain/session-audience';
+import type { HarnessRun } from '../domain/execution';
 
 /**
  * Adds `conversation.activeRunId` to the conversation GET of a durable
  * session (REPORT 8; the P0.13 follow-up): the run to reattach to, or
  * `null`, saving the client a discovery request per conversation load. A
  * legacy session's response, and every response while the harness is off,
- * is left exactly as it was (L-21).
+ * is left exactly as it was (L-21). Another person's run is named only to a
+ * viewer its stream would let watch it (`maySharedWatch`).
  */
 export function activeRunIdMiddleware(
   runs: SessionRunService,
@@ -36,12 +40,13 @@ export function activeRunIdMiddleware(
       return;
     }
     runs
-      .activeRunId({
+      .activeRun({
         orgId,
         actorId,
         sessionId,
         ...(kind === 'agent' ? { agentKey: req.params['agentKey'] } : {}),
       })
+      .then((run) => watchableRunId(run, actorId))
       .then((activeRunId) => {
         if (activeRunId !== undefined) {
           const json = res.json.bind(res);
@@ -62,6 +67,27 @@ export function activeRunIdMiddleware(
         next();
       });
   };
+}
+
+/**
+ * The run to reattach to, as the run's stream would let this viewer watch it: another person's run that the build's
+ * rule keeps from them (`maySharedWatch`) is no run to them, so their page never follows a stream that reads as
+ * missing (404).
+ */
+async function watchableRunId(
+  run: HarnessRun | null | undefined,
+  viewerId: string,
+): Promise<string | null | undefined> {
+  if (run === undefined || run === null) return run;
+  if (runViewAudience(run, viewerId) === 'owner') return run.runId;
+  const watches = await maySharedWatch({
+    orgId: run.orgId,
+    sessionId: run.sessionId,
+    runId: run.runId,
+    viewerId,
+    actorId: run.actorId,
+  });
+  return watches ? run.runId : null;
 }
 
 function withActiveRun(body: unknown, activeRunId: string | null): unknown {

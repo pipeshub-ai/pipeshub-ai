@@ -13,6 +13,7 @@ written into a statement's text (an offset, an id, a literal, an unclamped depth
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import os
 import re
@@ -106,6 +107,37 @@ GROWING = {
     "pragma_with_an_empty_reason": 'def f(user_id):\n    # vocabulary: closed ()\n    return f"MATCH (r) WHERE r.id = {user_id} RETURN r"\n',
     "augmented": 'def f(depth, extra):\n    depth = clamp_hops(depth)\n    depth += extra\n    return f"MATCH (a)-[*1..{depth}]->(b) RETURN b"\n',
     "self_defined": 'def f(x):\n    y = y + x\n    return f"MATCH (n:{y}) RETURN n"\n',
+    "an_override_whose_caller_passes_a_value": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f(user_id)\n'),
+    "an_override_taking_the_parameter_in_another_place": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, other, label):\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f("Record", user_id)\n'),
+    "a_function_of_the_same_name_that_no_code_calls": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class Route:\n    def f(self, label):\n        return A().f(label)\n'),
+    "an_override_with_its_own_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label=input()):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_with_its_own_keyword_default": (
+        'class A:\n    def f(self, *, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, *, label=input()):\n        return super().f(label=label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_default_named_in_its_class": (
+        'LABEL = "Record"\n\n'
+        'class A:\n    def f(self, label=LABEL):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    LABEL = input()\n\n    def f(self, label=LABEL):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "only_an_override_hands_it_on": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n'),
+    "an_override_rewriting_the_parameter": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label, extra):\n        label = extra\n        return super().f(label)\n\n'
+        'def g(user_id):\n    return B().f("Record", user_id)\n'),
 }
 
 CLOSED = {
@@ -125,6 +157,14 @@ CLOSED = {
     "a_closure_reads_its_enclosing_function": 'def f():\n    label = "Record"\n    def inner():\n        return f"MATCH (n:{label}) RETURN n"\n    return inner()\n',
     "clamped_path": 'def f(d):\n    d = clamp_hops(d)\n    return f"MATCH (a)-[*1..{d}]->(b) RETURN b"\n',
     "an_explained_pragma": 'def f(label):\n    # vocabulary: closed (a label from the schema, checked by the validator)\n    return f"MATCH (n:{label}) RETURN n"\n',
+    "an_override_with_the_same_default": (
+        'class A:\n    def f(self, label="Record"):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label="Record"):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f()\n'),
+    "an_override_hands_its_parameter_on": (
+        'class A:\n    def f(self, label):\n        return f"MATCH (n:{label}) RETURN n"\n\n'
+        'class B(A):\n    def f(self, label):\n        return super().f(label)\n\n'
+        'def g():\n    return B().f("Record")\n'),
 }
 
 
@@ -146,7 +186,6 @@ def test_every_entry_of_the_review_record_is_still_needed() -> None:
     assert not stale, f"drop these from tests/support/query_vocabulary.json (python -m tests.support.query_vocabulary --regenerate): {stale[:10]}"
 
 
-@pytest.mark.xfail(strict=True, reason="open: get_records_by_status is being rewritten elsewhere")
 def test_get_records_by_status_pages_with_parameters() -> None:
     open_sites = [
         (line, fn)
@@ -237,3 +276,21 @@ async def test_the_statement_text_does_not_depend_on_the_values_it_is_asked_abou
 def test_every_write_to_a_path_bound_must_be_bounded(body: str, clamped: bool, tmp_path: Path) -> None:
     src = f'def f(depth, extra):\n    {body}\n    return f"MATCH (a)-[*1..{{depth}}]->(b) RETURN b"\n'
     assert (not _violations_of(src, tmp_path)) is clamped
+
+
+def test_a_module_is_unparsed_once_however_many_constants_its_statements_name(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan's cost is its repeated work, not its answers: a constant named by a statement is looked up in its own module's text, and that text (an
+    ``ast.unparse`` of the whole module: seconds for a 30,000-line provider) used to be made again for each one, ten thousand times over the application.
+    Counted by work, not by time: the whole-module unparses of a module naming twenty constants."""
+    source = "".join(f'C{i} = "Label{i}"\n\ndef q{i}():\n    return f"MATCH (n:{{C{i}}}) RETURN n"\n\n' for i in range(20))
+    whole_modules = []
+    real_unparse = ast.unparse
+
+    def counting(node: ast.AST) -> str:
+        if isinstance(node, ast.Module):
+            whole_modules.append(node)
+        return real_unparse(node)
+
+    monkeypatch.setattr(query_vocabulary.ast, "unparse", counting)
+    assert _violations_of(source, tmp_path) == []
+    assert len(whole_modules) == 1, f"{len(whole_modules)} whole-module unparses for one module"

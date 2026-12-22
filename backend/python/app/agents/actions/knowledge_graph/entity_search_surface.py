@@ -319,9 +319,43 @@ def _served(instance: Any, tool: Tool, policy: KnowledgeGraphPolicy) -> Tool:  #
     ):
         if applies and tool.name in variants:
             meta = _edited_meta(tool.name, meta, variants[tool.name])
+    if not policy.people_and_companies and any(p.name == "people" for p in meta.parameters):
+        # People are not offered in this mode: no tool narrows by them either.
+        meta = replace(meta, parameters=[p for p in meta.parameters if p.name != "people"])
     if policy.record_query:
         meta = _pointed_at_find_records(meta)
+    if policy.entity_kinds and tool.name == SEARCH_ENTITIES_TOOL_NAME:
+        meta = with_entity_kinds(meta, policy.entity_kinds)
     return tool if meta is declared else BoundMethodTool(getattr(instance, method), meta)
+
+
+# Kinds named in the description; past this many the rest are named by the
+# error an unknown entity type gets, so the description stays bounded.
+MAX_DESCRIBED_KINDS = 20
+_KINDS_ANCHOR = "Next steps:\n"
+
+
+def with_entity_kinds(meta: ToolMeta, kinds: tuple[str, ...]) -> ToolMeta:
+    """``search_entities`` naming the kinds the org's domain packs declare. The
+    core writes the text from the kind names alone; a pack writes none of it."""
+    if _KINDS_ANCHOR not in meta.description:
+        raise ValueError(f"{SEARCH_ENTITIES_TOOL_NAME}: the anchor of the kinds paragraph is gone")
+    shown = ", ".join(repr(k) for k in kinds[:MAX_DESCRIBED_KINDS])
+    more = f" and {len(kinds) - MAX_DESCRIBED_KINDS} more" if len(kinds) > MAX_DESCRIBED_KINDS else ""
+    paragraph = (
+        f"entity_types also takes the kinds of record this organization's sources hold: {shown}{more}. A hit of "
+        "one comes back with foundAs and what tells same-named ones apart (apps, container, stateCategory, "
+        "status, health, lead, updated). Several close matches: name them and ask, or pick by those fields; "
+        "never guess.\n\n"
+    )
+    return replace(
+        meta,
+        description=meta.description.replace(_KINDS_ANCHOR, paragraph + _KINDS_ANCHOR, 1),
+        parameters=[
+            replace(p, description=f"{p.description} Also: {shown}{more}.") if p.name == "entity_types" else p
+            for p in meta.parameters
+        ],
+    )
 
 
 # With record query on, other tools' text names find_records instead of the

@@ -83,8 +83,10 @@ class TestHealthCheckRoute:
     async def test_a_config_without_an_endpoint_is_checked_as_usual(
         self, blocked_mode: None, model_type: str, performer: str
     ) -> None:
+        # A provider whose endpoint is optional: an OpenAI-compatible one without it is refused as incomplete.
+        config = {**_config(None), "provider": "openAI"}
         with patch.object(health, performer, new_callable=AsyncMock, return_value="checked") as perform:
-            assert await health.health_check(_request(), model_type, _config(None)) == "checked"
+            assert await health.health_check(_request(), model_type, config) == "checked"
         perform.assert_awaited_once()
 
 
@@ -219,3 +221,115 @@ class TestEndpointOnlyCheck:
         response = await health.model_endpoint_check([_config("https://typo.example/v1")])
         assert response.status_code == 400
         assert "does not resolve" in _body(response)["message"]
+
+
+class TestBedrockEndpointUrl:
+    """Bedrock's private runtime endpoint is held to the same policy as any other model endpoint."""
+
+    @staticmethod
+    def _bedrock(endpoint_url: str) -> dict:
+        return {
+            "provider": "bedrock",
+            "configuration": {
+                "model": "anthropic.claude-3-haiku-20240307-v1:0",
+                "region": "eu-west-1",
+                "awsAccessKeyId": "AK",
+                "awsAccessSecretKey": "SK",
+                "endpoint_url": endpoint_url,
+            },
+        }
+
+    @pytest.fixture
+    def resolves_private(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(aimodels, "_resolved_addresses", lambda _host: [ipaddress.ip_address("10.0.0.5")])
+
+    async def test_a_name_that_resolves_to_a_private_address_is_refused_in_blocked_mode(
+        self, blocked_mode: None, resolves_private: None
+    ) -> None:
+        config = self._bedrock("https://vpce-0a1.bedrock-runtime.example")
+        with patch.object(health, "perform_llm_health_check", new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), "llm", config)
+        assert response.status_code == 400
+        assert "private or internal address" in _body(response)["message"]
+        perform.assert_not_called()
+        response = await health.model_endpoint_check([config])
+        assert response.status_code == 400
+
+    async def test_a_private_endpoint_is_accepted_when_private_addresses_are_allowed(
+        self, default_mode: None, resolves_private: None
+    ) -> None:
+        response = await health.model_endpoint_check([self._bedrock("https://vpce-0a1.bedrock-runtime.example")])
+        assert response.status_code == 200
+
+    async def test_a_metadata_endpoint_is_refused_in_every_mode(self, default_mode: None) -> None:
+        response = await health.model_endpoint_check([self._bedrock("http://169.254.169.254/")])
+        assert response.status_code == 400
+        assert "never allowed" in _body(response)["message"]
+
+    @pytest.mark.parametrize("model_type", ["llm", "embedding"])
+    @pytest.mark.parametrize("endpoint_url", [
+        "http://169.254.169.254/",
+        "http://2852039166/",
+        "http://0xa9fea9fe/",
+        "http://[::ffff:169.254.169.254]/",
+        "http://[fd00:ec2::254]/",
+        "http://0.0.0.0/",
+    ])
+    async def test_a_metadata_or_unspecified_address_in_any_spelling_is_refused_in_every_mode(
+        self, default_mode: None, model_type: str, endpoint_url: str,
+    ) -> None:
+        with patch.object(health, _PERFORMERS[model_type], new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), model_type, self._bedrock(endpoint_url))
+        assert response.status_code == 400, endpoint_url
+        perform.assert_not_called()
+
+    @pytest.mark.parametrize("model_type", ["llm", "embedding"])
+    @pytest.mark.parametrize("endpoint_url", [
+        "http://127.0.0.1/",
+        "http://2130706433/",
+        "http://0x7f000001/",
+        "http://127.1/",
+        "http://[::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://10.0.0.5/",
+        "http://[fd00::5]/",
+    ])
+    async def test_a_loopback_or_private_address_in_any_spelling_is_refused_in_blocked_mode(
+        self, blocked_mode: None, model_type: str, endpoint_url: str,
+    ) -> None:
+        with patch.object(health, _PERFORMERS[model_type], new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), model_type, self._bedrock(endpoint_url))
+        assert response.status_code == 400, endpoint_url
+        perform.assert_not_called()
+
+    @pytest.mark.parametrize("model_type", ["llm", "embedding"])
+    @pytest.mark.parametrize(("name", "answer"), [
+        ("169.254.169.254.nip.io", "169.254.169.254"),
+        ("metadata.rbndr.example", "169.254.169.254"),
+        ("imds6.example", "fd00:ec2::254"),
+    ])
+    async def test_a_name_that_resolves_to_the_metadata_address_is_refused_in_every_mode(
+        self, default_mode: None, monkeypatch: pytest.MonkeyPatch, model_type: str, name: str, answer: str,
+    ) -> None:
+        monkeypatch.setattr(aimodels, "_resolved_addresses", lambda _host: [ipaddress.ip_address(answer)])
+        with patch.object(health, _PERFORMERS[model_type], new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), model_type, self._bedrock(f"https://{name}/"))
+        assert response.status_code == 400
+        assert answer not in _body(response)["message"].replace(name, "")
+        perform.assert_not_called()
+
+    @pytest.mark.parametrize("model_type", ["llm", "embedding"])
+    @pytest.mark.parametrize(("name", "answer"), [
+        ("127.0.0.1.nip.io", "127.0.0.1"),
+        ("localtest.me", "127.0.0.1"),
+        ("v6.localtest.example", "::1"),
+        ("mapped.example", "::ffff:127.0.0.1"),
+    ])
+    async def test_a_name_that_resolves_to_loopback_is_refused_in_blocked_mode(
+        self, blocked_mode: None, monkeypatch: pytest.MonkeyPatch, model_type: str, name: str, answer: str,
+    ) -> None:
+        monkeypatch.setattr(aimodels, "_resolved_addresses", lambda _host: [ipaddress.ip_address(answer)])
+        with patch.object(health, _PERFORMERS[model_type], new_callable=AsyncMock) as perform:
+            response = await health.health_check(_request(), model_type, self._bedrock(f"https://{name}/"))
+        assert response.status_code == 400
+        perform.assert_not_called()

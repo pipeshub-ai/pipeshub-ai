@@ -29,6 +29,7 @@ import {
   SessionEventModel,
 } from '../journal/schema/journal.schema';
 import { mongoPayloadId } from '../payload-store/mongo';
+import { AgentJournalRecordRefModel } from '../journal-record-index/schema/journal-record-index.schema';
 import { AgentSessionForkModel } from '../session-forks/schema/session-forks.schema';
 import { AgentSandboxSnapshotModel } from '../sandbox-snapshots/schema/sandbox-snapshots.schema';
 import {
@@ -162,6 +163,10 @@ export class MongoSessionStoreEraser implements SessionStoreEraser {
       { ...MAJORITY_WRITE, updatePipeline: true },
     );
     const v1Events = await AgentEventModel.deleteMany(
+      { orgId, sessionId },
+      MAJORITY_WRITE,
+    );
+    await AgentJournalRecordRefModel.deleteMany(
       { orgId, sessionId },
       MAJORITY_WRITE,
     );

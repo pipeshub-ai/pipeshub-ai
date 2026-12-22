@@ -47,6 +47,16 @@ _SKILLS = CollectionNames.AGENT_SKILLS.value
 _MAX_AUDIT_ENTRIES = 50
 
 
+def audit_columns(doc: dict, action: str, actor_id: str, reason: str | None) -> dict[str, list]:
+    """The skill document's audit trail with one entry added, as columns to write (the oldest beyond the cap drop)."""
+    return {
+        "auditActions": [*list(doc.get("auditActions") or []), action][-_MAX_AUDIT_ENTRIES:],
+        "auditActorIds": [*list(doc.get("auditActorIds") or []), actor_id][-_MAX_AUDIT_ENTRIES:],
+        "auditReasons": [*list(doc.get("auditReasons") or []), reason or ""][-_MAX_AUDIT_ENTRIES:],
+        "auditTimestamps": [*list(doc.get("auditTimestamps") or []), get_epoch_timestamp_in_ms()][-_MAX_AUDIT_ENTRIES:],
+    }
+
+
 class AuditGovernor(SkillGovernor):
     def __init__(
         self,
@@ -83,15 +93,6 @@ class AuditGovernor(SkillGovernor):
             if doc is None or doc.get("orgId") != self._org_id:
                 logger.warning("AuditGovernor: skipping audit entry, skill %r not found for org", name)
                 return
-            actions = [*list(doc.get("auditActions") or []), action][-_MAX_AUDIT_ENTRIES:]
-            actor_ids = [*list(doc.get("auditActorIds") or []), self._user_id][-_MAX_AUDIT_ENTRIES:]
-            reasons = [*list(doc.get("auditReasons") or []), reason or ""][-_MAX_AUDIT_ENTRIES:]
-            timestamps = [*list(doc.get("auditTimestamps") or []), get_epoch_timestamp_in_ms()][-_MAX_AUDIT_ENTRIES:]
-            await self._graph.update_node(self._key(name), _SKILLS, {
-                "auditActions": actions,
-                "auditActorIds": actor_ids,
-                "auditReasons": reasons,
-                "auditTimestamps": timestamps,
-            })
+            await self._graph.update_node(self._key(name), _SKILLS, audit_columns(doc, action, self._user_id, reason))
         except Exception:
             logger.exception("AuditGovernor: failed to append audit entry for skill %r action %r", name, action)

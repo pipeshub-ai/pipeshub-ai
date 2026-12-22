@@ -22,6 +22,7 @@ import { InputField } from './input-field';
 import { PasswordInputField } from './password-input-field';
 import { TextareaField } from './textarea-field';
 import { JitField } from './jit-field';
+import { XmlUploadField } from '../../../../../../ee/app/(main)/workspace/authentication/components/forms/xml-upload-field';
 
 // ============================================================
 // Public ref type
@@ -100,11 +101,14 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
     useEffect(() => {
       setRevealed(false);
     }, [method]);
+    // The SAML settings hold no secret, so there is nothing to reveal.
     const canReveal =
       revealAvailable &&
+      method !== 'samlSso' &&
       Object.values(values).some((value) => value === CONFIG_SECRET_PLACEHOLDER);
 
     const handleReveal = async () => {
+      if (method === 'samlSso') return;
       const stillCurrent = beginReveal();
       setIsRevealing(true);
       try {
@@ -214,6 +218,18 @@ const ProviderConfigForm = forwardRef<ProviderConfigFormRef, ProviderConfigFormP
                 providerName={field.providerName}
                 checked={Boolean(values.enableJit)}
                 onCheckedChange={(val) => setBool('enableJit', val)}
+              />
+            );
+          }
+
+          if (field.type === 'xml-upload') {
+            return (
+              <XmlUploadField
+                key={field.key}
+                field={field}
+                onPopulate={(parsed) => {
+                  setValues((prev) => ({ ...prev, ...parsed }));
+                }}
               />
             );
           }

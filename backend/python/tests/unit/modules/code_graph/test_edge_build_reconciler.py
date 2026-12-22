@@ -1,5 +1,6 @@
 """Unit tests for app.modules.code_graph.edge_build_reconciler."""
 
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -8,6 +9,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core import org_context
 from app.modules.code_graph import edge_build_reconciler
 from app.modules.code_graph.build_state import sync_point_key_for
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.modules.code_graph.sync_point_fakes import FakeSyncPoints
 
 NOW_MS = 10_000_000
@@ -59,13 +61,13 @@ async def test_stale_pending_repo_is_handed_to_the_event_service() -> None:
 
     assert started == 1
     service.start_build.assert_awaited_once_with("org-1", "connector-1", "repo-1")
-    query = provider.get_nodes_by_filters.await_args.kwargs
-    assert query["collection"] == CollectionNames.SYNC_POINTS.value
-    assert query["filters"] == {
-        "syncDataPointType": "codeEdgeBuild",
-        "orgId": "org-1",
-        "edgeBuildPending": True,
-    }
+    queries = [c.kwargs for c in provider.get_nodes_by_filters.await_args_list]
+    assert {q["collection"] for q in queries} == {CollectionNames.SYNC_POINTS.value}
+    base = {"syncDataPointType": "codeEdgeBuild", "orgId": "org-1"}
+    assert [q["filters"] for q in queries] == [
+        {**base, "edgeBuildPending": True},
+        {**base, "edgeBuildStatus": "too_large"},      # a repository an older release refused for its size is owed too
+    ]
 
 
 @pytest.mark.asyncio
@@ -220,7 +222,7 @@ async def test_a_repo_without_a_recent_full_build_is_owed_one() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(monkeypatch) -> None:
+async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(monkeypatch, caplog) -> None:
     """reconcile_forever: a jittered first delay, a failing sweep logged not fatal, then
     one sweep per interval until the task is cancelled (T-3)."""
     import asyncio
@@ -236,13 +238,15 @@ async def test_the_sweep_loop_survives_a_failed_sweep_and_stops_when_cancelled(m
     monkeypatch.setattr(edge_build_reconciler.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(edge_build_reconciler, "reconcile_once", sweeps)
     monkeypatch.setattr(edge_build_reconciler, "request_due_full_rebuilds", AsyncMock(return_value=0))
-    log = MagicMock()
+    log = logging.getLogger("edge-reconcile-test")
 
-    with pytest.raises(asyncio.CancelledError):
+    with caplog.at_level(logging.WARNING, logger=log.name), pytest.raises(asyncio.CancelledError):
         await edge_build_reconciler.reconcile_forever(MagicMock(), MagicMock(), log, interval_s=100)
 
     assert sweeps.await_count == 2
-    log.exception.assert_called_once()
+    # Our own bug (a RuntimeError): one ERROR; a graph outage would be a WARNING.
+    assert logged_line(caplog.records, logging.ERROR, "code_edge_reconcile.sweep_failed").error_class == "internal"
+    assert_text_free(caplog.records)
     assert 30 <= sleeps[0] <= 90
     assert all(100 <= s <= 110 for s in sleeps[1:])
 

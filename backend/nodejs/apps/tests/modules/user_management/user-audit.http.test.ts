@@ -39,6 +39,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware';
 import { Logger } from '../../../src/libs/services/logger.service';
 import { authJwtGenerator } from '../../../src/libs/utils/createJwt';
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
+import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import * as userRepo from '../../../src/libs/repositories/user';
 import { UniqueConstraintError } from '../../../src/libs/repositories/errors';
 import * as groupRepo from '../../../src/libs/repositories/group';
@@ -1087,7 +1088,7 @@ describe('user and group audit lines (HTTP)', function () {
     });
 
     const expired = () =>
-      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, SCOPED_SECRET)}`;
+      `Bearer ${jwt.sign({ email: max.email, scopes: [TokenScopes.EMAIL_VERIFIED], exp: Math.floor(Date.now() / 1000) - 60 }, deriveUserActionSecret(SCOPED_SECRET))}`;
     for (const [name, header, reason] of [
       ['no token', undefined, 'no_token'],
       ['forged token', 'Bearer forged.token.value', 'token_invalid'],

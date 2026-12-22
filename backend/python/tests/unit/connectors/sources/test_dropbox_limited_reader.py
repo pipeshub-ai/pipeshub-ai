@@ -152,8 +152,10 @@ async def test_a_failed_dropbox_lookup_is_not_repeated_within_the_interval(monke
     connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=False, error="rate limited"))
     for record_id in ("r1", "r2"):
         # Raised again, never "nobody": a 422 would end the file's indexing for good.
-        with pytest.raises(RuntimeError, match="rate limited"):
+        with pytest.raises(RuntimeError, match="team member: dropbox_error") as raised:
             await connector._members_with_access(MagicMock(id=record_id, external_record_group_id="ns:team"), 25)
+        # The error's kind, never Dropbox's text, which can quote an email.
+        assert "rate limited" not in str(raised.value)
     connector.data_source.team_members_get_info.assert_awaited_once()
     clock[0] += dropbox_connector._LOOKUP_TTL_S
     connector.data_source.team_members_get_info = AsyncMock(return_value=MagicMock(success=True, data=[_member("dbmid:ann")]))

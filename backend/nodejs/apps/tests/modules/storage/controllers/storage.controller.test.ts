@@ -103,6 +103,7 @@ describe('StorageController', () => {
     mockKvs = {
       get: sinon.stub().resolves(null),
       set: sinon.stub().resolves(),
+      compareAndSet: sinon.stub().resolves(true),
       watchKey: sinon.stub().resolves(),
     }
     mockConfig = { endpoint: 'http://localhost:3000' }
@@ -225,7 +226,9 @@ describe('StorageController', () => {
       mockKvs.get.resolves(null)
       const result = await controller.getOrSetDefault(mockKvs, 'key', 'default-val')
       expect(result).to.equal('default-val')
-      expect(mockKvs.set.calledWith('key', 'default-val')).to.be.true
+      // Created by compare-and-set on absent, never a blind set.
+      expect(mockKvs.compareAndSet.calledWith('key', null, 'default-val')).to.be.true
+      expect(mockKvs.set.called).to.be.false
     })
   })
 
@@ -1857,6 +1860,27 @@ describe('StorageController', () => {
 
 describe('StorageController.moveTree collision handling', () => {
   afterEach(() => sinon.restore())
+
+  it('answers a move onto the same path with nothing moved, without touching storage', async () => {
+    // The body arrives trimmed: a computed path ending in a space reaches here equal to its stored twin.
+    const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
+    const controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, {} as any, 'test-secret')
+    const find = sinon.stub(DocumentModel, 'find')
+    const init = sinon.stub(controller, 'initializeStorageAdapter')
+    const res = makeRes()
+    const next = sinon.stub()
+
+    await controller.moveTree(
+      makeReq({ orgId: makeOrgId(), body: { oldPath: 'records/c1/Team/report', newPath: 'records/c1/Team/report', virtualRecordIds: ['v1'] } }),
+      res,
+      next,
+    )
+
+    expect(next.called).to.be.false
+    expect(res.body).to.deep.equal({ moved: 0 })
+    expect(find.called).to.be.false
+    expect(init.called).to.be.false
+  })
 
   it('moves only the named record\'s documents and never deletes the others at that path', async () => {
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }

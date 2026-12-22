@@ -18,6 +18,7 @@ from app.core import org_context
 from app.utils import error_class
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 from app.utils.user_messages import DATABASE_UNREACHABLE
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ def connectors_user_node_ensurer(config_service: ConfigurationService) -> Callab
             base = (endpoints.get("connectors") or {}).get("endpoint") or DefaultEndpoints.CONNECTOR_ENDPOINT.value
             async with httpx.AsyncClient(timeout=_ENSURE_TIMEOUT_SECONDS) as client:
                 response = await client.post(
-                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers={"Authorization": f"Bearer {token}"}
+                    f"{base.rstrip('/')}{USER_NODE_ENSURE_PATH}", headers=inject_request_headers({"Authorization": f"Bearer {token}"})
                 )
             response.raise_for_status()
             return bool(response.json().get("written"))
@@ -183,7 +184,15 @@ async def get_template_or_503(graph_provider: IGraphDBProvider, template_id: str
 
 def raise_if_unavailable(cause: BaseException) -> None:
     """Raise the 503 (with Retry-After) for a failure the store could not answer just now (``error_class.retry_later``), so
-    the web app asks again by itself; any other failure returns, for the caller's own 500."""
+    the web app asks again by itself; any other failure returns, for the caller's own 500. An ``HTTPException`` is already
+    an answer: a 503 is raised as it is, so one that names its cause (``CONFIG_UNREADABLE``, ``CONFIG_STORE_UNAVAILABLE``)
+    keeps it, and any other is returned for the caller to raise."""
+    if isinstance(cause, HTTPException):
+        if cause.status_code == HttpStatusCode.SERVICE_UNAVAILABLE.value:
+            if cause.__cause__ is not None:
+                error_class.mark_error(cause.__cause__, hide_text=True)  # the store's text can quote what was sent
+            raise cause
+        return
     if error_class.retry_later(cause):
         raise _database_unreachable(cause) from cause
 

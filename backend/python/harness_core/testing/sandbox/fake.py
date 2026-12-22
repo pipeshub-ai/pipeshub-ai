@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, cast, override
 
 from harness_core.engines.background import LIST_SCRIPT, STOP_SCRIPT
 from harness_core.engines.binary import BinaryObservation, vouched_binaries
+from harness_core.engines.isolation import GVISOR_MIN_RELEASE
 from harness_core.engines.snapshots import CAPTURE_SCRIPT, RESTORE_ARGV
 from harness_core.failpoints import afailpoint
 from harness_core.sandbox.egress.admission import admit_egress
@@ -62,6 +63,7 @@ from harness_core.sandbox.streams import (
 )
 from harness_core.sandbox.types import (
     ENGINE_IMAGES,
+    GVISOR_RELEASE,
     PERSISTENT_MOUNTS,
     BrokerHealth,
     MountSpec,
@@ -600,9 +602,13 @@ class FakeSandboxBroker:
         engine_images: Mapping[str, str] | None = None,
         metrics: BrokerMetrics = NOOP_BROKER_METRICS,
         monotonic: Callable[[], float] = time.monotonic,
+        runsc_release: str | None = GVISOR_MIN_RELEASE,
     ) -> None:
         self._clock = clock
         self.meter = SandboxMeter(metrics, monotonic=monotonic)
+        # The runsc release health reports while gVisor is offered (``GVISOR_RELEASE``), as the Docker broker repeats
+        # the installer's; ``None``: not said, an unknown release. A current one by default.
+        self.runsc_release = runsc_release
         # image -> the digest it answers to now; a test "rebuilds" an image by changing it (C2.20).
         self.image_digests = dict(image_digests or {})
         # kind@version -> digest, reported in health (``ENGINE_IMAGES``) as the Docker broker does; empty: not said.
@@ -625,6 +631,9 @@ class FakeSandboxBroker:
         self.sandboxes: dict[str, FakeSandboxState] = {}
         self.calls: list[tuple[str, str, tuple[str, ...]]] = []
         self.pool = WarmPool(self, warm_pool or WarmPoolConfig(ceiling=0), clock=clock, metrics=metrics)
+
+    def gvisor_release(self) -> str | None:
+        return self.runsc_release if RuntimeMode.GVISOR in self.modes() else None
 
     def modes(self) -> frozenset[RuntimeMode]:
         return self._modes
@@ -854,6 +863,8 @@ class FakeSandboxBroker:
         detail = {PERSISTENT_MOUNTS: "true"} if self._persistent else {}
         if self.engine_images:
             detail[ENGINE_IMAGES] = engine_images_detail(self.engine_images)
+        if self.runsc_release is not None and RuntimeMode.GVISOR in self._modes:
+            detail[GVISOR_RELEASE] = self.runsc_release
         if self.pool.enabled:
             detail.update(self.pool.detail(await self.pool.capacity()))
         return BrokerHealth(ok=True, modes=self._modes, active=self.ledger.active(), detail=detail)
