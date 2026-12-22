@@ -1241,6 +1241,22 @@ _UNSUPPORTED_PAGE_HINT = "USING INDEX r:Record(connectorId, indexingStatus, id)"
 _CONNECTOR_KEY_INDEX = "record_connector_id_key"
 _CONNECTOR_KEY_HINT = "USING INDEX SEEK r:Record(connectorId, id)"
 _CONNECTOR_STATUS_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"  # SEEK: never a scan of the whole index
+# Keyset pages of ``get_documents_paginated`` whose index holds only some of the equality filters:
+# (label, filter fields in order) -> (index, hint, the index's properties before id). The ORDER BY names those properties and id, the order the
+# seek reads in, so a page stops at its limit and nothing is sorted; the filters left out of it are equalities, so the rows come in the same
+# order, and they are checked on the rows the seek reads. A page then costs the rows it reads up to its limit, at most the connector's records,
+# where the planner, left alone, took Record(orgId, id), read every record of the org and sorted the matches. With the index missing the page
+# is read without the hint: these reads always answer. Readiness is asked by definition (``_HINTED_INDEX_DEFINITIONS``).
+_KEYSET_CONNECTOR_PAGE_HINT = "USING INDEX SEEK n:Record(connectorId, id)"
+_KEYSET_PARTIAL_SEEKS: dict[tuple[str, tuple[str, ...]], tuple[str, str, tuple[str, ...]]] = {
+    # The status index serves the seek; orgId, a filter on the rows of one connector, is kept out of the ORDER BY, which otherwise sorts
+    # every match of the status on each page.
+    ("Record", ("connectorId", "indexingStatus", "orgId")): (
+        _UNSUPPORTED_PAGE_INDEX, _PARKED_BACKFILL_HINT, ("connectorId", "indexingStatus")),
+    # No index holds these two statuses with the connector: the connector's records are read in id order and the status is checked on them.
+    ("Record", ("connectorId", "parsingStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+    ("Record", ("connectorId", "extractionStatus", "orgId")): (_CONNECTOR_KEY_INDEX, _KEYSET_CONNECTOR_PAGE_HINT, ("connectorId",)),
+}
 # SEEK, not a scan of the index: right after a bulk load the planner has no statistics and takes an ordered scan with a filter (1,400 hits for 100 rows).
 _WAITING_PAGE_HINT = "USING INDEX SEEK r:Record(connectorId, indexingStatus, id)"
 
@@ -1414,6 +1430,7 @@ _HINTED_INDEX_DEFINITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     _MAPPING_PAGE_INDEX: ("Virtualrecordtodocidmapping", ("orgId", "id")),
     "record_parked_while_off": ("Record", ("connectorId", "indexingStatus", "reason", "id")),
     "record_parked_flag": ("Record", ("connectorId", "indexingStatus", "parkedWhileOff", "id")),
+    _CONNECTOR_KEY_INDEX: ("Record", ("connectorId", "id")),
 }
 # The three seeks of ``get_waiting_split_page`` are asked by definition too: the same index under another name serves the hint.
 _HINTED_INDEX_DEFINITIONS.update({
@@ -3219,6 +3236,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # is a filter on the few rows of one connector's seek and is left out of the ORDER BY, which must name the index's properties only.
                 filters = {("parkedWhileOff" if k == "reason" else k): (True if k == "reason" else v) for k, v in filters.items()}
                 order_filters = {k: v for k, v in filters.items() if k != "orgId"}
+            partial_seek = _KEYSET_PARTIAL_SEEKS.get((label, tuple(filters))) if after_key is not None and filters else None
+            if partial_seek is not None:
+                order_filters = dict.fromkeys(partial_seek[2])
 
             where_clauses, parameters = self._condition_clauses(conditions, collection=collection)
             parameters.update({"skip": skip, "limit": limit})
@@ -3246,7 +3266,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # from a composite (filters..., id) index only when ORDER BY
                 # names its properties in sequence. Otherwise each page sorts
                 # every match.
-                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS)
+                # vocabulary: closed (the filter keys are the keys of the caller's equality-filter dict, written as literal property names; the cursor path only runs for (label, filters) pairs in _KEYSET_SEEKS; for a pair in _KEYSET_PARTIAL_SEEKS the names are that entry's constant property names)
                 order_cypher = "ORDER BY " + ", ".join(
                     [f"n.{field}" for field in order_filters] + ["n.id ASC"]
                 )
@@ -3263,11 +3283,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 return f"""
             MATCH (n:{label  # vocabulary: closed (label and every property name in this statement matched _PAGED_NAME above: letters, digits and underscores)
             })
-            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS)
+            {hint  # vocabulary: closed (hint is empty or a constant from _KEYSET_SEEKS or _KEYSET_PARTIAL_SEEKS)
             }
             {where_cypher  # vocabulary: closed (where_cypher is 'WHERE ' followed by n.<key> = $fv_<key> for each filter key, and n.id > $after_key when after_key is set. The filter keys are property names the callers write as literals; every value is passed as a parameter, none reaches the text.)
             }
-            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
+            {order_cypher  # vocabulary: closed (order_cypher is 'ORDER BY n.<sort_field> ASC' when sort_field is set; when after_key and filters are both set it is 'ORDER BY ' followed by n.<key> for each filter key, or for each constant property name of the pair's entry in _KEYSET_PARTIAL_SEEKS, and then n.id ASC. The filter keys and the sort field are property names the callers write as literals (sort_field '_key' maps to id); no value reaches the text.)
             }
             SKIP $skip LIMIT $limit
             RETURN {return_expr  # vocabulary: closed (return_expr is 'n', or 'n.<field> AS <field>' for each return field; every name matched _PAGED_NAME above, every call site passes a literal list or a module constant, and an override of this method only forwards its own argument)
@@ -3282,6 +3302,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 # every match of the connector (the caller skips the pass).
                 results = await self._execute_hinted(
                     statement(seek[1]), statement(""), parameters, transaction, index=seek[0], background=True)
+            elif partial_seek is not None and await self._index_ready(partial_seek[0], unknown_ready=False):
+                # A read that must answer. The hint is sent only while its index is known to be ONLINE (a store that will not say counts
+                # as not ready), so with the index missing or populating the page is one unhinted read, as before (the branch below),
+                # not a hinted one answered twice or refused inside the caller's transaction. Should the server lose the index after
+                # that answer, ``_execute_hinted`` falls back and forgets the answer, so the next page asks again.
+                results = await self._execute_hinted(
+                    statement(partial_seek[1]), statement(""), parameters, transaction, index=partial_seek[0])
             else:
                 results = await self.client.execute_query(
                     statement(""),
@@ -18423,9 +18450,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # A deadlock with a sync that links a record here: Neo4j aborted this side.
             raise GraphLockUnavailableError("The purge lost a lock race and will try again") from exc
 
-    async def _index_ready(self, index: str) -> bool:
+    async def _index_ready(self, index: str, *, unknown_ready: bool = True) -> bool:
         """Whether the named index is ONLINE. An ONLINE answer is remembered until a notification says otherwise; any other answer is asked again
-        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards."""
+        (a populating index is a few ms to ask about). A store that will not say (privileges) is taken as ready: the notification still guards.
+        ``unknown_ready`` false: such a store is taken as not ready, for a read that would rather go unhinted than risk the hint."""
         if index in self._index_online:
             return True
         definition = _HINTED_INDEX_DEFINITIONS.get(index)
@@ -18438,7 +18466,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                     "WHERE type = 'RANGE' AND entityType = 'NODE' AND labelsOrTypes = [$label] AND properties = $properties RETURN state",
                     parameters={"label": definition[0], "properties": list(definition[1])})
         except Exception:
-            return True
+            return unknown_ready
         ready = any(row.get("state") == "ONLINE" for row in rows or [])
         if ready:
             self._index_online.add(index)
@@ -18478,6 +18506,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             # missing or building index is a notification and the plan goes without it.
             if exc.code != _INDEX_NOT_FOUND:
                 raise
+            self._index_online.discard(index)          # no longer known to be online: the next read asks again before it hints
             self._note_hint_missing(index, exc, step="index_not_ready" if background else "unhinted_fallback")
             if background:
                 raise GraphIndexNotReady(f"the index {index} is not online: the scan is skipped for this pass") from exc
