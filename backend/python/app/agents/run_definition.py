@@ -364,9 +364,14 @@ async def with_offered_skills(
     from app.agents.agent_loop.skills.offer import offered_skills
 
     assigned = frozenset(skill.name for skill in definition.skills)
-    offer = await offered_skills(graph, tenant_id, viewers, assigned)  # type: ignore[arg-type]
+    offer = await offered_skills(graph, tenant_id, viewers, assigned, definition.agent_key)  # type: ignore[arg-type]
+    offered = {m.name for m in offer}
+    # An assigned skill the offer refuses (disabled, deprecated, deleted, hidden, or not readable for this run) is not
+    # granted: an engine mounts every pinned skill as it is admitted, and a published version can still name a skill
+    # deleted since. Granting a skill that is gone would hold the run in re-checks until it fails `capability_lost`.
+    kept = [skill for skill in definition.skills if skill.name in offered]
     added = tuple(RunDefinitionSkill(name=m.name) for m in offer if m.name not in assigned)
-    return definition.model_copy(update={"skills": (*definition.skills, *added)})
+    return definition.model_copy(update={"skills": (*kept, *added)})
 
 
 async def pin_tool_descriptors(

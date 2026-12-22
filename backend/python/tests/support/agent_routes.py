@@ -90,6 +90,11 @@ class InMemoryGraph:
     def add_edge(self, collection: str, edge: dict[str, Any]) -> None:
         self.edges.setdefault(collection, []).append(copy.deepcopy(edge))
 
+    def add_apps(self, *keys: str, org_id: str = "org-1") -> None:
+        """The org's connectors or collections, by key: a knowledge source an agent is given must be one."""
+        for key in keys:
+            self.add_node("apps", {"_key": key, "orgId": org_id})
+
     def add_agent(self, key: str, owner: str, *, share_with_org: bool = False, **fields: Any) -> None:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
         self.add_node(AGENTS, {
             "_key": key, "name": f"Agent {key}", "createdBy": user_key(owner),
@@ -134,6 +139,10 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
+    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict[str, Any]]:
+        # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
+        return []
+
     async def get_user_by_user_id(
         self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None,
         **_: Any,  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
@@ -175,6 +184,16 @@ class InMemoryGraph:
                 view = {**doc, "id": doc["_key"]}
                 out.append({f: view.get(f) for f in return_fields} if return_fields else view)
         return out
+
+    async def get_records_by_record_ids(
+        self, record_ids: list[str], org_id: str, visibility: str = "LIVE", *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_records_by_record_ids", record_ids, org_id)
+        return [
+            {**copy.deepcopy(doc), "id": doc["_key"]} for doc in self.nodes.get("records", {}).values()
+            if doc["_key"] in record_ids and doc.get("orgId") == org_id
+            and (visibility != "LIVE" or doc.get("isDeleted") is not True)
+        ]
 
     async def get_org_apps(
         self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
@@ -519,9 +538,17 @@ class InMemoryGraph:
         ]
         return before - len(self.edges[collection])
 
-    async def get_edges_from_node(self, node_id: str, edge_collection: str, transaction: str | None = None) -> list[dict]:
-        self._enter("get_edges_from_node", node_id, edge_collection)
+    async def get_edges_from_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_from_node", node_id, edge_collection, **({"raise_on_error": True} if raise_on_error else {}))
         return copy.deepcopy(self.edges_from(edge_collection, node_id))
+
+    async def get_edges_to_node(
+        self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        self._enter("get_edges_to_node", node_id, edge_collection, raise_on_error=raise_on_error)
+        return copy.deepcopy(self.edges_to(edge_collection, node_id))
 
     async def get_edges_from_node_with_target_name(
         self, node_id: str, edge_collection: str, transaction: str | None = None, *, raise_on_error: bool = False,

@@ -32,6 +32,17 @@ if TYPE_CHECKING:
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 
 
+def _route_dependency(app: Any, path: str, param: str) -> Any:  # noqa: ANN401
+    """The callable the mounted route at *path* resolves *param* with: the app may mount the route with a dependency
+    other than the one the route module defines, and an override keyed by the module's function would not apply."""
+    for route in app.routes:
+        if getattr(route, "path", None) == path:
+            for dep in route.dependant.dependencies:
+                if dep.name == param:
+                    return dep.call
+    raise LookupError(f"{path} has no dependency {param!r}")
+
+
 def _request(content: bytes, disconnect_after: float) -> MagicMock:
     req = MagicMock()
     req.json = AsyncMock(return_value={"attachments": [{
@@ -266,7 +277,8 @@ def test_a_real_client_that_closes_its_socket_mid_read_stops_the_parse_worker(
     monkeypatch.setattr(query_main, "authMiddleware", authenticated)
     monkeypatch.setitem(app.dependency_overrides, query_main.get_initialized_container, lambda: MagicMock())
     monkeypatch.setitem(app.dependency_overrides, chatbot.get_graph_provider, lambda: graph)
-    monkeypatch.setitem(app.dependency_overrides, chatbot.get_config_service, lambda: AsyncMock())
+    config_dependency = _route_dependency(app, "/api/v1/chat/attachments/upload", "config_service")
+    monkeypatch.setitem(app.dependency_overrides, config_dependency, lambda: AsyncMock())
 
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
@@ -445,6 +457,10 @@ class _Kv:
         self.sets += 1
         self.values[key] = json.loads(json.dumps(value))
         return True
+
+    async def update_config(self, key: str, mutate: Any, **kwargs: Any) -> bool:  # noqa: ANN401
+        # Through set_config, so a test that makes the store fail sees the marker write fail too.
+        return await self.set_config(key, mutate(await self.get_config(key)), **kwargs)
 
     async def get_config(self, key: str, default: Any = None, **_kwargs: Any) -> Any:  # noqa: ANN401
         value = self.values.get(key, default)

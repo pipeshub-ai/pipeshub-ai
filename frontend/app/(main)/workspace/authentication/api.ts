@@ -11,6 +11,7 @@ import type {
   UpdateAuthMethodPayload,
   GoogleConfig,
   MicrosoftConfig,
+  SamlConfig,
   SignInRemovalStatus,
 } from './types';
 
@@ -107,6 +108,23 @@ export const AuthConfigApi = {
   /** POST /api/v1/configurationManager/authConfig/microsoft */
   async saveMicrosoftConfig(payload: MicrosoftConfig): Promise<void> {
     await apiClient.post(`${CONFIG_BASE}/microsoft`, payload);
+  },
+
+  // ── SAML SSO ──────────────────────────────────────────────
+
+  /** GET /api/v1/configurationManager/authConfig/sso */
+  async getSamlConfig(): Promise<SamlConfig | null> {
+    try {
+      const { data } = await apiClient.get<SamlConfig>(`${CONFIG_BASE}/sso`);
+      return data;
+    } catch {
+      return null;
+    }
+  },
+
+  /** POST /api/v1/configurationManager/authConfig/sso */
+  async saveSamlConfig(payload: SamlConfig): Promise<void> {
+    await apiClient.post(`${CONFIG_BASE}/sso`, payload);
   },
 };
 

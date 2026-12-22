@@ -3,9 +3,9 @@ fake store that evaluates the real FilterExpression (fixtures from the slice's o
 
 Properties, for every world, on the container path and the record-id path, with and without tool record ids:
   P1 summary results are a subset of default results (only narrows)
-  P2 no code-unit point (a point of a code record without blockType) is returned under summary
+  P2 no code-unit point (a point of a code record with a unitKind) is returned under summary
   P3 nothing outside the readable set is returned, either setting
-  P4 every non-code point and every code summary point the default returns is also returned under summary (limit above corpus size)
+  P4 every point of a non-code record (whatever its blockType, or none) and every code summary point the default returns is also returned under summary (limit above corpus size)
   P5 default (None) and "units" return identical ids and identical filters
 """
 from __future__ import annotations
@@ -18,13 +18,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import app.modules.retrieval.retrieval_service as mod
-from tests.unit.modules.retrieval.test_code_vector_scope import _point, _Store
+from tests.unit.modules.retrieval.test_code_vector_scope import _point, _service, _Store
 from tests.unit.modules.retrieval.test_narrow_access_fallback import (
     APPS,
     ORG,
     _Access,
     _graph,
-    _service,
 )
 
 if TYPE_CHECKING:
@@ -32,7 +31,7 @@ if TYPE_CHECKING:
 
 SEED = int(os.environ.get("CODE_VECTOR_SCOPE_SEED") or random.SystemRandom().randrange(1 << 30))
 print(f"CODE_VECTOR_SCOPE_SEED={SEED}")
-NON_CODE_TYPES = ["text", "table_row", "image", "table", "sql_table", "sql_view", "record_summary"]
+NON_CODE_TYPES = ["text", "table_row", "image", "table", "sql_table", "sql_view", "record_summary", None]      # None: written before block types
 
 
 def _world(rng: random.Random) -> tuple[list, dict[str, bool], set[str], list[str] | None]:
@@ -96,10 +95,10 @@ async def test_generated_world(world: int, containers: bool) -> None:
     assert set(sum_ids) <= set(none_ids), ctx                                                           # P1
     for i in sum_ids:                                                                                    # P2
         m = by_id[i].payload["metadata"]
-        assert not (kinds[m["virtualRecordId"]] and "blockType" not in m), ctx
+        assert not (kinds[m["virtualRecordId"]] and "unitKind" in m), ctx
     allowed = readable if tool is None else readable & set(tool)
     for ids in (none_ids, sum_ids):                                                                      # P3
         assert {by_id[i].payload["metadata"]["virtualRecordId"] for i in ids} <= allowed, ctx
-    keep = {i for i in none_ids if "blockType" in by_id[i].payload["metadata"]}                          # P4
+    keep = {i for i in none_ids if "unitKind" not in by_id[i].payload["metadata"]}                       # P4
     assert keep <= set(sum_ids), ctx
     _ = APPS

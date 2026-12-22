@@ -17,8 +17,8 @@ rollback to an older version needs no rewrite of stored values.
 
 Known bound: a record counts as current while ``propsSrc >= stamp``, so a source stamp that goes
 *backwards* (a corrected clock, a fallback stamp later replaced by an older real source time) is not
-re-projected here, and the write fence would refuse it anyway. The sweep (9b) compares a content signal,
-not only the stamp, and converges such a record.
+re-projected here, and the write fence would refuse it anyway. The sweep selects on the same stamp, so it
+does not converge such a record either.
 
 One write (``project_properties``) is one conditional statement, so concurrent
 writers (two index runs, a re-index and a sweep, two pods with different cached
@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
+from app import platform_events
 from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
@@ -57,10 +58,6 @@ from app.modules.record_metadata.builtin import builtin_properties, ticket_metad
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
 from app.services.graph_db.common.record_visibility import is_live_record
 from app.services.graph_db.conditions import EQ, IS_NULL, NULL_OR_LE, Cond
-from app.telemetry.modules.record_storage_metrics import (
-    record_property_projection,
-    record_property_value_dropped,
-)
 
 PROJECTION_FLAG: Final = "RECORD_PROPERTY_PROJECTION"
 #: ``ctx.settings`` key: the ``RecordMetadata`` (or None for none) a caller that pushed a record's values hands to indexing.
@@ -308,7 +305,7 @@ def encode_values(union: ScopeUnion, metadata: RecordMetadata) -> dict[str, obje
             continue
         encoded = encode_value(ptype, held.value)
         if encoded is None:
-            record_property_value_dropped()
+            platform_events.emit("record.property_value.dropped")
             continue
         out[name] = encoded
     return out
@@ -550,5 +547,45 @@ async def project_properties(
 
 
 def _done(status: str, attempts: int, reason: str = "") -> Projection:
-    record_property_projection(f"{status}:{reason}" if reason and status == FAILED else status)
+    platform_events.emit("record.properties.projected", outcome=f"{status}:{reason}" if reason and status == FAILED else status)
     return Projection(status, attempts, reason)
+
+
+class ProjectionClearContention(RuntimeError):
+    """Another writer moved the record's projection counter on every try of ``clear_projection``."""
+
+
+async def clear_projection(graph: Any, record_doc: Mapping[str, Any]) -> bool:  # noqa: ANN401 - an IGraphDBProvider
+    """Drop a record's projected values and controls, so it reads as never projected; True when it held a projection.
+
+    For a writer that changed a record's stored values while its source stamp stayed where it was: ``project_properties``
+    answers such a record CURRENT and keeps what it projected before, and the sweep never selects it. Once cleared, the
+    sweep projects it again from what is stored now. The write holds only while the counter is the one read, so a
+    projection that read the old values and writes after this is refused. A failed read or write raises, and so does
+    losing the counter ``MAX_ATTEMPTS`` times (``ProjectionClearContention``): the caller keeps its rewrite pending.
+    A record found gone, before a try or after the last refused one, held nothing to clear: False.
+    """
+    doc: Mapping[str, Any] | None = record_doc
+    record_id = record_doc.get("_key") or record_doc.get("id")
+    for _ in range(MAX_ATTEMPTS):
+        if not doc:
+            return False
+        names = existing_names(doc)
+        held = bool(names) or any(doc.get(control) is not None for control in (PROPS_SET, PROPS_GEN, PROPS_SRC))
+        # Written even with nothing to drop: a first projection that read the values before the rewrite holds
+        # only "counter unset", and would land the old values once this returned without moving it.
+        seen = doc.get(PROPS_VER)
+        seen = int(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else None
+        applied = await graph.set_record_properties(
+            record_id,
+            values={},
+            previous_names=names,
+            controls={PROPS_SET: None, PROPS_GEN: None, PROPS_SRC: None, PROPS_VER: (seen or 0) + 1},
+            conditions=[Cond(PROPS_VER, IS_NULL) if seen is None else Cond(PROPS_VER, EQ, seen)],
+        )
+        if applied:
+            return held
+        doc = await graph.get_document(record_id, _RECORDS, raise_on_error=True)
+    if not doc:
+        return False
+    raise ProjectionClearContention(record_id)

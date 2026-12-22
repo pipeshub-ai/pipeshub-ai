@@ -98,6 +98,17 @@ describe('G2 Inbox domain (ADR-INBOX-01)', () => {
     expect(safeLink(undefined)).to.equal('/');
   });
 
+  it('IBX-D3b: a stored link that is not text (null, a number, an object) reads as no link, never a failure', () => {
+    expect(safeLink(null)).to.equal('/');
+    expect(safeLink(42)).to.equal('/');
+    expect(safeLink({ path: '/chat' })).to.equal('/');
+    const nulled = noticeItem(row({ type: 'oauthAppDeleted', redirectLink: null as never, payload: {} }), new Set());
+    expect(nulled.link).to.equal('/');
+    expect(nulled.pointer).to.deep.equal({ type: 'link', path: '/' });
+    const numbered = noticeItem(row({ type: 'oauthAppDeleted', redirectLink: 7 as never, payload: {} }), new Set());
+    expect(numbered.link).to.equal('/');
+  });
+
   it("IBX-D9: a notice's severity is its kind's; only a generic notice keeps the one stored, critical reading as error", () => {
     const sev = (type: string, severity?: string, payload?: Record<string, unknown>, originService?: string): string =>
       noticeItem(row({ type, ...(severity !== undefined ? { severity } : {}), ...(payload ? { payload } : {}), ...(originService ? { originService } : {}) }), new Set()).severity;

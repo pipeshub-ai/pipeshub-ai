@@ -52,10 +52,44 @@ async def test_each_kind_of_place_is_browsed_as_the_ui_does(service) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_collection_sample_has_no_group_to_browse(service) -> None:
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [{**SAMPLE, "groupId": None}]
+    assert await service.warm_browse_plans() == 5
+    places = [(c.kwargs.get("parent_type"), c.kwargs.get("parent_id")) for c in service.get_nodes.await_args_list]
+    assert places == [(None, None), (None, None), ("app", "app-1"), ("app", "app-1"), ("record", "record-1")]
+
+
+@pytest.mark.asyncio
 async def test_a_failing_request_does_not_stop_the_rest(service) -> None:
     service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
     service.get_nodes.side_effect = [RuntimeError("graph unavailable")] + [None] * 6
     assert await service.warm_browse_plans() == 7
+    assert service.get_nodes.await_count == 7
+
+
+@pytest.mark.asyncio
+async def test_the_grants_read_of_a_flat_listing_is_warmed_in_the_samples_org(service) -> None:
+    """No browse makes this read, so it is run on its own, for the sample's graph user and App."""
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service._resolve_user = AsyncMock(return_value={"_key": "key-1"})
+    bound: list[str | None] = []
+
+    async def warm(_user_key: str, _app_id: str) -> None:
+        bound.append(org_context.current_org_id())
+
+    service.graph_provider.kh_warm_flat_reads = AsyncMock(side_effect=warm)
+    assert await service.warm_browse_plans() == 7
+    service.graph_provider.kh_warm_flat_reads.assert_awaited_once_with("key-1", "app-1")
+    assert bound == ["org-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_grants_read_does_not_stop_the_browses(service) -> None:
+    service.graph_provider.get_knowledge_hub_warm_samples.return_value = [SAMPLE]
+    service._resolve_user = AsyncMock(return_value={"_key": "key-1"})
+    service.graph_provider.kh_warm_flat_reads = AsyncMock(side_effect=RuntimeError("graph unavailable"))
+    assert await service.warm_browse_plans() == 7
+    service.graph_provider.kh_warm_flat_reads.assert_awaited_once()
     assert service.get_nodes.await_count == 7
 
 

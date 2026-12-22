@@ -30,7 +30,6 @@ import {
   selectActionsEnabled,
   selectSkillsEnabled,
 } from '@/lib/store/feature-flags-store';
-import { BetaBadge } from '@/app/components/ui/beta-badge';
 import { visibleWebSearchProviders } from './sidebar-web-search-section';
 import { AgentBuilderToolsetsSection } from './sidebar-toolsets-section';
 import { AgentBuilderMcpDiscovery } from './sidebar-mcp-discovery';
@@ -219,7 +218,7 @@ export function AgentBuilderSidebar(props: {
       toolsSearch,
       [webSearchLabel],
       visibleWebSearchProviders(Boolean(isAdmin), webSearchConfig.configuredProviders),
-      (meta) => [meta.label, meta.description]
+      (meta) => [meta.label, t(meta.descriptionKey)]
     ) !== null;
   const mcpHasMatch = mcpServers.some((entry) => filterMcpServerTools(entry, mcpSearch) !== null);
   // While searching, sections with nothing to show are hidden (loading keeps them as skeletons).
@@ -605,7 +604,6 @@ export function AgentBuilderSidebar(props: {
                 icon="psychology"
                 open={isSectionOpen('skills')}
                 onToggle={() => toggle('skills')}
-                beta
               />
               {isSectionOpen('skills') ? (
                 <AgentBuilderSkillsSection
@@ -649,13 +647,11 @@ function SectionHeader({
   icon,
   open,
   onToggle,
-  beta = false,
 }: {
   title: string;
   icon?: string;
   open: boolean;
   onToggle: () => void;
-  beta?: boolean;
 }) {
   // One button for the whole row, named by its title and saying whether it is open: a chevron button inside a
   // row that was itself a button nested one control in another (axe `nested-interactive`).
@@ -695,7 +691,6 @@ function SectionHeader({
         >
           {title}
         </span>
-        {beta ? <BetaBadge /> : null}
       </Flex>
       <Flex align="center" justify="center" style={{ width: 32, height: 32, flexShrink: 0 }}>
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={18} color="var(--olive-11)" />

@@ -144,7 +144,8 @@
         "destination": {"type": "string", "minLength": 1},
         "conversationGrant": {"type": "boolean"},
         "editable": {"description": "The person the run acts for may edit the arguments before approving (AP-06); absent when the arguments are hidden.", "type": "boolean"},
-        "fieldOrder": {"description": "With editable (WP-56): the tool's argument names in its input schema's order, for the edit card; absent when the arguments are hidden.", "type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}}
+        "fieldOrder": {"description": "With editable (WP-56): the tool's argument names in its input schema's order, for the edit card; absent when the arguments are hidden.", "type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "notApprovable": {"description": "Approving can't make this call run here, so nobody is offered Allow; it may still be denied. Never names a source or a person.", "$ref": "../../../core/events/interaction.explained.schema.json#/$defs/NotApprovableReason"}
       }
     },
     "ApprovalSource": {

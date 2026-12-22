@@ -2,6 +2,8 @@
 # Node for the native bundle: the official Node runtime (checked against the release's SHASUMS256), the API built and pruned
 # to its production dependencies, and the web UI as a static export, laid out as in the image (Dockerfile).
 #   build-node.sh <bundle-dir>   writes <bundle>/node/bin/node and <bundle>/app/backend/{dist,dist/public,dist/node_modules,src}
+# The licence public keys are pinned into the API as the Dockerfiles pin them, from the same two variables in the environment:
+# PIPESHUB_LICENSE_PUBLIC_KEYS and PIPESHUB_LICENSE_KEYS_REQUIRED (backend/nodejs/apps/docker/pin-license-keys.js).
 . "$(dirname "$0")/lib.sh"
 out=$(abspath "$1")
 case "$os-$arch" in
@@ -18,6 +20,8 @@ export PATH="$work/node-v$NODE_VERSION-$plat/bin:$PATH"
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
 
 cp -R "$repo/backend/nodejs/apps" "$work/api"; rm -rf "$work/api/node_modules" "$work/api/dist"
+# Before the build, as in the Dockerfiles: a release with the licence enforced and no key fails here.
+(cd "$work/api" && node docker/pin-license-keys.js src/ee/modules/license/license-trust.ts)
 (cd "$work/api" && npm ci --no-audit --no-fund && npm run build && npm prune --omit=dev) >/dev/null
 cp -R "$work/api/dist" "$out/app/backend/dist"
 cp -R "$work/api/node_modules" "$out/app/backend/dist/node_modules"

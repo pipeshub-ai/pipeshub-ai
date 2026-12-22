@@ -58,7 +58,7 @@ async def vector_service() -> AsyncIterator[object]:
     from app.services.vector_db.qdrant.qdrant import QdrantService
 
     host = it_backends.endpoint("QDRANT_HOST")
-    port = int(os.environ.get("QDRANT_PORT", "6334"))
+    port = int(os.environ.get("QDRANT_PORT") or os.environ.get("QDRANT_IT_PORT") or "6333")  # the REST port
     prefer_grpc = os.environ.get("QDRANT_PREFER_GRPC", "true").strip().lower() not in {"0", "false", "no"}
     svc = QdrantService(QdrantConfig.from_dict({
         "host": host, "port": port, "prefer_grpc": prefer_grpc, "grpc_port": int(os.environ.get("QDRANT_GRPC_PORT") or "6334"),

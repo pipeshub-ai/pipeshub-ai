@@ -20,6 +20,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from app.agents.actions.knowledge_graph.ops.scope import derive_scope
+from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_scope
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.agents.context.named_sources import nameable_source_ids
 from app.modules.demo_data.chat import excluded_app_ids
 from app.modules.retrieval.entity_permissions import (
@@ -33,6 +35,13 @@ from app.modules.retrieval.entity_permissions import (
     get_entity_access_context,
 )
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
+from app.modules.retrieval.turn_filters import (
+    TURN_DATES_NOTE,
+    cursor_offset,
+    turn_window,
+    unwindowed_cursor,
+    window_cursor,
+)
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
 from app.utils.record_access import knowledge_user_id_of
 
@@ -75,18 +84,44 @@ def limited_scope_note(context: EntityAccessContext) -> str:
     return LIMITED_SCOPE_NOTE if context.row_scopes else ""
 
 
+def dates_note(context: EntityAccessContext) -> str:
+    """``TURN_DATES_NOTE`` when the turn's dates hold ``context``."""
+    return TURN_DATES_NOTE if context.time_range else ""
+
+
+def dated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
+    """The cursor to print for a page read under ``context``: under the turn's dates it names them, so the next call can
+    tell a page of another window (an offset into a different set) from one of this."""
+    return window_cursor(cursor, context.time_range)
+
+
+def offset_of(cursor: str | None) -> str | None:
+    """The offset part of a printed cursor, whatever dates it names."""
+    return cursor_offset(cursor)
+
+
+def undated_cursor(cursor: str | None, context: EntityAccessContext) -> str | None:
+    """The offset a printed cursor holds, refused when it was issued under other dates than ``context``'s
+    (``unwindowed_cursor``)."""
+    return unwindowed_cursor(cursor, context.time_range)
+
+
 async def load_entity_access_context(
-    state: "ChatState", source_ids: "Sequence[str] | None" = None,
+    state: "ChatState", source_ids: "Sequence[str] | None" = None, *, turn_dates: bool = False,
 ) -> EntityAccessContext:
     """The entity access context for this run's scope, honouring
     ``strictScope``, the turn's selection or bound, and switched-off demo apps
     as content search does. Every app the turn touches is a source; a
     selection or bound that covers one only in part limits its records.
     ``source_ids`` replaces the apps and collections taken from the turn, for
-    a search the model narrowed to some of them.
+    a search the model narrowed to some of them. The turn's people
+    (``turn_people``) limit its records as well.
 
     Its app names are only the sources the run may name (`nameable_source_ids`): an entity tool shows any other
-    app without its name."""
+    app without its name.
+
+    ``turn_dates``: the turn's dates (``turn_window``) hold every record the context lists, counts or probes, in the
+    store's own query. Only the tools that state them pass it; an undated turn reads exactly as without."""
     scope = derive_scope(state)
     filters = state.get("filters") or {}
     try:
@@ -103,6 +138,16 @@ async def load_entity_access_context(
     except SelectionTooLargeError as exc:
         # Fail closed: a limit too large to resolve never widens to its whole apps.
         raise EntityAccessError("The conversation's limit is too large to check") from exc
+    try:
+        # The turn's people hold here as one more row scope, so no entity tool lists, counts or names a record outside them.
+        people = await turn_people_scope(state)
+    except PermissionVerificationUnavailableError as exc:
+        raise EntityAccessError("The conversation's people filter could not be checked") from exc
+    if people is not None:
+        context = replace(context, row_scopes=(*context.row_scopes, people))
+    window = turn_window(state) if turn_dates else None
+    if window is not None:
+        context = replace(context, time_range=window)
     nameable = nameable_source_ids(state)
     if nameable is None:
         return context
@@ -186,6 +231,7 @@ __all__ = [
     "TAXONOMY_ENTITY_TYPES",
     "is_filterable_entity",
     "LIMITED_SCOPE_NOTE",
+    "dates_note",
     "limited_scope_note",
     "load_entity_access_context",
     "merge_filter_groups",

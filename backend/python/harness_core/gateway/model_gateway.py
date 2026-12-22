@@ -54,6 +54,7 @@ from harness_core.gateway.refusal_reports import (
     RefusalReporter,
     SecretHidden,
 )
+from harness_core.gateway.usage import NO_GATEWAY_USAGE, GatewayCall, GatewayUsage
 from harness_core.gateway.wire import WireCall, WireRequest
 from harness_core.kernel.core.exceptions import TransportError
 from harness_core.kernel.core.responses import TokenUsage
@@ -97,6 +98,7 @@ if TYPE_CHECKING:
         AsyncIterator,
         Awaitable,
         Callable,
+        Coroutine,
         Iterable,
         Mapping,
     )
@@ -314,6 +316,8 @@ class _Call[R: WireRequest]:
     # What the provider's encrypted reasoning is sealed to on its way back (``reasoning_state``); empty: not sent.
     state_tag: str = ""
     progress: _Progress = field(default_factory=_Progress, repr=False)
+    # What the call is recorded and checked as beyond the run's ledger account (``GatewayUsage``).
+    metered: GatewayCall | None = field(default=None, repr=False)
 
     @property
     def named(self) -> WireCall:
@@ -345,6 +349,7 @@ class ModelGateway:
         gate: ProviderAdmission | None = None,
         cut_calls: CutCalls | None = None,
         fallback: bool = False,
+        usage: GatewayUsage | None = None,
     ) -> None:
         """``fallback``: a call whose provider is down (a 5xx, a timeout, no connection, before any output) moves to the
         next route the run's pin names for that failure (G-48, WP-100), by the kernel's own ``ModelPolicy``; the run's
@@ -358,7 +363,9 @@ class ModelGateway:
         ``gate``: each provider's calls in flight, served by the run's priority class (G-45), the same admission a
         loop run's own calls take; unset, no limit.
         ``cut_calls``: how long a cut call's bound stays held and the output rate a model is estimated at before
-        one of its calls finished here (WP-66, ``cut_calls``)."""
+        one of its calls finished here (WP-66, ``cut_calls``).
+        ``usage``: where each call is also recorded and checked beyond the run's ledger account (a build's
+        usage record and balances); unset, nowhere."""
         self._verifier = verifier
         self._grants = grants
         self._resolver = resolver
@@ -383,6 +390,7 @@ class ModelGateway:
         self._rates = OutputRates(self._cut.default_tps)
         self._reconciling: set[asyncio.Task[None]] = set()
         self._fallback = fallback
+        self._usage = usage or NO_GATEWAY_USAGE
         # Per run: the index of the grant's route its calls were moved to.
         self._moved: dict[tuple[str, str], int] = {}
 
@@ -429,7 +437,12 @@ class ModelGateway:
                     )
                 return ChatCompletion(await self._complete(call))
             except ProviderCallFailed as failed:
-                moved = await self._fall_back(call, failed, trace)
+                try:
+                    moved = await self._fall_back(call, failed, trace)
+                except HarnessRefusal as refused:
+                    self._refusal(trace, refused)
+                    self._end_refused(trace, refused)
+                    raise
                 if moved is None:
                     raise
                 call = moved
@@ -542,12 +555,21 @@ class ModelGateway:
         completion_id = self._ids.new_id(wire.id_prefix)
         token = trace.token
         assert token is not None
-        slot = await self._slot(resolved.admission_key or provider_key(resolved.access.provider), grant, subject.tenant, log)
+        metered = _metered(account, grant, granted, resolved, completion_id, estimate, trace)
+        await self._admit_usage(metered, log)
+        try:
+            slot = await self._slot(
+                resolved.admission_key or provider_key(resolved.access.provider), grant, subject.tenant, log
+            )
+        except BaseException:
+            await self._usage_released(metered, log)
+            raise
         try:
             reservation = await self._reserve(account, completion_id, requested, minimum, token, log)
         except BaseException:
             if slot is not None:
                 slot.release()
+            await self._usage_released(metered, log)
             raise
         return _Call(
             log=log,
@@ -568,7 +590,38 @@ class ModelGateway:
             slot=slot,
             options=options,
             state_tag=tag if carries_state else "",
+            metered=metered,
         )
+
+    async def _admit_usage(self, metered: GatewayCall, log: HarnessLog) -> None:
+        """The usage hook's check before anything is reserved or sent: its refusal stops the call; its own failure
+        does not (the hook decides what an outage of what it checks means)."""
+        try:
+            await self._usage.admit(metered)
+        except HarnessRefusal:
+            raise
+        except asyncio.CancelledError:
+            # The caller left while the check ran: what it may already hold goes back.
+            await self._usage_released(metered, log)
+            raise
+        except Exception as exc:
+            log.warning("model_gateway.usage_check_failed", errorType=type(exc).__name__)
+
+    async def _usage_released(self, metered: GatewayCall | None, log: HarnessLog) -> None:
+        if metered is None:
+            return
+        try:
+            await self._kept(self._usage.release(metered))
+        except Exception as exc:
+            log.warning("model_gateway.usage_release_failed", errorType=type(exc).__name__)
+
+    async def _usage_recorded[R: WireRequest](self, call: _Call[R], usage: TokenUsage, *, estimated: bool) -> None:
+        if call.metered is None:
+            return
+        try:
+            await self._kept(self._usage.record(call.metered, usage, estimated=estimated))
+        except Exception as exc:
+            call.log.warning("model_gateway.usage_record_failed", errorType=type(exc).__name__)
 
     def _routed(self, subject: _Subject, grant: RunModelGrant, granted: GrantedModel) -> GrantedModel:
         """``granted``, or the alternate this run's calls were moved to when it names the run's first route."""
@@ -805,14 +858,14 @@ class ModelGateway:
         except asyncio.CancelledError:
             # ADR-GW-01 D2: the caller left (the server cancels its handler): a cut call, charged its estimate.
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
             raise
         except Exception as exc:
             failed = classify_provider_failure(exc)
             await self._release(call, status=failed.code, upstream={**upstream_fields(exc), "phase": "open"})
             raise failed from exc
         text = response.message.text
-        await asyncio.shield(
+        await self._kept(
             self._settle(
                 call, response.usage, text, status="ok", answer=text, model=response.model,
                 cut=response.message.cut is not None,
@@ -846,7 +899,7 @@ class ModelGateway:
             # (a model still thinking, the e2e model's hold), which bills it, so it is a cut call like one cut later.
             _give_back(call)
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
             raise
         except BaseException as exc:
             _give_back(call)
@@ -867,7 +920,7 @@ class ModelGateway:
                 with contextlib.suppress(Exception):
                     await aclose()
             with contextlib.suppress(Exception):
-                await asyncio.shield(self._settle(call, None, "", status="interrupted"))
+                await self._kept(self._settle(call, None, "", status="interrupted"))
 
         return self._chunks(call, events, first, end), unread
 
@@ -896,7 +949,7 @@ class ModelGateway:
                     # The gateway's own output bound ended it: the provider was cut off, not finished.
                     cut = event.response.message.cut is not None
                     with contextlib.suppress(Exception):
-                        await asyncio.shield(self._settle(call, usage, "".join(streamed), status=status, cut=cut))
+                        await self._kept(self._settle(call, usage, "".join(streamed), status=status, cut=cut))
                 elif isinstance(event, (TextDeltaEvent, ThinkingDeltaEvent)):
                     streamed.append(event.delta)
                     call.progress.last_at = self._clock.now()
@@ -918,7 +971,7 @@ class ModelGateway:
             _give_back(call)
             if not settled:
                 with contextlib.suppress(Exception):
-                    await asyncio.shield(self._settle(call, usage, "".join(streamed), status=status))
+                    await self._kept(self._settle(call, usage, "".join(streamed), status=status))
 
     async def _settle[R: WireRequest](
         self,
@@ -993,10 +1046,12 @@ class ModelGateway:
                 model_role=call.granted.role,
             ),
         )
+        # The provider served the call whatever the run's ledger kept, so the usage hook records it either way; a cut
+        # call the provider can be asked about is recorded once its reconcile has the provider's own counts.
+        if hold is None or not self._reconcile_later(call, usage, ledger=settled is not None):
+            await self._usage_recorded(call, usage, estimated=estimated)
         if settled is None:
             return
-        if hold is not None:
-            self._reconcile_later(call)
         call.log.info(
             "model_gateway.call",
             routeId=call.granted.route.route_id,
@@ -1080,27 +1135,48 @@ class ModelGateway:
             took = (self._clock.now() - call.progress.opened_at).total_seconds()
             self._rates.observe(call.resolved.pricing_model, usage.output_tokens, took)
 
-    def _reconcile_later[R: WireRequest](self, call: _Call[R]) -> None:
+    def _reconcile_later[R: WireRequest](self, call: _Call[R], estimate: TokenUsage, *, ledger: bool = True) -> bool:
         """Asks the provider once, shortly after the cut, what it billed, when it kept the response and the transport
-        that made the call can look it up; otherwise the hold goes after its time and the estimate stands."""
+        that made the call can look it up; otherwise the hold goes after its time and the estimate stands. True: the
+        reconcile records the call's usage (``estimate`` when the provider cannot say). ``ledger``: the commit was kept,
+        so the ledger is corrected too; a commit that was not is never settled by the reconcile."""
         receipt, transport = call.progress.receipt, call.resolved.transport
         if receipt.response_id is None or not receipt.stored or not isinstance(transport, UsageLookup):
-            return
-        task = asyncio.get_running_loop().create_task(self._reconcile(call, transport, receipt.response_id))
+            return False
+        task = asyncio.get_running_loop().create_task(
+            self._reconcile(call, transport, receipt.response_id, estimate, ledger=ledger)
+        )
         self._reconciling.add(task)
         task.add_done_callback(self._reconciling.discard)
+        return True
 
-    async def _reconcile[R: WireRequest](self, call: _Call[R], lookup: UsageLookup, response_id: str) -> None:
+    async def _reconcile[R: WireRequest](
+        self, call: _Call[R], lookup: UsageLookup, response_id: str, estimate: TokenUsage, *, ledger: bool
+    ) -> None:
+        recorded, estimated = estimate, True
+        try:
+            recorded, estimated = await self._reconciled_usage(call, lookup, response_id, ledger=ledger), False
+        except _NoReport:
+            pass
+        finally:
+            await self._usage_recorded(call, recorded, estimated=estimated)
+
+    async def _reconciled_usage[R: WireRequest](
+        self, call: _Call[R], lookup: UsageLookup, response_id: str, *, ledger: bool
+    ) -> TokenUsage:
+        """What the provider billed, settled on the ledger in place of the estimate; ``_NoReport`` if it cannot say."""
         # Only the transport that made the call is asked: its credentials, account and region are the call's own.
         await asyncio.sleep(self._cut.reconcile_delay_s)
         try:
             usage = await asyncio.wait_for(lookup.reported_usage(response_id), self._cut.lookup_timeout_s)
         except Exception as exc:
             call.log.warning("model_gateway.reconcile_failed", errorType=type(exc).__name__)
-            return
+            raise _NoReport from exc
         if usage is None or reported_nothing(usage):
             call.log.info("model_gateway.reconcile_unavailable", routeId=call.granted.route.route_id)
-            return
+            raise _NoReport
+        if not ledger:
+            return usage
         pricing = call.resolved.pricing_model
         amount = usage_spend(usage, pricing, charges_usd=call.charges_usd)
         used = ledger_usage(usage, input_estimate=call.input_estimate, streamed="", model=pricing)
@@ -1117,9 +1193,18 @@ class ModelGateway:
                 costMicroUsd=amount.usd_micros,
                 spentMicroUsd=settled.remaining.committed.usd_micros,
             )
+        return usage
+
+    async def _kept(self, work: Coroutine[object, object, None]) -> None:
+        """``work`` (a call's settling, or the usage hook's release or record) runs to its end even when the caller
+        leaves, and a graceful stop waits for it (``reconciled``)."""
+        task = asyncio.get_running_loop().create_task(work)
+        self._reconciling.add(task)
+        task.add_done_callback(self._reconciling.discard)
+        await asyncio.shield(task)
 
     async def reconciled(self) -> None:
-        """Waits for the usage lookups under way (tests, and a graceful stop)."""
+        """Waits for the calls still settling and the usage lookups under way (tests, and a graceful stop)."""
         while pending := [task for task in self._reconciling if not task.done()]:
             _ = await asyncio.gather(*pending, return_exceptions=True)
 
@@ -1146,6 +1231,7 @@ class ModelGateway:
                 )
         finally:
             call.span.end(error_type=status)
+            await self._usage_released(call.metered, call.log)
 
     def _hidden(self, trace: _Trace, kinds: tuple[str, ...]) -> None:
         trace.log.warning("model_gateway.secret_hidden", kinds=kinds)
@@ -1201,12 +1287,41 @@ class ModelGateway:
             log.info("model_gateway.default_pricing", pricingModel=resolved.pricing_model)
 
 
+class _NoReport(Exception):
+    """The provider could not say what it billed a cut call."""
+
+
 @dataclass(slots=True)
 class _StreamEnd:
     """Whether a stream's chunks were started (their generator then ends the call) or it was ended unread."""
 
     started: bool = False
     ended: bool = False
+
+
+def _metered(
+    account: RunAccountRef,
+    grant: RunModelGrant,
+    granted: GrantedModel,
+    resolved: ResolvedRoute,
+    completion_id: str,
+    prompt_tokens: int,
+    trace: _Trace,
+) -> GatewayCall:
+    metering = resolved.metering
+    org_id, run_id = dataclasses.astuple(account)
+    return GatewayCall(
+        org_id=org_id,
+        run_id=run_id,
+        session_id=trace.run.scope if trace.run is not None else "",
+        actor_id=grant.actor,
+        completion_id=completion_id,
+        model=str(metering.get("model") or granted.route.model),
+        provider=str(metering.get("provider") or resolved.access.provider),
+        prompt_tokens=prompt_tokens,
+        carried=grant.carried,
+        metering=metering,
+    )
 
 
 def _give_back[R: WireRequest](call: _Call[R]) -> None:
@@ -1243,6 +1358,11 @@ def _content_pairs(system: str | None, messages: Iterable[object]) -> list[tuple
         role = str(getattr(getattr(message, "role", ""), "value", getattr(message, "role", "")))
         text = getattr(message, "text", None)
         content = text() if callable(text) else text if isinstance(text, str) else getattr(message, "content", "")
+        if refs := getattr(message, "note_refs", None):
+            from harness_core.context.notes import note_reference
+
+            # A resolved note: its references, never its text (the journal holds none either).
+            content = note_reference(refs)
         pairs.append((role, content if isinstance(content, str) else str(content)))
     return pairs
 

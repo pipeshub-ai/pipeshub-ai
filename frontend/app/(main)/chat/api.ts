@@ -5,6 +5,7 @@ import { blobToDataUrl } from '@/lib/utils/blob-to-data-url';
 import { CHAT_STREAM_ERROR_MESSAGES, readableServerMessage, StreamDroppedError, StreamError } from '@/lib/api/stream-errors';
 import { detailToast } from '@/lib/api/api-error';
 import { CONVERSATION_MESSAGES_PAGE_SIZE } from './constants';
+import { knowledgeHubBrowseRoute, type KnowledgeHubViewer } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import { PROJECT_ID_UNASSIGNED } from './project-types';
 import {
   Conversation,
@@ -17,6 +18,7 @@ import {
   ConversationSource,
   ModelInfo,
   SharedWithEntry,
+  SharedByInfo,
   StreamChatRequest,
   AgentStrategyApiSegment,
   SSEConnectedEvent,
@@ -39,7 +41,11 @@ import {
   AttachmentRef,
   DurableAgentRunHandle,
   type ChatKnowledgeFilters,
+  type TurnDates,
+  type PeopleFilterClause,
+  type PersonOption,
   CHAT_ATTACHMENT_UPLOAD_TIMEOUT_MS,
+  PEOPLE_LOOKUP_LIMIT,
 } from './types';
 import { hasAnyFilter } from './utils/tree-selection';
 import { getClientTimezone, getClientCurrentTime } from './utils/client-time';
@@ -50,6 +56,7 @@ import { durableStreamLog, followDurableRun, isRootTerminalFrame } from './durab
 import { DurableAdmissionError } from './harness-errors';
 import { sendFailureOf, type SendFailure } from './card-send';
 import { MAX_DENY_REASON_CHARS } from './approval-preview';
+import { notApprovableAsksOf } from './not-approvable';
 import { countedApprovals, type CountedApprovals } from './interactions';
 import type { ActivityFollowup, ActivityStepDetail, ConversationUsage, DecisionAuthority, ResolvedRunView, RunCostView, RunTimelineView, SandboxCommandRequest, SessionSandboxView, TurnMemories, WorkspaceDiff, WorkspaceFileList, WorkspaceFileRead, WorkspaceVersions } from './types';
 import { toFollowups, toStepDetail } from './activity';
@@ -157,6 +164,8 @@ export interface StreamMessageCallbacks {
 
 /** The durable run a chat route took this turn to, from its first frame (LAT1); null on today's loop. */
 function durableHandle(event: SSEEvent, agentId: string | undefined): DurableAgentRunHandle | null {
+  // Every durable frame carries its journal id; today's loop writes none, even when a lease names its run (group chats).
+  if (!event.id) return null;
   const data = event.data as { type?: unknown; name?: unknown; value?: { conversationId?: unknown; runId?: unknown } };
   if ((data?.type ?? event.event) !== 'CUSTOM' || data?.name !== 'conversation_created') return null;
   const { conversationId, runId } = data.value ?? {};
@@ -267,6 +276,7 @@ function durableAdmissionInput(
   return {
     query: request.query,
     filters,
+    ...datesPayload(request.filters),
     ...(request.appliedFilters
       ? { appliedFilters: request.appliedFilters as unknown as Record<string, unknown> }
       : {}),
@@ -280,8 +290,13 @@ function durableAdmissionInput(
     chatMode: request.agentId ? streamChatModeToAgentApiChatMode(request.chatMode) : request.chatMode,
     timezone: getClientTimezone(),
     currentTime: getClientCurrentTime(),
-    ...requestExtrasOf(),
+    ...requestExtrasFor(request),
   };
+}
+
+/** The fields the build adds to the body: those fixed with the question, else what the composer shows now. */
+function requestExtrasFor(request: StreamChatRequest): Record<string, unknown> {
+  return request.requestExtras ?? requestExtrasOf();
 }
 
 /** Where a durable turn is admitted: a new session, or the session it continues. */
@@ -437,13 +452,40 @@ function sanitizeFilters(filters: Partial<ChatKnowledgeFilters> | null | undefin
   const recordGroups = sanitizeFilterIds(filters?.recordGroups);
   const records = sanitizeFilterIds(filters?.records);
   const recordsExact = sanitizeFilterIds(filters?.recordsExact);
+  const people = sanitizePeopleClauses(filters?.people);
   return {
     apps: sanitizeFilterIds(filters?.apps),
     kb: sanitizeFilterIds(filters?.kb),
     ...(recordGroups.length > 0 ? { recordGroups } : {}),
     ...(records.length > 0 ? { records } : {}),
     ...(recordsExact.length > 0 ? { recordsExact } : {}),
+    ...(people.length > 0 ? { people } : {}),
   };
+}
+
+const DATE_KEYS = ['createdAfter', 'createdBefore', 'modifiedAfter', 'modifiedBefore'] as const;
+
+/** The turn's date bounds as top-level request fields; only the ones that hold a date. */
+function datesPayload(filters: Partial<ChatKnowledgeFilters> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of DATE_KEYS) {
+    const v = filters?.dates?.[key];
+    if (typeof v === 'string' && v.trim()) out[key] = v.trim();
+  }
+  return out;
+}
+
+/** The server refuses an empty clause with 400, so a clause with no ids is left out. */
+function sanitizePeopleClauses(clauses: PeopleFilterClause[] | undefined): PeopleFilterClause[] {
+  return (clauses ?? [])
+    // At most 20 ids per clause, as the server allows (the composer caps the picker there too).
+    .map((c) => ({ roles: [...new Set(c?.roles ?? [])], ids: [...new Set(sanitizeFilterIds(c?.ids))].slice(0, 20) }))
+    .filter((c) => c.roles.length > 0 && c.ids.length > 0);
+}
+
+/** Has the composer narrowed the turn by anything: a place or a person. */
+function hasAnyTurnFilter(filters: ChatKnowledgeFilters): boolean {
+  return hasAnyFilter(filters) || Boolean(filters.people?.length);
 }
 
 /**
@@ -458,7 +500,13 @@ function buildFiltersPayload(
   filters: Partial<ChatKnowledgeFilters> | null | undefined,
 ): Record<string, unknown> {
   const valid = sanitizeFilters(filters);
-  return hasAnyFilter(valid) ? { filters: valid } : {};
+  const dates = datesPayload(filters);
+  if (!hasAnyTurnFilter(valid)) return dates;
+  if (hasAnyFilter(valid)) return { filters: valid, ...dates };
+  // People with no place picked: empty `apps`/`kb` would read as "no source" (the universal agent then
+  // searches nothing), so they are left out and the turn keeps every source, as with no filter at all.
+  const { apps: _apps, kb: _kb, ...rest } = valid;
+  return { filters: rest, ...dates };
 }
 
 /**
@@ -470,8 +518,8 @@ function buildFiltersPayload(
  */
 function buildAgentFiltersPayload(
   filters: Partial<ChatKnowledgeFilters> | null | undefined,
-): { filters: ChatKnowledgeFilters } {
-  return { filters: sanitizeFilters(filters) };
+): { filters: ChatKnowledgeFilters } & TurnDates {
+  return { filters: sanitizeFilters(filters), ...datesPayload(filters) };
 }
 
 // Chat API endpoints
@@ -742,7 +790,13 @@ export const ChatApi = {
       const { data } = await apiClient.get<DecisionAuthority>(
         `${durableSessionBase(run.agentId, run.sessionId)}/runs/${encodeURIComponent(run.runId)}/interactions/authority`,
       );
-      return { approve: data.approve === true, deny: data.deny === true, ...(data.edit === true ? { edit: true } : {}) };
+      const notApprovable = notApprovableAsksOf(data.notApprovable);
+      return {
+        approve: data.approve === true,
+        deny: data.deny === true,
+        ...(data.edit === true ? { edit: true } : {}),
+        ...(notApprovable ? { notApprovable } : {}),
+      };
     } catch {
       return { approve: true, deny: true };
     }
@@ -1047,6 +1101,8 @@ export const ChatApi = {
         isOwner: boolean;
         accessLevel: string;
       };
+      /** For a chat shared with the caller: who shared it. */
+      sharedBy?: SharedByInfo;
       /** Durable sessions only: the run still in flight, or `null`. */
       activeRunId?: string | null;
       /** The project the conversation belongs to; its turns are project-scoped (UX3 PS-2). */
@@ -1075,6 +1131,7 @@ export const ChatApi = {
           isOwner: boolean;
           accessLevel: string;
         };
+        sharedBy?: SharedByInfo;
         activeRunId?: string | null;
         projectId?: string | null;
       };
@@ -1142,7 +1199,7 @@ export const ChatApi = {
         ...(request.gates ? { gates: request.gates } : {}),
         ...(request.toolApproval ? { toolApproval: request.toolApproval } : {}),
         ...chatExtension.agentStreamBodyFields(request),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     } else {
       endpoint = request.conversationId
@@ -1158,6 +1215,7 @@ export const ChatApi = {
         modelKey: _modelKey,
         modelName: _modelName,
         modelFriendlyName: _modelFriendlyName,
+        requestExtras: _requestExtras,
         ...rest
       } = request;
       payload = {
@@ -1168,7 +1226,7 @@ export const ChatApi = {
         ...(agentStreamTools !== undefined ? { tools: agentStreamTools } : {}),
         ...buildFiltersPayload(reqFilters),
         ...(reqAttachments?.length ? { attachments: reqAttachments } : {}),
-        ...requestExtrasOf(),
+        ...requestExtrasFor(request),
       };
     }
 
@@ -1196,6 +1254,7 @@ export const ChatApi = {
       modelFriendlyName: string;
       chatMode: StreamChatRequest['chatMode'];
       filters: StreamChatRequest['filters'];
+      noSources?: boolean;
       /** Universal agent mode: explicit tool subset (null = all, [] = none). */
       agentStreamTools?: string[];
       agentCapabilities?: StreamChatRequest['agentCapabilities'];
@@ -1243,6 +1302,9 @@ export const ChatApi = {
     if (request.answers) {
       body.answers = request.answers;
     }
+    if (request.noSources) {
+      body.noSources = true;
+    }
     // Last, so a field a build adds is not replaced by an optional one above (as in `streamMessage`).
     Object.assign(body, requestExtrasOf());
 
@@ -1265,7 +1327,8 @@ export const ChatApi = {
       chatMode: AgentStrategyApiSegment;
       /** Explicit tool subset for this agent context (all tools when omitted). */
       tools?: string[];
-      filters: ChatKnowledgeFilters;
+      /** Omitted: the server runs the agent's own sources (a question stored with no scope). */
+      filters?: ChatKnowledgeFilters;
       agentCapabilities?: AgentCapabilities;
       reasoningEffort?: StreamChatRequest['reasoningEffort'];
       harness?: StreamChatRequest['harness'];
@@ -1285,7 +1348,7 @@ export const ChatApi = {
       chatMode: model.chatMode,
       timezone: getClientTimezone(),
       currentTime: getClientCurrentTime(),
-      ...buildAgentFiltersPayload(model.filters),
+      ...(model.filters !== undefined ? buildAgentFiltersPayload(model.filters) : {}),
     };
     if (model.tools !== undefined) {
       agentRegenBody.tools = model.tools;
@@ -1351,6 +1414,38 @@ export const ChatApi = {
    * Search across knowledge bases and connectors.
    * Endpoint: POST /api/v1/search
    */
+  /**
+   * People the composer's Author picker offers: authors of records the caller can read (inside the
+   * agent's knowledge when `agentKey` is set), then the org's other members, marked `linked: false`. An empty `q` returns the
+   * caller, then people linked by `role` (author by default, last editor for `editor`) to the caller's most recent readable records. Errors reach the picker, which says so.
+   */
+  async searchPeople(
+    params: { q: string; agentKey?: string | null; role?: 'author' | 'editor' },
+    signal?: AbortSignal,
+  ): Promise<PersonOption[]> {
+    const { data } = await apiClient.get<unknown>('/api/v1/search/people', {
+      params: {
+        q: params.q,
+        ...(params.agentKey ? { agentKey: params.agentKey } : {}),
+        ...(params.role && params.role !== 'author' ? { role: params.role } : {}),
+        limit: PEOPLE_LOOKUP_LIMIT,
+        members: true,
+      },
+      signal,
+      suppressErrorToast: true,
+    });
+    const rows = Array.isArray(data)
+      ? data
+      : Array.isArray((data as { people?: unknown } | null)?.people)
+        ? (data as { people: unknown[] }).people
+        : [];
+    return rows.flatMap((row) => {
+      const r = row as Partial<PersonOption> | null;
+      if (!r || typeof r.id !== 'string' || !r.id || typeof r.name !== 'string') return [];
+      return [{ id: r.id, name: r.name, isCurrentUser: r.isCurrentUser === true, linked: r.linked !== false }];
+    });
+  },
+
   async search(request: SearchRequest, signal?: AbortSignal): Promise<SearchResponse> {
     const { data } = await apiClient.post<SearchResponse>(
       '/api/v1/search',
@@ -1616,16 +1711,20 @@ export const ChatApi = {
       cursor?: string | null;
       limit?: number;
       origins?: 'COLLECTION' | 'CONNECTOR';
+      /** List as someone else; see knowledge-hub-viewer. */
+      viewer?: KnowledgeHubViewer | null;
     },
     // A caller with its own fallback for a failed listing says so, and no error toast shows.
     options?: { suppressErrorToast?: boolean },
   ): Promise<ListCollectionsForChatResult> {
     const limit = params?.limit ?? 100;
+    const route = knowledgeHubBrowseRoute(params?.viewer);
     const { data } = await apiClient.get<KnowledgeHubNodesResponse>(
-      '/api/v1/knowledgeBase/knowledge-hub/nodes',
+      `${route.base}/knowledge-hub/nodes`,
       {
         ...(options?.suppressErrorToast ? { suppressErrorToast: true } : {}),
         params: {
+          ...route.params,
           // Only a cursor the server issued is ever sent back; one it did not
           // issue is a 400.
           ...(params?.cursor ? { cursor: params.cursor } : {}),

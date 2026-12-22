@@ -57,6 +57,9 @@ _STOP_REASON_MAP: dict[str | None, StopReason] = {
     "end_turn": StopReason.END_TURN,
     "tool_use": StopReason.TOOL_USE,
     "max_tokens": StopReason.MAX_TOKENS,
+    # The response was cut off because the context window filled up; like
+    # max_tokens, the output is incomplete and must not read as a clean end.
+    "model_context_window_exceeded": StopReason.MAX_TOKENS,
     "stop_sequence": StopReason.STOP_SEQUENCE,
 }
 
@@ -100,6 +103,7 @@ class AnthropicTransport(LLMTransport):
         cache_ttl: str | None = "5m",
         on_cache_rejected: Callable[[], None] | None = None,
         http_client: Any | None = None,
+        effort: str | None = None,
     ) -> None:
         """``client``: an SDK client already built for another host of the Messages API
         (``AsyncAnthropicBedrock``, ``AsyncAnthropicVertex``; see ``anthropic_cloud``),
@@ -120,6 +124,8 @@ class AnthropicTransport(LLMTransport):
         # bakes thinking into the model object, so threading it per call would
         # itself be a behavioural difference. See from_langchain_model.
         self._thinking = thinking
+        # `output_config.effort` from the same configured model; None sends no output_config.
+        self._effort = effort
         self._temperature = temperature
         self._model_key = model_key
         client_kwargs: dict[str, Any] = {"api_key": api_key}
@@ -194,7 +200,13 @@ class AnthropicTransport(LLMTransport):
             )
 
         max_tokens = getattr(llm, "max_tokens", None) or cls.DEFAULT_MAX_TOKENS
-        thinking = cls._thinking_from(llm)
+        payload = cls._payload_from(llm)
+        thinking = payload.get("thinking") if isinstance(payload.get("thinking"), dict) else None
+        output_config = payload.get("output_config")
+        effort = output_config.get("effort") if isinstance(output_config, dict) else None
+        if effort is None:
+            configured_effort = getattr(llm, "reasoning_effort", None)
+            effort = configured_effort if isinstance(configured_effort, str) else None
         if thinking is None:
             configured = getattr(llm, "thinking", None)
             thinking = configured if isinstance(configured, dict) else None
@@ -209,6 +221,7 @@ class AnthropicTransport(LLMTransport):
             model=model_name or getattr(llm, "model", "") or cls.DEFAULT_MODEL,
             max_tokens=int(max_tokens),
             thinking=thinking,
+            effort=effort,
             # Anthropic rejects temperature together with extended thinking, and
             # aimodels already leaves it unset for thinking models -- carry
             # whatever it decided rather than second-guessing it here.
@@ -222,8 +235,8 @@ class AnthropicTransport(LLMTransport):
         )
 
     @staticmethod
-    def _thinking_from(llm: Any) -> dict[str, Any] | None:
-        """`thinking` out of the payload langchain-anthropic would POST.
+    def _payload_from(llm: Any) -> dict[str, Any]:
+        """The payload langchain-anthropic would POST, for its `thinking` and `output_config`.
 
         Private SDK surface, so it is wrapped: a langchain-anthropic upgrade that
         renames it degrades to no thinking rather than raising mid-request, and
@@ -231,15 +244,14 @@ class AnthropicTransport(LLMTransport):
         """
         builder = getattr(llm, "_get_request_payload", None)
         if not callable(builder):
-            return None
+            return {}
         try:
             from langchain_core.messages import HumanMessage
 
             payload = builder([HumanMessage(content="x")], stop=None)
         except Exception:
-            return None
-        thinking = payload.get("thinking") if isinstance(payload, dict) else None
-        return thinking if isinstance(thinking, dict) else None
+            return {}
+        return payload if isinstance(payload, dict) else {}
 
     @property
     def provider(self) -> str:
@@ -391,7 +403,7 @@ class AnthropicTransport(LLMTransport):
         # block's input may be empty or partial (the API can't return
         # half-generated JSON). Surface it so the turn loop can recover
         # instead of executing a tool call with silently-missing arguments.
-        truncated = getattr(response, "stop_reason", None) == "max_tokens"
+        truncated = getattr(response, "stop_reason", None) in ("max_tokens", "model_context_window_exceeded")
 
         message = AssistantMessage(
             content=text,  # pyright: ignore[reportArgumentType]
@@ -590,7 +602,7 @@ class AnthropicTransport(LLMTransport):
         return True
 
     def _output_kwargs(self, thinking_budget: int | None, limit: int | None) -> dict[str, Any]:
-        """``max_tokens`` and ``thinking``. Extended thinking needs ``max_tokens`` above its budget, so the budget
+        """``max_tokens``, ``thinking`` and the configured ``output_config.effort``. Extended thinking needs ``max_tokens`` above its budget, so the budget
         is grown into rather than truncating the reply; under a per-call limit (P4.17) the budget shrinks to fit
         it instead. "adaptive" thinking carries no budget and needs nothing."""
         cap = within(self._max_tokens, limit) or self._max_tokens
@@ -607,6 +619,8 @@ class AnthropicTransport(LLMTransport):
                 thinking["budget_tokens"] = budget
                 out["max_tokens"] = max(cap, budget + 1024)
             out["thinking"] = thinking
+        if self._effort:
+            out["output_config"] = {"effort": self._effort}
         return out
 
     async def complete(
@@ -642,8 +656,7 @@ class AnthropicTransport(LLMTransport):
         )
         if self._temperature is not None and not thinking_active:
             kwargs["temperature"] = self._temperature
-        # effort has no Anthropic equivalent today — accepted for interface
-        # parity with other providers and intentionally a no-op here.
+        # The per-call `effort` is not forwarded: the configured one goes out as `output_config` (_output_kwargs).
         system_list = self._build_system_kwargs(system, system_blocks, every_block=cache_marks is not None)
         if system_list:
             kwargs["system"] = system_list
@@ -748,7 +761,7 @@ class AnthropicTransport(LLMTransport):
         )
         if self._temperature is not None and not thinking_active:
             kwargs["temperature"] = self._temperature
-        # effort has no Anthropic equivalent today — same no-op as complete().
+        # Per-call `effort` not forwarded, as in complete().
         system_list = self._build_system_kwargs(system, system_blocks, every_block=cache_marks is not None)
         if system_list:
             kwargs["system"] = system_list

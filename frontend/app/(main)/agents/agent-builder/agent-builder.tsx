@@ -121,6 +121,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     mcpServersLoaded,
     loading,
     loadedAgent,
+    agentGone,
     retryLoad,
     error,
     setError,
@@ -1226,6 +1227,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           onRequestDeleteAgent={() => setAgentDeleteDialogOpen(true)}
           onExport={loadedAgent && harnessOn ? () => setExportOpen(true) : undefined}
           serviceAccountPermissionDenied={!canAccessServiceAgent}
+          // Only an administrator picks the account a service agent searches as,
+          // and the server refuses anyone else. An unknown admin state reads as
+          // no, the same way converting to a service agent does.
+          serviceAccountIdentityPermissionDenied={isAdmin !== true}
           deletePermissionDenied={!canDeleteAgentPermission}
           sharePermissionDenied={isOrgShareLocked(loadedAgent, canShareAgent)}
           createdBy={loadedAgent?.createdBy ?? null}
@@ -1414,18 +1419,20 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
             >
               <MaterialIcon name="error_outline" size={32} color="var(--red-11)" />
               <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                {t('agentBuilder.agentLoadFailedTitle')}
+                {agentGone ? t('chat.agentNotFound.title') : t('agentBuilder.agentLoadFailedTitle')}
               </Text>
               <Text size="2" style={{ color: 'var(--olive-11)', maxWidth: 360 }}>
-                {t('agentBuilder.agentLoadFailedDescription')}
+                {agentGone ? t('chat.agentNotFound.description') : t('agentBuilder.agentLoadFailedDescription')}
               </Text>
               <Flex gap="2" wrap="wrap" justify="center">
                 <Button variant="soft" color="gray" onClick={() => router.push('/chat')} style={touchTarget(isMobile)}>
                   {t('chat.backToChat')}
                 </Button>
-                <Button onClick={retryLoad} style={touchTarget(isMobile)}>
+                {agentGone ? null : (
+                  <Button onClick={retryLoad} style={touchTarget(isMobile)}>
                   {t('agentBuilder.agentLoadRetry')}
                 </Button>
+                )}
               </Flex>
             </Flex>
           ) : null}

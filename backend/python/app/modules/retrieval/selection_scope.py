@@ -155,6 +155,11 @@ class VectorNarrowing:
     incomplete: bool = False
     #: Set when the values do not fit one query: the search runs once per chunk (``values`` is the first) and the results are merged. Empty: one query.
     chunks: list[list[str]] = field(default_factory=list)
+    #: Set when a hit may match any of several conditions, each on its own key: the search runs once per alternative (the first is the first search), and the
+    #: records they found are ranked together by one more search over their virtual records. So an alternative's key must be a field every point of a virtual
+    #: record carries alike (``virtualRecordId``, or membership such as ``connectorIds``, written per virtual record). An alternative is a plain narrowing (no
+    #: chunks, no alternatives of its own); its own flag and the whole narrowing's both mark the answer. Empty: one condition.
+    alternatives: list[VectorNarrowing] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -434,13 +439,15 @@ def within_connection(
     a connected app's limit set as a bound. A request that picks nothing picks
     the whole limit, so the vector search runs inside it rather than every hit
     outside it being dropped after. The turn is always strict: a tool left with
-    no app to work on must reach nothing, never every app the user can read."""
+    no app to work on must reach nothing, never every app the user can read.
+    A request already strict (a project's search) that picks nothing keeps its
+    empty pick: the limit only bounds it, so it reaches nothing."""
     turn = {key: value for key, value in (filters or {}).items() if key not in SERVER_SET_FILTER_KEYS}
     if connection_sources is None:
         return turn
     _set_bound(turn, CONNECTION_BOUND_FILTER_KEYS, connection_sources)
     picked = any(_ids(turn, key) for key in (*CONTAINER_SCOPE_FILTER_KEYS, *SELECTION_FILTER_KEYS))
-    if not picked:
+    if not picked and not turn.get(STRICT_SCOPE_FILTER_KEY):
         turn.update({target: turn[key] for key, target in CONNECTION_BOUND_FILTER_KEYS.items()})
     turn[STRICT_SCOPE_FILTER_KEY] = True
     return turn
@@ -542,6 +549,9 @@ class NamedNode:
     key: str
     id: str
     doc: Mapping[str, Any]
+    #: Extra fields a listing extension puts on the node's listing row (``KnowledgeHubService.named_node_items`` sets each on the row
+    #: after the row is built; a key the row already has is refused). Empty for every node a selection or a limit names.
+    extra: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def node_type(self) -> str:
@@ -598,7 +608,7 @@ _NAMED_FIELDS = {
     ],
     CollectionNames.RECORDS.value: [
         "recordName", "recordType", "mimeType", "connectorName", "connectorId", "origin", "webUrl", "hideWeburl",
-        "indexingStatus", "sizeInBytes", "extension", *_DATES,
+        "indexingStatus", "reason", "uploadedBy", "sizeInBytes", "extension", *_DATES,
     ],
 }
 

@@ -14,7 +14,15 @@ the job can then do with its token, its secrets and the text it reads:
 - WF-AGENT    an LLM agent step (it reads text other people wrote) has no shell, interpreter, web or MCP tool,
               no token in its environment, a job with no write permission, and checkouts without credentials.
 - WF-TRIGGER  no pull_request_target or comment trigger (they run with secrets on untrusted input); a
-              workflow_run follows only workflows that pull requests cannot start.
+              workflow_run follows only workflows that pull requests cannot start. A workflow may keep
+              pull_request_target if workflow-exceptions.json lists it (rule WF-TRIGGER, job "*") with its reason
+              (a non-blank reason) and its file is signed off by content (the SHA-256 of its bytes) in
+              .github/workflow-trust-pins.json; an entry with no reason, whose workflow is not pinned, or that excuses
+              nothing, fails. scripts/test_workflow_trust.py checks privileged workflows against its
+              PINNED_PRIVILEGED_WORKFLOWS map (same digest), so the workflow must be in that map too: here a literal
+              entry in that test (a copy of this repository may also load pins into the map from a file).
+- WF-TESTPATH every test file a `run:` step names exists under the repository root or a literal
+              `working-directory` / `cd` target of that step; a removed test cannot leave a job pointing at it.
 - WF-OWNERS   .github/CODEOWNERS names an owner for the paths that change what CI, releases and installs trust.
 
 Needs PyYAML (backend/python/requirements/install.sh tools). The security gate runs it through
@@ -23,6 +31,7 @@ backend/python/tests/unit/harness/security/test_sec_d_12_workflows.py.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,6 +45,14 @@ import yaml
 
 REPO = Path(os.environ.get("REPO_ROOT", Path(__file__).resolve().parent.parent))
 EXCEPTIONS = Path("contracts/supply-chain/workflow-exceptions.json")
+#: A copy of this repository may add exceptions of its own in a file of the same name here (as scripts/supply_chain.py does).
+EXTRA_EXCEPTIONS = Path("contracts/supply-chain/extra/workflow-exceptions.json")
+#: The workflows whose privileged trigger has had a security sign-off by content. scripts/test_workflow_trust.py checks the
+#: same digests in its PINNED_PRIVILEGED_WORKFLOWS map, so a privileged workflow must be in that map too: here a literal entry
+#: in that test (a copy of this repository may also load pins into the map from a file).
+TRUST_PINS = Path(".github/workflow-trust-pins.json")
+#: The job an exception for a whole workflow (its trigger) names.
+WHOLE_WORKFLOW = "*"
 
 #: Actions that put a language model to work on text the job reads.
 AGENT_ACTIONS = ("anthropics/claude-code-action", "anthropics/claude-code-base-action", "openai/codex-action",
@@ -98,11 +115,22 @@ def _is_write(perms: Any) -> bool:
 
 
 def load_exceptions(repo: Path) -> dict[tuple[str, str, str], str]:
-    path = repo / EXCEPTIONS
-    if not path.is_file():
-        return {}
-    items = json.loads(path.read_text(encoding="utf-8"))["exceptions"]
+    items: list[dict[str, str]] = []
+    for rel in (EXCEPTIONS, EXTRA_EXCEPTIONS):
+        path = repo / rel
+        if path.is_file():
+            items += json.loads(path.read_text(encoding="utf-8"))["exceptions"]
     return {(i["rule"], i["workflow"], i["job"]): i["reason"] for i in items}
+
+
+def _signed_off_by_content(repo: Path, workflow: Path) -> bool:
+    """Whether TRUST_PINS pins this workflow file by the SHA-256 of its raw bytes (as `sha256sum` prints it)."""
+    path = repo / TRUST_PINS
+    if not path.is_file():
+        return False
+    pins = json.loads(path.read_text(encoding="utf-8")).get("privileged", {})
+    digest = pins.get(workflow.name) if isinstance(pins, dict) else None
+    return isinstance(digest, str) and digest.lower() == hashlib.sha256(workflow.read_bytes()).hexdigest()
 
 
 def untrusted_expressions(text: str) -> list[str]:
@@ -178,6 +206,18 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
                                 "the job that needs it"))
     triggers = _triggers(data)
     for trigger in UNSAFE_TRIGGERS:
+        key = ("WF-TRIGGER", name, WHOLE_WORKFLOW)
+        if trigger == "pull_request_target" and trigger in triggers and key in exceptions:
+            used.add(key)
+            reason = exceptions[key]
+            if not (isinstance(reason, str) and reason.strip()):
+                findings.append(Finding("WF-TRIGGER", name, f"excused in {EXCEPTIONS} with no reason; state why the "
+                                        "workflow may run with secrets on pull requests from forks"))
+            elif not _signed_off_by_content(repo, path):
+                findings.append(Finding("WF-TRIGGER", name, f"excused in {EXCEPTIONS}, but the file is not signed off "
+                                        f"by content in {TRUST_PINS} (the SHA-256 of its bytes); pin it there or drop "
+                                        "the exception"))
+            continue
         if trigger in triggers:
             findings.append(Finding("WF-TRIGGER", name, f"`{trigger}` runs with secrets on input an outsider "
                                     "controls; use pull_request and a separate, gated job"))
@@ -190,6 +230,79 @@ def check_workflow(repo: Path, path: Path, exceptions: dict[tuple[str, str, str]
                                         "request starts: its artifacts are attacker-controlled"))
     for job_id, job in (data.get("jobs") or {}).items():
         findings += _check_job(name, str(job_id), job or {}, exceptions, used)
+    return findings
+
+
+_TEST_PATH = re.compile(r"(?<![\w./$-])((?:[\w.][\w.-]*/)*(?:[\w.][\w.-]*)?tests?/[\w./-]*?\.py)\b")
+_CD = re.compile(r"(?<![\w.-])cd\s+['\"]?([\w.][\w./-]*)")
+_MATRIX_KEY = re.compile(r"matrix\.([\w-]+)")
+
+
+def _join(base: str, rel: str) -> str:
+    return os.path.normpath(os.path.join(base, rel))
+
+
+def _flatten(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [s for v in value for s in _flatten(v)]
+    return []
+
+
+def _matrix_values(job: dict[str, Any], key: str) -> list[str]:
+    matrix = (job.get("strategy") or {}).get("matrix")
+    if not isinstance(matrix, dict):
+        return []
+    values = _flatten(matrix.get(key))
+    for row in matrix.get("include") or []:
+        if isinstance(row, dict) and key in row:
+            values += _flatten(row[key])
+    return values
+
+
+def _inside(rel: str) -> bool:
+    return rel != ".." and not rel.startswith("../")
+
+
+def check_test_paths(repo: Path, path: Path) -> list[Finding]:
+    """Every test file a `run:` step names (in the script, in an env value it uses, or in a matrix value it uses)
+    exists under the repository root or a directory the step could be in: a literal `working-directory` (step, job
+    or workflow default) or a literal `cd` target in the script, a few levels deep. This reads no shell; it only
+    asks whether the named file is still in the tree, so deleting a test cannot leave a job pointing at it."""
+    data = _load(path)
+    findings: list[Finding] = []
+    wf_wd = ((data.get("defaults") or {}).get("run") or {}).get("working-directory")
+    for job_id, job in (data.get("jobs") or {}).items():
+        job = job or {}
+        job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+        for index, step in _steps(job):
+            script = step.get("run")
+            if not isinstance(script, str):
+                continue
+            env = {**(data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            used_env = [v for k, v in env.items()
+                        if isinstance(v, str) and re.search(r"\$\{?" + re.escape(str(k)) + r"\b", script)]
+            keys = set(_MATRIX_KEY.findall(" ".join([script, *used_env])))
+            texts = [script, *used_env, *(v for k in keys for v in _matrix_values(job, k))]
+            bases = {""}
+            for wd in (step.get("working-directory"), job_wd, wf_wd):
+                if isinstance(wd, str) and "$" not in wd and not wd.startswith("/"):
+                    bases.add(_join("", wd))
+            for _ in range(3):
+                bases |= {_join(b, d) for b in list(bases) for d in _CD.findall(script)}
+            bases = {b for b in bases if _inside(b)}  # never look outside the checkout
+            seen: set[str] = set()
+            for named in (n for t in texts for n in _TEST_PATH.findall(t)):
+                if named in seen:
+                    continue
+                seen.add(named)
+                candidates = sorted({c for c in (_join(b, named) for b in bases) if _inside(c)})
+                if not any((repo / c).is_file() for c in candidates):
+                    where = sorted(_join(b, named) for b in bases)
+                    findings.append(Finding("WF-TESTPATH", f"{path.name}:{job_id}:step {index + 1}",
+                                            f"{named} does not exist at any of {where}; drop it from the workflow "
+                                            "or restore the test"))
     return findings
 
 
@@ -212,6 +325,7 @@ def run_checks(repo: Path = REPO) -> list[Finding]:
     findings: list[Finding] = []
     for path in sorted((repo / ".github" / "workflows").glob("*.y*ml")):
         findings += check_workflow(repo, path, exceptions, used)
+        findings += check_test_paths(repo, path)
     findings += check_codeowners(repo)
     for key in sorted(set(exceptions) - used):
         findings.append(Finding(key[0], str(EXCEPTIONS), f"{key[1]}:{key[2]} is excused but needs no excuse; drop it"))

@@ -37,6 +37,9 @@
   "": [
    "_REDUNDANT_PARENT"
   ],
+  "_app_member_rows": [
+   "dates"
+  ],
   "_collect_connector_taxonomy_targets": [
    "label",
    "rel"
@@ -44,11 +47,13 @@
   "_cypher_kh_has_children": [
    "_cypher_read_by_app('kh_ch')",
    "child_test",
+   "declared",
    "held('kh_bc')",
    "hidden('kh_ch', v)",
    "hide_arm",
    "holds",
    "in_scope",
+   "reached",
    "rule",
    "stub_arm"
   ],
@@ -99,6 +104,7 @@
    "label"
   ],
   "_get_kb_virtual_ids": [
+   "kept",
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
@@ -188,6 +194,18 @@
    "self._kh_v3_hidden_above(\"dg\", \"d\")",
    "self._kh_v3_row_from_app( \"dg\", hop=self._kh_v3_granted_hop(\"kh_oc\", \"kh_op\", state=state, opens=_CYPHER_APP_OPENS), hierarchy=hierarchy)"
   ],
+  "_kh_v3_app_seeds": [
+   "_cypher_by_id(\"s\", \"Record|RecordGroup\", \"kh_gid\")",
+   "self._kh_deleted(\"s\", state=state)"
+  ],
+  "_kh_v3_below_a_seed": [
+   "eligible('b')",
+   "eligible(p)",
+   "gate",
+   "self._kh_v3_granted_hop('kh_zc', 'kh_zp', navigation=False, opens=_CYPHER_APP_OPENS)",
+   "self._kh_v3_reached(p, hop, 'bs', child='kh_yc', parent='kh_yp', rel='kh_yh', hops=49)",
+   "self._kh_v3_seed_hop('kh_yc', 'kh_yp', state=state)"
+  ],
   "_kh_v3_chain_top_groups": [
    "_cypher_by_id(\"c\", \"Record|RecordGroup\", \"kh_gid\")"
   ],
@@ -206,8 +224,10 @@
   "_kh_v3_child_rule": [
    "_cypher_read_by_app(c)",
    "deleted(c, state=state)",
+   "from_app",
    "hides(p, state=state)",
    "hop",
+   "self._kh_v3_below_a_seed(p, state=state, inline=grant_once if inline_seeds is None else inline_seeds, reached=parent_reached)",
    "self._kh_v3_seed_hop(c, p, state=state)",
    "visible"
   ],
@@ -226,8 +246,8 @@
    "walked"
   ],
   "_kh_v3_frontiers": [
-   "self._kh_v3_frontier(\"node\", \"kh_rfa\", state=state, grant_once=grant_once)",
-   "self._kh_v3_frontier(\"node\", \"kh_rfa\", state=state, grant_once=grant_once, held=True)",
+   "self._kh_v3_frontier(\"node\", \"kh_rfa\", state=state, grant_once=grant_once, held=True, inline_seeds=probe is not None)",
+   "self._kh_v3_frontier(\"node\", \"kh_rfa\", state=state, grant_once=grant_once, inline_seeds=probe is not None)",
    "walked"
   ],
   "_kh_v3_granted_hop": [
@@ -287,6 +307,9 @@
    "parent",
    "rel"
   ],
+  "_kh_v3_reaching_app": [
+   "hop"
+  ],
   "_kh_v3_row_from_app": [
    "Neo4jProvider._kh_v3_reach_pattern(v, hop=hop, hierarchy=hierarchy)"
   ],
@@ -345,6 +368,9 @@
    "relationship_type",
    "to_label",
    "to_node_label"
+  ],
+  "_rf_branch_cypher": [
+   "label"
   ],
   "_run_under_app_lock": [
    "columns",
@@ -536,6 +562,11 @@
    "self._edge_pattern(match)",
    "self._quoted(collection_to_label(collection))"
   ],
+  "eligible": [
+   "self._kh_deleted(v, state=state)",
+   "self._kh_v3_reached(v, check_hop, 'bf', child='kh_zc', parent='kh_zp', rel='kh_zh')",
+   "v"
+  ],
   "ensure_app_membership": [
    "principal_label"
   ],
@@ -581,11 +612,7 @@
    "label"
   ],
   "get_documents_paginated": [
-   "\" AND \".join(where_clauses)",
-   "\", \".join( [f\"n.{field}\" for field in filters] + [\"n.id ASC\"] )",
-   "label",
-   "order_cypher",
-   "where_cypher"
+   "\" AND \".join(where_clauses)"
   ],
   "get_edge": [
    "from_label",
@@ -647,7 +674,7 @@
    "direct_hop",
    "enrich",
    "filter_clause",
-   "has_children(\"$kh_fa\", row=True)",
+   "has_children(\"$kh_fa\", row=True, parent_reached=\"kh_row_from_app\")",
    "held_by_row() if not flatten else \"false\"",
    "hides(\"dg\", state=state)",
    "hides(\"mg\", state=state)",
@@ -676,7 +703,8 @@
    "sort",
    "tail",
    "undecided",
-   "walk_below"
+   "walk_below",
+   "walked_from_app(\"node\")"
   ],
   "get_knowledge_hub_node_access": [
    "_cypher_by_id(\"n\", \"Record|RecordGroup|App\", \"$node_id\")"
@@ -690,6 +718,7 @@
    "sort"
   ],
   "get_knowledge_hub_warm_samples": [
+   "collection_hidden",
    "hidden"
   ],
   "get_message_id_header_by_key": [
@@ -717,6 +746,9 @@
   ],
   "get_nodes_updated_since": [
    "\" AND \".join(conditions)"
+  ],
+  "get_recent_record_keys": [
+   "self._entity_candidate_newest"
   ],
   "get_record_by_path": [
    "curr_node",
@@ -777,6 +809,8 @@
   "has_children": [
    "_cypher_read_by_app(v)",
    "expr.replace('$declaredScope', 'kh_rowscope')",
+   "own",
+   "row_from_app",
    "self._kh_placeholder(v, state=state)",
    "walked_from_app(v)"
   ],
@@ -823,6 +857,10 @@
   "page": [
    "hint"
   ],
+  "pinned": [
+   "hint",
+   "kept"
+  ],
   "placeholder_test": [
    "by_probe(self._kh_held_stub(v, state=state))",
    "has_child(v)",
@@ -843,12 +881,23 @@
   "purge_trashed_records": [
    "_cypher_by_id(\"r\", \"Record\", \"key\")"
   ],
+  "query": [
+   "dates",
+   "hint",
+   "metadata_clause"
+  ],
+  "reached": [
+   "matches"
+  ],
   "reached_stubs": [
    "_cypher_read_by_app('kh_sy')",
    "ruled",
    "self._kh_placeholder('kh_sy', state=state)",
    "stubs",
    "walked_from_app('kh_sn')"
+  ],
+  "read_app_page": [
+   "matches"
   ],
   "read_children": [
    "sorted_out",

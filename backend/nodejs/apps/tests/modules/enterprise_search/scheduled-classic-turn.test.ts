@@ -24,6 +24,7 @@ import { markScheduledTurn, scheduledConversationOrigin, scheduledTurnDetachMs }
 import { CONVERSATION_TYPES } from '../../../src/modules/enterprise_search/services/conversation/conversation.types'
 import { realGuards } from './helpers/guarded-chat'
 import { turnDeps } from './helpers/turn-deps'
+import { forOrg } from '../../../src/libs/context/orgContext'
 
 const MINTED = 'Bearer minted-for-alice'
 // An hour on: the turn's stream is stopped at its deadline, so a deadline already past would stop it at once.
@@ -50,6 +51,9 @@ function container(): Container {
   c.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue(turnDeps({ appConfig }))
   return c
 }
+
+/** A firing's status is read as the firing's org, as the schedule firer binds it. */
+const asFiringOrg = <T>(fn: () => Promise<T>): Promise<T> => forOrg(String(ORG), 'schedule', fn)
 
 const mark = { scheduleId: 'sch-1', firingId: 'fir-1', conversationId: '0123456789abcdef01234567', title: 'Morning joke', deadlineAt: DEADLINE }
 
@@ -87,13 +91,13 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     await settle()
     ai.send('TEXT_MESSAGE_CONTENT', { delta: 'Why did the' })
     const conversations = new RepositoryClassicConversations(getConversationRepository)
-    expect((await conversations.read(String(ORG), id))?.status).to.equal('in_progress')
+    expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('in_progress')
     await new Promise((resolve) => setTimeout(resolve, 200))
     await settle(10)
     // Saved as stopped with what it wrote; the firing reads it as ended at its deadline, not cancelled by a person.
-    expect((await conversations.read(String(ORG), id))?.status).to.equal('stopped')
+    expect((await asFiringOrg(() => conversations.read(String(ORG), id)))?.status).to.equal('stopped')
     const runner = new ClassicScheduleRunner(turns, conversations, () => Date.now())
-    expect(await runner.status(String(ORG), id, deadlineAt)).to.deep.equal({ status: 'failed', reason: 'deadline_passed' })
+    expect(await asFiringOrg(() => runner.status(String(ORG), id, deadlineAt))).to.deep.equal({ status: 'failed', reason: 'deadline_passed' })
     expect(ended).to.equal(0)
   })
 
@@ -130,8 +134,10 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     expect(ended).to.equal(1)
     const conversations = new RepositoryClassicConversations(getConversationRepository)
     const runner = new ClassicScheduleRunner(turns, conversations, () => DEADLINE - 1)
-    expect(await runner.status(String(ORG), String(session._id), DEADLINE)).to.deep.equal({ status: 'completed' })
-    expect(await runner.status('0000000000000000000000ff', String(session._id), DEADLINE)).to.equal(null)
+    expect(await asFiringOrg(() => runner.status(String(ORG), String(session._id), DEADLINE))).to.deep.equal({ status: 'completed' })
+    expect(
+      await forOrg('0000000000000000000000ff', 'schedule', () => runner.status('0000000000000000000000ff', String(session._id), DEADLINE)),
+    ).to.equal(null)
   })
 
   it('an agent schedule takes the agent chat route', async () => {
@@ -170,10 +176,10 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
       content: 'Waiting for you.',
       parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'jira_create_issue', status: 'awaiting_approval' }],
     } as never)
-    expect(await runner.status(String(ORG), String(waiting._id), DEADLINE)).to.deep.equal({ status: 'waiting_for_you' })
+    expect(await asFiringOrg(() => runner.status(String(ORG), String(waiting._id), DEADLINE))).to.deep.equal({ status: 'waiting_for_you' })
     now = DEADLINE + 1
-    expect(await runner.status(String(ORG), String(waiting._id), DEADLINE)).to.deep.equal({ status: 'failed', reason: 'ask_expired' })
-    expect(await runner.status(String(ORG), String(waiting._id), DEADLINE)).to.deep.equal({ status: 'failed', reason: 'ask_expired' })
+    expect(await asFiringOrg(() => runner.status(String(ORG), String(waiting._id), DEADLINE))).to.deep.equal({ status: 'failed', reason: 'ask_expired' })
+    expect(await asFiringOrg(() => runner.status(String(ORG), String(waiting._id), DEADLINE))).to.deep.equal({ status: 'failed', reason: 'ask_expired' })
 
     const started = await turns.start({
       authorization: MINTED,
@@ -185,7 +191,7 @@ describe('ADR-SCH-02 D3: a scheduled classic turn', () => {
     ai.finish()
     await settle(10)
     now = DEADLINE - 1
-    const state = await runner.status(String(ORG), (started as { conversationId: string }).conversationId, DEADLINE)
+    const state = await asFiringOrg(() => runner.status(String(ORG), (started as { conversationId: string }).conversationId, DEADLINE))
     expect(state?.status).to.equal('failed')
   })
 

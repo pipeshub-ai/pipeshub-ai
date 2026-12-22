@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
     Connectors,
@@ -50,6 +51,8 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.models.entities import Record, shown_weburl
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
+from app.utils.error_class import log_failure
+from app.utils.not_indexed import is_not_indexed
 
 from .catalog import ConnectorCatalog, ConnectorInfo
 from .identifiers import CanonicalRef, RefKind, normalize_weburl, resolve_canonical_ref
@@ -160,6 +163,14 @@ def _holds_token(name: str, token: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _lookup_status(status: str | None, is_file: object, mime_type: object) -> str | None:
+    """``FOLDER`` for a folder that is not indexed: a read never parses a folder,
+    so its note must not offer one."""
+    if is_not_indexed(status) and (is_file is False or mime_type in FOLDER_MIME_TYPES):
+        return "FOLDER"
+    return status
+
+
 def _record_to_match(
     record: Any, identifier_used: str, frontend_url: str | None = None,
 ) -> LookupMatch | None:
@@ -185,7 +196,9 @@ def _record_to_match(
             record_type=record.record_type.value if record.record_type else None,
             connector_name=record.connector_name.value if record.connector_name else None,
             web_url=None if record.hide_weburl else record.weburl,
-            indexing_status=record.indexing_status,
+            indexing_status=_lookup_status(
+                record.indexing_status, getattr(record, "is_file", None), record.mime_type,
+            ),
             identifier_used=identifier_used,
             external_id=record.external_record_id or None,
             context_block=record.to_llm_context(frontend_url=frontend_url),
@@ -197,7 +210,9 @@ def _record_to_match(
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
             web_url=shown_weburl(record),
-            indexing_status=record.get("indexingStatus"),
+            indexing_status=_lookup_status(
+                record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
+            ),
             identifier_used=identifier_used,
             external_id=record.get("externalRecordId") or record.get("external_record_id"),
         )
@@ -235,6 +250,8 @@ class RecordResolver:
     ) -> None:
         self._graph = graph_provider
         self._within_scope = within_scope
+        # By identifier: the ids the user may open that ``within_scope`` left out, so the caller can say why.
+        self.left_out: dict[str, list[str]] = {}
         self._excluded_app_ids = excluded_app_ids
         self._hub = KnowledgeHubService(
             logger=logger,
@@ -323,6 +340,8 @@ class RecordResolver:
         """The candidates the user may open and the turn may read."""
         gated = await self._gated(raw, candidates)
         inside = set(await self._in_scope([m.id for m in gated]))
+        if left_out := [m.id for m in gated if m.id not in inside]:
+            self.left_out.setdefault(raw, []).extend(left_out)
         return [m for m in gated if m.id in inside]
 
     async def _in_scope(self, ids: list[str]) -> list[str]:
@@ -362,6 +381,22 @@ class RecordResolver:
                 )
 
         return gated
+
+    async def _can_open(self, record_id: str) -> bool:
+        """Whether the user may open ``record_id`` as ``_gated`` decides it, for a match the turn's scope left out.
+
+        It only decides whether the miss is explained, so a check that fails answers False (the match reads as not
+        found) instead of failing the lookup and its admitted matches.
+        """
+        try:
+            node = await self._graph.get_knowledge_hub_node_access(
+                node_id=record_id, user_key=self._user_key, org_id=self._org_id,
+                folder_mime_types=self._folder_mime_types,
+            )
+            return bool(node) and node.get("isPlaceholder") is not True and not await self._in_excluded_app(record_id)
+        except Exception as exc:
+            log_failure(logger, "lookup.left_out_check_failed", exc, include_error_text=False)
+            return False
 
     async def _in_excluded_app(self, record_id: str) -> bool:
         if not self._excluded_app_ids:
@@ -503,7 +538,11 @@ class RecordResolver:
                 sort_order="asc",
                 flattened=True,
             )
-            ids += await self._in_scope([item.id for item in page.items if _holds_token(item.name, name_part)])
+            named = [item.id for item in page.items if _holds_token(item.name, name_part)]
+            inside = await self._in_scope(named)
+            if left_out := [i for i in named if i not in inside and await self._can_open(i)]:
+                self.left_out.setdefault(raw, []).extend(left_out)
+            ids += inside
             if len(ids) >= _KB_NAME_MATCH_LIMIT or not (page.pagination and page.pagination.hasNext):
                 break
         found = await asyncio.gather(*(self._by_record_id(i, raw) for i in ids[:_KB_NAME_MATCH_LIMIT]))

@@ -19,9 +19,11 @@ from app.config.constants.arangodb import Connectors, MimeTypes, OriginTypes, Pr
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.atlassian.confluence_cloud.connector import (
     CONTENT_EXPAND_PARAMS,
-    PSEUDO_USER_GROUP_PREFIX,
     TIME_OFFSET_HOURS,
     ConfluenceConnector,
+)
+from app.ee.permission_sync.confluence_cloud import (
+    PSEUDO_USER_GROUP_PREFIX,
 )
 from app.models.entities import (
     AppUser,
@@ -51,6 +53,7 @@ def _make_mock_deps():
     dep.on_new_user_groups = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.on_record_deleted = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.get_all_app_users = AsyncMock(return_value=[])
@@ -61,6 +64,7 @@ def _make_mock_deps():
     dep.on_updated_record_permissions = AsyncMock()
     dep.reindex_existing_records = AsyncMock()
     dep.get_user_by_source_id = AsyncMock(return_value=None)
+    dep.holds_source_account = AsyncMock(return_value=False)
     dep.get_user_group_by_external_id = AsyncMock(return_value=None)
 
     dsp = MagicMock()
@@ -809,9 +813,8 @@ class TestFetchGroupMembers:
             "size": 2,
         }))
         c._get_fresh_datasource = AsyncMock(return_value=mock_ds)
-        emails, account_ids = await c._fetch_group_members("g1", "Group 1")
-        assert emails == ["a@t.com"]
-        assert account_ids == []
+        # A member with neither an account id nor an email can't be told apart: the stored members are kept.
+        assert await c._fetch_group_members("g1", "Group 1") is None
 
     @pytest.mark.asyncio
     async def test_api_failure_returns_none(self):

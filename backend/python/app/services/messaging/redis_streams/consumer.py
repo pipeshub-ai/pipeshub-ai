@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from logging import Logger
 from typing import TYPE_CHECKING, Optional
 
@@ -13,9 +14,10 @@ from app.services.messaging.config import (
 )
 from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
-from app.services.messaging import message_log
+from app.services.messaging import broker_events, message_log
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
+from app.utils.error_class import log_failure
 from app.services.messaging.redis_streams.stream_read_planner import StreamReadPlanner
 from app.services.distributed.interface import IRetryTracker
 from app.services.redis.config import ClientOptions, RedisConnectionConfig
@@ -213,8 +215,9 @@ class RedisStreamsConsumer(IMessagingConsumer):
             message_log.note(attempt=failure_count + 1)
             if failure_count >= max_attempts:
                 await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore
-                await self._clear_retry_tracking(message_id)
+                # Right after the ack, as below: a cancellation during the cleanup must not drop the message silently.
                 message_log.end("dead_letter", reason="attempts_exhausted")
+                await self._clear_retry_tracking(message_id)
                 return True
             return False
 
@@ -269,8 +272,10 @@ class RedisStreamsConsumer(IMessagingConsumer):
                 failure_count, should_dead_letter = await self._increment_retry_and_check(message_id)
                 if should_dead_letter:
                     await self.redis.xack(stream_name, self.config.group_id, message_id)  # type: ignore
-                    await self._clear_retry_tracking(message_id)
+                    # Written once the ack took the message, before the cleanup: the retried attempts were WARNINGs, so
+                    # a cancellation during it must not leave the dropped message without its ERROR.
                     message_log.end("dead_letter", attempt=failure_count)
+                    await self._clear_retry_tracking(message_id)
                 else:
                     message_log.end("retry", attempt=failure_count)
             else:
@@ -285,7 +290,8 @@ class RedisStreamsConsumer(IMessagingConsumer):
         Raises only what the loop's own fallback raises (new reads) and CancelledError.
         """
         with message_log.delivery(
-            self.logger, topic=topic, message_id=message_id, attempt=None if recovered else 1
+            self.logger, topic=topic, message_id=message_id, attempt=None if recovered else 1,
+            broker="redis", published_at_ms=broker_events.stream_entry_ms(message_id),
         ):
             try:
                 if recovered and await self._should_dead_letter(topic, message_id):
@@ -478,6 +484,7 @@ class RedisStreamsConsumer(IMessagingConsumer):
             self.logger.info("Starting Redis Streams consumer loop")
             # Initial drain on startup
             await self._drain_pending()
+            failures = message_log.LoopFailures(self.logger)
             while self.running:
                 try:
                     if self.capacity_gate is not None and not self.capacity_gate():
@@ -509,15 +516,11 @@ class RedisStreamsConsumer(IMessagingConsumer):
                     self.logger.info("Redis Streams consumer task cancelled")
                     break
                 except Exception as e:
-                    self.logger.error(
-                        "Error in consume_messages loop: %s: %s", type(e).__name__, e
-                    )
+                    failures.failed(e, retry_in_s=1)
                     await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error(
-                "Fatal error in consume_messages: %s: %s", type(e).__name__, e
-            )
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             await self.cleanup()
 

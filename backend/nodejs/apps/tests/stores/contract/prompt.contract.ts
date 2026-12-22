@@ -80,6 +80,60 @@ export function describePromptContract(fx: () => PromptFixture): void {
       expect((await repo.findVisible(orgId, owner, p._id))?.title).to.equal('Weekly bugs');
     });
 
+    it('keeps two populated organisations apart: reads, searches and writes', async () => {
+      // Organisation B holds every kind of prompt, all carrying a word nothing else in the store has.
+      const orgB = fx().newId();
+      const [adminB, memberB] = [fx().newId(), fx().newId()];
+      const canaryB = `canary${orgB}`;
+      const makeInB = (createdBy: string, title: string): Promise<PromptDto> =>
+        repo.create({ orgId: orgB, createdBy, title: `${title} ${canaryB}`, content: `Text ${canaryB}` });
+      const publishedB = await makeInB(adminB, 'Published');
+      expect(await repo.publish(orgB, adminB, publishedB._id)).to.include({ visibility: 'org' });
+      const privateB = await makeInB(adminB, 'Private');
+      const memberPrivateB = await makeInB(memberB, 'Member');
+      const idsB = [publishedB._id, privateB._id, memberPrivateB._id];
+      const rowsB = (): Promise<(PromptDto | null)[]> =>
+        Promise.all([
+          repo.findVisible(orgB, adminB, publishedB._id),
+          repo.findVisible(orgB, adminB, privateB._id),
+          repo.findVisible(orgB, memberB, memberPrivateB._id),
+        ]);
+      const before = await rowsB();
+      expect(before.every((r) => r !== null)).to.equal(true);
+      // Organisation A has rows of its own, so an answer that is empty for the wrong reason shows.
+      const publishedA = await make(admin, 'Published A', 'Text A');
+      await repo.publish(orgId, admin, publishedA._id);
+      const privateA = await make(owner, 'Private A', 'Text A');
+
+      // Reads in A, as A's people and as B's own user ids: none of B's prompts, by any scope or search.
+      for (const viewer of [owner, admin, other, adminB, memberB]) {
+        for (const scope of ['mine', 'org'] as const)
+          for (const search of [undefined, canaryB, 'Text']) {
+            const page = await repo.list(orgId, viewer, { scope, search, skip: 0, limit: 100 });
+            const label = `${scope} ${String(search)} as ${viewer}`;
+            expect(page.rows.map((r) => r._id).filter((id) => idsB.includes(id)), label).to.deep.equal([]);
+            expect(page.rows.every((r) => r.orgId === orgId), label).to.equal(true);
+          }
+        for (const id of idsB) expect(await repo.findVisible(orgId, viewer, id)).to.equal(null);
+      }
+      expect(await ids(other, 'org')).to.deep.equal([publishedA._id]);
+      expect(await ids(owner, 'mine')).to.deep.equal([privateA._id]);
+      expect(await ids(other, 'org', canaryB)).to.deep.equal([]);
+
+      // Writes in A on B's prompts, by A's admin and member and by B's own creators: all refused.
+      for (const writer of [asAdmin(admin), member(owner), asAdmin(adminB), member(memberB)])
+        for (const id of idsB) {
+          expect(await repo.update(orgId, id, writer, { title: 'stolen' })).to.equal(null);
+          expect(await repo.delete(orgId, id, writer)).to.equal(false);
+          expect(await repo.publish(orgId, writer.userId, id)).to.equal(null);
+          expect(await repo.unpublish(orgId, id)).to.equal(null);
+        }
+      expect(await rowsB(), "B's prompts are exactly as before").to.deep.equal(before);
+      expect((await repo.list(orgB, memberB, { scope: 'org', skip: 0, limit: 100 })).rows.map((r) => r._id)).to.deep.equal([
+        publishedB._id,
+      ]);
+    });
+
     it('publishes the same record, visible to the organisation', async () => {
       const p = await make(admin);
       const published = await repo.publish(orgId, admin, p._id);

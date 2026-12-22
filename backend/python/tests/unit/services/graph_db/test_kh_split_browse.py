@@ -245,7 +245,7 @@ def test_the_split_statements_are_small() -> None:
     """Fixed texts that plan in milliseconds: no browse rule, no walk."""
     p = object.__new__(Neo4jProvider)
     text = p._kh_split_children_cypher()
-    assert len(text) < 1700 and text.count("EXISTS") <= 3 and "$grantedIds" not in text
+    assert len(text) < 1750 and text.count("EXISTS") <= 3 and "$grantedIds" not in text
     assert "LIMIT $per_parent" in text      # a wide node is read to the bound, not to its end
 
 

@@ -1,5 +1,11 @@
 import { STATUS_CODES } from 'http';
 import {
+  CONFIG_CONFLICT,
+  CONFIG_UNREADABLE,
+  ConfigConflict,
+  SecretUnavailable,
+} from './encryption.errors';
+import {
   BadGatewayError,
   BadRequestError,
   ConflictError,
@@ -225,8 +231,12 @@ const transientError = (
 
 type Indexed = Record<string, unknown>;
 
-/** A machine code a Python route refused with: the error middleware relays it as `error.reasonCode`. */
-export const REASON_CODE_PATTERN = /^[a-z][a-z0-9_]{1,63}$/;
+/**
+ * A machine code a Python route refused with: the error middleware relays it as `error.reasonCode`. Lower or upper
+ * snake case (the AI mode's refusals are `AI_MODE_*`), never mixed: a word, never a sentence or an id.
+ */
+export const REASON_CODE_PATTERN =
+  /^(?:[a-z][a-z0-9_]{1,63}|[A-Z][A-Z0-9_]{1,63})$/;
 
 interface RelayedRefusal {
   reasonCode: string;
@@ -424,6 +434,16 @@ export const handleBackendError = (
     return markClientSafe(
       new ServiceUnavailableError(SERVICE_UNAVAILABLE_MESSAGE),
     );
+  }
+
+  // A service that cannot read a stored secret, or lost a race on one, answers with a code the UI acts on
+  // ("check SECRET_KEY", "reload"). Passed on unchanged, never folded into a generic 5xx.
+  const upstreamCode = asText(asRecord(bodyDetail)?.code);
+  if (statusCode === 503 && upstreamCode === CONFIG_UNREADABLE) {
+    return new SecretUnavailable('upstream');
+  }
+  if (statusCode === 409 && upstreamCode === CONFIG_CONFLICT) {
+    return new ConfigConflict();
   }
 
   if (statusCode === undefined) {

@@ -19,6 +19,7 @@ from app.services.principal_lifecycle.purge_results import (
     org_result_key,
     write_org,
 )
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -98,6 +99,7 @@ class Graph:
         return self.nodes_left
 
 
+@bridge_cas_class  # the code writes with update_config; the fake keeps what it saved
 class Config:
     def __init__(self, keys: dict | None = None) -> None:
         self.keys = dict(keys or {})
@@ -548,10 +550,6 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentials/o1abc/users/u1/anthropic": {},
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic": {},
         "/services/agentHarness/credentialKeys": {},
-        "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
-        "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
-        "/services/platform/sessionEnded/o2abc/u2": {"at": 1, "type": "LOGOUT"},
-        "/services/platform/sessionEnded/o1abcd/_org": {"at": 1, "type": "ORG REMOVED"},
     }
     config = Config(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
@@ -560,26 +558,39 @@ async def test_every_org_keyed_key_is_erased_and_another_orgs_kept(tmp_path) -> 
         "/services/agentHarness/credentialKeys",
         "/services/agentHarness/credentials/o2abc/users/u2/anthropic",
         "/services/demoData/o2abc/workspace",
-        "/services/platform/sessionEnded/o1abcd/_org",
-        "/services/platform/sessionEnded/o2abc/u2",
         "/services/storageMigration/flatToHierarchical/o2abc",
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_session_ended_record_the_store_fails_to_delete_fails_the_pass(tmp_path) -> None:
-    key = "/services/platform/sessionEnded/o1abc/u1"
+async def test_the_session_end_records_are_left_to_node_and_a_store_refusing_them_does_not_fail_the_pass(tmp_path) -> None:
+    # Node writes them and its org erase removes them; a store that refuses this service those keys (or any delete of
+    # them) must not stop the pass.
+    keys = {
+        "/services/platform/sessionEnded/o1abc/u1": {"at": 1, "type": "LOGOUT"},
+        "/services/platform/sessionEnded/o1abc/_org": {"at": 1, "type": "ORG REMOVED"},
+    }
+    touched: list[str] = []
 
-    class FailingDelete(Config):
+    class RefusingSessionEnds(Config):
+        async def list_keys_in_directory(self, directory) -> list[str]:
+            if directory.startswith("/services/platform/sessionEnded/"):
+                touched.append(directory)
+                raise PermissionError("not this service's keys")
+            return await super().list_keys_in_directory(directory)
+
         async def delete_config(self, k) -> bool:
-            # The real service answers False when the store fails, and keeps the key.
-            return False if k == key else await super().delete_config(k)
+            if k.startswith("/services/platform/sessionEnded/"):
+                touched.append(k)
+                return False
+            return await super().delete_config(k)
 
-    config = FailingDelete({key: {"at": 1}})
+    config = RefusingSessionEnds(keys)
     deps, _ = _deps(Graph(org={"_key": "o1abc", "isActive": False}), tmp_path, config)
     result = await purge_org(deps, "o1abc", dry_run=False)
-    assert result["state"] == "failed"
-    assert key in config.keys
+    assert result["state"] == "done"
+    assert touched == []
+    assert sorted(config.keys) == sorted(keys)
 
 
 # Keys named by an org that something other than ``delete_org_global_keys`` removes, with what.
@@ -590,6 +601,8 @@ _ORG_KEYS_REMOVED_ELSEWHERE = {
     "/services/janitor/orgPurge/results/": "Node's org erase, once the org is erased",
     "/services/janitor/orgPurge/requested/": "Node's org erase, once the org is erased",
     "/services/janitor/userPurge/results/": "Node's user purge, which reads it",
+    # Read here only: Node writes the session ends and its org erase removes them.
+    "/services/platform/sessionEnded/": "Node's org erase",
     # Read here only: Node writes the bindings and erases them.
     "/services/controlPlane/bindings/": "Node",
     "/services/controlPlane/credentials/": "Node",
@@ -631,3 +644,50 @@ def test_every_key_written_under_an_org_is_erased_with_it() -> None:
     covered = (*org_keyed_directories(), *_ORG_KEYS_REMOVED_ELSEWHERE)
     missed = {prefix: where for prefix, where in writes.items() if prefix not in covered}
     assert not missed, f"keys named by an org that the org erase leaves: {missed}"
+
+
+class _RecordIndexOnly:
+    """A vector store whose only data of the org is in the record index, which the collection registry does not list."""
+
+    def __init__(self, docs: dict[str, int], *, late: int = 0) -> None:
+        self.docs, self.late = docs, late
+
+    def record_index(self) -> _RecordIndexOnly:
+        return self
+
+    async def collection_exists(self, name: str) -> bool:
+        return False
+
+    async def delete_org(self, org_id: str) -> Any:  # noqa: ANN401
+        from app.services.vector_db.record_index import WriteOutcome
+
+        self.docs[org_id] = self.late  # ``late``: documents a writer still in flight added back
+        return WriteOutcome(completed=True, status="completed")
+
+    async def count_org(self, org_id: str) -> int:
+        return self.docs.get(org_id, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("late", [0, 2])
+async def test_an_erase_removes_the_record_index_documents_and_is_done_only_when_none_are_left(
+    tmp_path, monkeypatch, late: int,
+) -> None:
+    from app.services.vector_db import org_delete
+
+    monkeypatch.setattr(org_purge, "delete_org_vectors", org_delete.delete_org_vectors)
+    monkeypatch.setattr(org_purge, "count_org_vectors", org_delete.count_org_vectors)
+    graph = Graph(org={"_key": "o1", "isActive": False})
+    deps, _ = _deps(graph, tmp_path)
+    store = _RecordIndexOnly({"o1": 5, "o2": 4}, late=late)
+    deps.vector_db = store
+    deps.registry = MagicMock(list_managed_collections=AsyncMock(return_value=[]),
+                              resolve_write_collection=MagicMock(return_value="shared"))
+    deps.extension = MagicMock(erase_kv=AsyncMock(return_value=0), after_done=AsyncMock())
+    assert (await purge_org(deps, "o1", dry_run=True))["counts"]["vector"] == 5
+    result = await purge_org(deps, "o1", dry_run=False)
+    assert store.docs["o2"] == 4
+    if late:
+        assert (result["state"], result["reason"], result["vector"]) == ("busy", "residual", late)
+    else:
+        assert result["state"] == "done" and store.docs["o1"] == 0

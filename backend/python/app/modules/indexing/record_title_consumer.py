@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org, spawn_detached
 from app.models.entities import EntityRecord, EntityType
+from app.modules.indexing.entity_facets import has_item_type, item_types_of
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.messaging.config import messaging_env
 from app.services.messaging.precision_flip import PrecisionFlip
@@ -38,6 +39,7 @@ from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine
@@ -54,7 +56,7 @@ CONSUMER_CLIENT = "record_title_client"
 _RETRY_FIRST_S = 1.0
 _RETRY_MAX_S = 15.0
 MAX_REQUEUES = 5
-_RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted"]
+_RECORD_FIELDS = ["id", "orgId", "recordName", "connectorId", "recordGroupId", "isDeleted", "recordType"]
 
 
 @dataclass(frozen=True)
@@ -198,8 +200,8 @@ class RecordTitleWriter:
                     await self.flush()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                self.logger.error("Record title flush failed", exc_info=True)
+            except Exception as e:
+                log_failure(self.logger, "record_title.flush_failed", e, include_error_text=False)
 
     # ------------------------------------------------------------------
     # Writing
@@ -298,6 +300,9 @@ class RecordTitleWriter:
                 live.append((event, row))
 
         connectors = await self._live_connectors({r.get("connectorId") for _, r in live} - {None, ""})
+        item_types = await item_types_of(
+            self.graph, (e.record_id for e, r in live if has_item_type(r.get("recordType"))),
+        )
         entities: list[EntityRecord] = []
         for event, row in live:
             connector_id = row.get("connectorId") or None
@@ -306,6 +311,7 @@ class RecordTitleWriter:
                 continue
             entities.append(EntityRecord.for_record(
                 event.record_id, name, org_id, connector_id, row.get("recordGroupId") or None,
+                record_type=row.get("recordType"), item_type=item_types.get(event.record_id),
             ))
         if not entities and not deletes:
             return ""
