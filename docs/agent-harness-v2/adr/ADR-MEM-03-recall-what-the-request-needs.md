@@ -177,6 +177,10 @@ before that is not in the given notes.
   the memory it would itself replace; only when that is gone is it named, and accepting the correction then retires it
   though it was never accepted. Counting it as none was rejected: the correction and that version could both be
   accepted, two current versions of one fact. A reject deletes only what is still unaccepted, checked by the delete.
+  An edit lands only while the correction is still held naming the version its card showed, checked by the write; one
+  saved while that version is replaced answers the correction held again naming the current one. A lineage longer than
+  the lookup follows names the furthest version it read, never none: only a version that is gone is shown as deleted.
+  A correction that was itself replaced neither retires nor gives back the memory it replaced.
 
 ## Deviations
 

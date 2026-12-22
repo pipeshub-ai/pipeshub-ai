@@ -129,7 +129,7 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     change: MemoryChange,
     expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
-    const { status, current } = preconditionOf(expected);
+    const { status, current, held } = preconditionOf(expected);
     return orgOrJobsUnit(
       undefined,
       orgId,
@@ -140,6 +140,9 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
           `/* pipeshub:harness.memories_update */ UPDATE harness.memories SET doc = doc || $3::jsonb
           WHERE org_id = $1 AND memory_id = $2 AND ($4::text IS NULL OR status = $4)
             AND (NOT $5::boolean OR superseded_by IS NULL)
+            AND (NOT $6::boolean OR (CASE WHEN $7::boolean
+              THEN doc->>'settleReason' = 'target_changed' AND doc->>'currentHead' IS NOT DISTINCT FROM $8::text
+              ELSE doc->>'settleReason' IS NULL END))
           RETURNING doc`,
           [
             orgId,
@@ -147,6 +150,9 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
             docParam(definedOf(change)),
             status ?? null,
             current === true,
+            held !== undefined,
+            held !== undefined && held !== null,
+            held?.currentHead ?? null,
           ],
         );
         return rows[0] === undefined ? null : entryOf(rows[0].doc);
@@ -184,11 +190,14 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
         if (replaced.retire && moves !== 1) {
           // Accepted already, this correction is itself what replaced it: that is the correction moving on.
           const correction = await this.one(k, orgId, memoryId);
-          return correction?.status === expected ? 'replaced_changed' : null;
+          return correction?.status === expected &&
+            (correction.supersededBy ?? null) === null
+            ? 'replaced_changed'
+            : null;
         }
         const { rows } = await k.query<{ doc: unknown }>(
           `/* pipeshub:harness.memories_update_correction */ UPDATE harness.memories SET doc = doc || $3::jsonb
-            WHERE org_id = $1 AND memory_id = $2 AND status = $4 RETURNING doc`,
+            WHERE org_id = $1 AND memory_id = $2 AND status = $4 AND superseded_by IS NULL RETURNING doc`,
           [orgId, memoryId, docParam(definedOf(change)), expected],
         );
         if (rows[0] === undefined) return null;

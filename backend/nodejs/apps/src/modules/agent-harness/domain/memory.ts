@@ -105,7 +105,30 @@ export interface MemoryPrecondition {
   status?: MemoryStatus;
   /** Only while no accepted correction replaced it (`supersededBy` null). */
   current?: true;
+  /**
+   * Its review state as read: null, not held; otherwise held (`target_changed`) naming this version, null for none.
+   * An edit checked against one card must not land once the memory is held again, accepted or names another version.
+   */
+  held?: { currentHead: string | null } | null;
 }
+
+/** The `held` precondition that `entry` meets now. */
+export const heldOf = (entry: MemoryEntry): MemoryPrecondition['held'] =>
+  entry.settleReason === 'target_changed'
+    ? { currentHead: entry.currentHead ?? null }
+    : null;
+
+/** Whether `entry` meets the `held` precondition: absent, any review state does. */
+export const meetsHeld = (
+  entry: MemoryEntry,
+  held: MemoryPrecondition['held'],
+): boolean => {
+  if (held === undefined) return true;
+  const now = heldOf(entry);
+  return now === null || held === null
+    ? now === held
+    : now?.currentHead === held.currentHead;
+};
 
 /** `MemoryStore.update`'s `expected` as one shape: a bare status is `{ status }`. */
 export const preconditionOf = (

@@ -383,6 +383,37 @@ describe('MyMemories', () => {
     expect(useMemoriesStore.getState().quotes).toEqual({ m8: 'Fiscal year starts in August' });
   });
 
+  it('a reload a newer one supersedes settles only with it, so its caller reads the list the newer one leaves', async () => {
+    own = [memory({ memoryId: 'm9', status: 'proposed', content: 'Fiscal year starts in June' })];
+    const answer = get.getMockImplementation()!;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let lists = 0;
+    get.mockImplementation(async (url: string, config?: unknown) => {
+      if (url !== '/api/v1/agent-harness/memories') return answer(url, config as never);
+      lists += 1;
+      if (lists === 2) await held;
+      return answer(url, config as never);
+    });
+    let settled = false;
+    const first = useMemoriesStore
+      .getState()
+      .loadOwn(undefined, true)
+      .then(() => {
+        settled = true;
+      });
+    const second = useMemoriesStore.getState().loadOwn(undefined, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    own = [];
+    release();
+    await first;
+    expect(useMemoriesStore.getState().own).toEqual({ status: 'ready', data: [] });
+    await second;
+  });
+
   it('MEMSW: the person turns their own memory off and on at the top of the page; a failed save says so', async () => {
     renderMine();
     const toggle = await screen.findByRole('switch', { name: 'Remember things about me' });

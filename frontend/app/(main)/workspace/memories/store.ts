@@ -43,14 +43,13 @@ const initial = {
 
 /** Bumped by each list load; an older load's answer, arriving after a newer one began, is dropped. */
 let loads = 0;
+/** The newest list load. A superseded one settles only with it, so its caller reads the list that load leaves. */
+let latest: Promise<void> = Promise.resolve();
 
 export const useMemoriesStore = create<MemoriesState>()(
   devtools(
-    (set, get) => ({
-      ...initial,
-
-      loadOwn: async (filter = get().filter, quiet = false) => {
-        const load = ++loads;
+    (set, get) => {
+      const readOwn = async (load: number, filter: MemoryFilter, quiet: boolean): Promise<void> => {
         set({ filter, ...(quiet ? {} : { own: { status: 'loading' } }) });
         let data: Memory[];
         try {
@@ -70,43 +69,58 @@ export const useMemoriesStore = create<MemoriesState>()(
         const read = await Promise.all(heads.map((id) => MemoriesApi.get(id).catch(() => null)));
         if (load !== loads) return;
         set({ quotes: Object.fromEntries(read.flatMap((m) => (m ? [[m.memoryId, m.content]] : []))) });
-      },
+      };
 
-      editOwn: async (memoryId, content, expectedCurrentMemoryId) => {
-        try {
-          await MemoriesApi.edit(memoryId, content, expectedCurrentMemoryId);
-        } finally {
+      return {
+        ...initial,
+
+        loadOwn: async (filter = get().filter, quiet = false) => {
+          const run = readOwn(++loads, filter, quiet);
+          latest = run;
+          let settled = run;
+          await settled;
+          while (latest !== settled) {
+            settled = latest;
+            await settled;
+          }
+        },
+
+        editOwn: async (memoryId, content, expectedCurrentMemoryId) => {
+          try {
+            await MemoriesApi.edit(memoryId, content, expectedCurrentMemoryId);
+          } finally {
+            await get().loadOwn(undefined, true);
+          }
+        },
+
+        reviewOwn: async (memoryId, decision, expectedCurrentMemoryId) => {
+          try {
+            await MemoriesApi.review(memoryId, decision, expectedCurrentMemoryId);
+          } finally {
+            await get().loadOwn(undefined, true);
+          }
+        },
+
+        removeOwn: async (memoryId) => {
+          await MemoriesApi.remove(memoryId);
           await get().loadOwn(undefined, true);
-        }
-      },
+        },
 
-      reviewOwn: async (memoryId, decision, expectedCurrentMemoryId) => {
-        try {
-          await MemoriesApi.review(memoryId, decision, expectedCurrentMemoryId);
-        } finally {
-          await get().loadOwn(undefined, true);
-        }
-      },
+        loadRemember: async () => {
+          try {
+            set({ remember: { status: 'ready', data: await MemoriesApi.remember() } });
+          } catch (error) {
+            set({ remember: failed(error) });
+          }
+        },
 
-      removeOwn: async (memoryId) => {
-        await MemoriesApi.remove(memoryId);
-        await get().loadOwn(undefined, true);
-      },
+        setRemember: async (remember) => {
+          set({ remember: { status: 'ready', data: await MemoriesApi.setRemember(remember) } });
+        },
 
-      loadRemember: async () => {
-        try {
-          set({ remember: { status: 'ready', data: await MemoriesApi.remember() } });
-        } catch (error) {
-          set({ remember: failed(error) });
-        }
-      },
-
-      setRemember: async (remember) => {
-        set({ remember: { status: 'ready', data: await MemoriesApi.setRemember(remember) } });
-      },
-
-      reset: () => set(initial),
-    }),
+        reset: () => set(initial),
+      };
+    },
     { name: 'agent-memories' },
   ),
 );

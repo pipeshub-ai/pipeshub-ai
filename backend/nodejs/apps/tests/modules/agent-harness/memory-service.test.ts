@@ -16,7 +16,7 @@ import {
   HarnessUnavailableError,
 } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
-import { tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
+import { tombstoneFor, tombstoneIdOf } from '../../../src/modules/agent-harness/domain/memory-tombstones';
 import {
   MemoryEntry,
   PERSONAL_MEMORY,
@@ -700,6 +700,89 @@ describe('P7.3 memory service (SV)', () => {
       expect((await service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', newest.memoryId)).content).to.equal(
         'Starts in June.',
       );
+    });
+
+    it('edited while the version it names is replaced: saved, and it waits naming the newest', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+      const write = store.update.bind(store);
+      store.update = async (orgId, id, change, expected) => {
+        if (id === june.memoryId && change.content !== undefined) {
+          await write(ORG, july.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+        }
+        return write(orgId, id, change, expected);
+      };
+      const edited = await service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', july.memoryId);
+      expect(edited).to.deep.include({ content: 'Starts in June.', targetChanged: { currentMemoryId: newest.memoryId } });
+      expect((await store.get(ORG, june.memoryId))?.currentHead).to.equal(newest.memoryId);
+    });
+
+    it('an edit checked against a card that is decided before its write does not land', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const june = await correctAs(RUN2, 'Our fiscal year starts in June.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      await service.settleRun(RUN2, cleanOf());
+      const write = store.update.bind(store);
+      let accepted = false;
+      store.update = async (orgId, id, change, expected) => {
+        if (id === june.memoryId && change.content !== undefined && !accepted) {
+          accepted = true;
+          await service.reviewOwn(viewerOf('alice'), june.memoryId, 'accepted', july.memoryId);
+        }
+        return write(orgId, id, change, expected);
+      };
+      expect(await refusal(service.editOwn(viewerOf('alice'), june.memoryId, 'Starts in June.', july.memoryId))).to.equal(
+        'MEMORY_CHANGED',
+      );
+      expect(await store.get(ORG, june.memoryId)).to.deep.include({
+        status: 'accepted',
+        content: 'Our fiscal year starts in June.',
+      });
+    });
+
+    it('a forget found after settling does not give back a memory whose correction was replaced meanwhile', async () => {
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      const newest = await seed({ ownerId: 'alice', content: 'Our fiscal year starts in May.' });
+      const read = store.buried.bind(store);
+      let reads = 0;
+      store.buried = async (orgId, ids) => {
+        reads += 1;
+        if (reads === 2) {
+          // Between the accept and its second read: a newer correction replaces July, and July's fact is forgotten.
+          await store.update(ORG, july.memoryId, { supersededBy: newest.memoryId, updatedAt: 6 });
+          await store.bury(tombstoneFor((await store.get(ORG, july.memoryId))!, 6)!);
+        }
+        return read(orgId, ids);
+      };
+      await service.settleRun(RUN, cleanOf());
+      expect(reads).to.equal(2);
+      expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(july.memoryId);
+      expect(await current()).to.deep.equal([newest.memoryId]);
+    });
+
+    it('a lineage longer than the walk is never taken for a deleted memory', async () => {
+      let head = april;
+      for (let i = 0; i < 25; i += 1) {
+        const next = await seed({ ownerId: 'alice', content: `Our fiscal year starts in month ${i}.` });
+        await store.update(ORG, head.memoryId, { supersededBy: next.memoryId, updatedAt: 6 });
+        head = next;
+      }
+      const july = await correctAs(RUN, 'Our fiscal year starts in July.', april.memoryId);
+      await service.settleRun(RUN, cleanOf());
+      let shown = (await store.get(ORG, july.memoryId))?.currentHead ?? null;
+      expect(shown).to.not.equal(null);
+      for (let tries = 0; tries < 3 && shown !== head.memoryId; tries += 1) {
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted', shown))).to.equal(
+          'MEMORY_CHANGED',
+        );
+        shown = (await store.get(ORG, july.memoryId))?.currentHead ?? null;
+      }
+      expect(shown).to.equal(head.memoryId);
+      await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted', shown);
+      expect(await current()).to.deep.equal([july.memoryId]);
     });
 
     it('a correction whose memory was deleted meanwhile waits; accepted, it is kept as a memory of its own', async () => {

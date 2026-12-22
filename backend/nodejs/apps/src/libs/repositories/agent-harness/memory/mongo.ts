@@ -99,12 +99,20 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     change: MemoryChange,
     expected?: MemoryEntry['status'] | MemoryPrecondition,
   ): Promise<MemoryEntry | null> {
-    const { status, current } = preconditionOf(expected);
+    const { status, current, held } = preconditionOf(expected);
     const updated = await AgentMemoryModel.findOneAndUpdate(
       {
         _id: documentId(orgId, memoryId),
         ...(status !== undefined ? { status } : {}),
         ...(current === true ? { supersededBy: null } : {}),
+        ...(held === undefined
+          ? {}
+          : held === null
+            ? { settleReason: null }
+            : {
+                settleReason: 'target_changed',
+                currentHead: held.currentHead,
+              }),
       },
       { $set: definedOf(change) },
       { returnDocument: 'after' },
@@ -121,9 +129,11 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
     return inMongoTransaction(async (session) => {
       const _id = documentId(orgId, replaced.memoryId);
+      // A correction replaced since it was read is history: it neither retires nor gives back what it replaced.
       const correction = {
         _id: documentId(orgId, memoryId),
         status: expected,
+        supersededBy: null,
       };
       const old = await AgentMemoryModel.findOne(
         replaced.retire

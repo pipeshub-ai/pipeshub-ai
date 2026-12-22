@@ -3,6 +3,7 @@ import {
   definedOf,
   isCurrent,
   MemoryEntry,
+  meetsHeld,
   MemoryPrecondition,
   MemoryStatus,
   newestFirst,
@@ -130,9 +131,10 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
   ): Promise<MemoryEntry | null> {
     const stored = this.entries.get(key(orgId, memoryId));
     if (stored === undefined) return null;
-    const { status, current } = preconditionOf(expected);
+    const { status, current, held } = preconditionOf(expected);
     if (status !== undefined && stored.status !== status) return null;
     if (current === true && !isCurrent(stored)) return null;
+    if (!meetsHeld(stored, held)) return null;
     const updated: MemoryEntry = {
       ...stored,
       ...definedOf(change),
@@ -149,7 +151,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     replaced: ReplacedMemory,
   ): Promise<MemoryEntry | 'replaced_changed' | null> {
     const stored = this.entries.get(key(orgId, memoryId));
-    if (stored?.status !== expected) return null;
+    if (stored?.status !== expected || !isCurrent(stored)) return null;
     const old = this.entries.get(key(orgId, replaced.memoryId));
     const moves = replaced.retire
       ? old?.status === (replaced.status ?? 'accepted') && isCurrent(old)

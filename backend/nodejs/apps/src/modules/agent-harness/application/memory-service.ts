@@ -9,6 +9,7 @@ import { CHILD_MAX_DEPTH } from '../domain/child-runs';
 import { childOf, HarnessRun } from '../domain/execution';
 import {
   DECLASSIFIED_LABEL,
+  heldOf,
   isCurrent,
   isMemoryKind,
   isMemoryScope,
@@ -901,6 +902,10 @@ export class MemoryService {
     const entry = await this.store.get(orgId, memoryId);
     if (entry === null) return null;
     if (!isCurrent(entry)) {
+      // A lineage longer than the walk is not a deleted memory: the furthest version read stands for it. Retiring that
+      // one fails (it is not current), so the correction is held again from there and nothing is kept beside the
+      // version that is current.
+      if (hops === 1) return entry;
       return this.currentVersionOf(orgId, entry.supersededBy, hops - 1);
     }
     if (entry.status === 'accepted') return entry;
@@ -1172,24 +1177,30 @@ export class MemoryService {
       );
     }
     const now = this.now();
-    if (entry.settleReason === 'target_changed') {
-      await this.heldTarget(entry, now);
-    }
+    const held = entry.settleReason === 'target_changed';
+    if (held) await this.heldTarget(entry, now);
+    // Checked in the write: the card checked above is still what is stored (not replaced, decided or held again).
     const updated = await this.store.update(
       viewer.orgId,
       memoryId,
       { content: text, origin: 'user', updatedAt: now },
-      { current: true },
+      { status: entry.status, current: true, held: heldOf(entry) },
     );
     if (updated === null) {
-      // A correction replaced it since it was read; the edit would land on a version no one sees.
+      // Replaced, decided or held again since it was read; the edit would land on a card no one checked.
       if ((await this.store.get(viewer.orgId, memoryId)) !== null) {
         throw memoryChanged();
       }
       throw memoryNotFound();
     }
     this.logGovernance('memory.edited', viewer, entry);
-    return memoryView(updated);
+    if (!held) return memoryView(updated);
+    // The version it names may have been replaced after the check above: held again, it names the one current now.
+    const target = (await this.versionReplacedBy(updated))?.memoryId ?? null;
+    if (target === (updated.currentHead ?? null)) return memoryView(updated);
+    const rehold = await this.holdForChangedTarget(updated, now);
+    if (rehold === null) throw memoryChanged();
+    return memoryView(rehold);
   }
 
   /**
