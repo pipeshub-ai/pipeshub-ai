@@ -49,8 +49,9 @@ async def test_connectors_asked_at_once_wait_for_one_plan(monkeypatch: pytest.Mo
     client.release.set()
     assert await asyncio.gather(*reads) == [({"r1": "s1", "g1": None}, (5, 2))] * 8
     assert {c["parameters"]["connector_id"] for c in client.calls} == {f"app-{i}" for i in range(8)}  # each reads its own
-    assert len({c["query"] for c in client.calls}) == 1
-    assert client.calls[0]["query"].startswith("CYPHER replan=skip ")
+    planning, *own = [c["query"] for c in client.calls]
+    assert len(own) == 8 and len(set(own)) == 1  # one text for every connector
+    assert planning == own[0].replace("CYPHER replan=skip ", "CYPHER replan=skip EXPLAIN ", 1)
 
 
 @pytest.mark.asyncio
@@ -62,7 +63,8 @@ async def test_the_warm_up_plans_the_text_a_listing_runs(monkeypatch: pytest.Mon
     assert len(planned) == 1 and len(p._kh_statements()) == 1  # planned, and known to the plan refresh
     await p._kh_v3_connector_grant_scopes("u2", "app-2", None)
     assert len(planned) == 1 and len(p._kh_statements()) == 1  # another user's listing finds that plan
-    assert client.calls[0]["query"] == client.calls[1]["query"]
+    planning, warmed, listed = [c["query"] for c in client.calls]
+    assert " EXPLAIN " in planning and warmed == listed
 
 
 @pytest.mark.asyncio

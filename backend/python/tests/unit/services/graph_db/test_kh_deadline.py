@@ -104,6 +104,24 @@ async def test_the_planners_own_request_is_answered_at_its_deadline_and_the_plan
 
 
 @pytest.mark.asyncio
+async def test_the_planners_own_read_ends_at_what_the_planning_left_of_its_deadline() -> None:
+    class Client(FakeClient):
+        async def execute_query(self, query: str, *args: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+            if " EXPLAIN " in query:
+                self.calls.append({"query": query, **kw})
+                await asyncio.sleep(0.05)
+                return []
+            return await super().execute_query(query, *args, **kw)
+
+    client = Client()
+    with deadline_after(0.3), pytest.raises(KnowledgeHubListingBusy) as busy:
+        await provider(client)._kh_query(TEXT)
+    assert busy.value.timed_out
+    assert 0 < client.calls[1]["timeout"] <= 0.25  # the server ends the read by then too
+    assert client.running == 0
+
+
+@pytest.mark.asyncio
 async def test_a_planned_statement_carries_the_time_left_as_its_limit() -> None:
     client = FakeClient()
     p = provider(client)
@@ -237,14 +255,14 @@ def _pooled_client(driver: PooledDriver) -> Any:  # noqa: ANN401
 
 @pytest.mark.asyncio
 async def test_a_statement_waiting_for_a_pooled_connection_at_the_deadline_is_never_sent() -> None:
-    driver = PooledDriver([(0, None), (30, None)])
+    driver = PooledDriver([(0, None), (0, None), (30, None)])
     p = provider(_pooled_client(driver))
-    await p._kh_query(TEXT)      # planned, with no deadline
+    await p._kh_query(TEXT)      # planned and run, with no deadline
     with deadline_after(0.05), pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query(TEXT)
     assert busy.value.timed_out
     await asyncio.wait_for(driver.cancelled.wait(), 5)      # the wait for a connection was given up, not left to send later
-    assert len(driver.sent) == 1, "a RUN was sent after the request was answered"
+    assert len(driver.sent) == 2, "a RUN was sent after the request was answered"
 
 
 @pytest.mark.asyncio
@@ -252,12 +270,12 @@ async def test_a_retry_after_a_lost_connection_is_not_sent_past_the_deadline() -
     from neo4j.exceptions import ServiceUnavailable
 
     # The first attempt reaches the server and loses its connection; the client's retry waits for another one past the deadline.
-    driver = PooledDriver([(0, None), (0.05, ServiceUnavailable("connection reset")), (30, None), (30, None)])
+    driver = PooledDriver([(0, None), (0, None), (0.05, ServiceUnavailable("connection reset")), (30, None), (30, None)])
     p = provider(_pooled_client(driver))
     await p._kh_query(TEXT)
     with deadline_after(0.2), pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query(TEXT)
     assert busy.value.timed_out
     await asyncio.wait_for(driver.cancelled.wait(), 5)
-    assert len(driver.sent) == 2, "the retry was sent after the request was answered"
-    assert 0 < driver.sent[1] <= 0.2      # the attempt that was sent carried no more than the time left
+    assert len(driver.sent) == 3, "the retry was sent after the request was answered"
+    assert 0 < driver.sent[2] <= 0.2      # the attempt that was sent carried no more than the time left

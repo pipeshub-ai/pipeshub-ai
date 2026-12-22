@@ -24249,9 +24249,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             raise
 
     # A listing statement whose plan is not cached takes Neo4j minutes of CPU to plan on a small server, and
-    # milliseconds to run once it is. So one request per statement text plans it, and the others with the same text
-    # wait for that plan instead of each planning a copy. A waiter past the browser's patience is answered as busy;
-    # the planner runs on, under its own limit, so that the plan is cached for the next request. Every wait also ends at
+    # milliseconds to run once it is. So one request per statement text plans it (``EXPLAIN``), and the others with the same
+    # text wait for that plan instead of each planning a copy. Then each runs its own read: a slow one holds up no other.
+    # A waiter past the browser's patience is answered as busy; the planner runs on, under its own limit, so that the plan
+    # is cached for the next request. Every wait also ends at
     # the request's deadline (`knowledge_hub_deadline_seconds`, inside the web app's timeout): past it the browser has
     # already shown a failure, so the request is answered busy while the planning goes on.
     _KH_PLAN_WAIT_S = env_seconds("NEO4J_KH_PLAN_WAIT", 60.0)
@@ -24371,15 +24372,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         deadline = time.monotonic() + (self._KH_PLAN_WAIT_S if timeout is None else timeout)
         # shortcut: a text is trusted as planned until the server restarts (`_kh_server_restarted`); a plan Neo4j evicts
         # from a running server is planned again by every request at once (bounded by the query timeout).
-        text = self._kh_text(query)
+        text, waited = self._kh_text(query), False
         while key not in planned:
-            task = planning.get(key)
+            task, waited = planning.get(key), True
             if task is None or task.done():
                 # The task has no provider frame of its own: it inherits this one, so its db.query record names the listing method.
                 caller = CALLER_FRAME.set(caller_origin(()))
                 try:
                     task = spawn_in_request(
-                        self.client.execute_query(text, parameters=parameters, plain=True, timeout=limit),
+                        self.client.execute_query(self._kh_explain(query), parameters=parameters, plain=True, timeout=limit),
                         name="kh-plan",
                     )
                 finally:
@@ -24388,7 +24389,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 task.add_done_callback(lambda t, key=key: self._kh_planned(key, t))
                 # The planner's own request waits for it until its deadline: giving up sooner would free nothing, since the
                 # planning runs on, and past the deadline nobody reads the answer.
-                return await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                await self._kh_timed(self._kh_until_deadline(asyncio.shield(task)))
+                break
             try:
                 await asyncio.wait_for(asyncio.shield(task), self._kh_time_left(max(deadline - time.monotonic(), 0)))
             except TimeoutError:
@@ -24396,6 +24398,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             except Exception:
                 # The planner's own request reports its failure; this one plans the statement itself.
                 continue
+        if waited and timeout is not None:
+            # What the wait for the plan left of the caller's limit.
+            limit = deadline - time.monotonic()
+            if limit <= 0:
+                raise KnowledgeHubListingBusy(timed_out=True)
         # The client may wait for a pooled connection and retry a lost one with the limit it was given: the request is
         # answered at its deadline whichever it is doing, and a statement already sent ends at that limit on the server.
         return await self._kh_timed(self._kh_until_deadline(
@@ -24411,6 +24418,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
     @classmethod
     def _kh_text(cls, query: str) -> str:
         return "CYPHER replan=skip " + query.lstrip() if cls._KH_KEEP_PLANS else query
+
+    @classmethod
+    def _kh_explain(cls, query: str) -> str:
+        """Makes the cached plan that `_kh_text` then runs with, and reads nothing: the plan cache keys both the same."""
+        return "CYPHER replan=skip EXPLAIN " + query.lstrip() if cls._KH_KEEP_PLANS else "EXPLAIN " + query
 
     # A restarted Neo4j has no plan cached, while this process still trusts every text it planned: each request would plan
     # its statements at once, every copy competing for the same CPUs. So a request on its way in reads the server's start

@@ -997,11 +997,11 @@ which every Postgres graph provider runs through) write one record per call that
 - **`caller` and `[file:line]`** are the first frame past the client and the provider forwarders (`db_query_log.FORWARDERS`: the
   app-lock head, the write-conflict retry loops, the knowledge hub's `_kh_query` and the wrappers under it, `execute_query`): a
   provider method such as `batch_create_edges`, never `_run_under_app_lock`, or the service code that called `execute_query`. A
-  knowledge-hub statement whose plan this process has not made yet runs in a task of its own, with `caller=unknown` unless its
+  knowledge-hub statement whose plan this process has not made yet is planned (`EXPLAIN`) in a task of its own, with `caller=unknown` unless its
   context carries a caller. The per-statement graph metrics use the same name, so a
   wait for the app lock has no name of its own: it shows in the server time of the method that took it. In a Postgres provider
   transaction the statement runs in another task, so `_Txn.run` finds the caller while its stack is live and hands it over; the
-  unit's own `begin` and `prologue` there have `caller=unknown`. The first run of a Knowledge Hub listing statement on Neo4j is
+  unit's own `begin` and `prologue` there have `caller=unknown`. The planning of a Knowledge Hub listing statement on Neo4j is
   a task too, and `_kh_run` hands its caller over the same way.
 
 ## Search access reads (Python)
