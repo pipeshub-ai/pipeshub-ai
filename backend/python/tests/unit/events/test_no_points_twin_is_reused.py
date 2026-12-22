@@ -1,8 +1,9 @@
 """A finished twin that is a repository file indexed to no points on purpose is reused without asking the store for its points.
 
-A translation catalog or a file under ``locale/`` is COMPLETED with no vector points. The "has the twin lost its vectors" probe
+A translation catalog or a text file under ``locale/`` is COMPLETED with no vector points. The "has the twin lost its vectors" probe
 answered "none" for it every time, so each same-bytes copy was parsed and indexed again (to no points) behind a warning that
-nothing was wrong with. Any other twin is still probed, and still not reused when its points are gone.
+nothing was wrong with. Any other twin is still probed, and still not reused when its points are gone: a table under ``locale/``
+is one of them, since only text blocks are left without points there.
 """
 from __future__ import annotations
 
@@ -90,6 +91,28 @@ async def test_a_twin_that_should_have_points_and_has_none_is_still_not_reused()
 
     assert decision.skip_indexing is False
     assert decision.virtual_record_id is None
+    world.ep._vrid_has_points_in.assert_awaited_once()
+    world.ep._attach_to_finished_twin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "mime"),
+    [
+        ("prices.csv", "text/csv"), ("prices.csv", "text/plain"), ("prices.tsv", "text/tab-separated-values"),
+        ("terms.md", "text/markdown"), ("guide.pdf", "application/pdf"),
+    ],
+)
+async def test_a_locale_file_that_can_hold_a_table_is_still_probed(name: str, mime: str) -> None:
+    """Its text blocks have no points but its table rows do: a twin that lost them is not reused."""
+    world = _world(name, f"locale/us/{name}")
+    world.state["mimeType"] = mime
+    world.ep._attach_to_finished_twin = AsyncMock()
+
+    decision = await world.ep._reuse_finished_duplicate(
+        world.state, _match({**_twin(name, f"locale/en/{name}"), "mimeType": mime}))
+
+    assert decision.skip_indexing is False
     world.ep._vrid_has_points_in.assert_awaited_once()
     world.ep._attach_to_finished_twin.assert_not_awaited()
 

@@ -44,7 +44,10 @@ from app.exceptions.indexing_exceptions import (
     RecordDeletedError,
 )
 from app.models.entities import Record
-from app.modules.code_graph.connectors import is_repo_file_without_points
+from app.modules.code_graph.connectors import (
+    is_catalog_or_metrics,
+    is_repo_file_without_points,
+)
 from app.modules.indexing import keep_old_copy, replay_set
 from app.modules.indexing.connector_off_events import (
     SAME_BYTES_SKIP_RETRY_DELAY_S,
@@ -382,6 +385,15 @@ def _is_meaningful_block_data(data: Any) -> bool:  # noqa: ANN401 - a block's da
 def _gets_no_points(record: Mapping[str, Any]) -> bool:
     return is_repo_file_without_points(
         record.get("connectorName"), record.get("recordType"), record.get("recordName"), record.get("externalRecordId"))
+
+
+def _has_no_points_at_all(record: Mapping[str, Any]) -> bool:
+    """Whether a file whose text gets no points has nothing else that gets one. A file under ``locale/`` with a reader of its own
+    (a CSV, a workbook, a PDF) can hold tables or images, which keep their points; one read as its own lines holds only text."""
+    return _gets_no_points(record) and (
+        is_catalog_or_metrics(record.get("recordName"), record.get("externalRecordId"))
+        or parser_identity.is_source_text_key(parser_identity.graph_parser_key(record, None))
+    )
 
 
 def _is_code_file(mime_type: str | None, code_ext: str | None) -> bool:
@@ -2669,9 +2681,9 @@ class EventProcessor:
             if DEDUP_ATTACH_TEST_DELAY_SECONDS > 0:
                 await asyncio.sleep(DEDUP_ATTACH_TEST_DELAY_SECONDS)
             completed = bool(attached_vrid) and twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
-            # A repository file indexed to no points on purpose (a catalog, anything under ``locale/``) has none to find, and
+            # A repository file indexed to no points on purpose (a catalog, a text file under ``locale/``) has none to find, and
             # neither will its copy: an empty answer says nothing was lost, and indexing the copy itself would write none either.
-            points_expected = not (_gets_no_points(twin) and _gets_no_points(doc))
+            points_expected = not (_has_no_points_at_all(twin) and _has_no_points_at_all(doc))
             if (
                 completed and match.same_collection and points_expected
                 and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection)
