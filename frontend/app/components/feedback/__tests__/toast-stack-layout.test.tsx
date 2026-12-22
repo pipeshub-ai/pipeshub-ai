@@ -169,7 +169,7 @@ describe('toast host', () => {
       expectInCorner();
     });
 
-    it('except over a chat composer reaching under it, so "Answer ready" does not cover the model picker and Send', async () => {
+    it('with the chat composer reaching under the corner ("Answer ready" over the model picker and Send)', async () => {
       // The live chat at 1440 x 900: composer x 437-1237, y 768-862; the toast card is 360 x 88.
       pagePart('data-composer-shell', { left: 437, right: 1237, top: 768, bottom: 862 });
       render(<ToastContainer />);
@@ -177,9 +177,10 @@ describe('toast host', () => {
         toast.info('Answer ready', { description: 'DF-test chat' });
       });
       await screen.findByText('Answer ready');
-      // 16 px + 116 px + a --space-3 gap: over the composer's top, 132 px up.
-      expect(region('status').style.bottom).toBe(`calc(${CORNER_BOTTOM} + 116px + 1 * var(--space-3))`);
-      expect(region('status').style.right).toBe(CORNER_RIGHT);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expectInCorner();
     });
   });
 

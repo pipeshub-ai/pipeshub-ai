@@ -1843,8 +1843,10 @@ export function ChatInput({
     }
     if (isUrlAgent || isUniversalAgentMode) {
       const isProjectAgentMode = isUniversalAgentMode && isProjectChat;
+      // MCP servers stay out of the one-instance-per-type check below, as in the other chats: they all share the
+      // `mcp` type, but each server's tools carry its own `mcp_{server}_` prefix, so two servers never clash.
       const groups = isProjectAgentMode
-        ? [...projectScope.toolGroups, ...projectScope.mcpGroups]
+        ? projectScope.toolGroups
         : isUniversalAgentMode
           ? universalAgentToolGroups
           : agentChatToolGroups;

@@ -159,7 +159,8 @@ describe('es_controller list surfaces', () => {
           seedWorld()
           const handler = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
           const out = await call<{ conversations: Row[] }>(handler, actor.id, { query: { source: 'shared' } })
-          const filter = { ...buildFilter(req(actor.id), org, user, undefined, false, true, undefined, projects), ...EXCLUDE_AGENT }
+          // The shared list leaves a project's chats to the project's own list.
+          const filter = { ...buildFilter(req(actor.id), org, user, undefined, false, true), ...EXCLUDE_AGENT, projectId: null }
           expectSame(out.body.conversations, await legacy(filter, actor.id, true))
         })
 
@@ -212,6 +213,39 @@ describe('es_controller list surfaces', () => {
         })
       })
     }
+  })
+
+  describe("the shared list leaves a project's chats to the project", () => {
+    const seed = (): void => {
+      const store = seedWorld()
+      // A project chat also shared to one person directly is still the project's.
+      store.addSession({
+        orgId: ORG, userId: OWNER, initiator: OWNER, title: 'project shared',
+        projectId: PROJECT, projectVisibility: 'project', isShared: true, sharedWith: [{ userId: READER, accessLevel: 'read' }],
+      })
+    }
+    const list = withListScope(controller.getAllConversations as JsonHandler, 'chat', chatListScope, DEFAULT_SCOPE)
+
+    it('a project member and a direct reader get no project chat in source=shared', async () => {
+      seed()
+      const member = await call<{ conversations: Row[] }>(list, PMEMBER, { query: { source: 'shared' } })
+      expect(titles(member.body.conversations)).to.deep.equal([])
+      const reader = await call<{ conversations: Row[] }>(list, READER, { query: { source: 'shared' } })
+      expect(titles(reader.body.conversations)).to.deep.equal(['shared'])
+    })
+
+    it('the list of the project still has them', async () => {
+      seed()
+      const member = await call<{ conversations: Row[] }>(list, PMEMBER, { query: { source: 'shared', projectId: String(PROJECT) } })
+      expect(titles(member.body.conversations)).to.deep.equal(['project', 'project shared'])
+    })
+
+    it('a search still finds them', async () => {
+      seed()
+      sinon.stub(ChatSessionMessage, 'aggregate').resolves([])
+      const member = await call<{ conversations: Row[] }>(list, PMEMBER, { query: { source: 'shared', search: 'project' } })
+      expect(titles(member.body.conversations)).to.deep.equal(['project', 'project shared'])
+    })
   })
 
   describe('team access to a project does not reach its chats, on detail or in lists', () => {

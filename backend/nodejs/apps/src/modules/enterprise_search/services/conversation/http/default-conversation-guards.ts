@@ -168,8 +168,16 @@ export class DefaultConversationGuards implements IConversationGuards {
         const base = this.identityOf(req);
         const includeOwned = resolveOption(options.includeOwned, req, false);
         const includeShared = resolveOption(options.includeShared, req, false);
+        // The sidebar's shared list (shared only, no search, no project asked for) leaves a project's chats to that
+        // project's own list: listed there too, a row would open the chat inside its project from outside it.
+        const query = req.query as
+          { search?: unknown; projectId?: unknown } | undefined;
+        const asked = Boolean(query?.search) || Boolean(query?.projectId);
+        const noProjectChats = includeShared && !includeOwned && !asked;
         const needsProjects =
-          includeShared && resolveOption(options.includeProjects, req, false);
+          !noProjectChats &&
+          includeShared &&
+          resolveOption(options.includeProjects, req, false);
         // A team member of a project reaches the chats shared to it, as a direct member does.
         const accessibleProjectIds = needsProjects
           ? await this.deps.projects.accessibleProjectIds({
@@ -184,6 +192,7 @@ export class DefaultConversationGuards implements IConversationGuards {
           owned: includeOwned,
           shareRows: includeShared && options.shareRows !== 'never',
           projectIds: includeShared ? accessibleProjectIds : [],
+          ...(noProjectChats && { noProjectChats: true }),
         };
         const sharedListAccess: ListAccess | undefined =
           options.sharedWithMeList

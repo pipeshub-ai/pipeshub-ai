@@ -680,7 +680,11 @@ function planQueryOf(
       isSharedFilter: part.isSharedFilter,
     }),
     ...(part.section && { section: part.section }),
-    ...(part.projectFilter && { projectFilter: part.projectFilter }),
+    ...(part.projectFilter
+      ? { projectFilter: part.projectFilter }
+      : a.noProjectChats === true && {
+          projectFilter: { kind: 'unassigned' as const },
+        }),
     ...(part.status !== undefined && { status: part.status }),
     ...(part.agentKeysExcluded && {
       agentKeysExcluded: part.agentKeysExcluded,

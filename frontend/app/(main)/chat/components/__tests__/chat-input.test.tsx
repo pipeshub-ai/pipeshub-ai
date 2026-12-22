@@ -1906,6 +1906,61 @@ describe('ChatInput — agent checks before sending', () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(toastTitles()[0]).toContain('(slack)');
   });
+
+  describe('in a project chat', () => {
+    const projectWith = (toolGroups: unknown[], mcpGroups: unknown[]) => {
+      useChatStore.setState({
+        settings: { ...useChatStore.getState().settings, queryMode: 'agent' },
+        projectScope: {
+          projectId: 'p1',
+          connectors: [],
+          knowledgeCollectionRows: [],
+          knowledgeDefaults: { apps: [], kb: [] },
+          linkedKnowledgeBaseId: null,
+          toolGroups,
+          mcpGroups,
+          toolCatalogFullNames: [],
+        } as never,
+      });
+    };
+    const mcp = (id: string, name: string) => ({
+      label: name,
+      toolsetSlug: 'mcp',
+      instanceId: id,
+      fullNames: [`${id}:mcp_${name}_search`],
+      isAuthenticated: true,
+    });
+
+    it('sends with two MCP servers and nothing deselected: different servers are not two instances of one type', () => {
+      projectWith([], [mcp('m1', 'learn'), mcp('m2', 'docs')]);
+      const { onSend } = renderInput();
+      type('Find the setup guide');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(toastTitles()).toEqual([]);
+      expect(onSend).toHaveBeenCalledWith('Find the setup guide', undefined, undefined);
+    });
+
+    it('still refuses two instances of one action type', () => {
+      projectWith(
+        [
+          { label: 'Jira (team A)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-a', isAuthenticated: true },
+          { label: 'Jira (team B)', fullNames: ['jira.search'], toolsetSlug: 'jira', instanceId: 'jira-b', isAuthenticated: true },
+        ],
+        [mcp('m1', 'learn'), mcp('m2', 'docs')],
+      );
+      const { onSend } = renderInput();
+      type('Find my tickets');
+
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toastTitles()).toEqual([
+        'Multiple instances of the same action type (jira) cannot be used together. Open the Actions panel and select only one instance per type.',
+      ]);
+    });
+  });
 });
 
 describe('ChatInput — @ in agent and project chats', () => {
