@@ -71,6 +71,9 @@ _LOWERCASE_PHRASE_KINDS = frozenset({
 # Ticket keys and document numbers are never a person, company or place; a
 # product or event may be numbered ("F-150", "COP-2025").
 _IDENTIFIER_KINDS = frozenset({EntityKind.PERSON, EntityKind.ORGANIZATION, EntityKind.LOCATION})
+# A key with a short number is never a person or company either, but it can be
+# a road ("US-1", "SR-99"), so a location is left to the extractor's kind guide.
+_TICKET_KEY_KINDS = frozenset({EntityKind.PERSON, EntityKind.ORGANIZATION})
 _DETERMINERS = frozenset({
     "the", "a", "an", "our", "their", "this", "that", "these", "those", "my", "your", "his", "her", "its",
 })
@@ -88,12 +91,13 @@ _FILE_NAME = re.compile(
     r"^[\w.-]+\.(?:py|md|txt|csv|json|ya?ml|toml|ini|cfg|log|sql|sh|html?|xml|"
     r"pdf|docx?|xlsx?|pptx?|go|rs|java|rb|php)$",
 )
-# Ticket keys and document numbers: three or more digits after any prefix
-# ("PA-2404", "LMS-MSA-2025-006"), or any number after a key of two or more
-# characters, as issue trackers write them ("ABC-16", "ENG-7"). A one-letter
-# prefix with a short number is still a name ("G-20", "I-95"). Model names such
-# as "GPT-4" or "F-35" are products, which this check does not apply to.
-_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3,}$|^[A-Z][A-Z0-9]+(?:-[A-Z0-9]+)*-\d+$")
+# Ticket keys and document numbers end in three or more digits ("PA-2404",
+# "LMS-MSA-2025-006"); model names such as "GPT-4" or "F-35" do not.
+_IDENTIFIER = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3,}$")
+# Issue trackers also write keys with any number ("ABC-16", "ENG-7", "A-B-7"):
+# a prefix of two or more characters, in one segment or across several. A
+# one-letter prefix with a short number is still a name ("G-20", "I-95").
+_TICKET_KEY = re.compile(r"^(?:[A-Z][A-Z0-9]+|[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)-\d+$")
 
 
 def _is_file_name(text: str) -> bool:
@@ -122,6 +126,8 @@ def name_rejection(kind: EntityKind, surface: str) -> str | None:
     if kind not in _PROPER_NAME_KINDS:
         return None
     if kind in _IDENTIFIER_KINDS and _IDENTIFIER.match(text):
+        return "identifier"
+    if kind in _TICKET_KEY_KINDS and _TICKET_KEY.match(text):
         return "identifier"
     if len(tokens) > 1 and tokens[0].lower() in _DETERMINERS and _is_lowercase(" ".join(tokens[1:])):
         return "description"
