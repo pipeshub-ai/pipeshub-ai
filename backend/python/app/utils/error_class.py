@@ -34,7 +34,7 @@ from app.utils.log_redaction import (
     redact_error_for_log,
     redact_secrets_in_text,
 )
-from app.utils.logging_fields import event_fields, log_event
+from app.utils.logging_fields import event_fields, log_event, log_once
 from app.utils.oauth_errors import (
     CLIENT_REJECTED_ERROR_CODES,
     is_permanent_grant_rejection,
@@ -81,6 +81,40 @@ _PROVIDER_CODE = re.compile(r"[A-Za-z][A-Za-z_]{1,63}")
 def level_for(error_class: str) -> int:
     """The level a failure of this class is logged at; an unknown class is ERROR."""
     return LEVEL_BY_CLASS.get(error_class, logging.ERROR)
+
+
+MODEL_KEY_REPEAT_S = 3600.0
+
+
+def model_key_level(error_class: str | None) -> int | None:
+    """The level of a model call the provider refused as ``misconfigured`` (a 401/403 on the key): ERROR the first
+    time for the org within the hour, WARNING after. In SaaS the key is mostly the customer's own, which we cannot
+    fix; the first line still alerts in case the key is ours. None for any other class: its own level stands."""
+    if error_class != "misconfigured":
+        return None
+    from app.core.org_context import bound_org_id
+
+    return logging.ERROR if log_once(f"model_key:{bound_org_id() or '-'}", MODEL_KEY_REPEAT_S) else logging.WARNING
+
+
+def _model_key_refused(exc: BaseException) -> bool:
+    """A model provider refused the key somewhere in the chain: an OpenAI- or Anthropic-style 401/403 (LiteLLM's
+    subclass them), or the agent transport's."""
+    refusals = (*_types("openai", "AuthenticationError", "PermissionDeniedError"),
+                *_types("anthropic", "AuthenticationError", "PermissionDeniedError"))
+    transport = _types("harness_core.kernel.core.exceptions", "TransportError")
+    return any(
+        isinstance(link, refusals) or (isinstance(link, transport) and getattr(link, "status_code", None) in (401, 403))
+        for link in _chain(exc)
+    )
+
+
+def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int | None:
+    """``model_key_level`` when ``exc`` is a provider's refusal of the model key, else None: for a line that forces
+    its own level (``level or logging.ERROR``) and must still follow the once-an-hour rule for a refused key."""
+    if (error_class or classify_error(exc)) == "misconfigured" and _model_key_refused(exc):
+        return model_key_level("misconfigured")
+    return None
 
 
 def _status_class(status: int) -> str:
@@ -217,7 +251,8 @@ def _classify_link(link: BaseException) -> str | None:
         return "internal"
     if isinstance(link, (ConnectionError, socket.gaierror, *_types("httpx", "TransportError"),
                          *_types("aiohttp", "ClientConnectionError"), *_types("openai", "APIConnectionError"),
-                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired"),
+                         *_types("neo4j.exceptions", "ServiceUnavailable", "SessionExpired", "NotALeader",
+                                 "ForbiddenOnReadOnlyDatabase"),
                          *_types("redis.exceptions", "ConnectionError"),
                          *_types("aiokafka.errors", "KafkaConnectionError", "NodeNotReadyError"),
                          *_types("asyncpg.exceptions", "PostgresConnectionError", "TooManyConnectionsError",
@@ -511,6 +546,8 @@ def log_failure(
     try:
         include_error_text = include_error_text and not _hides_text(exc)
         cls = error_class or classify_error(exc)
+        if level is None:
+            level = key_refusal_level(exc, cls)  # every line of a refused model key, whichever call site writes it
         want = level if level is not None else level_for(cls)
         prior = _prior_level(exc)
         emitted = want if prior is None or want > prior else logging.DEBUG

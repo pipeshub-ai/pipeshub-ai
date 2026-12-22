@@ -7252,7 +7252,7 @@
     "systemPromptLabel": "Instrucción del sistema",
     "startMessageLabel": "Mensaje inicial",
     "modelSection": "Modelo",
-    "toolsetsSection": "Conjuntos de herramientas",
+    "toolsetsSection": "Acciones",
     "mcpServersSection": "Servidores MCP",
     "skillsSection": "Skills",
     "noSkillsAvailable": "No hay Skills disponibles",

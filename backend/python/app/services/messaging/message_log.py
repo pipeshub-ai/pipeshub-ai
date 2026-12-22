@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from app.core import org_context
 from app.core.envelope import ctx_of
 from app.services.messaging import broker_events
-from app.utils.error_class import classify_error, level_for, log_failure, logged_level
+from app.utils.error_class import classify_error, log_failure, logged_level
 from app.utils.logging_fields import log_event, log_fields
 from app.utils.request_context import (
     RequestContext,
@@ -164,7 +164,8 @@ def _level(disposition: str, error_class: str | None) -> int:
         return logging.INFO
     if disposition == "dead_letter":
         return logging.ERROR  # acknowledged and dropped: nothing else records it
-    return max(logging.WARNING, level_for(error_class)) if error_class else logging.WARNING
+    # Read again: a WARNING whatever the class. If every attempt fails, the dead-letter line is the ERROR.
+    return logging.WARNING
 
 
 def _quotes_input(exc: BaseException) -> bool:

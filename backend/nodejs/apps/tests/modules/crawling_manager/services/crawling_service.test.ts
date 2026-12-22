@@ -461,7 +461,7 @@ describe('CrawlingSchedulerService', () => {
     it('should return most recent job status', async () => {
       if (!service) return
       const mockJob = {
-        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1' },
+        data: { connector: 'google', connectorId: 'conn-1', orgId: 'org-1', requestId: 'web-sched' },
         id: 'job-1',
         name: 'crawl-google-conn-1',
         progress: 50,
@@ -480,6 +480,8 @@ describe('CrawlingSchedulerService', () => {
       expect(status).to.not.be.null
       expect(status!.state).to.equal('active')
       expect(status!.id).to.equal('job-1')
+      // The scheduling request's id is for logs, not the status response.
+      expect(status!.data).to.not.have.property('requestId')
     })
 
     it('should throw when queue.getJobs fails', async () => {

@@ -36,6 +36,7 @@ export enum EmailTemplateType {
   SandboxCapacityAlert = 'sandboxCapacityAlert',
   ConnectorAccountConnect = 'connectorAccountConnect',
   LicenseGraceReminder = 'licenseGraceReminder',
+  Notification = 'notification',
   SupportRequest = 'supportRequest',
   FeedbackReceived = 'feedbackReceived',
   FeedbackCopy = 'feedbackCopy',

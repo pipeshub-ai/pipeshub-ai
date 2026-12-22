@@ -244,6 +244,7 @@ app_schema = {
             "syncHeartbeatSeen": {"type": ["number", "null"]},
             "syncHeartbeatSeenAt": {"type": ["number", "null"]},
             "lastSyncSummary": {"type": ["string", "null"]},
+            "failedSyncsInARow": {"type": ["number", "null"]},
             # What the connector's admin has to do (JSON text, see ActionItem); null when nothing.
             "actionItems": {"type": ["string", "null"]},
             "queuedAtTimestamp": {"type": ["number", "null"]},
@@ -379,9 +380,9 @@ app_schema = {
     "message": "Document does not match the app schema.",
 }
 
-# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
+# Raised by one with every change to ``app_schema`` (8: bootResumeToken; 9: syncStartClock, syncStartedAtStore (the round-14 rule); 10: + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt; 11: + failedSyncsInARow); applied as ``RECORD_SCHEMA_GENERATION`` is (see below).
 # tests/unit/schema/test_record_schema_generation.py pins a hash of the rule to this number.
-APP_SCHEMA_GENERATION = 10
+APP_SCHEMA_GENERATION = 11
 app_schema["rule"]["$comment"] = f"pipeshub-app-schema gen={APP_SCHEMA_GENERATION}"
 
 # Record schema for ArangoDB
@@ -1040,6 +1041,8 @@ code_file_record_schema={
             # type_definition | generated -- see parsers/code_parser/file_role.py
             "fileRole": {"type": ["string", "null"]},
             "commitSha": {"type": ["string", "null"]},
+            # Set by a connector that found the file over its download limit without reading it; every write replaces it.
+            "sourceOverSizeLimit": {"type": ["boolean", "null"]},
             # The record's connector and record group, copied from it, so a path is looked up within one repo.
             "connectorId": {"type": ["string", "null"]},
             "recordGroupId": {"type": ["string", "null"]},

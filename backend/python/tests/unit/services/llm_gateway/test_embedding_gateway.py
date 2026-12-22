@@ -60,6 +60,16 @@ def test_a_failure_that_only_repeats_the_submitted_text_is_still_retried() -> No
     assert EmbeddingGateway.retry_kind(echoed) is RetryKind.TRANSIENT
 
 
+def test_a_provider_request_timeout_is_transient() -> None:
+    # A 408 from the provider (or the gateway in front of it) is a plain status error, not an SDK timeout.
+    response = httpx.Response(408, request=httpx.Request("POST", "http://x/v1/embeddings"))
+    exc = openai.APIStatusError(
+        "Error code: 408", response=response, body={"error": {"code": "Timeout", "message": "The operation was timeout."}},
+    )
+    assert EmbeddingGateway.retry_kind(exc) is RetryKind.TRANSIENT
+    assert EmbeddingGateway(retry_budget=RetryBudget()).decide(0, exc).retry
+
+
 @pytest.mark.parametrize(
     ("status", "message"),
     [
