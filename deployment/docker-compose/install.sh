@@ -1004,13 +1004,19 @@ ai_mode_uses_bundled_server() {
   [[ -z "$url" || "$url" == "http://local-llm:8080/v1" ]]
 }
 
+# docker-compose.postgres-only.yml removes the sandbox broker (it reads its component document from Redis or etcd): code runs
+# go through the Docker API proxy (SANDBOX_MODE=docker), hardened or not.
+pg_only_override() { [[ "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-only.yml* ]]; }
+
 # The opt-in PostgreSQL profiles are not derived from a selector: keep the ones already set (in the shell or in the saved .env), and
-# postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both.
+# postgres and postgres-migrate whenever the document-store override is in use, since it depends on services of both. The backup
+# service has the postgres profile, so its override turns it on too: the server would archive with nothing taking backups.
 # postgres-metrics is on wherever PostgreSQL runs (the postgres profile, or either PostgreSQL override) unless PIPESHUB_PG_METRICS=off.
 opt_in_profiles() {
   local o have="${COMPOSE_PROFILES:-},$(_unquote "$(_saved_env_val COMPOSE_PROFILES)")"
   for o in postgres postgres-migrate; do
-    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* ]]; then
+    if [[ ",${have}," == *",${o},"* || "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-docstore.yml* \
+       || ( "$o" == postgres && "${PIPESHUB_COMPOSE_OVERRIDES:-}" == *docker-compose.postgres-backup.yml* ) ]]; then
       echo "$o"
     fi
   done
@@ -4139,9 +4145,10 @@ if ! ${SKIP_WIZARD:-false}; then
   else
     # Hardened, a fresh install with the harness, or the harness asked for: the broker. Otherwise (an existing .env
     # under the compatibility profile) docker, as the release it comes from ran code.
+    if pg_only_override && [[ "$SANDBOX_MODE" == broker ]]; then SANDBOX_MODE=docker; fi
     case "$SANDBOX_MODE" in
       broker|docker|e2b|local) ;;
-      *) if ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
+      *) if pg_only_override || ! image_can sandbox-broker "$(app_image_capabilities)"; then SANDBOX_MODE=docker
          elif [[ "$PIPESHUB_HARDENED" == true || "$(agent_harness_requested)" == true ]] \
            || [[ "$AGENT_HARNESS_WORKER_ENABLED" == true && "$_env_existed" != true ]]; then SANDBOX_MODE=broker
          else SANDBOX_MODE=docker; fi ;;
@@ -4920,9 +4927,13 @@ esac
 APP_IMAGE_CAPABILITIES="$(app_image_capabilities)"
 _image_runs_broker=false
 image_can sandbox-broker "$APP_IMAGE_CAPABILITIES" && _image_runs_broker=true
+if pg_only_override; then
+  _image_runs_broker=false
+  if [[ "${SANDBOX_MODE-__unset__}" == broker ]]; then SANDBOX_MODE=docker; fi
+fi
 SANDBOX_PLAN="$(sandbox_plan "${DEPLOY_TYPE:-}" "${SANDBOX_MODE-__unset__}" "${PIPESHUB_HARDENED:-false}" \
   "$(agent_harness_requested)" "$_image_runs_broker")"
-if [[ "$_image_runs_broker" != true ]]; then
+if [[ "$_image_runs_broker" != true ]] && ! pg_only_override; then
   case "${SANDBOX_MODE-__unset__}" in
     broker) warn "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} cannot run the sandbox broker that SANDBOX_MODE=broker names: code execution will not work until the image is upgraded." ;;
     *) [[ "$SANDBOX_PLAN" == docker ]] && info "${APP_IMAGE_REPO}:${IMAGE_TAG:-latest} predates the sandbox broker: code execution stays on SANDBOX_MODE=docker." ;;
@@ -5894,7 +5905,8 @@ upgrade_qdrant_storage_locked() {
   local unproven image_ran marker_read marker_now opened_now
   local before after backup="" reply do_backup=true need free differed="" opened baseline pending="" base_from=""
   local -a compose_cmd=(docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE")
-  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)"
+  # A project without a Qdrant service (docker-compose.postgres-only.yml) has no storage to upgrade; Compose fails there.
+  image="$("${compose_cmd[@]}" config --images qdrant 2>/dev/null | head -1)" || return 0
   [[ -n "$image" ]] || return 0
   target="$(qdrant_image_version "$image")"
   target_minor="$(qdrant_minor "$target")"
