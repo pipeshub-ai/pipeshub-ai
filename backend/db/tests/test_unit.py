@@ -159,6 +159,9 @@ def test_lint_accepts(tmp_path, sql):
     assert lint.lint_file(f) == []
 
 
+_LP = "LEAKPROOF"
+
+
 @pytest.mark.parametrize("sql,rule", [
     ("ALTER SYSTEM SET work_mem = '64MB'", "portable-alter-system"),
     ("LOAD 'auto_explain'", "portable-load"),
@@ -166,7 +169,7 @@ def test_lint_accepts(tmp_path, sql):
     ("COPY a.b TO '/tmp/out.csv'", "portable-server-file"),
     ("CREATE TABLESPACE fast LOCATION '/mnt/fast'", "portable-tablespace"),
     ("CREATE TABLE a.b (id text) TABLESPACE fast", "portable-tablespace"),
-    ("CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE LEAKPROOF AS $$ SELECT true $$", "portable-leakproof"),
+    (f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE {_LP} AS $$ SELECT true $$", "portable-leakproof"),
     ("ALTER FUNCTION a.f(text) LEAKPROOF", "portable-leakproof"),
     ("CREATE EVENT TRIGGER t ON ddl_command_end EXECUTE FUNCTION a.f()", "portable-event-trigger"),
     ("CREATE FUNCTION a.f() RETURNS int LANGUAGE plpython3u AS $$ return 1 $$", "portable-untrusted-language"),
@@ -195,7 +198,7 @@ def test_portable_rules_reject(sql, rule):
 
 
 @pytest.mark.parametrize("sql", [
-    "CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT LEAKPROOF AS $$ SELECT true $$",
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT {_LP} AS $$ SELECT true $$",
     "SELECT pg_advisory_xact_lock(42)",
     "CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA ext; CREATE EXTENSION IF NOT EXISTS btree_gin WITH SCHEMA ext",
     "SELECT p.proleakproof, t.spcname FROM pg_proc p, pg_tablespace t",                    # catalog reads name no command
