@@ -25091,7 +25091,12 @@ components:
         scope:
           type: string
           enum: [personal, team, org]
-          description: Who the skill is shared with (SLASH1 S4); set by `POST /skills/{name}/publish`.
+          description: The widest audience the skill is shared with (`org`, `team`, or `personal` for none or only people); its shares are set by `POST /skills/{name}/publish`.
+        role:
+          type: string
+          nullable: true
+          enum: [owner, editor, viewer, null]
+          description: The caller's role on the skill. `owner` (its author) does everything; `editor` changes its content and files; `viewer` reads and uses it. Null for a builtin.
         teamId:
           type: string
           nullable: true
@@ -25102,7 +25107,7 @@ components:
         author:
           type: string
           nullable: true
-          description: A team or org command's author; null for personal skills, builtins, or a former member.
+          description: A shared skill's author; null for a skill shared with no one, a builtin, or a former member.
         authorId:
           type: string
           nullable: true
@@ -25143,6 +25148,35 @@ components:
                 items:
                   type: string
               description: Bundled resource paths grouped by first path segment (e.g. `scripts`, `references`, `assets`, or `files` for root-level files).
+            fileWarnings:
+              type: object
+              additionalProperties:
+                type: string
+              description: "`GET /skills/{name}` only: the warning stored with each file that has one (it contains macros, external links, is encrypted, ...), by path."
+            shares:
+              type: array
+              description: Who the skill is shared with, for its owner (empty for anyone else). A person who left and a deleted team are not listed.
+              items:
+                $ref: '#/components/schemas/SkillShare'
+
+    SkillShare:
+      type: object
+      required: [target, id, role, name]
+      properties:
+        target:
+          type: string
+          enum: [user, team, org]
+        id:
+          type: string
+          nullable: true
+          description: The person's user id or the team's id; null for the organization.
+        role:
+          type: string
+          enum: [editor, viewer]
+        name:
+          type: string
+          nullable: true
+          description: The person's or team's name, read now; null for the organization.
 
     SkillCommandArgument:
       type: object
@@ -25463,6 +25497,16 @@ components:
                 description: Bytes.
               binary:
                 type: boolean
+              warning:
+                type: string
+                nullable: true
+                description: What people should know of the file (it contains macros, external links, is encrypted, ...); it is stored with the file.
+                example: "contains macros; macros are removed from generated files"
+        refused:
+          type: array
+          description: Files the import leaves out, each with why. A save stores nothing while any is listed, unless it passes `acceptRefusals=true`.
+          items:
+            $ref: '#/components/schemas/SkillFileRefusalItem'
         digest:
           type: string
           description: The content digest of what was previewed (`sha256:<hex>`). Pass it to the save route so it stores this content and no other.
@@ -25475,7 +25519,7 @@ components:
           type: array
           items:
             type: string
-          description: Resource paths that were skipped because they are binary files the deployment does not admit.
+          description: The paths of `refused`.
         sourceLabel:
           type: string
           example: "npm:@anthropic/skill-pdf"
@@ -25484,6 +25528,32 @@ components:
           description: What the content scanner found in the source, shown before the import (SEC-SC-04).
           items:
             $ref: '#/components/schemas/SkillFinding'
+    SkillFileRefusalItem:
+      type: object
+      required: [path, reason]
+      properties:
+        path:
+          type: string
+          example: assets/setup.pptx
+        reason:
+          type: string
+          description: Why the file is refused; it names the file.
+          example: "assets/setup.pptx: an executable program, not an Office file"
+    SkillImportRefusals:
+      type: object
+      description: A save refused because the source holds files that can't be imported. Nothing was imported.
+      required: [detail]
+      properties:
+        detail:
+          type: object
+          required: [message, refused]
+          properties:
+            message:
+              type: string
+            refused:
+              type: array
+              items:
+                $ref: '#/components/schemas/SkillFileRefusalItem'
     SkillImportResult:
       description: The skill an import created, and its standing with the skill admission policy.
       allOf:
@@ -28762,6 +28832,18 @@ components:
         status:
           type: string
           enum: [success]
+    SkillFileWriteStatus:
+      type: object
+      additionalProperties: false
+      description: Acknowledgement of a file upload, with the warning the file is stored with.
+      required: [status, warning]
+      properties:
+        status:
+          type: string
+          enum: [success]
+        warning:
+          type: string
+          nullable: true
     SkillsServiceError:
       type: object
       additionalProperties: false
@@ -28850,9 +28932,10 @@ components:
       type: object
       additionalProperties: false
       description: |
-        A refusal of `POST /skills/with-files` about one of the files sent: `detail.path` names it, so a form
-        can mark that file. Every file is checked before any is stored: no skill was created and no file was
-        stored.
+        A refusal about one file (`POST /skills/with-files`, `PUT /skills/{name}/resource/file`,
+        `PUT /skills/{name}/resource`): `detail.path` names it, so a form can mark that file, and `detail.message`
+        names it too and says why. With `with-files` every file is checked before any is stored: no skill was
+        created and no file was stored.
       required: [detail]
       properties:
         detail:
@@ -28862,7 +28945,7 @@ components:
           properties:
             message:
               type: string
-              example: "This kind of file can't be added to a skill."
+              example: "assets/template.pdf: Only text files can be added to a skill."
             path:
               type: string
               description: The path of the refused file, as sent in `paths`.
@@ -32793,7 +32876,8 @@ components:
       description: >-
         The upload is past one of this route's limits (`HTTP_PAYLOAD_TOO_LARGE`): a file over the size
         limit, more files than allowed, too many form fields or parts, or the whole request over its byte
-        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction).
+        cap. Refused while the body is read, before the handler runs (see Uploads in the introduction). On the
+        skills upload routes a file over the size limit is named: "<file name>: too large (limit N MB)".
       content:
         application/json:
           schema:
@@ -82399,9 +82483,9 @@ paths:
                 $ref: '#/components/schemas/SkillsServiceError'
         '413':
           description: |
-            A file is over 25 MiB, more than 500 files or an unexpected field were sent, or the request is over
-            66 MiB (the standard envelope, from the gateway), or the skills service refused a file over 25 MiB
-            (named in `detail.path`).
+            A file is over 25 MiB ("<file name>: too large (limit 25 MB)"), more than 500 files or an unexpected
+            field were sent, or the request is over 66 MiB (the standard envelope, from the gateway), or the skills
+            service refused a file over 25 MiB (named in `detail.path`).
           content:
             application/json:
               schema:
@@ -82432,7 +82516,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/categories:
+  /skills/_categories:
     get:
       tags:
         - Skills
@@ -82499,69 +82583,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/admin/skills:
-    get:
-      tags:
-        - Skills
-      summary: List every skill in the organization (admin)
-      description: |
-        For an organization admin to find the skills they may disable (`POST /skills/{name}/disable`)
-        or delete (`DELETE /skills/{name}`), including custom skills of other members. Metadata
-        only: no body and no resources. The role is checked on every request; any other caller
-        gets `403`.
-      operationId: listOrgSkills
-      security:
-        - bearerAuth: []
-        - oauth2: [skill:read]
-      parameters:
-        - name: status
-          in: query
-          schema:
-            type: string
-            enum: [active, deprecated, disabled]
-        - name: source
-          in: query
-          schema:
-            type: string
-        - name: q
-          in: query
-          description: Free-text filter on name and description.
-          schema:
-            type: string
-      responses:
-        '200':
-          description: Every skill in the organization
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [skills]
-                properties:
-                  skills:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/SkillMetadata'
-        '401':
-          description: Missing, malformed or expired bearer token
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '403':
-          description: "The caller is not an organization admin, skills are disabled for this organization, or the OAuth token lacks the `skill:read` scope."
-          content:
-            application/json:
-              schema:
-                oneOf:
-                  - $ref: '#/components/schemas/ErrorResponse'
-                  - $ref: '#/components/schemas/SkillsServiceError'
-        '503':
-          description: The skills service could not be reached
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-  /skills/search:
+  /skills/_search:
     get:
       tags:
         - Skills
@@ -83122,6 +83144,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -83162,6 +83191,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -83215,6 +83250,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: The same body as the preview.
         required: true
@@ -83255,6 +83297,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -83309,6 +83357,13 @@ paths:
           required: false
           schema:
             type: string
+        - name: acceptRefusals
+          in: query
+          required: false
+          description: Import without the files the preview listed in `refused`. Without it, a source with any refused file is not imported at all (`422`).
+          schema:
+            type: boolean
+            default: false
       requestBody:
         description: A zip or tar/tgz archive containing a `SKILL.md`, in the `file` field.
         required: true
@@ -83356,6 +83411,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SkillsServiceError'
+        '422':
+          description: The source holds files that can't be imported and `acceptRefusals` was not set. Nothing was imported.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillImportRefusals'
         '429':
           description: More than 10 skill import requests in one minute by this user (shared by the import routes)
           content:
@@ -84008,6 +84069,7 @@ paths:
       summary: Deprecate a skill
       description: |
         Marks a skill deprecated (optionally pointing to a replacement) without deleting it — dependents that `requires` it keep resolving.
+        Only the skill's owner deprecates it (an editor gets 403), as only the owner disables or deletes it.
         An active or a disabled skill can be deprecated. `replaced_by` is stored as given; it is not checked against existing skills.
       operationId: deprecateSkill
       security:
@@ -84051,7 +84113,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '403':
-          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
+          description: "Skills are disabled for this organization (`ENABLE_SKILLS` is off), the skill is a built-in one (read-only), the caller is not the skill's owner, or the OAuth token lacks the `skill:write` scope. The scope refusal comes from the gateway in the standard envelope; the others are relayed from the skills service."
           content:
             application/json:
               schema:
@@ -84340,7 +84402,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Versions retrieved, the live version first, then the archived ones newest first. The list is empty for a name that matches no skill visible to the caller (there is no 404).
+          description: Versions retrieved, the live version first, then the archived ones newest first.
           content:
             application/json:
               schema:
@@ -84374,6 +84436,12 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/SkillsServiceError'
+        '404':
+          description: No skill of that name is visible to the caller (another user's skill not shared with them, or a deleted one)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkillsServiceError'
         '500':
           description: |
             Internal server error.
@@ -84555,44 +84623,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /skills/commands/share-targets:
-    get:
-      tags:
-        - Skills
-      summary: Where the caller may share a /command
-      description: |
-        SLASH1 S4. The teams the caller owns, and `org: true` when they are an
-        organization admin. A team command is published by its team's owners
-        (or an org admin); an org command by an org admin.
-      operationId: getCommandShareTargets
-      security:
-        - bearerAuth: []
-      responses:
-        '200':
-          description: Share targets
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [org, teams]
-                properties:
-                  org:
-                    type: boolean
-                  teams:
-                    type: array
-                    items:
-                      type: object
-                      required: [id, name]
-                      properties:
-                        id:
-                          type: string
-                        name:
-                          type: string
-        '401':
-          description: Unauthorized
-        '503':
-          description: Team membership could not be read
-
   /skills/commands/provenance:
     get:
       tags:
@@ -84637,27 +84667,91 @@ paths:
         '401':
           description: Unauthorized
 
+  /skills/_transfer:
+    post:
+      tags:
+        - Skills
+      summary: Transfer every skill of one user to another (admin)
+      description: |
+        For an organization admin: moves every skill `fromUserId` owns (a removed or deactivated member's, or
+        anyone's) to `toUserId`, who then owns them with their shares as they were (a share with the new owner goes: they own
+        it now). A removed member's shared skills, kept for the organization, move too. The admin making the request
+        cannot be the new owner. Builtins are not moved. Each
+        moved skill's audit trail records a `transferred` entry (the admin, the previous and the new owner). The
+        role is checked on every request; any other caller gets `403`.
+      operationId: transferSkills
+      security:
+        - bearerAuth: []
+        - oauth2: [skill:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromUserId, toUserId]
+              additionalProperties: false
+              properties:
+                fromUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the current owner.
+                toUserId:
+                  type: string
+                  minLength: 1
+                  maxLength: 128
+                  description: The user id of the new owner, a live member of the organization.
+      responses:
+        '200':
+          description: How many skills moved
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transferred]
+                properties:
+                  transferred:
+                    type: integer
+        '400':
+          description: The body is not two user ids, the new owner is the same user, or the new owner is the admin making the request
+        '401':
+          description: Unauthorized
+        '403':
+          description: The caller is not an organization admin
+        '404':
+          description: One of the users was not found in the organization
+
   /skills/{name}/publish:
     post:
       tags:
         - Skills
-      summary: Share a /command with a team or the organization, or take it back
+      summary: Share a skill with people, teams or the organization
       description: |
-        SLASH1 S4. Only a skill marked usable as a /command can be shared. The
-        caller must govern the command as it is now and the scope it goes to:
-        an org command is an org admin's, a team command its team's owners' (or
-        an org admin's). Only the author may take a shared command back to
-        `personal`. Members of the team (or everyone in the org) then see it in
-        their / menu with its owner and author.
+        Sets who the skill is shared with, replacing its shares; an empty list takes it back to its owner alone.
+        Any custom skill can be shared, not only a /command. Each share names a person (their user id), a team
+        (its id) or the whole organization (no id), with the role it gives: `editor` (changes the content and
+        files) or `viewer` (reads and uses it, in chat and on the caller's own agents). Only the skill's owner
+        shares it; an organization admin has no access of their own to members' skills. The older body
+        (`scope` and `teamId`) is still read, as one viewer share. Every change is recorded in the skill's audit
+        trail. Send `If-Match` (the skill's `updatedAt` the shares were read at) so a list read before another
+        change is refused 409 instead of replacing it.
       operationId: publishCommand
       security:
         - bearerAuth: []
+        - oauth2: [skill:write]
       parameters:
         - name: name
           in: path
           required: true
           schema:
             type: string
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: The skill's `updatedAt` as last read; a skill changed since is refused 409.
       requestBody:
         required: true
         content:
@@ -84665,17 +84759,43 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [scope]
               properties:
+                shares:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [target]
+                    properties:
+                      target:
+                        type: string
+                        enum: [user, team, org]
+                      id:
+                        type: string
+                        nullable: true
+                        maxLength: 128
+                        description: The person's user id or the team's id; omitted or null for `org`.
+                      role:
+                        type: string
+                        enum: [editor, viewer]
+                        default: viewer
                 scope:
                   type: string
                   enum: [personal, team, org]
+                  deprecated: true
+                  description: Older form, read when `shares` is absent.
                 teamId:
                   type: string
-                  description: Required when `scope` is `team`.
+                  deprecated: true
+                  description: With `scope` `team`.
+            example:
+              shares:
+                - { target: team, id: "team-key", role: viewer }
+                - { target: user, id: "6650e7c4b8f1a2d3e4f5a6b7", role: editor }
       responses:
         '200':
-          description: The command's sharing
+          description: The skill's sharing
           content:
             application/json:
               schema:
@@ -84697,16 +84817,23 @@ paths:
                     nullable: true
                   authorFormer:
                     type: boolean
+                  role:
+                    type: string
+                    enum: [owner]
+                  shares:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SkillShare'
         '400':
-          description: Not a /command, or a team scope without teamId
+          description: Neither `shares` nor `scope` given, or a person or team share without an id
         '401':
           description: Unauthorized
         '403':
-          description: The caller does not govern the command or the scope
+          description: The caller is not the skill's owner, or it is a builtin
         '404':
-          description: Skill or team not found
+          description: Skill, person or team not found
         '409':
-          description: "The skill changed, or was deleted and created again, while the request was handled; nothing was written."
+          description: "The skill changed since `If-Match`, or while the request was handled, or was deleted and created again; nothing was written."
           content:
             application/json:
               schema:
@@ -84752,11 +84879,11 @@ paths:
                   format: binary
       responses:
         '200':
-          description: File written
+          description: File written. `warning` is what the file is stored with (it contains macros, external links, is encrypted, ...), or null.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillOperationStatus'
+                $ref: '#/components/schemas/SkillFileWriteStatus'
         '400':
           description: Invalid path, or the file exceeds the per-skill budget
           content:
@@ -84796,11 +84923,11 @@ paths:
         '413':
           $ref: '#/components/responses/UploadTooLarge'
         '415':
-          description: A binary file of a kind this deployment does not admit in skills
+          description: A file this deployment does not admit in skills; the message names it and says why
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SkillsServiceError'
+                $ref: '#/components/schemas/SkillFileRefusal'
         '429':
           description: More than 10 skill import or file upload requests in one minute by this user (shared with the import routes)
           content:
@@ -84827,8 +84954,9 @@ paths:
       description: |
         Returns a bundled resource file (e.g. `scripts/run.py`) as it is stored: a text file
         as `text/plain; charset=utf-8`, a binary file (one the deployment admitted, e.g. a
-        document template) as `application/octet-stream` with `Content-Disposition: attachment`.
-        Every answer carries `X-Content-Type-Options: nosniff`.
+        document template) as `application/octet-stream`. Every file is a download
+        (`Content-Disposition: attachment`), and every answer carries
+        `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`.
       operationId: getSkillResource
       security:
         - bearerAuth: []
@@ -84856,9 +84984,13 @@ paths:
                 enum: [nosniff]
             Content-Disposition:
               description: |
-                For a binary file, `attachment; filename="<file name>"` (RFC 6266). A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`. Absent for a text file.
+                `attachment; filename="<file name>"` (RFC 6266), for a text file and a binary file alike. A name that is not plain ASCII, or holds a quote or backslash, is sent as `filename*=UTF-8''<percent-encoded name>` after an ASCII `filename` in which those characters are `_`.
               schema:
                 type: string
+            Cache-Control:
+              schema:
+                type: string
+                enum: ['private, no-store']
           content:
             text/plain:
               schema:

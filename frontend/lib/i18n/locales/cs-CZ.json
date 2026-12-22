@@ -6096,7 +6096,9 @@
         "previewCut": "Zobrazuje se prvních 200 KB. Celý soubor uvidíte po stažení.",
         "previewError": "Soubor se nepodařilo otevřít",
         "removeTitle": "Smazat {{path}}?",
-        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují."
+        "removeBody": "Tím se soubor {{path}} odebere z dovednosti. Starší verze v historii dovednosti ho dál obsahují.",
+        "downloadWarnTitle": "Stáhnout {{path}}?",
+        "downloadAnyway": "Stáhnout"
       },
       "versions": {
         "empty": "Zatím žádná historie verzí.",
@@ -6124,6 +6126,7 @@
         "preview": "Náhled",
         "previewError": "Nepodařilo se zobrazit náhled této dovednosti",
         "confirmImport": "Importovat dovednost",
+        "confirmWithoutRefused": "Importovat bez těchto souborů",
         "source": "Zdroj: {{source}}",
         "nameHint": "Malá písmena ve formátu kebab-case. Změňte jej, pokud je původní název již vestavěnou dovedností (například pptx).",
         "nameInvalid": "Název smí obsahovat pouze malá písmena, číslice a jednotlivé spojovníky.",
@@ -6132,11 +6135,9 @@
         "resourceCount_few": "{{count}} zdrojové soubory",
         "resourceCount_many": "{{count}} zdrojového souboru",
         "resourceCount_other": "{{count}} zdrojových souborů",
-        "skippedBinary_one": "{{count}} soubor nebyl importován. Podívejte se na upozornění.",
-        "skippedBinary_few": "{{count}} soubory nebyly importovány. Podívejte se na upozornění.",
-        "skippedBinary_many": "{{count}} souboru nebylo importováno. Podívejte se na upozornění.",
-        "skippedBinary_other": "{{count}} souborů nebylo importováno. Podívejte se na upozornění.",
-        "filesLabel": "Soubory v balíčku"
+        "filesLabel": "Soubory v balíčku",
+        "refusedTitle": "Soubory, které nelze importovat",
+        "refusedNote": "Nic se neimportuje, dokud dovednost neimportujete bez těchto souborů."
       },
       "candidates": {
         "title": "Čekající kandidáti na dovednosti",
@@ -6169,16 +6170,29 @@
         "sampleArguments": "Ukázkové argumenty",
         "tryIt": "Vyzkoušet",
         "saveFirst": "Uložte změny, abyste je mohli vyzkoušet.",
-        "share": "Kdo ho může používat",
-        "shareDescription": "Sdílený příkaz se zobrazí v nabídce / všech, se kterými je sdílen, se jménem autora.",
-        "sharePersonal": "Jen vy",
-        "shareTeam": "Tým: {{team}}",
-        "shareOrg": "Všichni ve vaší organizaci",
-        "shareError": "Uloženo, ale příkaz se nepodařilo sdílet. Zkuste to znovu.",
         "problemShadowed": "Skryto vestavěným příkazem /{{name}}. Přejmenujte ho, abyste ho mohli použít.",
         "shadowedTitle": "Některé příkazy jsou skryté vestavěnými příkazy",
         "shadowedBody": "PipesHub má nyní vestavěné příkazy s těmito názvy, takže se spustí vestavěný. Přejmenujte tyto, abyste je mohli použít:",
         "shadowedDismiss": "Rozumím"
+      },
+      "sharing": {
+        "title": "Sdílet {{name}}",
+        "share": "Sdílet",
+        "owner": "Vlastník",
+        "editor": "Editor",
+        "editorDescription": "Může měnit obsah a soubory",
+        "viewer": "Čtenář",
+        "viewerDescription": "Může ji číst a používat",
+        "org": "Všichni ve vaší organizaci",
+        "orgDescription": "Umožní všem v organizaci tuto dovednost najít a používat.",
+        "orgOff": "Bez přístupu",
+        "orgError": "Přístup organizace se nepodařilo změnit. Zkuste to znovu.",
+        "sharedBy": "Sdílí {{author}} · {{role}}",
+        "formerMember": "bývalý člen",
+        "viewerReadOnly": "{{author}} s vámi sdílí ke čtení a použití. Měnit ji může jen vlastník nebo editor.",
+        "editorNotice": "{{author}} s vámi sdílí jako s editorem. Sdílet nebo smazat ji může jen vlastník.",
+        "filterAll": "Vše",
+        "filterShared": "Sdíleno se mnou"
       },
       "scan": {
         "findingsTitle": "Co skener našel",
@@ -12463,6 +12477,111 @@
         "action": "Pozvat lidi"
       }
     }
+  },
+  "gettingStarted": {
+    "title": "Začínáme",
+    "complete": "Vše hotovo",
+    "progress": "Hotovo {{done}} z {{total}}",
+    "hide": "Skrýt Začínáme",
+    "startTour": "Spustit průvodce",
+    "doneSuffix": "Hotovo",
+    "dismiss": "Zavřít nápovědu",
+    "steps": {
+      "ask": {
+        "label": "Položte první otázku",
+        "description": "Zeptejte se na svou práci vlastními slovy. Každá odpověď ukazuje zdroje."
+      },
+      "connector": {
+        "label": "Přidejte první konektor",
+        "description": "Připojte aplikaci svého týmu, aby odpovědi vycházely z vaší práce."
+      },
+      "askConnector": {
+        "label": "Zeptejte se konektoru",
+        "description": "Uveďte konektor pomocí @ a odpověď bude číst jen tuto aplikaci."
+      },
+      "skill": {
+        "label": "Použijte první dovednost",
+        "description": "Dovednost je uložený pracovní postup. Přidejte ji pomocí /."
+      },
+      "createProject": {
+        "label": "Vytvořte projekt",
+        "description": "Místo pro jeden úkol, s chaty, soubory a pokyny pohromadě."
+      },
+      "instructions": {
+        "label": "Přidejte soubory a pokyny",
+        "description": "Každý chat v projektu jimi začíná, takže stejný kontext nevkládáte dvakrát."
+      },
+      "askProject": {
+        "label": "Zeptejte se v projektu",
+        "description": "Odpovědi vycházejí nejprve ze souborů a pokynů projektu."
+      },
+      "upload": {
+        "label": "Nahrajte první soubor",
+        "description": "Přidejte PDF, prezentace a poznámky mimo vaše aplikace, ať z nich odpovědi mohou čerpat."
+      },
+      "collection": {
+        "label": "Vytvořte první kolekci",
+        "description": "Shromážděte soubory k jednomu tématu na místě, které budete udržovat aktuální."
+      },
+      "askCollection": {
+        "label": "Zeptejte se v kolekci",
+        "description": "Zaměřte otázku na jednu kolekci a odpověď použije jen její soubory."
+      },
+      "createAgent": {
+        "label": "Vytvořte prvního agenta",
+        "description": "Popište úkol, který opakujete, a nastavte agenta, který ho zvládne."
+      },
+      "callAgent": {
+        "label": "Zeptejte se svého agenta",
+        "description": "Zadejte agentovi úkol v chatu s ním."
+      },
+      "approveAction": {
+        "label": "Schvalte jeho první akci",
+        "description": "Před akcí se zeptá, takže přesně vidíte, co chce udělat."
+      },
+      "createSchedule": {
+        "label": "Vytvořte první plán",
+        "description": "Vyberte úkol, který se spustí sám, každý den nebo v čase, který zvolíte."
+      },
+      "runSchedule": {
+        "label": "Jednou ho spusťte",
+        "description": "Vyzkoušejte plán hned, místo čekání na jeho čas."
+      }
+    },
+    "guides": {
+      "ask": "Zeptejte se na cokoli ze své práce.\nOdpověď ukáže použité zdroje.",
+      "connector": "Vyberte aplikaci svého týmu a připojte ji.",
+      "askConnector": "Napište @ a vyberte konektor, kterého se chcete zeptat.",
+      "skill": "Napište / a vyberte dovednost pro svou otázku.",
+      "createProject": "Kliknutím na Nový projekt jej založíte.",
+      "instructions": "Tady přidejte soubory a napište pokyny. Použijí se i kolekce a konektory, které přidáte.",
+      "askProject": "Zeptejte se tady. Odpovědi vycházejí ze souborů a pokynů tohoto projektu.",
+      "upload": "Přes Nový nahrajte soubor do této kolekce.",
+      "collection": "Přes + vytvořte kolekci k jednomu tématu.",
+      "askCollection": "Napište @ a vyberte kolekci. Odpověď použije jen její soubory.",
+      "createAgent": "Kliknutím na Nový agent jej nastavíte.",
+      "callAgent": "Otevřete některého ze svých agentů a na něco se ho zeptejte.",
+      "createProjectName": "Pojmenujte projekt a napište, k čemu je.",
+      "openProject": "Otevřete projekt a přidejte mu soubory a pokyny.",
+      "createFirst": "Začněte tlačítkem Nový projekt.",
+      "createAgentFirst": "Nejprve vytvořte agenta přes Nový agent.",
+      "openProjectAsk": "Otevřete svůj projekt a zeptejte se v něm.",
+      "openCollection": "Nejdřív otevřete kolekci, pak přes Nový nahrajte soubor.",
+      "createCollectionFirst": "Nejdřív přes + vytvořte kolekci, pak do ní nahrajte soubory.",
+      "createSchedule": "Klikněte na Nový plán a nastavte ho.",
+      "runSchedule": "Klikněte na Spustit nyní a plán vyzkoušejte.",
+      "createScheduleFirst": "Nejdřív vytvořte plán přes Nový plán."
+    },
+    "back": "Zpět",
+    "goals": {
+      "answers": "Získejte odpovědi ze své práce",
+      "projects": "Práce v projektech",
+      "knowledge": "Nastavte si znalostní bázi",
+      "agents": "Vytvořte agenta",
+      "automate": "Automatizujte opakovanou práci"
+    },
+    "completeHint": "Už se tu vyznáte.",
+    "open": "Otevřít: {{step}}"
   },
   "updateNotice": {
     "available": "PipesHub {{latest}} je k dispozici. Používáte {{current}}.",

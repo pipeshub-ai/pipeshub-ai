@@ -226,8 +226,8 @@ def golden_contract_patches() -> tuple[tuple[str, object], ...]:
 
 def agent_context_extras(*, owner_key: str) -> dict[str, object]:
     """Fields this build's ``AgentContext`` takes beside the shared ones, for a test that builds one for an agent
-    whose owner is ``owner_key``. Here none."""
-    return {}
+    whose owner is ``owner_key``: the owner, whose live membership in the org gates the skills assigned to the agent."""
+    return {"agent_owner_key": owner_key}
 
 
 # Whether the parsing and extraction services read each requesting org's own settings. Here not: settings belong to the

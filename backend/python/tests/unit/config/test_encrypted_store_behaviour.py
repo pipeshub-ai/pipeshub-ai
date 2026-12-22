@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Iterator
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from etcd3.etcdrpc import kv_pb2, rpc_pb2
@@ -811,7 +811,7 @@ class TestAFailureIsLoggedOnce:
     async def test_a_failed_read_the_wrapper_swallows_is_logged_once(self, down, caplog) -> None:
         assert await down.store.get_key("/k") is None
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     # Decryption is patched: EncryptionService logs its own failure, which is not this wrapper's line.
     async def test_an_unreadable_value_raised_on_request_is_not_logged(self, etcd_harness, caplog) -> None:
@@ -840,7 +840,7 @@ class TestAFailureIsLoggedOnce:
     async def test_get_config_logs_one_error(self, down, caplog) -> None:
         assert await self._service(down.store).get_config("/k", default="d") == "d"
 
-        assert self._logged(caplog) == ["ERROR Failed to get config /k: ConnectionError"]
+        assert self._logged(caplog) == ["WARNING config.read_failed"]  # an outage, answered as None
 
     async def test_get_config_raising_on_request_logs_one_error(self, down, caplog) -> None:
         with pytest.raises(ConnectionError):
@@ -864,3 +864,17 @@ class TestAFailureIsLoggedOnce:
             await self._service(down.store).create_config_if_absent("/k", {"v": 1})
 
         assert self._logged(caplog) == []
+
+
+async def test_a_stored_value_that_is_not_json_is_an_error_not_an_outage(caplog) -> None:
+    from tests.unit.config.test_configuration_service import _build_service
+
+    store = AsyncMock()
+    store.get_key = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "{", 0))
+    svc = _build_service(store=store)
+    svc.logger = logging.getLogger("test-config")
+    caplog.set_level(logging.DEBUG, logger="test-config")
+    with pytest.raises(json.JSONDecodeError):
+        await svc.get_config("/k", use_cache=False, raise_on_error=True)
+    (line,) = [r for r in caplog.records if r.getMessage() == "config.read_failed"]
+    assert line.levelno == logging.ERROR  # the store answered: the value is broken, not the store

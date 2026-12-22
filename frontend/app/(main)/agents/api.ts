@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { i18n } from '@/lib/i18n';
 import {
   refreshSwrKey,
   revalidateSwrNamespace,
@@ -53,6 +54,7 @@ import type {
 import type { AgentFormPayload } from './agent-builder/types';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { CatalogPage } from './agent-builder/hooks/paged-catalog';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const AGENTS_BASE_URL = '/api/v1/agents';
 
@@ -284,6 +286,24 @@ export function buildAgentChatToolGroups(agent: AgentDetail | null | undefined):
     });
   }
   return groups;
+}
+
+/** An attached MCP server the person viewing can't use in this chat, with the reason when there is one. */
+export interface AgentChatUnusableMcpServer {
+  instanceId: string;
+  label: string;
+  reason?: string;
+}
+
+/** The agent's MCP servers the chat leaves out (`usableByViewer: false`), for the MCP tab to explain. */
+export function buildAgentChatUnusableMcpServers(agent: AgentDetail | null | undefined): AgentChatUnusableMcpServer[] {
+  return (agent?.mcpServers ?? [])
+    .filter((server) => server.usableByViewer === false && typeof server.instanceId === 'string')
+    .map((server) => ({
+      instanceId: server.instanceId,
+      label: (server.displayName || server.name || i18n.t('agentBuilder.mcpServerDefaultName')).trim(),
+      ...(server.unusableReason ? { reason: server.unusableReason } : {}),
+    }));
 }
 
 /** MCP server groups for agent chat MCP tab — mirrors `buildAgentChatToolGroups` one-to-one. */
@@ -894,6 +914,7 @@ export const AgentsApi = {
     // The request succeeded, so the agent may exist even if the body lacks it.
     revalidateSwrNamespace(SWR_NS.agentLists);
     if (!data?.agent) throw new Error('Create agent failed');
+    recordStep('createAgent');
     return data.agent;
   },
 
