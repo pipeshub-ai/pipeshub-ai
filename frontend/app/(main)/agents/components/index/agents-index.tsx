@@ -302,7 +302,7 @@ export function AgentsIndex() {
             </IconButton>
           )}
           {canCreateAgent && (
-            <Button size="1" variant="solid" className="touch-hit" onClick={() => router.push('/agents/new')}>
+            <Button data-tour="new-agent" size="1" variant="solid" className="touch-hit" onClick={() => router.push('/agents/new')}>
               <MaterialIcon name="add" size={16} />
               {t('chat.newAgent')}
             </Button>
@@ -379,7 +379,7 @@ export function AgentsIndex() {
               ))}
               <Box style={HEADER_CELL} />
             </Box>
-            {body}
+            <Box data-tour="agent-list">{body}</Box>
           </Box>
           {emptyState}
         </Box>

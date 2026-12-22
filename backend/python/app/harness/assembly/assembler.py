@@ -1232,8 +1232,8 @@ async def without_room_withheld_skills(env: ToolEnvironment, run: RunContext, lo
     viewers = skill_viewers(env.context)
 
     async def own(name: str) -> bool:
-        """The person's own: in force for them, and not for nobody; without an agent every live skill is in force,
-        so it is theirs when they wrote it."""
+        """The person's own: in force for them, and not for nobody; without an agent a skill shared with them is in
+        force too, so it is theirs when they wrote it."""
         if not await store.in_force(name, agent_key, viewers):
             return False
         if agent_key is None:

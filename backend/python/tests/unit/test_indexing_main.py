@@ -1386,6 +1386,54 @@ class TestStartKafkaConsumers:
         (lane,) = [c.kwargs["priority_lane"] for c in create_consumer.call_args_list[1:] if "priority_lane" in c.kwargs]
         assert lane.workers == 3
 
+    async def test_the_shared_leases_are_bound_before_the_record_consumer_starts(self) -> None:
+        """A record can be handled as soon as its consumer starts: with the leases bound later, the guard of its
+        virtual record was a lock of this process only, and other processes were not excluded."""
+        from app.indexing_main import start_kafka_consumers
+        from app.modules.indexing.vrid_guard import guard_virtual_record
+        from app.modules.pipeline.leases import RecordLeases
+
+        mock_container = _make_container()
+        leases = RecordLeases()
+        mock_container.pipeline_runtime.return_value.record_leases = leases
+        manager = MagicMock(
+            initialize=AsyncMock(),
+            try_acquire=AsyncMock(return_value=True),
+            renew=AsyncMock(return_value=True),
+            release=AsyncMock(return_value=True),
+        )
+        at_start: dict[str, object] = {}
+
+        async def record_consumer_starts(_handler: object) -> None:
+            async with guard_virtual_record("test", "org-1", "vr-1") as handle:
+                at_start["lease"] = handle
+            at_start["sink_leases"] = create_consumer.call_args_list[0].kwargs["disposition_sink"].record_leases
+
+        consumers = [
+            MagicMock(start=AsyncMock(side_effect=record_consumer_starts)),
+            *(MagicMock(start=AsyncMock()) for _ in range(3)),
+        ]
+
+        with (
+            patch.dict("os.environ", {"DISTRIBUTED_INDEXING_CONCURRENCY": "true", "DATA_STORE": "arangodb"}),
+            patch("app.indexing_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+            patch("app.indexing_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.indexing_main.MessagingFactory.create_lease_manager", return_value=manager),
+            patch("app.indexing_main.MessagingUtils.create_producer_config_from_service", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_producer", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.indexing_main.MessagingUtils.create_record_consumer_config", new_callable=AsyncMock, return_value=RECORD_CONFIG),
+            patch("app.indexing_main.KafkaUtils.create_record_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.indexing_main.MessagingFactory.create_consumer", side_effect=consumers) as create_consumer,
+            patch("app.indexing_main.MessagingUtils.create_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.indexing_main.MessagingFactory.create_admin", return_value=MagicMock(ensure_topics_exist=AsyncMock())),
+        ):
+            await start_kafka_consumers(mock_container)
+
+        assert at_start["lease"] is not None, "the guard fell back to its process-local lock"
+        assert manager.try_acquire.await_args.args[0] == "record:vrid:org-1:vr-1"
+        assert at_start["sink_leases"] is leases
+
     async def test_distributed_concurrency_failure_aborts_startup(self) -> None:
         """Redis is a startup requirement: an unreachable one fails the boot.
 
@@ -4104,6 +4152,29 @@ class TestRepublishStrandedRecords:
 
         record = {"lastRepublishedAt": 100.0, "queuedAtTimestamp": "inf", "republishCount": 3}
         assert _republishes_since_queued(record) == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("stamps", "resend"),
+        [
+            ({}, 1),  # never re-sent: a first recovery
+            ({"queuedAtTimestamp": 1, "lastRepublishedAt": 2, "republishCount": 2}, 3),  # re-sent twice since it was queued
+        ],
+    )
+    async def test_the_republish_line_says_which_resend_it_is(self, stamps: dict, resend: int) -> None:
+        """The line's age alone fits both a first re-send held back by a backlog and a later one after a back-off."""
+        graph = _sweep_graph({ProgressStatus.QUEUED.value: [self._old_record(**stamps)]}, active_ids={"live"})
+        logger = MagicMock()
+
+        with _stranded_env():
+            assert await _run_stranded(graph, AsyncMock(), logger=logger) == 1
+
+        lines = [c.args[0] % c.args[1:] for c in logger.warning.call_args_list if c.args[0].startswith("Re-published stranded record")]
+        assert len(lines) == 1
+        assert lines[0].startswith("Re-published stranded record r1 (")
+        assert f"re-send {resend} since it was queued" in lines[0]
+        claims = [c.args[2] for c in graph.update_node.call_args_list if len(c.args) > 2 and "republishCount" in c.args[2]]
+        assert claims and claims[-1]["republishCount"] == resend
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("clock", ["inf", "nan"])

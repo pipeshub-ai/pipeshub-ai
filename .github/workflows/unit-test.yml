@@ -263,7 +263,7 @@ jobs:
       matrix:
         # Must list exactly the shards in scripts/unit_shards.py, in its order;
         # scripts/test_unit_shards.py checks this.
-        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
+        shard: [connectors-a, api, connectors-ms, connectors-b, code-graph, connectors-c, git-hosts, messaging, sharepoint, agents, pipeline, services, gateway, governor, modules, harness, harness-contracts, core]
 
     steps:
       - name: Checkout code
@@ -1021,8 +1021,8 @@ jobs:
           REDIS_CLUSTER_ENDPOINTS: 127.0.0.1:17000,127.0.0.1:17001,127.0.0.1:17002
           TS_NODE_PROJECT: tsconfig.test.json
           # One process loads every spec (the parallel jobs split them over workers), and its peak is close to
-          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB.
-          NODE_OPTIONS: --max-old-space-size=6144
+          # V8's default heap on the runner: the run died at "heap out of memory" near 3.9 GB. The runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: npx mocha --no-parallel
 
       - name: Dump Redis Cluster logs
