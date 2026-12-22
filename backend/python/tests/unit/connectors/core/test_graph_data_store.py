@@ -1348,8 +1348,8 @@ class TestGraphDataStore:
             await write()
 
         line = "Transaction hit a write conflict, rolling back: %s"
-        assert [c.args[0] for c in logger.info.call_args_list].count(line) == 2
-        assert [c.args[0] for c in logger.warning.call_args_list].count(line) == 1
+        levels = [name for name, args, _ in logger.mock_calls if args[:1] == (line,)]
+        assert levels == ["info", "info", "warning"]
         logger.error.assert_not_called()
 
     @pytest.mark.asyncio
