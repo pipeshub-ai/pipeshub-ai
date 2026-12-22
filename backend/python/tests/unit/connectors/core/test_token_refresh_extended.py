@@ -198,7 +198,7 @@ class TestBuildOAuthFlowFromAuthConfig:
         assert result["authorizeUrl"] == "https://custom.example.com/oauth/authorize"
         assert result["tokenUrl"] == "https://custom.example.com/oauth/token"
 
-    def test_empty_instance_url_yields_empty_oauth_urls_when_unset(self):
+    def test_empty_instance_url_yields_empty_oauth_urls_mode(self):
         svc, _, _ = _make_service()
         auth_config: dict = {}
         result = svc._build_oauth_flow_from_auth_config(auth_config, {})

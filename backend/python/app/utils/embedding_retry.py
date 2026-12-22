@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-_RETRIABLE_HTTP_STATUS_CODES = frozenset({429, 502, 503, 504})
+# 408 is a provider or gateway saying the request timed out on its side (Azure behind a gateway answers a slow
+# embedding this way): the same batch usually passes when sent again.
+_RETRIABLE_HTTP_STATUS_CODES = frozenset({408, 429, 502, 503, 504})
 
 # Backoff ceiling. Retry-After on a 429 is honoured by the BackpressureCoordinator
 # (which pauses the whole consumer), not by lengthening this sleep — a single

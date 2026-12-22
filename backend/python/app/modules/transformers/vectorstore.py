@@ -2602,7 +2602,9 @@ class VectorStore(Transformer):
         # Written outside ``apply``, so its bump is sent here, before the first write, for the whole of the write and its resync.
         with org_scope:
             async with _bump_unless_fresh(virtual_record_id):
-                tokens = await self._bind_membership(virtual_record_id, org_id=org_id)
+                # The record in hand is the fallback, as in ``apply``: a graph read that finds no record for the id
+                # (a lagging read, a replay) must not leave the summary point without its connector.
+                tokens = await self._bind_membership(virtual_record_id, record, org_id=org_id)
                 # Written outside ``apply``, so it collects the epochs it wrote under itself and is checked once it is written.
                 own = _PointLog()
                 handle = _POINTED.set(own)

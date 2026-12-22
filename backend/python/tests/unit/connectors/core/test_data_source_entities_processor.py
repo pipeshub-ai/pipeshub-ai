@@ -6976,7 +6976,7 @@ class TestOnRecordsMovedReindex:
 
         assert new_record.version == 7
 
-    async def test_pure_rename_preserves_source_timestamps_when_unset(self) -> None:
+    async def test_pure_rename_preserves_source_timestamps_mode(self) -> None:
         """Null source timestamps on the move payload keep stored Git times."""
         tx_store = _make_tx_store()
         shared_sha = "sha-identical"
