@@ -1491,6 +1491,8 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
                     self._api, self.data_entities_processor, self.issues_sync_point, team,
                     connector_name=self.connector_name, connector_id=self.connector_id,
                     now_ms=self._now(), in_scope=self._cycle_in_date_scope,
+                    indexing_off=bool(self.indexing_filters)
+                    and not self.indexing_filters.is_enabled(IndexingFilterKey.ISSUES),
                 )
                 self.logger.info(
                     "Cycles of team %s: %d new, %d updated, %d unchanged",
