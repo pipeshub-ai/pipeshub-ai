@@ -307,8 +307,16 @@ class TextFormatter(RedactingFormatter):
     def formatMessage(self, record: logging.LogRecord) -> str:
         # Here rather than in format(): the fields then come before the traceback.
         line = super().formatMessage(record)
-        pairs = [f"{k}={_text_value(v)}" for k, v in log_record_fields(record).items() if v is not None]
-        return f"{line} | {' '.join(pairs)}" if pairs else line
+        fields = log_record_fields(record)
+        # The line's own fields (outcome, reason, error_class, ...) before the bound context (org, topic, ids):
+        # a reader, and an alert preview cut at a few hundred characters, sees what happened first.
+        bound = getattr(record, "_log_ctx", None) or {}
+        pairs = [(k, _text_value(v), k in record.__dict__ or k not in bound) for k, v in fields.items() if v is not None]
+        # Last of all, a value the redactor masks to the end of the line (a rejected pydantic value), so it cannot
+        # swallow the ids after it. The sort is stable: each group keeps the order the fields were passed in.
+        pairs.sort(key=lambda p: ("input_value=" in p[1], not p[2]))
+        text = " ".join(f"{k}={v}" for k, v, _ in pairs)
+        return f"{line} | {text}" if text else line
 
     def format(self, record: logging.LogRecord) -> str:
         formatted = super().format(record)
@@ -377,6 +385,52 @@ class Neo4jRecoveredConnectionFilter(logging.Filter):
             # The logger let the record through as an ERROR; at its new level it must
             # still clear the configured threshold (LOG_LEVEL=ERROR drops it).
             return logging.getLogger(record.name).isEnabledFor(logging.WARNING)
+        return True
+
+
+OPIK_UPLOAD_LOGGER = "opik.message_processing.processors.online_message_processor"
+_OPIK_QUOTA_REMINDER_S = 3600.0
+_OPIK_QUOTA_STATUS = 402
+
+
+class OpikQuotaRejectionFilter(logging.Filter):
+    """Log Opik's "plan quota used up" upload rejection as one short WARNING an hour.
+
+    Once the Opik account is over its plan's quota, the server answers every trace upload
+    with HTTP 402 and the SDK's background sender logs each one at ERROR with the whole
+    response (every header, the body). Tracing is optional and runs outside the request
+    path, so this is a setting to fix, not a product error: say so once, briefly, and drop
+    the repeats until the reminder is due.
+    """
+
+    @staticmethod
+    def _is_quota_rejection(record: logging.LogRecord) -> bool:
+        # The SDK attaches the response's status to the record; the rendered text also holds the
+        # response's headers and body, which can contain the same literal on another status.
+        extra = getattr(record, "error_tracking_extra", None)
+        status = extra.get("status_code") if isinstance(extra, dict) else None
+        if isinstance(status, int):
+            return status == _OPIK_QUOTA_STATUS
+        return f"status_code: {_OPIK_QUOTA_STATUS}" in record.getMessage()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.ERROR or not self._is_quota_rejection(record):
+            return True
+        # Asked before log_once, so a line the level drops does not use up the hour's one line.
+        if not logging.getLogger(record.name).isEnabledFor(logging.WARNING):
+            return False
+        if not log_once("logger.opik_quota_rejected", _OPIK_QUOTA_REMINDER_S):
+            return False
+        record.levelno = logging.WARNING
+        record.levelname = logging.getLevelName(logging.WARNING)
+        record.msg = (
+            "Opik rejected a trace upload with HTTP 402: the account's plan quota is used up, so traces are "
+            "not being stored. Raise the plan, point OPIK_API_KEY at a workspace with quota, or unset it. "
+            "Further rejections are logged at most once an hour."
+        )
+        record.args = None
+        record.exc_info = None
+        record.exc_text = None
         return True
 
 
@@ -625,6 +679,8 @@ logging.getLogger("uvicorn.access").addFilter(AccessLogRedactionFilter())
 logging.getLogger("httpx").addFilter(HttpxSuccessFilter())
 logging.getLogger("httpx2").addFilter(HttpxSuccessFilter())
 logging.getLogger("neo4j.io").addFilter(Neo4jRecoveredConnectionFilter())
+# A logger's filters see only the records logged on that logger, not on its children: name the SDK's module.
+logging.getLogger(OPIK_UPLOAD_LOGGER).addFilter(OpikQuotaRejectionFilter())
 
 
 def _provider_formatter(

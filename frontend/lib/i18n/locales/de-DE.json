@@ -1,5 +1,11 @@
 {
   "resetPassword": {
+    "join": {
+      "title": "Ihrem Team beitreten",
+      "subtitle": "Wählen Sie ein Passwort, um Ihr Konto fertig einzurichten.",
+      "doneTitle": "Sie sind dabei",
+      "doneBody": "Ihr Konto ist bereit. Melden Sie sich an und stellen Sie Fragen: Antworten kommen mit ihren Quellen, aus dem, worauf Sie bereits Zugriff haben."
+    },
     "failure": {
       "missingTokenMessage": "Diese Seite ist nur über einen E-Mail-Link zum Zurücksetzen des Passworts zugänglich. Bitte verwenden Sie die Option „Passwort vergessen“ auf der Anmeldeseite.",
       "inviteExpiredMessage": "Dieser Einladungslink ist abgelaufen. Bitte bitten Sie Ihren Organisationsadministrator um eine neue Einladung.",
@@ -3936,6 +3942,21 @@
         "title": "Plan",
         "description": "Open Source und selbst gehostet. Business bietet zusätzlich Berechtigungssynchronisierung und SAML-Anmeldung; die Enterprise Edition bietet Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr.",
         "descriptionPro": "Business umfasst Berechtigungssynchronisierung und SAML-Anmeldung; die Seite „{{license}}“ zeigt, was der Schlüssel dieser Installation abdeckt. Die Enterprise Edition bietet zusätzlich Mandantenfähigkeit, SCIM-Bereitstellung, Audit-Logs und mehr."
+      },
+      "version": {
+        "title": "Version",
+        "description": "Geben Sie diese Angaben an den Support weiter, wenn Sie ein Problem melden.",
+        "product": {
+          "community": "PipesHub Community Edition",
+          "enterprise": "PipesHub Enterprise Edition"
+        },
+        "version": "Version",
+        "commit": "Commit",
+        "notSet": "Nicht gesetzt",
+        "copy": "Version und Commit kopieren",
+        "copied": "Version und Commit kopiert",
+        "copyFailed": "Kopieren fehlgeschlagen. Markieren Sie den Text stattdessen.",
+        "readFailed": "Die Version, die der Server gerade ausführt, konnte nicht gelesen werden."
       }
     },
     "mcpAccess": {
@@ -6516,7 +6537,9 @@
         "previewCut": "Die ersten 200 KB werden angezeigt. Laden Sie die Datei herunter, um alles zu sehen.",
         "previewError": "Die Datei konnte nicht geöffnet werden",
         "removeTitle": "{{path}} löschen?",
-        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei."
+        "removeBody": "Dadurch wird {{path}} aus dem Skill entfernt. Frühere Versionen im Verlauf des Skills behalten die Datei.",
+        "downloadWarnTitle": "{{path}} herunterladen?",
+        "downloadAnyway": "Herunterladen"
       },
       "versions": {
         "empty": "Noch kein Versionsverlauf.",
@@ -6544,15 +6567,16 @@
         "preview": "Vorschau",
         "previewError": "Vorschau dieses Skills konnte nicht geladen werden",
         "confirmImport": "Skill importieren",
+        "confirmWithoutRefused": "Ohne diese Dateien importieren",
         "source": "Quelle: {{source}}",
         "resourceCount_one": "{{count}} Ressource",
         "resourceCount_other": "{{count}} Ressourcen",
         "nameHint": "Kleinbuchstaben im Kebab-Case. Ändern Sie den Namen, wenn der ursprüngliche Name bereits von einem integrierten Skill verwendet wird (z. B. pptx).",
         "nameInvalid": "Der Name darf nur Kleinbuchstaben, Zahlen und einzelne Bindestriche enthalten.",
         "originalName": "Ursprünglicher Name: {{name}}",
-        "skippedBinary_one": "{{count}} Datei wurde nicht importiert. Siehe die Warnungen.",
-        "skippedBinary_other": "{{count}} Dateien wurden nicht importiert. Siehe die Warnungen.",
-        "filesLabel": "Dateien im Paket"
+        "filesLabel": "Dateien im Paket",
+        "refusedTitle": "Dateien, die nicht importiert werden können",
+        "refusedNote": "Es wird nichts importiert, es sei denn, Sie importieren den Skill ohne diese Dateien."
       },
       "candidates": {
         "title": "Ausstehende Skill-Vorschläge",
@@ -6591,16 +6615,29 @@
         "sampleArguments": "Beispielargumente",
         "tryIt": "Ausprobieren",
         "saveFirst": "Speichern Sie Ihre Änderungen, um sie auszuprobieren.",
-        "share": "Wer ihn verwenden kann",
-        "shareDescription": "Ein geteilter Befehl erscheint im /-Menü aller, mit denen er geteilt ist, zusammen mit dem Namen seines Autors.",
-        "sharePersonal": "Nur Sie",
-        "shareTeam": "Team: {{team}}",
-        "shareOrg": "Alle in Ihrer Organisation",
-        "shareError": "Gespeichert, aber der Befehl konnte nicht geteilt werden. Versuchen Sie es erneut.",
         "problemShadowed": "Durch den integrierten Befehl /{{name}} verdeckt. Benennen Sie ihn um, um ihn zu verwenden.",
         "shadowedTitle": "Einige Befehle werden von integrierten Befehlen verdeckt",
         "shadowedBody": "PipesHub hat jetzt integrierte Befehle mit diesen Namen, daher wird der integrierte ausgeführt. Benennen Sie diese um, um sie zu verwenden:",
         "shadowedDismiss": "Verstanden"
+      },
+      "sharing": {
+        "title": "{{name}} teilen",
+        "share": "Teilen",
+        "owner": "Eigentümer",
+        "editor": "Bearbeiter",
+        "editorDescription": "Kann Inhalt und Dateien ändern",
+        "viewer": "Betrachter",
+        "viewerDescription": "Kann ihn lesen und verwenden",
+        "org": "Alle in Ihrer Organisation",
+        "orgDescription": "Alle in der Organisation können diesen Skill finden und verwenden.",
+        "orgOff": "Kein Zugriff",
+        "orgError": "Der Zugriff der Organisation konnte nicht geändert werden. Versuchen Sie es erneut.",
+        "sharedBy": "Geteilt von {{author}} · {{role}}",
+        "formerMember": "ein ehemaliges Mitglied",
+        "viewerReadOnly": "Von {{author}} mit Ihnen zum Lesen und Verwenden geteilt. Nur der Eigentümer oder ein Bearbeiter kann ihn ändern.",
+        "editorNotice": "Von {{author}} mit Ihnen als Bearbeiter geteilt. Nur der Eigentümer kann ihn teilen oder löschen.",
+        "filterAll": "Alle",
+        "filterShared": "Mit mir geteilt"
       },
       "scan": {
         "findingsTitle": "Was der Scanner gefunden hat",
@@ -7163,7 +7200,7 @@
     "systemPromptLabel": "Systemprompt",
     "startMessageLabel": "Startnachricht",
     "modelSection": "Modell",
-    "toolsetsSection": "Toolsets",
+    "toolsetsSection": "Aktionen",
     "mcpServersSection": "MCP-Server",
     "skillsSection": "Skills",
     "noSkillsAvailable": "Keine Skills verfügbar",
@@ -11856,6 +11893,278 @@
       "showDetails": "Details einblenden"
     }
   },
+  "setupRequired": {
+    "emailOff": {
+      "title": "E-Mail ist nicht eingerichtet",
+      "body": "Dieser Server kann noch keine E-Mails senden, daher kann kein Link und kein Code verschickt werden. Bitten Sie Ihren PipesHub-Admin, E-Mail zu aktivieren."
+    },
+    "llm": {
+      "title": "Verbinden Sie ein KI-Modell, um fortzufahren",
+      "body": "PipesHub braucht ein KI-Modell, bevor es antworten oder einen Agenten ausführen kann.",
+      "action": "Modell verbinden"
+    },
+    "embedding": {
+      "title": "Bestätigen Sie das Embedding-Modell, um fortzufahren",
+      "body": "Es macht Ihre Dateien durchsuchbar. Das integrierte Modell braucht keinen Schlüssel und lässt sich nach der Indexierung nur schwer ändern.",
+      "action": "Embeddings prüfen",
+      "lockedTitle": "Embedding-Modell ist nicht eingerichtet",
+      "lockedBody": "Es wird einmal für die gesamte Installation festgelegt. Bitten Sie den Administrator der Installation, eines hinzuzufügen."
+    },
+    "storage": {
+      "title": "Wählen Sie einen Dateispeicher, um fortzufahren",
+      "body": "Hochgeladene und synchronisierte Dateien brauchen einen Ablageort.",
+      "action": "Speicher wählen"
+    },
+    "smtp": {
+      "title": "Aktivieren Sie E-Mail, um fortzufahren",
+      "body": "PipesHub versendet seine E-Mails über Ihren eigenen Mailserver.",
+      "action": "E-Mail aktivieren"
+    },
+    "held": "Ihre Frage ist gespeichert: „{{question}}“",
+    "ready": "Bereit zum Fragen",
+    "managed": {
+      "title": "Dies ist noch nicht eingerichtet",
+      "body": "Ein anderer Administrator verwaltet dies. Bitten Sie ihn, es einzurichten."
+    },
+    "member": {
+      "title": "Die Einrichtung des Workspace ist noch nicht abgeschlossen",
+      "body": "Bitten Sie Ihren Workspace-Admin, die Einrichtung des Workspace abzuschließen."
+    },
+    "askAgain": "Jetzt fragen",
+    "dismiss": "Schließen"
+  },
+  "storageSettings": {
+    "title": "Speicher",
+    "keysSaved": "Schlüssel sind gespeichert, werden aber nie angezeigt. Geben Sie sie erneut ein, um eine Änderung zu speichern."
+  },
+  "setupList": {
+    "title": "PipesHub einrichten",
+    "subtitle": "{{done}} von {{total}} erledigt. Die meisten Schritte dauern eine Minute.",
+    "completeTitle": "Alles eingerichtet",
+    "completeSubtitle": "Alles hier lässt sich in den Einstellungen ändern.",
+    "progress": "Einrichtungsfortschritt",
+    "collapse": "Einrichtungsschritte einklappen",
+    "expand": "Einrichtungsschritte anzeigen",
+    "hide": "Einrichtungsliste ausblenden",
+    "doneSuffix": "(erledigt)",
+    "needsEmail": "Braucht E-Mail",
+    "steps": {
+      "model": {
+        "label": "KI-Modell verbinden",
+        "hint": "Ohne Modell kann nichts antworten."
+      },
+      "embeddings": {
+        "label": "Embeddings wählen",
+        "hint": "Damit werden Ihre Datensätze durchsuchbar."
+      },
+      "storage": {
+        "label": "Dateispeicher wählen",
+        "hint": "Wo hochgeladene Dateien abgelegt werden."
+      },
+      "app": {
+        "label": "Erste App verbinden",
+        "hint": "Damit Antworten aus der Arbeit Ihres Unternehmens kommen."
+      },
+      "mail": {
+        "label": "E-Mail aktivieren",
+        "hint": "Einladungen und Passwort-Resets werden per E-Mail versendet."
+      },
+      "invite": {
+        "label": "Team einladen",
+        "hint": "PipesHub wird besser, je mehr Ihr Team es nutzt."
+      }
+    },
+    "spotlight": {
+      "title": "Zuerst die Einrichtung abschließen",
+      "body": "Ein paar Schritte, und PipesHub kann aus dem Wissen Ihres Teams antworten. Diese Liste merkt sich, wo Sie sind.",
+      "start": "Los geht’s",
+      "later": "Erst umsehen"
+    }
+  },
+  "setupChat": {
+    "memberWelcome": "Fragen Sie nach den Dokumenten, Tickets und Unterhaltungen Ihres Teams. Antworten kommen mit ihren Quellen, und Sie sehen nur, worauf Sie bereits Zugriff haben.",
+    "title": "PipesHub einrichten",
+    "close": "Einrichtung schließen",
+    "closeFailed": "Der Einrichtungschat konnte nicht geschlossen werden",
+    "notNow": "Nicht jetzt",
+    "modelSaved": "{{name}} ist verbunden",
+    "lines": {
+      "hello": "Willkommen bei PipesHub. Ich richte den Rest hier mit Ihnen ein, Schritt für Schritt. Das dauert etwa fünf Minuten, und die Liste links merkt sich, wo Sie sind, falls Sie zwischendurch gehen.",
+      "model": {
+        "ask": "Zuerst das KI-Modell, das antwortet. PipesHub läuft auf Ihrem eigenen Server und nutzt daher einen Anbieter und Schlüssel, den Sie mitbringen, oder ein selbst gehostetes Modell. Ohne Modell kann nichts antworten.",
+        "done": "Ihr KI-Modell ist verbunden und antwortet ab jetzt."
+      },
+      "embeddings": {
+        "ask": "Als Nächstes das Embedding-Modell. Damit kann ich Ihre Dokumente nach Bedeutung durchsuchen, nicht nur nach passenden Wörtern. Das vom System bereitgestellte läuft auf diesem Server und braucht keinen Schlüssel.",
+        "done": "Erledigt. Die Suche ist eingerichtet.",
+        "skip": "Gut. Der Schritt bleibt auf der Liste, bis ein Embedding-Modell hinzugefügt wird."
+      },
+      "storage": {
+        "ask": "Dann der Speicher: wo die Dateien liegen, die ich indexiere. Die Festplatte dieses Servers funktioniert sofort, oder Sie verweisen mich auf Ihren S3-Bucket.",
+        "done": "Der Speicher ist eingerichtet."
+      },
+      "app": {
+        "ask": "Jetzt Ihre erste App. Von dort kommen die Antworten, also wählen Sie den Ort, an dem Ihr Team wirklich arbeitet.",
+        "done": "Ihre App ist verbunden, und ich lese sie gerade. Alles Indexierte taucht in Antworten auf, sobald es da ist.",
+        "skip": "In Ordnung. Solange keine App verbunden ist, kann ich nur aus hochgeladenen Dateien antworten. Sie bleibt auf der Liste, bis Sie so weit sind."
+      },
+      "mail": {
+        "ask": "Dann E-Mail. Einladungen und Passwort-Resets gehen über Ihren eigenen Mailserver, daher braucht es einen, bevor andere beitreten können.",
+        "done": "E-Mail ist aktiviert.",
+        "skip": "E-Mail kann warten, aber ohne sie können keine Einladungen verschickt werden."
+      },
+      "invite": {
+        "ask": "Zum Schluss Ihr Team. Laden Sie es ein, und alle erhalten eine E-Mail zum Beitreten.",
+        "askNoMail": "Zum Schluss Ihr Team. E-Mail ist noch nicht aktiviert. Aktivieren Sie sie zuerst, dann können Sie Personen einladen.",
+        "done": "Ihr Team ist eingeladen. Bis zum Beitritt erscheinen die Personen unter Einstellungen, Benutzer als ausstehend.",
+        "skip": "Kein Problem. Sie können jederzeit unter Einstellungen, Benutzer Personen einladen."
+      },
+      "end": "Das war die Einrichtung. Alles Aufgeschobene steht weiter auf der Liste links. Fragen Sie mich unten alles, und ich antworte aus dem, was Sie verbunden haben, mit jeder Quelle zitiert."
+    },
+    "card": {
+      "eyebrow": "Einrichtung",
+      "model": {
+        "question": "Welches KI-Modell soll antworten?",
+        "hint": "Als Nächstes fügen Sie einen Schlüssel ein oder die Adresse eines selbst gehosteten Modells."
+      },
+      "embeddings": {
+        "question": "Welches Embedding-Modell soll die Suche nutzen?",
+        "hint": "Das Standardmodell braucht keinen Schlüssel. Das eines Anbieters schon.",
+        "default": "Standard (vom System bereitgestellt)"
+      },
+      "storage": {
+        "question": "Wo sollen Dateien gespeichert werden?",
+        "hint": "Nach der Einrichtung nicht mehr änderbar.",
+        "local": "Dieser Server (lokal)",
+        "s3": "Amazon S3",
+        "localNote": "Auf diesem Server. Nichts einzurichten",
+        "s3Note": "Ein Bucket in Ihrem AWS-Konto",
+        "azureBlob": "Azure Blob Storage",
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+      },
+      "app": {
+        "question": "Welche App soll ich zuerst lesen?",
+        "hint": "Unter Connectors können Sie jederzeit weitere verbinden.",
+        "action": "App auswählen"
+      },
+      "mail": {
+        "question": "Mailserver einrichten?",
+        "hint": "Sie brauchen den SMTP-Server, seinen Port und eine Absenderadresse.",
+        "action": "E-Mail einrichten"
+      },
+      "invite": {
+        "question": "Ihr Team dazuholen?",
+        "hint": "Alle erhalten eine E-Mail mit einem Link zum Beitreten.",
+        "hintNoMail": "E-Mail ist noch nicht aktiviert, daher können noch keine Einladungen verschickt werden.",
+        "action": "Personen einladen"
+      }
+    }
+  },
+  "gettingStarted": {
+    "title": "Erste Schritte",
+    "complete": "Alles erledigt",
+    "progress": "{{done}} von {{total}} erledigt",
+    "hide": "Erste Schritte ausblenden",
+    "startTour": "Tour starten",
+    "doneSuffix": "Erledigt",
+    "dismiss": "Hinweis schließen",
+    "steps": {
+      "ask": {
+        "label": "Erste Frage stellen",
+        "description": "Fragen Sie in eigenen Worten nach Ihrer Arbeit. Jede Antwort zeigt ihre Quellen."
+      },
+      "connector": {
+        "label": "Ersten Konnektor hinzufügen",
+        "description": "Verbinden Sie eine App Ihres Teams, damit Antworten aus Ihrer eigenen Arbeit kommen."
+      },
+      "askConnector": {
+        "label": "Einen Konnektor direkt fragen",
+        "description": "Nennen Sie mit @ einen Konnektor, dann liest die Antwort nur diese App."
+      },
+      "skill": {
+        "label": "Ersten Skill verwenden",
+        "description": "Ein Skill ist eine gespeicherte Arbeitsweise. Fügen Sie ihn mit / hinzu."
+      },
+      "createProject": {
+        "label": "Projekt erstellen",
+        "description": "Ein Ort für ein Vorhaben, mit Chats, Dateien und Anweisungen beisammen."
+      },
+      "instructions": {
+        "label": "Dateien und Anweisungen hinzufügen",
+        "description": "Jeder Chat im Projekt beginnt damit, sodass Sie denselben Kontext nie zweimal einfügen."
+      },
+      "askProject": {
+        "label": "In einem Projekt fragen",
+        "description": "Antworten nutzen zuerst die Dateien und Anweisungen des Projekts."
+      },
+      "upload": {
+        "label": "Erste Datei hochladen",
+        "description": "Fügen Sie PDFs, Präsentationen und Notizen von außerhalb Ihrer Apps hinzu, damit Antworten sie nutzen können."
+      },
+      "collection": {
+        "label": "Erste Sammlung erstellen",
+        "description": "Bündeln Sie die Dateien zu einem Thema an einem Ort, den Sie aktuell halten."
+      },
+      "askCollection": {
+        "label": "In einer Sammlung fragen",
+        "description": "Richten Sie eine Frage an eine Sammlung, und die Antwort nutzt nur diese Dateien."
+      },
+      "createAgent": {
+        "label": "Ersten Agenten erstellen",
+        "description": "Beschreiben Sie eine wiederkehrende Aufgabe und richten Sie einen Agenten dafür ein."
+      },
+      "callAgent": {
+        "label": "Ihren Agenten fragen",
+        "description": "Geben Sie Ihrem Agenten in einem Chat eine Aufgabe."
+      },
+      "approveAction": {
+        "label": "Erste Aktion freigeben",
+        "description": "Er fragt, bevor er handelt, sodass Sie genau sehen, was er tun will."
+      },
+      "createSchedule": {
+        "label": "Ersten Zeitplan anlegen",
+        "description": "Wählen Sie eine Aufgabe, die von selbst läuft, täglich oder zu einer Zeit Ihrer Wahl."
+      },
+      "runSchedule": {
+        "label": "Einmal ausführen",
+        "description": "Testen Sie Ihren Zeitplan jetzt, statt auf seine Zeit zu warten."
+      }
+    },
+    "guides": {
+      "ask": "Fragen Sie alles zu Ihrer Arbeit.\nDie Antwort zeigt ihre Quellen.",
+      "connector": "Wählen Sie eine App Ihres Teams, um sie zu verbinden.",
+      "askConnector": "Geben Sie @ ein und wählen Sie einen Konnektor, um ihn direkt zu fragen.",
+      "skill": "Geben Sie / ein und wählen Sie einen Skill für Ihre Frage.",
+      "createProject": "Klicken Sie auf Neues Projekt, um eines anzulegen.",
+      "instructions": "Fügen Sie hier Dateien hinzu und schreiben Sie Anweisungen. Hinzugefügte Sammlungen und Connectors werden ebenfalls genutzt.",
+      "askProject": "Fragen Sie hier. Antworten gehen von den Dateien und Anweisungen dieses Projekts aus.",
+      "upload": "Laden Sie über Neu eine Datei in diese Sammlung hoch.",
+      "collection": "Legen Sie über + eine Sammlung zu einem Thema an.",
+      "askCollection": "Tippen Sie @ und wählen Sie eine Sammlung. Die Antwort nutzt nur deren Dateien.",
+      "createAgent": "Klicken Sie auf Neuer Agent, um einen einzurichten.",
+      "callAgent": "Öffnen Sie einen Ihrer Agenten und fragen Sie ihn etwas.",
+      "createProjectName": "Benennen Sie Ihr Projekt und sagen Sie, wofür es ist.",
+      "openProject": "Öffnen Sie ein Projekt, um Dateien und Anweisungen hinzuzufügen.",
+      "createFirst": "Beginnen Sie mit Neues Projekt.",
+      "createAgentFirst": "Erstellen Sie zuerst über Neuer Agent einen Agenten.",
+      "openProjectAsk": "Öffnen Sie Ihr Projekt, um darin zu fragen.",
+      "openCollection": "Öffnen Sie zuerst eine Sammlung und laden Sie dann über Neu eine Datei hoch.",
+      "createCollectionFirst": "Legen Sie zuerst über + eine Sammlung an und laden Sie dann Dateien hinein.",
+      "createSchedule": "Klicken Sie auf Neuer Zeitplan, um einen anzulegen.",
+      "runSchedule": "Klicken Sie auf Jetzt ausführen, um diesen Zeitplan zu testen.",
+      "createScheduleFirst": "Legen Sie zuerst über Neuer Zeitplan einen Zeitplan an."
+    },
+    "back": "Zurück",
+    "goals": {
+      "answers": "Antworten aus Ihrer Arbeit erhalten",
+      "projects": "In Projekten arbeiten",
+      "knowledge": "Wissensbasis einrichten",
+      "agents": "Agenten erstellen",
+      "automate": "Eine Routineaufgabe automatisieren"
+    },
+    "completeHint": "Sie kennen sich jetzt aus.",
+    "open": "Öffnen: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} ist verfügbar. Sie verwenden {{current}}.",
     "whatsNew": "Neuerungen",
@@ -11866,6 +12175,15 @@
     "copy": "Kopieren",
     "copied": "Kopiert",
     "otherInstalls": "Anders installiert, etwa mit Helm? Folgen Sie den Upgrade-Schritten in den Versionshinweisen.",
-    "dismiss": "Schließen"
+    "dismiss": "Schließen",
+    "upgradeNow": "Jetzt aktualisieren",
+    "confirmUpgrade": "PipesHub startet während des Upgrades neu und ist einige Minuten nicht erreichbar.",
+    "confirm": "Auf {{latest}} aktualisieren",
+    "cancel": "Abbrechen",
+    "requested": "Upgrade auf {{latest}} angefordert. Warten auf den Upgrade-Helfer auf dem Server…",
+    "upgrading": "Upgrade auf {{latest}} läuft. PipesHub startet in wenigen Minuten neu, und diese Seite verbindet sich von selbst wieder.",
+    "upgradeFailed": "Das Upgrade auf {{latest}} ist fehlgeschlagen, und nichts wurde zurückgesetzt. Lesen Sie .pipeshub-upgrade.log im Installationsordner, bevor Sie zurückkehren: Dort stehen die zuvor laufende Version und der Fehler.",
+    "upgradeRefused": "Der Upgrade-Helfer auf dem Server hat das Upgrade auf {{latest}} abgelehnt.",
+    "requestFailed": "Das Upgrade konnte nicht angefordert werden. Versuchen Sie es erneut, oder führen Sie stattdessen den Upgrade-Befehl aus."
   }
 }

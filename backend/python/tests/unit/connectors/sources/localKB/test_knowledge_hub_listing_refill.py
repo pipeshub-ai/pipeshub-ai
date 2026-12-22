@@ -53,7 +53,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
 DIFFERENT_LISTING = "Invalid cursor: issued for a different listing"
 TOO_LARGE = "This view has too many records to list at once. Open a folder, or narrow by search."
@@ -203,6 +203,12 @@ def _tripwires(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestNoHookIsMain:
     """Golden: these pass on the tree before the refill and after it."""
 
+    @pytest.fixture(autouse=True)
+    def _no_hook(self) -> Iterator[None]:
+        # The default hook's answer, so these hold in a build that installs its own listing hook too.
+        with patch.object(edition_services, "knowledge_hub_listing", AsyncMock(return_value=NO_LISTING)):
+            yield
+
     async def test_a_plain_root_is_one_service_call_with_the_kwargs_it_always_had(self) -> None:
         source = Source(3)
         result = await _call(source)
@@ -254,8 +260,10 @@ class TestNoHookIsMain:
         token = _token({"m": "search", "n": 1, "c": "c1", "a": "r9", "b": bound_key(None)})
         assert decode_bounded_cursor(token).position.anchor is None
 
-    async def test_the_edition_startup_check_is_a_no_op(self) -> None:
-        assert edition_config.check_knowledge_hub_listing() is None
+
+# Outside the class: the check reads the installed hook itself, which the class's fixture replaces.
+async def test_the_edition_startup_check_is_a_no_op() -> None:
+    assert edition_config.check_knowledge_hub_listing() is None
 
 
 # ---------------------------------------------------------------- RecursionError

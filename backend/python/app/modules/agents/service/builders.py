@@ -1388,11 +1388,15 @@ async def _create_skill_edges(
     earlier_creations = earlier_creations or {}
 
     from app.agent_loop_lib.modules.providers.skills.base import SkillStatus
+    from app.agents.agent_loop.skills.graph_store import SkillVisibility, member_teams
     from app.core.org_context import current_org_id
     from app.edition_services import skill_store
 
     org_id = current_org_id()
-    store = skill_store(graph_provider, org_id, user_key)
+    # A skill shared with the user (by name, a team of theirs or the org) can be linked as their own can.
+    store = skill_store(graph_provider, org_id, user_key, visibility=SkillVisibility.of(
+        [user_key], teams=await member_teams(graph_provider, org_id, [user_key]),
+    ))
     skills_collection = CollectionNames.AGENT_SKILLS.value
     time = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = []
