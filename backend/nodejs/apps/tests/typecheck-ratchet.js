@@ -17,7 +17,8 @@ function count() {
   const tsc = require.resolve('typescript/bin/tsc');
   const run = spawnSync(
     process.execPath,
-    [tsc, '--noEmit', '-p', 'tsconfig.test.json', '--pretty', 'false'],
+    // The tree needs over 4 GB, which is Node's default heap on a CI runner.
+    ['--max-old-space-size=8192', tsc, '--noEmit', '-p', 'tsconfig.test.json', '--pretty', 'false'],
     { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
   );
   if (run.error) throw run.error;

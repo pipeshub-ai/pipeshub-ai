@@ -21,6 +21,7 @@ from app.migrations.node_relation_migration import (
 )
 from app.schema.node_validator import SchemaValidationError
 from app.services.graph_db.postgres import legacy_migrations
+from tests.support.config_double import bridge_cas_class
 
 from .kg_fresh import differences
 from .test_access import World, _org
@@ -414,6 +415,7 @@ async def test_kg_holds_the_hierarchy_once_it_is_on_the_current_name(orgs, org_c
 
 # ---- the start-up migrations, called as start-up calls them ------------------------------------------------------------------------------
 
+@bridge_cas_class
 class _Flags:
     """The configuration store's migration flags, in memory."""
 
