@@ -89,6 +89,15 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
         ) from exc
 
 
+def _refuse_failed_read(result: dict[str, Any], record_id: str) -> None:
+    """A store that failed mid-read is an outage, not a missing record. The fetch reports it as a reason, not an
+    exception, so without this it would reach the caller as "not found" or empty content and never be retried."""
+    if (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=DATABASE_UNREACHABLE, headers={"Retry-After": "5"},
+        )
+
+
 @router.get(
     "/records/{record_id}/read",
     dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
@@ -256,6 +265,7 @@ async def read_record_content(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
             detail="Failed to fetch record content",
         ) from exc
+    _refuse_failed_read(result, record_id)
 
     if not result.get("ok") or not result.get("records"):
         # Past the access check, so a record without indexed content is
@@ -367,11 +377,10 @@ async def get_block_position(
         raise HTTPException(
             status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block",
         ) from exc
-    if meta is None and (result.get("unavailable_reasons") or {}).get(record_id) == STORAGE_ERROR:
-        # The store failed (the reader logged it where it failed): a read failure, not a block the record lacks.
-        raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail="Failed to read the block")
     if meta is None:
-        # The refusal's own answer: an out-of-range link and a record the caller can't open look alike.
+        # A store failure is the retryable 503 (the reader logged it where it failed). Otherwise the refusal's own
+        # answer: an out-of-range link and a record the caller can't open look alike.
+        _refuse_failed_read(result, record_id)
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
     position = {out: meta[key] for key, out in _POSITION_FIELDS.items() if meta.get(key) not in (None, "", [None])}
     return {"recordId": record_id, "blockIndex": block_index, **position}

@@ -104,6 +104,14 @@ class TestAccess:
         graph.check_access.assert_awaited_once()
         assert fetch.await_args.kwargs["accessible"] == {"r-1"}
 
+    async def test_a_store_that_failed_mid_read_is_a_503_not_no_record(self) -> None:
+        request, _, _ = _request()
+        failed = {"ok": False, "not_available_ids": ["r-1"], "unavailable_reasons": {"r-1": "storage_error"}}
+        with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(return_value=failed)), \
+                pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
+
     async def test_no_access_to_the_thread_record_is_the_same_404(self) -> None:
         request, _, _ = _request(access=False)
         thread = AsyncMock()

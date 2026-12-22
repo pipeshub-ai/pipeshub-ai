@@ -72286,7 +72286,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: Connector service unavailable or connection refused
+          description: |
+            Connector service unavailable or connection refused. Also sent, with `Retry-After` (5 seconds), when a
+            budgeted read (`maxChars`, `startBlock`, `query` or `mode` given) could not check access or a store failed
+            while reading the record; the record may well exist, so retry rather than treat it as missing.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -72408,7 +72416,14 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
-          description: The access check could not be made, or the query service is unavailable.
+          description: |
+            The access check could not be made, a store failed while reading the record, or the query service is
+            unavailable. Retry after the `Retry-After` header's seconds when it is set.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying (5), when the database or a store could not answer.
+              schema:
+                type: string
           content:
             application/json:
               schema:
