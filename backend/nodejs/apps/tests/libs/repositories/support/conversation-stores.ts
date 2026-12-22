@@ -248,6 +248,7 @@ const SHARE_ASK = {
 const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   // MongoDB
   [`${MONGO}::withoutToolResultsOf`]: { emits: true },
+  [`${MONGO}::cardsWithoutResults`]: { emits: true },
   [`${MONGO}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },
   [`${MONGO}::renameSession`]: TITLE,
   [`${MONGO}::setTitle`]: TITLE,

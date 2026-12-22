@@ -43,6 +43,88 @@ afterEach(() => {
   useChatStore.setState({ activeSlotId: null, slots: {} });
 });
 
+describe('ChatResponse answer removed because a file it used was deleted', () => {
+  const REMOVED = 'This answer was removed because a file it used was deleted.';
+  const KEPT = 'The board meets Monday.';
+
+  it('stands one line and Ask again in place of the answer: no text, tabs, sources, citations or action row', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, convId: 'conv-1' } } as never });
+    renderRow({ answer: '', sourceRemoved: true });
+    expect(screen.getAllByTestId('source-removed-notice')).toHaveLength(1);
+    expect(screen.getByTestId('source-removed-notice').textContent).toBe(`${REMOVED}Ask again`);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('tabpanel')).toBeNull();
+    // The answer's own action row (rate, copy, regenerate, read aloud) is gone; Like is only ever in it.
+    expect(screen.queryByRole('button', { name: 'Like' })).toBeNull();
+    expect(screen.queryByLabelText('Regenerate')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ask again' }).className).toContain('touch-size');
+  });
+
+  it('shows none of the saved text even if some came back with the flag', () => {
+    renderRow({ answer: KEPT, sourceRemoved: true });
+    expect(document.body.textContent).not.toContain(KEPT);
+    expect(screen.getByTestId('source-removed-notice').textContent).toContain(REMOVED);
+  });
+
+  it('Ask again sends the same question again', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, convId: 'conv-1' } } as never });
+    renderRow({ answer: '', sourceRemoved: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask again' }));
+    expect(buildRequest).toHaveBeenCalledWith('slot-1', 'What was Q3 revenue?');
+  });
+
+  it('Ask again is off while an answer is being written in the chat', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: true, convId: 'conv-1' } } as never });
+    renderRow({ answer: '', sourceRemoved: true });
+    expect((screen.getByRole('button', { name: 'Ask again' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('someone the chat was shared with sees only the line, without Ask again', () => {
+    useChatStore.setState({ activeSlotId: 'slot-1', slots: { 'slot-1': { isStreaming: false, isOwner: false, convId: 'conv-1' } } as never });
+    renderRow({ answer: '', sourceRemoved: true });
+    expect(screen.getByTestId('source-removed-notice').textContent).toBe(REMOVED);
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('a Compare column shows the line without Ask again', () => {
+    renderRow({ answer: '', sourceRemoved: true, columnMode: true });
+    expect(screen.getByTestId('source-removed-notice').textContent).toBe(REMOVED);
+    expect(screen.queryByRole('button', { name: 'Ask again' })).toBeNull();
+  });
+
+  it('removed wins over hidden: one line, never the access notice', () => {
+    renderRow({ answer: '', answerHidden: { redacted: true, reason: 'no_longer_accessible' }, sourceRemoved: true });
+    expect(screen.getAllByTestId('source-removed-notice')).toHaveLength(1);
+    expect(screen.queryByTestId('answer-hidden')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Ask again' })).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/access|sharing|shared/i);
+  });
+
+  it('an older object value is not a removal: the answer and its actions show as saved', () => {
+    renderRow({ answer: KEPT, sourceRemoved: { scope: 'part' } as never });
+    expect(screen.queryByTestId('source-removed-notice')).toBeNull();
+    expect(document.body.textContent).toContain(KEPT);
+    expect(screen.getByRole('button', { name: 'Like' })).toBeTruthy();
+  });
+
+  it('a saved removed reply loads into a row that renders the line', () => {
+    const base = {
+      contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [],
+      createdAt: '2026-12-11T00:00:00.000Z', updatedAt: '2026-12-11T00:00:00.000Z',
+    };
+    const loaded = loadHistoricalMessages([
+      { ...base, _id: 'u1', messageType: 'user_query', content: 'What was Q3 revenue?' },
+      { ...base, _id: 'b1', messageType: 'bot_response', content: '', sourceRemoved: true },
+    ] as never);
+    const [pair] = buildMessagePairs(loaded.messages as never, {
+      isStreaming: false, streamingQuestion: '', pendingCollections: [], regenerateMessageId: null, emptyCitationMaps: {} as never,
+    });
+    expect(pair.sourceRemoved).toBe(true);
+    renderRow({ answer: pair.answer, sourceRemoved: pair.sourceRemoved });
+    expect(screen.getByTestId('source-removed-notice').textContent).toContain(REMOVED);
+  });
+});
+
 describe('ChatResponse hidden answer', () => {
   it('shows the question and the lost-access notice instead of the answer actions', () => {
     renderRow({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } });

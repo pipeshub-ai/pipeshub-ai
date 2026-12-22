@@ -1034,7 +1034,8 @@ export function loadHistoricalMessages(
       }
 
       if (mergeNextBotIntoId) {
-        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten) {
+        // A reply removed because a record it used was deleted is empty, and still carries its notice to the card's row.
+        if (!answerText.trim() && !msg.parts?.length && !stoppedUnwritten && msg.sourceRemoved !== true) {
           mergeNextBotIntoId = null;
           continue;
         }
@@ -1046,6 +1047,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.status;
           // The row shows this reply's answer: its not-found fact is this reply's, never the asking row's.
           delete prevCustomRest.notFound;
+          delete prevCustomRest.sourceRemoved;
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
@@ -1070,6 +1072,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
@@ -1102,6 +1105,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload
               ? { persistedAskUserQuestion: capturedPayload }

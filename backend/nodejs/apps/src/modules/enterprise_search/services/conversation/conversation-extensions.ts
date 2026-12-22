@@ -536,6 +536,18 @@ export function conversationExtensions(): ConversationExtensions {
   return current;
 }
 
+/**
+ * Whether the stream relay forwards a custom AI-backend event the shared list does not name: one the turn extension
+ * stores as a card, or one its client acts on.
+ */
+export function extensionRelays(eventName: string): boolean {
+  const { turns } = conversationExtensions();
+  return (
+    turns.toolCardFor(eventName) !== undefined ||
+    turns.relayedCustomEvents.has(eventName)
+  );
+}
+
 /** Replaces the given areas; `undefined` restores every default. */
 export function useConversationExtensions(
   next: Partial<ConversationExtensions> | undefined,

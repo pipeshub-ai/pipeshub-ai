@@ -486,7 +486,11 @@
     "clearFilters": "清除筛选",
     "gridView": "网格视图",
     "listView": "列表视图",
-    "closeSearch": "关闭搜索"
+    "closeSearch": "关闭搜索",
+    "sourceRemoved": {
+      "label": "来源已删除",
+      "hint": "由于其来源已被删除，内容已移除。重新运行聊天即可重新生成。"
+    }
   },
   "notifications": {
     "title": "通知",
@@ -645,6 +649,8 @@
     "deleteCollectionBody": "'{{name}}' 及其中的所有内容将被永久删除。它也会从所有使用它的智能体中移除。此操作无法撤销。",
     "deleteFolderBody": "'{{name}}' 及其中的所有内容将从此集合中删除。",
     "deleteFileBody": "'{{name}}' 将从此集合中删除。",
+    "deleteAnswersNote": "使用了它的回答将被移除。您可以重新提出这些问题。",
+    "deleteAnswersNoteBulk": "使用了这些项目的回答将被移除。您可以重新提出这些问题。",
     "typedConfirmMismatch": "不匹配。请按显示的内容准确输入。",
     "deleteCollectionTitle": "删除集合？",
     "deleteFolderTitle": "删除文件夹？",
@@ -1769,6 +1775,7 @@
     },
     "voiceSttNotConfigured": "请在 AI 模型设置中配置语音转文字（STT）模型，以启用语音输入。",
     "voiceSttLoading": "正在检查语音功能…",
+    "voiceSttCheckFailed": "目前无法检查语音输入。请稍后重试。",
     "expandComposer": "展开输入框",
     "stopGenerating": "停止生成",
     "backToChat": "返回聊天",
@@ -2158,6 +2165,7 @@
     },
     "citationPopover": {
       "page": "第 {{page}} 页",
+      "slide": "幻灯片 {{page}}",
       "paragraph": "第 {{paragraph}} 段"
     },
     "searchDegraded": "结果可能不完整。",
@@ -2275,6 +2283,9 @@
       "retry": "重试"
     },
     "responseTabs": "回答视图",
+    "sourceRemoved": {
+      "notice": "此回答已被移除，因为它使用的文件已被删除。"
+    },
     "notFound": {
       "title": "在您的知识库中找不到关于“{{subject}}”的任何内容。",
       "nothing": "此回答并非基于您关于该主题的任何文档。",
@@ -7079,6 +7090,7 @@
     "fileInformation": "文件信息",
     "citationLabel": "引用 {{index}}",
     "page": "第 {{number}} 页",
+    "slide": "幻灯片 {{number}}",
     "paragraph": "第 {{number}} 段",
     "showMore": "显示更多",
     "showLess": "收起",

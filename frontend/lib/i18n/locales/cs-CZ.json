@@ -507,7 +507,11 @@
     "clearFilters": "Vymazat filtry",
     "gridView": "Zobrazení v mřížce",
     "listView": "Zobrazení v seznamu",
-    "closeSearch": "Zavřít hledání"
+    "closeSearch": "Zavřít hledání",
+    "sourceRemoved": {
+      "label": "Zdroj smazán",
+      "hint": "Obsah byl odstraněn, protože byl smazán zdroj, ze kterého vznikl. Spusťte chat znovu a vytvořte ho znovu."
+    }
   },
   "notifications": {
     "title": "Oznámení",
@@ -666,6 +670,8 @@
     "deleteCollectionBody": "'{{name}}' a vše v ní bude trvale smazáno. Bude také odebrána ze všech agentů, kteří ji používají. Tuto akci nelze vrátit zpět.",
     "deleteFolderBody": "'{{name}}' a vše v ní bude z této kolekce smazáno.",
     "deleteFileBody": "'{{name}}' bude z této kolekce smazán.",
+    "deleteAnswersNote": "Odpovědi, které ho použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
+    "deleteAnswersNoteBulk": "Odpovědi, které je použily, budou odstraněny. Na tyto otázky se můžete zeptat znovu.",
     "typedConfirmMismatch": "Neshoduje se. Napište to přesně tak, jak je uvedeno.",
     "deleteCollectionTitle": "Smazat kolekci?",
     "deleteFolderTitle": "Smazat složku?",
@@ -1820,6 +1826,7 @@
     },
     "voiceSttNotConfigured": "Pro povolení hlasového vstupu nakonfigurujte v nastavení Modely AI model pro převod řeči na text (STT).",
     "voiceSttLoading": "Zjišťování možností rozpoznávání řeči…",
+    "voiceSttCheckFailed": "Hlasový vstup se teď nepodařilo ověřit. Zkuste to za chvíli znovu.",
     "expandComposer": "Rozbalit editor zprávy",
     "stopGenerating": "Zastavit generování",
     "backToChat": "Zpět na chat",
@@ -2238,6 +2245,7 @@
     },
     "citationPopover": {
       "page": "Strana {{page}}",
+      "slide": "Snímek {{page}}",
       "paragraph": "Odstavec {{paragraph}}"
     },
     "searchDegraded": "Výsledky mohou být neúplné.",
@@ -2357,6 +2365,9 @@
       "sources_many": "Přečetl {{count}} zdroje."
     },
     "responseTabs": "Zobrazení odpovědi",
+    "sourceRemoved": {
+      "notice": "Tato odpověď byla odstraněna, protože byl smazán soubor, který použila."
+    },
     "notFound": {
       "title": "Ve vašich znalostech jsem o „{{subject}}“ nic nenašel.",
       "nothing": "Tato odpověď nevychází z žádného vašeho dokumentu, který by se toho týkal.",
@@ -7303,6 +7314,7 @@
     "fileInformation": "Informace o souboru",
     "citationLabel": "Citace {{index}}",
     "page": "Strana {{number}}",
+    "slide": "Snímek {{number}}",
     "paragraph": "Odstavec {{number}}",
     "showMore": "Zobrazit více",
     "showLess": "Zobrazit méně",

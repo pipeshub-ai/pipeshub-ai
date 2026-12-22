@@ -257,6 +257,7 @@ from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailable
 from app.harness.knowledge.service import KnowledgePublications
 from app.models.entities import (
     ArtifactRecord,
+    LifecycleStatus,
     Record,
     RecordType,
     deserialize_artifact_versions,
@@ -2527,6 +2528,12 @@ async def _authorize_record_read(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Record not found",
             )
+        if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+            # Its content went with the record it was made from: the tombstone has no bytes to serve.
+            raise HTTPException(
+                status_code=HttpStatusCode.GONE.value,
+                detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
+            )
     await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
     return record, version, org_id, user_id
 
@@ -3867,7 +3874,9 @@ async def reindex_single_record(
                         "timestamp": timestamp,
                         "payload": event_data["payload"]
                     }
-                    await kafka_service.publish_event(event_data["topic"], event)
+                    # One file a user asked for goes ahead of the connectors' backlog, on the priority topic.
+                    topic = Topic.RECORD_EVENTS_PRIORITY.value if event_data["topic"] == "record-events" else event_data["topic"]
+                    await kafka_service.publish_event(topic, event)
                     event_published = True
                     logger.info(f"✅ Published {event_data['eventType']} event for record {record_id}")
                     # Only the single-record path owns this record's status; the

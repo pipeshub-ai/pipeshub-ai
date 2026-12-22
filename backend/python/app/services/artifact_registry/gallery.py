@@ -12,7 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.core.org_context import org_of
-from app.models.entities import ArtifactRecord, ArtifactType, ArtifactVisibility, deserialize_artifact_versions
+from app.models.entities import (
+    ArtifactRecord,
+    ArtifactType,
+    ArtifactVisibility,
+    LifecycleStatus,
+    deserialize_artifact_versions,
+)
 from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
@@ -121,6 +127,8 @@ class ArtifactListItem(BaseModel):
     created_at: int | None = Field(default=None, serialization_alias="createdAt")
     updated_at: int | None = Field(default=None, serialization_alias="updatedAt")
     role: str | None = None
+    # Made from a record since deleted: the content is gone and the web app shows why, worded in the reader's language.
+    source_removed: bool = Field(default=False, serialization_alias="sourceRemoved")
 
 
 class ArtifactDetail(ArtifactListItem):
@@ -350,6 +358,7 @@ class ArtifactGalleryService:
             created_at=row.get("createdAtTimestamp"),
             updated_at=row.get("updatedAtTimestamp"),
             role=(row.get("permission") or {}).get("role"),
+            source_removed=art.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value,
         )
         entries = deserialize_artifact_versions(art.get("versions"))
         if at is None or (at == current and not (pinned and entries)):

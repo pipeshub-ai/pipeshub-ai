@@ -2630,11 +2630,13 @@ export function ChatInput({
         ? t('chat.voiceSttLoading', {
             defaultValue: 'Checking speech capabilities…',
           })
-        : !isSpeechSupported
-          ? t('chat.voiceInputNotSupported')
-          : isListening
-            ? t('chat.listening')
-            : t('chat.micTooltip');
+        : speechUnavailableReason === 'stt-check-failed'
+          ? t('chat.voiceSttCheckFailed')
+          : !isSpeechSupported
+            ? t('chat.voiceInputNotSupported')
+            : isListening
+              ? t('chat.listening')
+              : t('chat.micTooltip');
   const isSpeechButtonDisabled = isRegenerateMode || !isSpeechSupported;
 
   // Compact toolbar: collapse secondary controls when the input box is narrow

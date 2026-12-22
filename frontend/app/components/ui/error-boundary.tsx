@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { announceRenderError } from '@/lib/utils/render-errors';
 
 /** A page's code split that did not arrive (a network change mid-load, or a deploy that replaced the files). */
 export function isChunkLoadError(error: Error | null | undefined): boolean {
@@ -49,6 +50,8 @@ export function ErrorFallback({
 }) {
   const { t } = useTranslation();
   useEffect(() => {
+    // Next's error pages render this directly, with no `componentDidCatch` of ours.
+    announceRenderError(error);
     reloadOnceForChunk(error);
   }, [error]);
   const digest = typeof error?.digest === 'string' && error.digest ? error.digest : null;
@@ -108,6 +111,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, { error: 
 
   componentDidCatch(error: Error) {
     console.error('[ErrorBoundary]', error);
+    announceRenderError(error);
     this.props.onError?.(error);
   }
 
