@@ -7,6 +7,7 @@ source of truth for the path algorithm so the two can never drift.
 
 import hashlib
 import re
+from logging import Logger
 from typing import Any
 from urllib.parse import urlparse
 
@@ -46,6 +47,18 @@ def sanitize_path_segment(name: str) -> str:
         suffix = "~" + _digest(name)
         sanitized = _truncate_utf8(sanitized, _MAX_SEGMENT_BYTES - len(suffix)) + suffix
     return sanitized
+
+
+def _lookup_failed(
+    error: Exception, logger: Logger | None, message: str, transaction: str | None, virtual_record_id: str | None,
+) -> str | None:
+    """A failed ancestor read inside a transaction has already aborted it, so the caller retries or fails it.
+    Outside one, the flat path is the caller's accepted fallback."""
+    if transaction is not None:
+        raise error
+    if logger:
+        logger.warning("%s", message)
+    return f"records/{virtual_record_id}" if virtual_record_id else None
 
 
 def _join_capped(parts: list[str]) -> str:
@@ -142,10 +155,12 @@ async def build_hierarchical_storage_path(
     Returns paths like ``records/<connector_id>/<group>/<ancestor_hierarchy>``.
 
     *virtual_record_id* is used only for the flat fallback path
-    (``records/<vrid>``) when the hierarchy cannot be computed.  When it is
-    ``None`` and the hierarchy fails, the function returns ``None`` so the
-    caller can decide how to handle it (BlobStorage falls back to flat,
-    StorageCleanupHelper skips the move).
+    (``records/<vrid>``) when the hierarchy cannot be computed outside a
+    transaction. Inside one, a failed lookup is re-raised because the unit
+    is already aborted. When it is ``None`` and the hierarchy fails outside
+    a transaction, the function returns ``None`` so the caller can decide
+    how to handle it (BlobStorage falls back to flat, StorageCleanupHelper
+    skips the move).
 
     *transaction* is forwarded to graph-provider calls that support it
     (e.g. ArangoDB transactional reads inside ``DataSourceEntitiesProcessor``).
@@ -180,21 +195,17 @@ async def build_hierarchical_storage_path(
                 record_group_id, **path_kwargs
             )
         except Exception as e:
-            if logger:
-                logger.warning("get_record_group_path failed: %s", str(e))
-            return f"records/{virtual_record_id}" if virtual_record_id else None
+            return _lookup_failed(e, logger, "get_record_group_path failed", transaction, virtual_record_id)
 
         if group_names:
             parts.extend(s for s in (sanitize_path_segment(n) for n in group_names) if s)
         else:
             try:
                 group = await graph_provider.get_record_group_by_id(
-                    record_group_id, **kwargs
+                    record_group_id, **path_kwargs
                 )
             except Exception as e:
-                if logger:
-                    logger.warning("Could not fetch record group: %s", str(e))
-                return f"records/{virtual_record_id}" if virtual_record_id else None
+                return _lookup_failed(e, logger, "Could not fetch record group", transaction, virtual_record_id)
             if group:
                 group_name = group.get("groupName") or group.get("name", "")
                 if group_name:
@@ -213,9 +224,7 @@ async def build_hierarchical_storage_path(
                     parts.extend(sanitized)
                     record_path_added = True
         except Exception as e:
-            if logger:
-                logger.warning("Could not get record path hierarchy: %s", str(e))
-            return f"records/{virtual_record_id}" if virtual_record_id else None
+            return _lookup_failed(e, logger, "Could not get record path hierarchy", transaction, virtual_record_id)
 
     if not record_path_added:
         record_name = getattr(record, "record_name", None)
