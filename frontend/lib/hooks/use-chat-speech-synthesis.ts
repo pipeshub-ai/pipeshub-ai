@@ -51,7 +51,11 @@ export function useChatSpeechSynthesis(
     onError: options.onError,
   });
 
-  const useServer = hasTts && !isLoading;
+  // A playback the browser is speaking stays with it until it ends: the
+  // capabilities answer can arrive in the middle of one (late, or on a retry
+  // after a failed check), and switching then would take its Stop away while
+  // the browser keeps speaking.
+  const useServer = hasTts && !isLoading && !browser.isSpeaking;
   const active = useServer ? server : browser;
 
   return {

@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 
 import { useChatSpeechRecognition } from '../use-chat-speech-recognition';
 import { useChatSpeechSynthesis } from '../use-chat-speech-synthesis';
@@ -192,6 +192,55 @@ describe('useChatSpeechRecognition', () => {
     expect(result.current.transcript).toBe('server');
   });
 
+  it('a dictation started in the browser keeps its last words when the check answers before they arrive', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    const answered = {
+      hasStt: true, hasTts: false, tts: null, stt: { provider: 'openAI', model: 'whisper-1' },
+      isLoading: false, error: null, checkFailed: false,
+    };
+    const browser = makeSttResult('browser');
+    const server = makeSttResult('server');
+    mockedConfig.mockReturnValue(failed);
+    mockedBrowserStt.mockReturnValue(browser);
+    mockedServerStt.mockReturnValue(server);
+    const { result, rerender } = renderHook(() => useChatSpeechRecognition());
+
+    act(() => result.current.toggle());
+    expect(browser.toggle).toHaveBeenCalledTimes(1);
+    expect(server.toggle).not.toHaveBeenCalled();
+
+    // The retry succeeds, and Stop has already cleared isListening: the final words are still to come.
+    mockedConfig.mockReturnValue(answered);
+    rerender();
+    expect(result.current.usingServerStt).toBe(false);
+    expect(result.current.transcript).toBe('browser');
+
+    // The composer took the words and reset: the next dictation uses the server.
+    act(() => result.current.resetTranscript());
+    expect(browser.resetTranscript).toHaveBeenCalledTimes(1);
+    expect(result.current.usingServerStt).toBe(true);
+    act(() => result.current.toggle());
+    expect(server.toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('a reset between phrases does not hand a running dictation to the server', () => {
+    const answered = {
+      hasStt: true, hasTts: false, tts: null, stt: { provider: 'openAI', model: 'whisper-1' },
+      isLoading: false, error: null, checkFailed: false,
+    };
+    mockedConfig.mockReturnValue({ ...answered, hasStt: false, stt: null, error: new Error('503'), checkFailed: true });
+    const { result, rerender } = renderHook(() => useChatSpeechRecognition());
+    act(() => result.current.toggle());
+
+    mockedBrowserStt.mockReturnValue({ ...makeSttResult('browser'), isListening: true });
+    mockedConfig.mockReturnValue(answered);
+    rerender();
+    act(() => result.current.resetTranscript());
+
+    expect(result.current.usingServerStt).toBe(false);
+    expect(result.current.isListening).toBe(true);
+  });
+
   it('asks for server STT configuration on Brave even when browser recognition is present', () => {
     mockedConfig.mockReturnValue({
       hasStt: false,
@@ -283,5 +332,25 @@ describe('useChatSpeechSynthesis', () => {
 
     const { result } = renderHook(() => useChatSpeechSynthesis());
     expect(result.current.usingServerTts).toBe(false);
+  });
+
+  it('keeps a browser playback, and its Stop, when the check answers in the middle of it', () => {
+    const failed = { hasStt: false, hasTts: false, tts: null, stt: null, isLoading: false, error: new Error('503'), checkFailed: true };
+    mockedConfig.mockReturnValue(failed);
+    const speaking = { ...makeTtsResult('browser'), isSpeaking: true };
+    mockedBrowserTts.mockReturnValue(speaking);
+    const { result, rerender } = renderHook(() => useChatSpeechSynthesis());
+
+    mockedConfig.mockReturnValue({
+      ...failed, hasTts: true, tts: { provider: 'openAI', model: 'tts-1' }, error: null, checkFailed: false,
+    });
+    rerender();
+    expect(result.current.usingServerTts).toBe(false);
+    expect(result.current.isSpeaking).toBe(true);
+    expect(result.current.stop).toBe(speaking.stop);
+
+    mockedBrowserTts.mockReturnValue(makeTtsResult('browser')); // the playback ended
+    rerender();
+    expect(result.current.usingServerTts).toBe(true);
   });
 });
