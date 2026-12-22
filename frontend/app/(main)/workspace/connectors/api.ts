@@ -228,6 +228,8 @@ export const ConnectorsApi = {
     );
     // The panel saves auth without bumping the catalog, so the cards' configs are refreshed here.
     revalidateSwrNamespace(SWR_NS.connectorConfigs);
+    // Signing an app in changes what the list says about it.
+    revalidateSwrNamespace(SWR_NS.teamConnectorLists);
     return data;
   },
 
