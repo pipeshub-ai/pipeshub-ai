@@ -127,6 +127,27 @@ describe('Logger: per-module service, error fields and log context', () => {
       expect(Object.prototype.hasOwnProperty.call(a, 'warn')).to.equal(false)
       expect(() => mochaHooks.afterAll()).to.throw(/"assigning test" left warn replaced/)
     })
+
+    const fileEnd = (file: string) => ({ test: { parent: { suites: [{ file }] } } }) as any
+    it('the isolation hook reports a file that leaves a shared root at another level, and puts it back', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      const level = winstonRoot.level
+      mochaHooks.beforeAll()
+      Logger.getInstance({ service: 'test', level: 'error' })
+      expect(() => mochaHooks.afterAll.call(fileEnd('leaky.test.ts'))).to.throw(
+        /leaky\.test\.ts left a shared logger root at level "error"/,
+      )
+      expect(winstonRoot.level).to.equal(level)
+    })
+
+    it('the isolation hook passes a file that puts the level back', () => {
+      const winstonRoot = (Logger.getInstance() as any).logger
+      mochaHooks.beforeAll()
+      const level = winstonRoot.level
+      winstonRoot.level = 'debug'
+      winstonRoot.level = level
+      expect(() => mochaHooks.afterAll.call(fileEnd('tidy.test.ts'))).to.not.throw()
+    })
   })
 
   describe('text line', () => {

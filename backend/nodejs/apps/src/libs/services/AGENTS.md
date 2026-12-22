@@ -42,7 +42,7 @@ flowchart LR
 
 **`new Logger(config)` does not go through `getInstance`.** Tests stub `getInstance`, and `new Logger` must keep working under the stub. The constructor creates the root once and returns `Logger.forService(config)`.
 
-**In tests, stub `Logger.prototype`; never assign to a logger instance.** An assigned `instance.warn` shadows the class method for every later file in the same mocha worker. `tests/helpers/logger-isolation-global.ts` puts the method back and fails the run, naming the test. Use `tests/helpers/mock-logger.ts` and `log-capture.ts` for assertions.
+**In tests, stub `Logger.prototype`; never assign to a logger instance.** An assigned `instance.warn` shadows the class method for every later file in the same mocha worker. `tests/helpers/logger-isolation-global.ts` puts the method back and fails the run, naming the test. A test that passes a `level` or sets the root's level leaves it so for every later file; the same hook puts it back and fails the run, naming the file. Use `tests/helpers/mock-logger.ts` and `log-capture.ts` for assertions.
 
 **Redact in `logWithLevel`, not in the `printf`.** The file transports run winston's `json()` after the text format, and it re-serialises the record, so anything cleaned only inside `printf` reaches the file raw. The message goes through `redactSecretsInText`, and `metadata` through `sanitizeForLogging`, which masks credential-named keys (`isSensitiveKey`; numbers are kept), replaces a buffer with its size and marks cycles. `textFormat` then runs `redactLogMetadata` on `metadata` (`redactMetadata`), which rewrites the record, so the file sees it too.
 
@@ -105,7 +105,7 @@ For the Python twin, from `backend/python`: `pytest tests/unit/utils/test_url_re
 | `services/logger.service.test.ts` | Level, constructor, `getInstance`, `sanitizeForLogging` |
 | `services/structured-logging.test.ts` | The provider and its wiring |
 | `utils/log-redaction.utils.test.ts` | URL, header, query, metadata and text redaction; adversarial input; the cap |
-| `tests/helpers/logger-isolation-global.ts` | Fails a run whose test assigned a method on a logger instance |
+| `tests/helpers/logger-isolation-global.ts` | Fails a run whose test assigned a method on a logger instance, or whose file left a shared root at another level |
 
 ## Keeping this file true
 
