@@ -660,6 +660,7 @@
    "\"false\" if flatten else held_by_row()",
    "\"false\" if flatten else own_from_app()",
    "(\"WHERE sentinel OR (\" + \" AND \".join(conditions) + \")\" ) if conditions else \"\"",
+   "_cypher_by_id(\"kh_n\", \"Record|RecordGroup\", \"kh_cid\")",
    "_cypher_by_id(\"start\", \"Record|RecordGroup\", \"$start_id\")",
    "_cypher_read_by_app(\"ca\")",
    "_cypher_read_by_app(\"kh_x\")",

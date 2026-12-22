@@ -24572,6 +24572,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, IGraphDBPro
             # Below a browse start: what a row's arrow reads too.
             "step_browse": "LET kh_opens = @kh_opens" + children("", browse_child, browse_let),
             "step_browse_within": "LET kh_opens = @kh_opens" + children_within_by_parent(browse_child, browse_let),
+            # Paths, not distinct nodes: the walk can then stop at the cap, where a COLLECT would read the whole tree first. Counting a node once per
+            # way down to it can only pick the other of two walks that list the same rows.
             "count_below": f"""
             RETURN LENGTH(FOR kh_c, kh_e, kh_cp IN 1..@kh_depth OUTBOUND @kh_start {relations}
                 PRUNE kh_e != null AND kh_e.relationshipType NOT IN {hierarchy}

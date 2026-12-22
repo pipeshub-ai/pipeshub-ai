@@ -27411,7 +27411,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         which of two walks answers."""
         rows = await self._kh_query(f"""
         MATCH (kh_s:Record|RecordGroup {{id: $start_id}})
-              ((kh_bp)-[kh_br:NODE_RELATION]->(kh_bc) WHERE kh_br.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']){{1,{int(max_depth)}}} (kh_b)
+              ((kh_bp)-[kh_br:NODE_RELATION]->(kh_bc) WHERE kh_br.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']){{1,{clamp_hops(max_depth, floor=1)}}} (kh_b)
         WITH kh_b LIMIT $kh_cap
         RETURN count(*) AS below
         """, parameters={"start_id": start_id, "kh_cap": many}, txn_id=transaction)
