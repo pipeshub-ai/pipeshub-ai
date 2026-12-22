@@ -29,6 +29,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       issues: write
     env:
       IMAGE: pipeshubai/pipeshub-ai
@@ -63,16 +64,23 @@ jobs:
           check "$version" "${version}-slim"
           # :latest and :slim move last, after the gates and signing: until both version tags say this release, the
           # release may still be on its way, and the rolling tags naming the one before are expected.
+          # They move seconds after the version tags, in the same step: while a release run is still going, not yet.
+          busy="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release-publish.yml --limit 20 --json status \
+            --jq '[.[] | select(.status != "completed")] | length')"
           if [ "${#unread[@]}" -eq 0 ] && [ "${#wrong[@]}" -eq 0 ]; then
-            check latest slim
+            if [ "$busy" = 0 ]; then check latest slim; else unread+=("${IMAGE}:latest" "${IMAGE}:slim"); fi
           fi
           if [ "${#wrong[@]}" -eq 0 ]; then
             # Not read is not verified: the run fails, without an issue, as a registry error may clear by the next run.
             if [ "${#unread[@]}" -gt 0 ]; then
-              echo "::error::could not read $(printf '%s ' "${unread[@]}")- not checked (a release still publishing, or a registry error); red until the tags can be read"
+              echo "::error::not checked: $(printf '%s ' "${unread[@]}")(a release still publishing, or a registry error); red until they can be checked"
               exit 1
             fi
             echo "Every tag says ${version}."
+            # An issue an earlier run opened is closed: the tags it named are right now.
+            open="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')"
+            [ -z "$open" ] || gh issue close "$open" --repo "$GITHUB_REPOSITORY" \
+              --comment "Every tag now says ${version} (${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." >/dev/null
             exit 0
           fi
           body="$(printf '%s\n' \
