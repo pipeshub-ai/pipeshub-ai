@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { isStoragePending } from '../utils/require-confirmed-storage';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -455,7 +456,9 @@ export const getStorageConfig =
         (await keyValueStoreService.get<string>(configPaths.storageService)) ||
         '{}';
 
-      const parsedConfig = parseKvObject(storageConfig);
+      const parsedConfig = parseKvObject(storageConfig) as Partial<
+        Record<string, string>
+      >;
       const userId =
         (_req as AuthenticatedUserRequest).user?.userId ?? null;
 
@@ -471,17 +474,24 @@ export const getStorageConfig =
         const encryptedS3Config = parsedConfig.s3;
 
         if (encryptedS3Config) {
-          if (userId) {
-            res.status(200).json({}).end();
-            return;
-          }
           const s3Config = EncryptionService.getInstance(
             configManagerConfig.algorithm,
             configManagerConfig.secretKey,
           ).decrypt(encryptedS3Config);
 
           const { accessKeyId, secretAccessKey, region, bucketName } =
-            JSON.parse(s3Config);
+            JSON.parse(s3Config) as Partial<Record<string, string>>;
+          const useIamRole =
+            resolveS3Credentials({ accessKeyId, secretAccessKey }).kind !==
+            'explicit';
+          // An admin's settings page sees where files go, never the keys.
+          if (userId) {
+            res
+              .status(200)
+              .json({ storageType, useIamRole, region, bucketName })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -504,16 +514,18 @@ export const getStorageConfig =
       if (storageType === storageTypes.AZURE_BLOB) {
         const encryptedAzureBlobConfig = parsedConfig.azureBlob;
         if (encryptedAzureBlobConfig) {
-          if (userId) {
-            res.status(200).json({}).end();
+          const storedAzureBlob = EncryptionService.getInstance(
+            configManagerConfig.algorithm,
+            configManagerConfig.secretKey,
+          ).decrypt(encryptedAzureBlobConfig);
+          // A config saved as a connection string is not JSON and holds the key: a person gets the type alone.
+          if (userId && !storedAzureBlob.startsWith('{')) {
+            res.status(200).json({ storageType }).end();
             return;
           }
-          const azureBlobConfig = JSON.parse(
-            EncryptionService.getInstance(
-              configManagerConfig.algorithm,
-              configManagerConfig.secretKey,
-            ).decrypt(encryptedAzureBlobConfig),
-          );
+          const azureBlobConfig = JSON.parse(storedAzureBlob) as Partial<
+            Record<string, string>
+          >;
 
           const {
             endpointProtocol,
@@ -522,6 +534,19 @@ export const getStorageConfig =
             endpointSuffix,
             containerName,
           } = azureBlobConfig;
+          if (userId) {
+            res
+              .status(200)
+              .json({
+                storageType,
+                endpointProtocol,
+                accountName,
+                endpointSuffix,
+                containerName,
+              })
+              .end();
+            return;
+          }
           res
             .status(200)
             .json({
@@ -540,14 +565,19 @@ export const getStorageConfig =
       }
 
       if (storageType === storageTypes.LOCAL) {
-        if (userId) {
-          res.status(200).json({}).end();
-          return;
-        }
         const localConfig = parsedConfig.local;
         res
           .status(200)
-          .json(JSON.parse(localConfig || '{}'))
+          .json({
+            storageType,
+            ...(JSON.parse(localConfig || '{}') as object),
+            ...((await isStoragePending(
+              storageConfig,
+              (_req as AuthenticatedUserRequest).user?.orgId,
+            ))
+              ? { confirmPending: true }
+              : {}),
+          })
           .end();
         return;
       }

@@ -255,7 +255,9 @@ import {
 import {
   createAgentHarnessSessionRouter,
   createChatHarnessSessionRouter,
+  useRunChatModelGate,
 } from './modules/agent-harness/transport/session-routes';
+import { requireChatModelForRunIn } from './modules/enterprise_search/utils/default-chat-model';
 import { createAgentConfigRouter } from './modules/agent-harness/transport/agent-config-routes';
 import {
   AGENT_HARNESS_API_PREFIX,
@@ -964,6 +966,8 @@ export class Application {
       '/api/v1/desktop',
       createDesktopProxyRouter(this.desktopProxyContainer),
     );
+
+    useRunChatModelGate(requireChatModelForRunIn);
 
     // enterprise search conversational routes
     this.app.use(

@@ -1,5 +1,6 @@
 import i18n from 'i18next';
 import { chatExtension } from '@/config';
+import type { HeldQuestion } from '@/lib/store/setup-required-store';
 import { useChatStore } from '@/app/(main)/chat/store';
 import type { ChatSlot, QueuedSend, StreamChatRequest } from '@/app/(main)/chat/types';
 import { toast } from '@/lib/store/toast-store';
@@ -81,6 +82,9 @@ export function refusedQueuedSend(request: StreamChatRequest, error: unknown): {
   return reason ? { item, reason } : null;
 }
 
+/** The queued question this request was sent for, or null when it was typed. */
+export const queuedItemOf = (request: StreamChatRequest): QueuedSend | null => requestsFromQueue.get(request) ?? null;
+
 /**
  * Puts the message at the end of the slot's queue. Past the cap it is refused: its text goes back to the box (unless
  * the box still holds it) and a toast says why. Returns whether it was queued.
@@ -99,6 +103,7 @@ export function queueSend(slotId: string, message: QueuedMessage): boolean {
     ...(message.mentionIds?.length ? { mentionIds: [...message.mentionIds] } : {}),
     ...chatExtension.queue.itemFields(message),
     ...(message.requestExtras ? { requestExtras: message.requestExtras } : {}),
+    ...(message.turn ? { turn: message.turn } : {}),
     clientMessageId: newQueuedId(),
     queuedAt: Date.now(),
   };
@@ -150,6 +155,26 @@ export function retryQueued(slotId: string, id: string): void {
       return again;
     }),
   );
+}
+
+/**
+ * A question the setup card lets go of waits above the box, with its files, instead of being lost: first in line,
+ * since it was asked before what waits, and even when the queue is full.
+ */
+export function keepHeldQuestion({ slotId, question, attachments, mentionIds, turn }: HeldQuestion): void {
+  if (!slotOf(slotId)) return;
+  requeueFirst(slotId, {
+    query: question,
+    ...(attachments?.length ? { attachments } : {}),
+    ...(mentionIds?.length ? { mentionIds } : {}),
+    ...(turn ? { turn } : {}),
+    clientMessageId: newQueuedId(),
+    queuedAt: Date.now(),
+  });
+  holdQueue(slotId);
+  // The chat page keeps the tab's copy, and it may not be the page in front.
+  const convId = slotOf(slotId)?.convId;
+  if (convId) keepHeldSends(convId, queueOf(slotOf(slotId)));
 }
 
 /**
@@ -218,7 +243,8 @@ export function heldSendsOf(conversationId: string): QueuedSend[] {
     const raw = tabStorage()?.getItem(HELD_PREFIX + conversationId);
     const held: unknown = raw ? JSON.parse(raw) : null;
     const list = Array.isArray(held) ? held : held ? [held] : [];
-    return list.filter(isHeld).slice(0, MAX_QUEUED_SENDS);
+    // One past the cap: a held question is kept even when the queue is full.
+    return list.filter(isHeld).slice(0, MAX_QUEUED_SENDS + 1);
   } catch {
     return [];
   }
