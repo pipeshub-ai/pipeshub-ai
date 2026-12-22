@@ -12,6 +12,7 @@ import {
 } from '../../../../src/libs/keyValueStore/rotation/rotateSecretKeyCli';
 import { platformCipherKey } from '../../../../src/libs/encryptor/secret-key-ring';
 import { rotateEncryptedValues } from '../../../../src/libs/keyValueStore/rotation/rotateSecretKey';
+import { FENCE_KEY, fingerprintOfSecret, parseFence } from '../../../../src/libs/secrets/keyFence';
 
 // Both pass the key ring's strength rule: each is a write target in some test.
 const OLD = 'old-secret-key-for-tests-0001-Rk7!';
@@ -370,6 +371,52 @@ describe('rotateEncryptedValues', () => {
       expect(err?.message, n).to.not.contain(n);
     }
     expect(await store.getKey('/services/aiModels')).to.equal(before);
+  });
+
+  describe('the key fence', () => {
+    const fence = (secret: string) => JSON.stringify(JSON.stringify({ v: 1, fp: fingerprintOfSecret(secret), since: 'x' }));
+
+    it('moves a fence on the old secret to the new one after a complete run, keeping its layering', async () => {
+      await store.createKey(FENCE_KEY, fence(OLD));
+      const r = await rotateEncryptedValues(store, OLD, NEW, { dryRun: false });
+      expect(r.fence).to.equal('moved');
+      const raw = (await store.getKey(FENCE_KEY))!;
+      expect(typeof JSON.parse(raw)).to.equal('string');
+      expect(parseFence(raw)).to.deep.equal({ state: 'ok', fp: fingerprintOfSecret(NEW) });
+    });
+
+    it('leaves the fence alone on a dry run and when there is none', async () => {
+      await store.createKey(FENCE_KEY, fence(OLD));
+      expect((await rotateEncryptedValues(store, OLD, NEW, { dryRun: true })).fence).to.equal(undefined);
+      expect(parseFence(await store.getKey(FENCE_KEY))).to.deep.equal({ state: 'ok', fp: fingerprintOfSecret(OLD) });
+      await store.deleteKey(FENCE_KEY);
+      expect((await rotateEncryptedValues(store, OLD, NEW, { dryRun: false })).fence).to.equal('absent');
+      expect(await store.getKey(FENCE_KEY)).to.equal(null);
+    });
+
+    it('refuses to write while a fence names a third secret, or a service on the old secret holds a lease', async () => {
+      const before = await store.getKey('/services/aiModels');
+      await store.createKey(FENCE_KEY, fence('a-third-secret-key-0003'));
+      const refusal = () =>
+        rotateEncryptedValues(store, OLD, NEW, { dryRun: false }).then(() => '', (e: Error) => e.message);
+      expect(await refusal()).to.match(/neither the old nor the new/);
+      await store.deleteKey(FENCE_KEY);
+      await store.createKey(FENCE_KEY, fence(OLD));
+      await store.createKey(`/services/keyFence/live/${fingerprintOfSecret(OLD).slice(0, 8)}/query-h-1`, '{}');
+      expect(await refusal()).to.match(/still run with the old secret/);
+      expect(await store.getKey('/services/aiModels')).to.equal(before);
+    });
+
+    it('does not move the fence when a value was not rewritten', async () => {
+      await store.createKey(FENCE_KEY, fence(OLD));
+      const cas = store.compareAndSet.bind(store);
+      sinon.stub(store, 'compareAndSet').callsFake(async (k: string, e: string | null, n: string) =>
+        k === '/services/aiModels' ? false : cas(k, e, n));
+      const r = await rotateEncryptedValues(store, OLD, NEW, { dryRun: false });
+      expect(r.conflicts).to.deep.equal(['/services/aiModels']);
+      expect(r.fence).to.equal('not-moved');
+      expect(parseFence(await store.getKey(FENCE_KEY))).to.deep.equal({ state: 'ok', fp: fingerprintOfSecret(OLD) });
+    });
   });
 
   it('rejects empty and placeholder secrets', async () => {

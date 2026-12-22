@@ -5,8 +5,14 @@ import {
   weakSecretReason,
 } from '../../encryptor/secret-key-ring';
 import { isPlaceholderSecretKey } from '../../../modules/configuration_manager/config/config';
-import { classify } from '../../secrets/secretKeys';
 import type { DistributedKeyValueStore } from '../keyValueStore';
+import {
+  FENCE_KEY,
+  LEASE_PREFIX,
+  fingerprintOfSecret,
+  parseFence,
+} from '../../secrets/keyFence';
+import { classify } from '../../secrets/secretKeys';
 
 // compareAndSet keeps a key's expiry on every store (Redis KEEPTTL, etcd lease, Postgres expires_at),
 // so keys with an expiry are rotated like any other.
@@ -30,6 +36,68 @@ export interface RotationResult {
   writeErrors: string[];
   /** Key names holding a non-string value (Redis WRONGTYPE); left alone. */
   skipped: string[];
+  /** The key fence: moved to the new secret, already on it, absent (no fence yet), or not moved (a run left work). */
+  fence?: 'moved' | 'already' | 'absent' | 'not-moved';
+}
+
+/**
+ * The key fence (libs/secrets/keyFence.ts) names the secret the stored values are encrypted with; every service whose
+ * secret differs refuses secret writes. Before writing: refuse a fence that names neither secret or cannot be read, and
+ * refuse while a process on the old secret still holds a lease (it would write under the old secret meanwhile).
+ */
+async function checkFenceBeforeApply(
+  store: RotationStore,
+  keys: string[],
+  oldFp: string,
+  newFp: string,
+): Promise<void> {
+  const fence = parseFence(await store.getKey(FENCE_KEY));
+  if (fence.state === 'invalid') {
+    throw new Error(
+      `The key fence (${FENCE_KEY}) cannot be read; nothing was rotated`,
+    );
+  }
+  if (fence.state === 'ok' && fence.fp !== oldFp && fence.fp !== newFp) {
+    throw new Error(
+      'The key fence names neither the old nor the new secret; nothing was rotated',
+    );
+  }
+  const live = keys.filter((k) =>
+    k.startsWith(`${LEASE_PREFIX}${oldFp.slice(0, 8)}/`),
+  );
+  if (live.length > 0) {
+    throw new Error(
+      `${live.length} service process(es) still run with the old secret (${LEASE_PREFIX}${oldFp.slice(0, 8)}/...): ` +
+        'stop every service, wait for their leases to expire (90 s), then re-run; nothing was rotated',
+    );
+  }
+}
+
+/** Points the fence at the new secret, in the same JSON layering as stored (Python writes it JSON-quoted). */
+async function moveFence(
+  store: RotationStore,
+  oldFp: string,
+  newFp: string,
+): Promise<RotationResult['fence']> {
+  const raw = await store.getKey(FENCE_KEY);
+  const fence = parseFence(raw);
+  if (fence.state === 'absent') return 'absent';
+  if (fence.state === 'ok' && fence.fp === newFp) return 'already';
+  if (fence.state !== 'ok' || fence.fp !== oldFp || raw === null)
+    return 'not-moved';
+  const record = JSON.stringify({
+    v: 1,
+    fp: newFp,
+    since: new Date().toISOString(),
+  });
+  const quoted = typeof JSON.parse(raw) === 'string';
+  return (await store.compareAndSet(
+    FENCE_KEY,
+    raw,
+    quoted ? JSON.stringify(record) : record,
+  ))
+    ? 'moved'
+    : 'not-moved';
 }
 
 // iv(12 bytes):ciphertext:authTag(16 bytes), all hex, as written by EncryptionService.
@@ -155,7 +223,11 @@ export async function rotateEncryptedValues(
   };
   const pending: { key: string; raw: string; next: string }[] = [];
 
-  for (const key of await store.getAllKeys()) {
+  const allKeys = await store.getAllKeys();
+  const oldFp = fingerprintOfSecret(oldSecret);
+  const newFp = fingerprintOfSecret(newSecret);
+  if (!opts.dryRun) await checkFenceBeforeApply(store, allKeys, oldFp, newFp);
+  for (const key of allKeys) {
     // A component-sealed document is under its component's own key, never SECRET_KEY: rotation leaves it as stored
     // (reported as skipped) instead of counting it unreadable, which would abort the run or need --skip-unreadable.
     if (classify(key) === 'component-sealed') {
@@ -211,6 +283,18 @@ export async function rotateEncryptedValues(
     } catch {
       result.writeErrors.push(key);
     }
+  }
+  // Only a complete run moves the fence: a re-run finishes the rest first.
+  result.fence =
+    result.conflicts.length === 0 && result.writeErrors.length === 0
+      ? await moveFence(store, oldFp, newFp)
+      : 'not-moved';
+  if (
+    result.fence === 'not-moved' &&
+    result.conflicts.length === 0 &&
+    result.writeErrors.length === 0
+  ) {
+    result.conflicts.push(FENCE_KEY);
   }
   return result;
 }
