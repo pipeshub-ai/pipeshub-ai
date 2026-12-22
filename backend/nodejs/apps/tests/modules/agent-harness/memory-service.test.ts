@@ -986,6 +986,23 @@ describe('P7.3 memory service (SV)', () => {
         expect(logged.some((l) => l.meta['decision'] === 'rejected')).to.equal(false);
       });
 
+      it('a reject that loses to an accept takes back only its own mark: a delete of the fact since stays buried', async () => {
+        const july = await waiting();
+        const again = await seed({ ownerId: 'alice', content: 'Starts in July.' });
+        const remove = store.delete.bind(store);
+        store.delete = async (orgId, id, expected) => {
+          store.delete = remove;
+          await service.reviewOwn(viewerOf('alice'), july.memoryId, 'accepted');
+          // After keeping it, the person deletes the same fact from another memory.
+          await service.deleteOwn(viewerOf('alice'), again.memoryId);
+          return remove(orgId, id, expected);
+        };
+        expect(await refusal(service.reviewOwn(viewerOf('alice'), july.memoryId, 'rejected'))).to.equal('MEMORY_NOT_REVIEWABLE');
+        expect((await store.get(ORG, july.memoryId))?.status).to.equal('accepted');
+        const tombstoneId = tombstoneIdOf(july)!;
+        expect(await store.buried(ORG, [tombstoneId])).to.deep.equal(new Set([tombstoneId]));
+      });
+
       it('a reject whose last delete loses to an accept leaves the accepted fact unburied', async () => {
         const july = await waiting();
         const remove = store.delete.bind(store);
@@ -1089,10 +1106,25 @@ describe('P7.3 memory service (SV)', () => {
         expect(await headOf(june)).to.equal(july.memoryId);
         await accept(june, july.memoryId);
         expect(await current()).to.deep.equal([june.memoryId]);
-        expect((await service.listOwn(alice)).map((m) => m.memoryId)).to.deep.equal([june.memoryId]);
-        // Another tab still shows the old one waiting.
+        expect((await service.listOwn(alice)).map((m) => m.memoryId)).to.deep.equal([june.memoryId]);        // Another tab still shows the old one waiting.
         expect(await refusal(accept(july))).to.equal('MEMORY_NOT_REVIEWABLE');
         expect(await current()).to.deep.equal([june.memoryId]);
+      });
+
+      it('a hold that read an older version never overwrites a hold written since, naming a newer one', async () => {
+        const july = await seed({ ownerId: 'alice', status: 'proposed', content: 'Starts in July.' });
+        const june = await seed({ ownerId: 'alice', status: 'proposed', replaces: july.memoryId, content: 'Starts in June.' });
+        const update = store.update.bind(store);
+        store.update = async (orgId, id, change, expected) => {
+          if (id === june.memoryId && change.settleReason === 'target_changed') {
+            store.update = update;
+            // Another request held it first, naming the version current by then.
+            await update(ORG, june.memoryId, { settleReason: 'target_changed', currentHead: 'mem_newer', updatedAt: 8 });
+          }
+          return update(orgId, id, change, expected);
+        };
+        expect(await refusal(accept(june))).to.equal('MEMORY_CHANGED');
+        expect(await headOf(june)).to.equal('mem_newer');
       });
 
       it('itself a correction: the correction replaces the memory it gave back, and accepting it later waits', async () => {

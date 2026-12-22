@@ -333,6 +333,33 @@ export class PgMemoryStore implements MemoryStore, MemoryEraser {
     );
   }
 
+  withdrawBury(
+    orgId: string,
+    tombstoneId: string,
+    memoryId: string,
+  ): Promise<void> {
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      REASON,
+      { write: true },
+      async (k) => {
+        const { rows } = await k.query<{ memory_ids: string[] }>(
+          `/* pipeshub:harness.memory_tombstones_withdraw */ UPDATE harness.memory_tombstones
+            SET memory_ids = array_remove(memory_ids, $3)
+            WHERE org_id = $1 AND tombstone_id = $2 RETURNING memory_ids`,
+          [orgId, tombstoneId, memoryId],
+        );
+        if (rows[0]?.memory_ids.length !== 0) return;
+        await k.query(
+          `/* pipeshub:harness.memory_tombstones_lift_empty */ DELETE FROM harness.memory_tombstones
+            WHERE org_id = $1 AND tombstone_id = $2 AND cardinality(memory_ids) = 0`,
+          [orgId, tombstoneId],
+        );
+      },
+    );
+  }
+
   eraseSession(orgId: string, sessionId: string): Promise<number> {
     return this.eraseWithHistory(
       orgId,

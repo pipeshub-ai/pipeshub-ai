@@ -887,7 +887,8 @@ export class MemoryService {
         label,
         updatedAt: now,
       },
-      correction.status,
+      // Only over the review state it read: a hold written since names a newer version than this one may.
+      { status: correction.status, current: true, held: heldOf(correction) },
     );
   }
 
@@ -1345,7 +1346,7 @@ export class MemoryService {
       if (entry === null) return null;
       if (!owns(entry)) throw memoryNotFound();
       if (statuses?.includes(entry.status) === false) {
-        if (attempt > 0) await this.unbury(entry);
+        if (attempt > 0) await this.withdrawBury(entry);
         throw memoryNotReviewable();
       }
       await this.bury(entry);
@@ -1359,9 +1360,16 @@ export class MemoryService {
     const last =
       statuses === undefined ? null : await this.store.get(orgId, memoryId);
     if (last !== null && statuses?.includes(last.status) === false) {
-      await this.unbury(last);
+      await this.withdrawBury(last);
     }
     throw memoryNotReviewable();
+  }
+
+  /** Takes back this memory's mark from a delete that lost to its acceptance; other deletes of the fact stay buried. */
+  private async withdrawBury(entry: MemoryEntry): Promise<void> {
+    const tombstoneId = tombstoneIdOf(entry);
+    if (tombstoneId === null) return;
+    await this.store.withdrawBury(entry.orgId, tombstoneId, entry.memoryId);
   }
 
   /** Lifts the tombstone of a memory that is kept; deleted meanwhile, it is buried again. */

@@ -419,6 +419,22 @@ export function describeMemoryStoreContract(
       expect(await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).to.deep.equal(new Set());
     });
 
+    it('ADR-MEM-04: withdrawing a delete that did not happen drops its memory, and lifts only a tombstone left naming none', async () => {
+      const first = memoryFixture({ memoryId: 'mem-first', scope: 'user', content: 'Works at Initech.' });
+      const tombstone = tombstoneFor(first, 5_000)!;
+      const isBuried = async () => (await store.buried(MEMORY_ORG, [tombstone.tombstoneId])).size === 1;
+      await store.bury(tombstone);
+      await store.bury({ ...tombstone, memoryIds: ['mem-later'], buriedAt: 9_000 });
+      await store.withdrawBury(MEMORY_ORG, tombstone.tombstoneId, 'mem-first');
+      expect(await isBuried(), 'another delete of the fact').to.equal(true);
+      await store.withdrawBury(MEMORY_ORG, tombstone.tombstoneId, 'mem-unrelated');
+      await store.withdrawBury(MEMORY_OTHER_ORG, tombstone.tombstoneId, 'mem-later');
+      expect(await isBuried(), 'another org, or a memory it does not name').to.equal(true);
+      await store.withdrawBury(MEMORY_ORG, tombstone.tombstoneId, 'mem-later');
+      expect(await isBuried(), 'no delete left').to.equal(false);
+      await store.withdrawBury(MEMORY_ORG, 'not-buried', 'mem-first');
+    });
+
     it('ADR-MEM-03 D4: a tombstone goes with its person, its conversation and its org', async () => {
       const bury = async (overrides: Partial<MemoryEntry>, orgId = MEMORY_ORG): Promise<string> => {
         const tombstone = tombstoneFor(memoryFixture({ orgId, content: `fact ${Math.random()}`, ...overrides }), 1)!;

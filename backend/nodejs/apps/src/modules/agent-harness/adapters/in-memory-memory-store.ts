@@ -72,6 +72,19 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
     this.tombstones.delete(id);
   }
 
+  async withdrawBury(
+    orgId: string,
+    tombstoneId: string,
+    memoryId: string,
+  ): Promise<void> {
+    const id = key(orgId, tombstoneId);
+    const tombstone = this.tombstones.get(id);
+    if (tombstone === undefined) return;
+    const memoryIds = tombstone.memoryIds.filter((m) => m !== memoryId);
+    if (memoryIds.length === 0) this.tombstones.delete(id);
+    else this.tombstones.set(id, { ...tombstone, memoryIds });
+  }
+
   private eraseTombstones(matches: (t: MemoryTombstone) => boolean): void {
     for (const [id, tombstone] of this.tombstones) {
       if (matches(tombstone)) this.tombstones.delete(id);

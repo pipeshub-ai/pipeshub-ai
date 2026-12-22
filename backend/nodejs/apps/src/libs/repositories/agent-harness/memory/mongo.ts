@@ -226,6 +226,20 @@ export class MongoMemoryStore implements MemoryStore, MemoryEraser {
     });
   }
 
+  async withdrawBury(
+    orgId: string,
+    tombstoneId: string,
+    memoryId: string,
+  ): Promise<void> {
+    const _id = documentId(orgId, tombstoneId);
+    await AgentMemoryTombstoneModel.updateOne(
+      { _id },
+      { $pull: { memoryIds: memoryId } },
+    );
+    // Checked in the delete: a bury landing in between adds its memory, and the tombstone stays.
+    await AgentMemoryTombstoneModel.deleteOne({ _id, memoryIds: { $size: 0 } });
+  }
+
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
     await AgentMemoryTombstoneModel.deleteMany({ orgId, sessionId });
     return this.eraseWithHistory(orgId, { orgId, sessionId });

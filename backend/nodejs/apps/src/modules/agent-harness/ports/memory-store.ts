@@ -136,6 +136,15 @@ export interface MemoryStore {
     tombstoneId: string,
     keep?: { buriedBy: string },
   ): Promise<void>;
+  /**
+   * Takes back the mark a delete of `memoryId` left when the delete did not happen: drops it from `memoryIds`, and
+   * lifts the tombstone only once it names no memory, so the other deletions of the same fact stay buried.
+   */
+  withdrawBury(
+    orgId: string,
+    tombstoneId: string,
+    memoryId: string,
+  ): Promise<void>;
 }
 
 /**
