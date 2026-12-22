@@ -63896,7 +63896,8 @@ paths:
             and was stopped ("This search took too long, so it was stopped and
             no results are shown. ..."): try again, or narrow it with filters.
             Also returned when the embedding model's provider is limiting
-            requests: try again later.
+            requests: try again later. Also returned when that provider refused
+            the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.
@@ -64107,6 +64108,7 @@ paths:
             also carries `accessNotices` with the code `check_unavailable`, and no results are shown.
 
             Also returned when the embedding model's provider is limiting requests: try again later.
+            Also returned when that provider refused the request: the message says what to check.
           headers:
             Retry-After:
               description: Seconds to wait before trying again. 60 when the embedding model's provider is limiting requests; other 503s may also carry it.

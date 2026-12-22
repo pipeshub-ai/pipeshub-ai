@@ -25,7 +25,7 @@ flowchart LR
 | File | What it does |
 | --- | --- |
 | `error.middleware.ts` | `ErrorMiddleware.handleError()`: maps the error, writes `http.request.error`, answers or closes the connection |
-| `access-log.middleware.ts` | `accessLog()`, `routeTemplate`, `routeParams`, `markRequestError` |
+| `access-log.middleware.ts` | `accessLog()`, `matchedBaseUrl`, `routeTemplate`, `routeParams`, `markRequestError` |
 | `safe-path-params.middleware.ts` | `guardPathParams`, `bindPathLogFields`, `INVALID_PATH_SEGMENT_MESSAGE` |
 | `validation.middleware.ts` | `ValidationMiddleware.validate(schema, options)`: array guard, then the zod parse |
 | `request.context.ts` | `requestContextMiddleware`: sanitises `X-Request-ID` and binds it for the request |
