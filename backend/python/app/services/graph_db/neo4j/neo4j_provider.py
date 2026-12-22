@@ -24160,7 +24160,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             )
         else:
             granted = "[c IN kh_all | c.id]" if with_ids else "[]"
-        rows = await self.client.execute_query(
+        rows = await self._kh_query(
             f"""{self._kh_v3_connector_grants_cypher()}
             OPTIONAL MATCH (app:App {{id: $connector_id}})
             WITH kh_all, app, (app IS NOT NULL
@@ -24180,7 +24180,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             parameters={
                 "user_key": user_key, "connector_id": connector_id, "org_id": org_id, "only_group": only_group,
             },
-            txn_id=transaction, plain=True,
+            txn_id=transaction,
         )
         row = (rows or [{}])[0]
         granted = list(dict.fromkeys(g for g in (row.get("granted") or []) if g))
