@@ -306,8 +306,8 @@ const ACTIONS_WIDTH = '104px';
 /** Phones keep only the 40px menu button (Open in the menu previews), plus go-to-parent on search results. */
 const actionsWidth = (isMobile: boolean, hasGoToParent: boolean): string =>
   !isMobile ? ACTIONS_WIDTH : hasGoToParent ? '88px' : '56px';
-/** Width of the slim table scrollbar (`[data-table-scroll-area]` in globals.css), kept beside the rows. */
-const KB_SCROLLBAR_GUTTER = 8;
+/** Width of the slim table scrollbar (`--table-scrollbar` in globals.css; 0 on touch screens), kept beside the rows. */
+const KB_SCROLLBAR_GUTTER = 'var(--table-scrollbar)';
 /** Size and date values stay on one line; a column narrower than its value ends in an ellipsis. */
 const ONE_LINE: React.CSSProperties = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 };
 
@@ -1280,7 +1280,7 @@ export function KbListView({
         ref={rowsRef}
         role="rowgroup"
         // The slim table scrollbar shows where you are in a long list; its room is kept even when it is not needed
-        data-table-scroll-area
+        data-table-scroll-area="list"
         style={{ position: 'relative', flex: 1, minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable' }}
         onScroll={(e) => {
           const stuck = e.currentTarget.scrollTop > 0;

@@ -391,7 +391,7 @@ export function EntityDataTable<T>({
       direction="column"
       data-testid="entity-data-table"
       // The slim table scrollbar shows where you are in a long list
-      data-table-scroll-area
+      data-table-scroll-area="list"
       style={{ flex: 1, minHeight: 0, overflowX: 'auto', overflowY: 'auto' }}
       onScroll={(e) => {
         const stuck = e.currentTarget.scrollTop > 0;
