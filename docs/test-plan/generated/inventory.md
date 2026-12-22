@@ -2108,6 +2108,7 @@ Globs in the component map that match nothing. A test glob here names a planned 
 - `backend/python/tests/unit/harness/sandbox_broker/test_remote_docker_contract.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/sandbox_broker/test_sec_iso_escape_docker.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/sandbox_broker/test_sec_iso_exhaustion_docker.py` integration-docker `docker`
+- `backend/python/tests/unit/harness/sandbox_broker/test_warm_sweep_log_level.py` unit
 - `backend/python/tests/unit/harness/sandbox_broker/test_workspace_fs_docker.py` integration-docker `docker`
 - `backend/python/tests/unit/harness/sandbox_broker/test_wp14_workspace_quota.py` unit
 - `backend/python/tests/unit/harness/security/test_sec_a_sandbox_egress.py` unit
