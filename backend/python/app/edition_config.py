@@ -89,6 +89,7 @@ from app.connectors.api.connector_resolvers import (
     oauth_create_extra_fields,
     prepare_oauth_app_delete,  # noqa: F401  (re-exported for the router)
     resolve_config_service,
+    resolve_job_config_service,  # noqa: F401  (re-exported for the router)
     resolve_oauth_config,
     resolve_oauth_configs,
     resolve_shared_oauth_config_for_flow,

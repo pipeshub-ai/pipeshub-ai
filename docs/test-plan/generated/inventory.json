@@ -2,13 +2,13 @@
  "generatedBy": "scripts/harness_test_inventory.py",
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
- "claimedTestFiles": 4622,
- "claimedTests": 50694,
+ "claimedTestFiles": 4624,
+ "claimedTests": 50699,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
   "contract": 152,
-  "deployment": 87,
+  "deployment": 88,
   "e2e-browser": 105,
   "e2e-client": 1,
   "fault": 23,
@@ -18,7 +18,7 @@
   "live": 6,
   "perf": 3,
   "replay": 17,
-  "unit": 3842
+  "unit": 3843
  },
  "components": [
   {
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21031,
+   "tests": 21032,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20851
    },
    "markers": {
     "ai_agents": 6,
@@ -23149,7 +23149,7 @@
      "path": "backend/python/tests/unit/api/routes/test_extraction_routes.py",
      "level": "unit",
      "markers": [],
-     "tests": 38
+     "tests": 39
     },
     {
      "path": "backend/python/tests/unit/api/routes/test_filters_no_echo.py",
@@ -28897,15 +28897,15 @@
    "id": "FEA",
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
-   "files": 403,
-   "tests": 3020,
+   "files": 404,
+   "tests": 3024,
    "filesByLevel": {
     "e2e-browser": 16,
-    "unit": 387
+    "unit": 388
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2964
+    "unit": 2968
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -29129,6 +29129,12 @@
      "level": "unit",
      "markers": [],
      "tests": 6
+    },
+    {
+     "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-actions.test.tsx",
+     "level": "unit",
+     "markers": [],
+     "tests": 4
     },
     {
      "path": "frontend/app/(main)/agents/agent-builder/components/__tests__/agent-core-node-mcp.test.tsx",
@@ -31338,11 +31344,11 @@
    "id": "DEP",
    "name": "Deployment, migrations and upgrade",
    "status": "built",
-   "files": 156,
+   "files": 157,
    "tests": 585,
    "filesByLevel": {
     "cohesion": 17,
-    "deployment": 87,
+    "deployment": 88,
     "e2e-browser": 5,
     "fault": 13,
     "gate-slow": 1,
@@ -31927,6 +31933,12 @@
     },
     {
      "path": "deployment/docker-compose/tests/store_auth_test.sh",
+     "level": "deployment",
+     "markers": [],
+     "tests": null
+    },
+    {
+     "path": "deployment/docker-compose/tests/updater_test.sh",
      "level": "deployment",
      "markers": [],
      "tests": null

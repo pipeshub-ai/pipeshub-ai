@@ -127,6 +127,14 @@ def merge_permission(permissions: dict[tuple[str, str], Permission], permission:
         permissions[key] = permission
 
 
+class GrantsUnknown(RuntimeError):
+    """What a part grants is unknown because a read it depends on failed earlier in the run (a site's groups, a
+    group's members, the user listing), where that failure was recorded with its own class. Declared ``unavailable``
+    so this consequence never turns a SharePoint refusal into our own failure."""
+
+    log_error_class = "unavailable"
+
+
 class SharePointPermissionsMixin:
     """The permission-reading half of ``SharePointConnector``."""
 
@@ -169,7 +177,7 @@ class SharePointPermissionsMixin:
         """Raises while no disabled set is known: a member list filtered by an incomplete set could include an
         account the tenant has disabled, so what it grants is unknown and the caller keeps what is stored."""
         if self._disabled_set_unknown:
-            raise RuntimeError("the disabled accounts are not known yet; no group member list is read")
+            raise GrantsUnknown("the disabled accounts are not known yet; no group member list is read")
 
     async def _fetch_graph_group_members(self, group_id: str, *, is_owner: bool = False) -> list[dict]:
         """The enabled user accounts of an Entra group (through nested groups), or of its owners.
@@ -239,6 +247,7 @@ class SharePointPermissionsMixin:
             return await self._convert_to_permissions(graph_permissions, site_id=site_id)
         except Exception as e:
             self.logger.warning(f"Could not read the permissions of item {item_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_list_permissions(self, site_id: str, list_id: str) -> list[Permission]:
@@ -434,9 +443,9 @@ class SharePointPermissionsMixin:
         if group_id is None or not site_id:
             return []
         if site_id not in self._site_groups_read:
-            raise RuntimeError(f"the SharePoint groups of site {site_id} were not read in this run")
+            raise GrantsUnknown(f"the SharePoint groups of site {site_id} were not read in this run")
         if str(group_id) in self._unreadable_site_groups.get(site_id, set()):
-            raise RuntimeError(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
+            raise GrantsUnknown(f"the members of SharePoint group {group_id} on site {site_id} could not be read")
         permissions = [Permission(
             external_id=f"{site_id}-{group_id}",
             email=None,
@@ -582,6 +591,7 @@ class SharePointPermissionsMixin:
                 f"Could not read unique permissions of {list_url}; new content is saved without inheritance "
                 f"and stored content keeps its access for this run: {e}"
             )
+            self._note_unreadable(e)
             return None
 
     async def _get_drive_sharepoint_ids(self, drive_id: str) -> object:
@@ -594,6 +604,7 @@ class SharePointPermissionsMixin:
             return getattr(drive, 'share_point_ids', None)
         except Exception as e:
             self.logger.warning(f"Could not read the SharePoint ids of drive {drive_id}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _get_library_scope(self, drive_id: str, drive: object = None) -> ListPermissionScope | None:
@@ -642,6 +653,11 @@ class SharePointPermissionsMixin:
         self._site_pages_scopes[site_id] = scope
         return scope
 
+    def _note_unreadable(self, error: BaseException) -> None:
+        """The callers skip the part as "unreadable": the run's class comes from what actually failed (the stored
+        users behind ``source_accounts`` are ours, a SharePoint refusal is the source's)."""
+        self._health.note(error)
+
     async def _get_role_assignment_grants(self, role_assignments_url: str, site_id: str) -> list[Permission] | None:
         """Grants from a SharePoint role assignments collection, or None when it, or the members of a
         group it names, can't be read."""
@@ -652,6 +668,7 @@ class SharePointPermissionsMixin:
             return await self._role_assignments_to_permissions(assignments, site_id)
         except Exception as e:
             self.logger.warning(f"Could not read role assignments {role_assignments_url}: {e}")
+            self._note_unreadable(e)
             return None
 
     async def _role_assignments_to_permissions(self, assignments: list[dict], site_id: str) -> list[Permission]:
@@ -764,7 +781,7 @@ class SharePointPermissionsMixin:
                 sharepoint_groups_with_members.extend(await self._site_groups_with_members(site))
             except Exception as site_error:
                 self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
-                                     sanitize_azure_error(site_error))
+                                     sanitize_azure_error(site_error), cause=site_error)
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
@@ -806,7 +823,7 @@ class SharePointPermissionsMixin:
                 members = await self._site_group_member_users(site_id, str(group_id), principals)
             except Exception as member_error:
                 self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
-                                     sanitize_azure_error(member_error))
+                                     sanitize_azure_error(member_error), cause=member_error)
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
                 continue
             out.append((user_group, members))

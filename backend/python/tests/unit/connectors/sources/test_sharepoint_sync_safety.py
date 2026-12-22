@@ -3,6 +3,7 @@ removal of what a complete listing lacks, the memory of known containers, and Sh
 retry rather than pass a failure off as an empty answer."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from azure.core.exceptions import ClientAuthenticationError
+from msgraph.generated.models.o_data_errors.o_data_error import ODataError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -35,6 +37,19 @@ from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SyncHealth,
 )
 from app.models.entities import AppUser
+from app.models.permission import PermissionType
+from app.services.notification.types import NotificationOutcome
+from app.utils.error_class import classify_error, level_for
+
+
+class _Refused(Exception):
+    log_error_class = "forbidden"
+
+
+def _graph_error(status: int) -> ODataError:
+    error = ODataError()
+    error.response_status_code = status
+    return error
 
 
 class TestSyncHealth:
@@ -59,6 +74,109 @@ class TestSyncHealth:
             health.skipped(f"part {n}", "x")
 
         assert health.summary(limit=2) == "part 0: x; part 1: x; and 5 more"
+
+    @pytest.mark.parametrize(("skipped", "error_class"), [
+        ([("unreadable", True)], "unavailable"),                  # a failed read of the source, logged where it failed
+        ([("3 not removed", False)], "internal"),                 # a reason as text is ours unless the source's
+        ([(_graph_error(403), False)], "forbidden"),              # Graph's own refusal, status on response_status_code
+        ([(_graph_error(429), False)], "rate_limited"),
+        ([(_Refused("403"), False)], "forbidden"),                # a class the exception declares
+        ([(_Refused("403"), False), (RuntimeError("bug"), False)], "internal"),  # ours outranks the source's
+        ([(RuntimeError("bug"), False), (_graph_error(403), False)], "internal"),
+    ])
+    def test_the_run_fails_with_the_class_of_what_it_skipped(self, skipped: list, error_class: str) -> None:
+        self._assert_run_class(skipped, error_class)
+
+    def test_a_sanitized_reason_takes_the_class_of_the_error_behind_it(self) -> None:
+        health = SyncHealth()
+        health.skipped("SharePoint groups of site HR", "Forbidden (sanitized)", cause=_graph_error(403))
+
+        assert health.error_class == "forbidden" and health.problems == ["SharePoint groups of site HR: Forbidden (sanitized)"]
+
+    @pytest.mark.parametrize(("behind", "error_class"), [
+        (RuntimeError("stored users unreadable"), "internal"),  # the store behind source_accounts: ours
+        (_graph_error(403), "forbidden"),                       # SharePoint's own refusal keeps its class
+    ])
+    async def test_an_unreadable_permission_read_takes_the_class_of_what_failed(self, behind, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+
+        async def pages(_url: str, follow_next: bool = False) -> AsyncIterator[dict]:
+            raise behind
+            yield {}
+
+        connector._sharepoint_rest_pages = pages
+        assert await connector._get_role_assignment_grants("https://contoso/_api/web/roleassignments", "site") is None
+        connector._health.skipped("permissions of site HR", "unreadable", source=True)
+
+        assert connector._health.error_class == error_class
+
+    @pytest.mark.parametrize(("status", "error_class"), [(403, "forbidden"), (429, "rate_limited"), (500, "upstream_5xx")])
+    async def test_a_sharepoint_rest_refusal_behind_an_unreadable_read_stays_the_sources(self, status, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector._get_sharepoint_access_token = AsyncMock(return_value="token")
+        answer = httpx.Response(status, request=httpx.Request("GET", "https://contoso.sharepoint.com/_api/web"))
+        http_client = SimpleNamespace(get=AsyncMock(return_value=answer))
+
+        with pytest.raises(RuntimeError) as raised:
+            await connector._sharepoint_rest_get(http_client, "https://contoso.sharepoint.com/_api/web", "contoso.sharepoint.com")
+        connector._note_unreadable(raised.value)
+
+        assert connector._health.error_class == error_class
+
+    async def test_a_group_whose_members_were_refused_does_not_make_its_grants_our_failure(self) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector._health.skipped("members of SharePoint group Owners on site s", "Forbidden", cause=_graph_error(403))
+        connector._site_groups_read, connector._unreadable_site_groups = {"s"}, {"s": {"3"}}
+
+        with pytest.raises(RuntimeError) as raised:
+            connector._site_group_permissions("s", 3, PermissionType.READ)
+        connector._note_unreadable(raised.value)
+
+        assert connector._health.error_class == "forbidden"
+
+    @pytest.mark.parametrize("read", [
+        lambda c: c._list_site_drives("site"),
+        lambda c: c._list_site_pages("site"),
+        lambda c: c._drive_root_id("drive"),
+        lambda c: c._get_drive_sharepoint_ids("drive"),
+    ])
+    @pytest.mark.parametrize(("behind", "error_class"), [(TypeError("bug"), "internal"), (_graph_error(403), "forbidden")])
+    async def test_a_listing_read_as_none_takes_the_class_of_what_failed(self, read, behind, error_class) -> None:
+        connector = _permission_connector([])
+        connector._health, connector._drive_roots, connector.site_cache = SyncHealth(), {}, {}
+        connector.client = MagicMock()
+        connector.client.drives.by_drive_id.return_value.get = AsyncMock(side_effect=behind)
+        connector._graph_read = AsyncMock(side_effect=behind)
+
+        assert await read(connector) is None
+        connector._health.skipped("part", "unreadable", source=True)
+
+        assert connector._health.error_class == error_class
+
+    async def test_an_unreadable_item_permission_read_takes_the_class_of_what_failed(self) -> None:
+        connector = _permission_connector([])
+        connector._health = SyncHealth()
+        connector.msgraph_client = SimpleNamespace(get_file_permission=AsyncMock(return_value=[]))
+        connector._convert_to_permissions = AsyncMock(side_effect=RuntimeError("stored users unreadable"))
+
+        assert await connector._get_item_permissions("site", "drive", "item") is None
+
+        assert connector._health.error_class == "internal"
+
+    def _assert_run_class(self, skipped: list, error_class: str) -> None:
+        health = SyncHealth()
+        for n, (error, source) in enumerate(skipped):
+            health.skipped(f"part {n}", error, source=source)
+
+        with pytest.raises(SharePointSyncIncomplete) as raised:
+            health.raise_if_incomplete()
+
+        assert classify_error(raised.value) == error_class
+        # sync_run.end: an alert only for our own failure.
+        assert (level_for(error_class) == logging.ERROR) == (error_class == "internal")
 
 
 class TestEveryoneGroups:
@@ -321,6 +439,7 @@ def _permission_connector(permissions: object) -> object:
     connector.logger = MagicMock()
     connector.created_by = "admin"
     connector.notify = AsyncMock()
+    connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
     stored: dict = {}
 
     async def read(key: str) -> dict:
@@ -353,15 +472,50 @@ class TestMissingGraphPermission:
         await connector._report_missing_graph_permission()
         await connector._report_missing_graph_permission()
 
-        connector.notify.assert_awaited_once()
-        assert "Sites.FullControl.All" in connector.notify.await_args.kwargs["title"]
+        connector.notify_and_wait.assert_awaited_once()
+        assert "Sites.FullControl.All" in connector.notify_and_wait.await_args.kwargs["title"]
+        # The tenant's setup, told to its admin: a WARNING, never an alert.
+        connector.logger.warning.assert_called_once()
+        connector.logger.error.assert_not_called()
+
+    async def test_a_notice_that_did_not_go_out_is_sent_by_the_next_run(self) -> None:
+        from app.connectors.sources.microsoft.sharepoint_online.connector import (
+            GRAPH_PERMISSION_SYNC_POINT_KEY,
+        )
+
+        connector = _permission_connector(_GraphError(403))
+        del connector.notify, connector.notify_and_wait  # the real notification path, down to the broker
+        publish = AsyncMock(side_effect=[False, True, True])  # the broker refuses the first publication
+        connector._notification_service = SimpleNamespace(publish_notification=publish)
+        connector._notification_cache = {}
+        connector.connector_name, connector.connector_id, connector.scope = "SharePoint Online", "c-1", "team"
+        connector.last_synced_by, connector.data_entities_processor = None, SimpleNamespace(org_id="org-1")
+        connector.created_by = "admin"
+
+        await connector._report_missing_graph_permission()
+        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {}
+        await connector._report_missing_graph_permission()
+        await connector._report_missing_graph_permission()
+
+        assert publish.await_count == 2  # sent by the second run, then told once
+        assert await connector.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) == {"missing": True}
+
+    async def test_a_store_failure_behind_an_untrusted_user_listing_is_ours(self) -> None:
+        connector = _permission_connector(_GraphError(403))
+        connector._health = SyncHealth()
+        connector.connector_id = "c-1"
+        connector.data_entities_processor = SimpleNamespace(get_app_user_links=AsyncMock(side_effect=RuntimeError("bug")))
+
+        assert await connector._withdraw_unlisted_app_users([MagicMock()]) is False
+
+        assert connector._health.error_class == "internal"
 
     async def test_an_unclear_answer_tells_nobody(self) -> None:
         connector = _permission_connector(_GraphError(429))
 
         await connector._report_missing_graph_permission()
 
-        connector.notify.assert_not_awaited()
+        connector.notify_and_wait.assert_not_awaited()
 
 
 class TestTokenFailure:

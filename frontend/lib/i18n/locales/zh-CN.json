@@ -7189,7 +7189,7 @@
     "systemPromptLabel": "系统提示词",
     "startMessageLabel": "起始消息",
     "modelSection": "模型",
-    "toolsetsSection": "工具集",
+    "toolsetsSection": "操作",
     "mcpServersSection": "MCP 服务器",
     "skillsSection": "技能",
     "noSkillsAvailable": "没有可用的技能",
@@ -11760,6 +11760,15 @@
     "copy": "复制",
     "copied": "已复制",
     "otherInstalls": "通过其他方式安装（例如 Helm）？请按照发行说明中的升级步骤操作。",
-    "dismiss": "关闭"
+    "dismiss": "关闭",
+    "upgradeNow": "立即升级",
+    "confirmUpgrade": "升级期间 PipesHub 会重启，几分钟内无法使用。",
+    "confirm": "升级到 {{latest}}",
+    "cancel": "取消",
+    "requested": "已请求升级到 {{latest}}。正在等待服务器上的升级助手…",
+    "upgrading": "正在升级到 {{latest}}。PipesHub 将在几分钟内重启，此页面会自动重新连接。",
+    "upgradeFailed": "升级到 {{latest}} 失败，且未回滚任何内容。回退之前，请先阅读安装文件夹中的 .pipeshub-upgrade.log：其中记录了之前运行的版本和出错原因。",
+    "upgradeRefused": "服务器上的升级助手拒绝了升级到 {{latest}}。",
+    "requestFailed": "无法请求升级。请重试，或改为运行升级命令。"
   }
 }
