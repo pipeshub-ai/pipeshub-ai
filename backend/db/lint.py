@@ -650,9 +650,9 @@ SUPERUSER_SETTINGS = frozenset("""
     track_functions track_io_timing track_wal_io_timing update_process_title wal_compression wal_consistency_checking wal_init_zero wal_recycle
     zero_damaged_pages""".split())
 _SUPERUSER_PREFIXES = ("auto_explain.", "pg_stat_statements.")      # the settings of these libraries are superuser-only too
-_NO_COMMENTS = re.compile(r"--[^\n]*|/\*.*?\*/", re.S)
 # rule: (pattern, message). Statement rules match the start of a statement (top level, or inside a DO or routine body); the others match
-# anywhere in it, bodies included (a function's body runs through the pooler). Quoted strings and comments are never searched.
+# anywhere in it (a function's body runs through the pooler, so each of its statements is checked as well). Comments, string data and
+# dollar-quoted strings that are not a DO or routine body are never searched; quoted identifiers are read as names.
 _PORTABLE_STATEMENT = {
     "portable-alter-system": (r"ALTER SYSTEM\b", "ALTER SYSTEM (managed services set server parameters through their own API)"),
     "portable-load": (r"LOAD\b", "LOAD of a library (superuser-only)"),
@@ -674,22 +674,67 @@ _PORTABLE_ANYWHERE = {
 }
 
 
+def _portable_text(stmt: str, *, values: bool) -> str:
+    """``stmt`` as the portable rules read it: comments dropped, each quoted string ``''`` (with ``values``, a string that is one word,
+    such as ``'0'`` or ``'lock_timeout'``, keeps its text: a setting's name or value, never a statement), each dollar-quoted string ``$$``
+    (a DO or routine body is read as statements of its own, see _portable_units), quoted identifiers unquoted, whitespace one space."""
+    out, i, n = [], 0, len(stmt)
+    while i < n:
+        c = stmt[i]
+        if stmt.startswith("--", i):
+            i = n if (j := stmt.find("\n", i)) < 0 else j
+        elif stmt.startswith("/*", i):
+            i = n if (j := stmt.find("*/", i + 2)) < 0 else j + 2
+            out.append(" ")
+        elif c == "'":
+            j = _string_end(stmt, i)
+            out.append(stmt[i:j] if values and re.fullmatch(r"'[\w.]*'", stmt[i:j]) else "''")
+            i = j
+        elif c == '"':
+            j = stmt.find('"', i + 1)
+            while j >= 0 and stmt[j + 1:j + 2] == '"':
+                j = stmt.find('"', j + 2)
+            out.append(stmt[i + 1:j if j >= 0 else n].replace('""', '"'))
+            i = n if j < 0 else j + 1
+        elif c == "$" and (m := _DOLLAR.match(stmt, i)):
+            i = n if (j := stmt.find(m.group(0), m.end())) < 0 else j + len(m.group(0))
+            out.append("$$")
+        else:
+            out.append(c)
+            i += 1
+    return re.sub(r"\s+", " ", "".join(out)).strip()
+
+
+def _portable_units(stmt: str) -> list[str]:
+    """The statement and, nested, every statement of its DO or routine body. A body that cannot be read exactly (_code_body) is read
+    as statements from every dollar-quoted string of the statement, and so are the strings of a dynamic EXECUTE: nothing they may run
+    goes unchecked."""
+    is_code, body = _code_body(stmt)
+    masked, dollars = _mask(stmt)
+    if not is_code and re.search(r"\bEXECUTE\b(?!\s+ON\b)", masked, re.I):       # dynamic SQL: the strings it is given may run
+        texts = dollars + [s[1:-1].replace("''", "'") for s in re.findall(r"'(?:[^']|'')*'", _strip_bodies(stmt))]
+        return [stmt, *(u for x in texts for q in statements(x) for u in _portable_units(q))]
+    if not is_code:
+        return [stmt]
+    inner = _body_statements(body) if body else [q for b in dollars for q in _body_statements(b)]
+    return [stmt, *(u for q in inner for u in _portable_units(q))]
+
+
 def _portable_statement(raw: str) -> dict[str, str]:
     """{rule: message} for one top-level statement of a revision."""
-    code = _NO_COMMENTS.sub(" ", _strip_literals(raw))             # bodies kept: a DO or function runs what it says
-    named = _NO_COMMENTS.sub(" ", raw)                             # strings kept: set_config('<name>', ...)
-    is_code, body = _code_body(raw)
-    heads = [re.sub(r"\s+", " ", _strip_bodies(code)).strip()]
-    heads += [re.sub(r"\s+", " ", _NO_COMMENTS.sub(" ", _strip_literals(q))).strip() for q in (_body_statements(body) if is_code and body else [])]
+    units = _portable_units(raw)
+    heads = [_portable_text(u, values=False) for u in units]
+    valued = [_portable_text(u, values=True) for u in units]
     found = {rule: msg for rule, (rx, msg) in _PORTABLE_STATEMENT.items() if any(re.match(rx, h, re.I) for h in heads)}
-    found |= {rule: msg for rule, (rx, msg) in _PORTABLE_ANYWHERE.items() if re.search(rx, named if rule == "portable-timeout-off" else code, re.I)}
+    found |= {rule: msg for rule, (rx, msg) in _PORTABLE_ANYWHERE.items()
+              if any(re.search(rx, x, re.I) for x in (valued if rule == "portable-timeout-off" else heads))}
     for h in heads:
-        m = re.match(r"CREATE EXTENSION (IF NOT EXISTS )?\"?([\w-]+)\"?", h, re.I)
+        m = re.match(r"CREATE EXTENSION (IF NOT EXISTS )?([\w-]+)", h, re.I)
         if m and not (m.group(1) and m.group(2).lower() in REVISION_EXTENSIONS):
             found["portable-extension"] = (f"CREATE EXTENSION {m.group(2)}: only {', '.join(sorted(REVISION_EXTENSIONS))}, with IF NOT EXISTS "
                                            "(every managed service offers these; Cloud SQL and AlloyDB let only their administrator create one)")
-    names = [m.group(1) for m in re.finditer(r"\b(?:SET\s+(?:SESSION\s+|LOCAL\s+)?|RESET\s+)([a-z_][\w.]*)\s*(?:=|\bTO\b|;|$)", code, re.I | re.M)]
-    names += re.findall(r"\bset_config\s*\(\s*'([\w.]+)'", named, re.I)
+    names = [m.group(1) for v in valued for m in re.finditer(r"\b(?:SET (?:SESSION |LOCAL )?|RESET )([a-z_][\w.]*) ?(?:=|\bTO\b|$)", v, re.I)]
+    names += [n for v in valued for n in re.findall(r"\bset_config ?\( ?'([\w.]+)'", v, re.I)]
     if bad := sorted({n.lower() for n in names if n.lower() in SUPERUSER_SETTINGS or n.lower().startswith(_SUPERUSER_PREFIXES)}):
         found["portable-superuser-setting"] = f"sets superuser-only {', '.join(bad)}"
     return found

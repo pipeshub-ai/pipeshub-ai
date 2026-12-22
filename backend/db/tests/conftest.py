@@ -72,7 +72,8 @@ class Cluster:
 
 def managed_admin_problems(conn: psycopg.Connection, role: str) -> list[str]:
     """What makes ``role`` more than a managed service's administrator: an attribute no service gives, or a membership of a role
-    that is not one of PostgreSQL's predefined pg_* roles."""
+    that is not one of PostgreSQL's predefined pg_* roles. The ADMIN-only grant (no INHERIT, no SET) PostgreSQL 16+ gives a role's
+    creator is not one: a bootstrap that stopped before its clean-up leaves those, and they let it act as none of its roles."""
     row = conn.execute("SELECT rolsuper, rolbypassrls, rolreplication, rolcanlogin, rolcreaterole, rolcreatedb FROM pg_roles WHERE rolname = %s",
                        (role,)).fetchone()
     if row is None:
@@ -80,7 +81,8 @@ def managed_admin_problems(conn: psycopg.Connection, role: str) -> list[str]:
     out = [a for a, v in zip(("SUPERUSER", "BYPASSRLS", "REPLICATION"), row[:3]) if v]
     out += [f"no {a}" for a, v in zip(("LOGIN", "CREATEROLE", "CREATEDB"), row[3:]) if not v]
     out += [f"member of {r}" for (r,) in conn.execute(
-        "SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = %s::regrole AND g.rolname !~ '^pg_'",
+        "SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member "
+        "WHERE r.rolname = %s AND g.rolname !~ '^pg_' AND NOT (m.admin_option AND NOT m.inherit_option AND NOT m.set_option)",
         (role,))]
     return out
 
@@ -102,7 +104,8 @@ def fresh_database(cluster: "Cluster", name: str, vetted: list[str] | None = Non
     with cluster.admin() as admin:
         admin.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         _drop_roles(admin)
-        admin.execute(f"CREATE DATABASE {name}" + (f' OWNER "{MANAGED_ADMIN}"' if MANAGED_ADMIN else ""))
+        owner = sql.SQL(" OWNER {}").format(sql.Identifier(MANAGED_ADMIN)) if MANAGED_ADMIN else sql.SQL("")
+        admin.execute(sql.SQL("CREATE DATABASE {}{}").format(sql.Identifier(name), owner))
     if vetted is not None:
         bootstrap_database(cluster, name, vetted)
 

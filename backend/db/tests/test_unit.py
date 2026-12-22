@@ -192,6 +192,15 @@ _LP = "LEAKPROOF"
     ("SET statement_timeout TO '0'", "portable-timeout-off"),
     ("SET LOCAL lock_timeout = '0ms'", "portable-timeout-off"),
     ("SELECT set_config('lock_timeout', '0', true)", "portable-timeout-off"),
+    # quoted identifiers are the same names; a '--' inside a string is no comment
+    ('SELECT pg_catalog."pg_advisory_lock"(42)', "portable-session-advisory-lock"),
+    ('SET "lock_timeout" = 0', "portable-timeout-off"),
+    ('SET "session_replication_role" = replica', "portable-superuser-setting"),
+    ("SELECT '--', set_config('lock_timeout', '0', true)", "portable-timeout-off"),
+    ("SELECT '/*', set_config('session_replication_role', 'replica', true), '*/'", "portable-superuser-setting"),
+    # what a dynamic EXECUTE is given may run
+    ("DO $$ BEGIN EXECUTE 'SET lock_timeout = 0'; END $$", "portable-timeout-off"),
+    ("DO $$ BEGIN EXECUTE $q$SELECT pg_advisory_lock(1)$q$; END $$", "portable-session-advisory-lock"),
 ])
 def test_portable_rules_reject(sql, rule):
     assert rule in [r for r, _ in lint.portable_findings(sql)], lint.portable_findings(sql)
@@ -206,6 +215,12 @@ def test_portable_rules_reject(sql, rule):
     "SET LOCAL lock_timeout = '2s'; SELECT set_config('lock_timeout', p_lock_timeout, true); SET search_path = pg_catalog",
     "ALTER ROLE r NOSUPERUSER NOREPLICATION; UPDATE a.b SET n = 0",
     "COPY a.b FROM STDIN",
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT  {_LP} AS $$ SELECT true $$",
+    f"CREATE FUNCTION a.f(text) RETURNS boolean LANGUAGE sql IMMUTABLE NOT\n{_LP} AS $$ SELECT true $$",
+    "SELECT 'SET lock_timeout = 0'",                                                       # string data runs nothing
+    "SELECT $$pg_advisory_lock(42)$$",
+    "COMMENT ON TABLE a.b IS $$SET session_replication_role = replica$$",
+    "DO $$ BEGIN -- PERFORM pg_advisory_lock(1)\n NULL; /* SET lock_timeout = 0 */ END $$",  # a comment in a body is no code
 ])
 def test_portable_rules_accept(sql):
     assert lint.portable_findings(sql) == []

@@ -277,6 +277,28 @@ def test_the_managed_profile_refuses_an_administrator_no_managed_service_hands_o
             su.execute("DROP ROLE probe_actor")
 
 
+def test_the_profile_check_reads_the_exact_role_name_and_accepts_only_a_creators_admin_grant(cluster):
+    """A name in mixed case is that role, not its lower-case spelling; the ADMIN-only grant a role's creator holds (left by a bootstrap
+    that stopped before its clean-up) is accepted, and a grant it can act through is not."""
+    name = "Probe_Provider_Admin"
+    with cluster.admin() as su:
+        su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(name)))
+        su.execute("DROP ROLE IF EXISTS probe_actor")
+        su.execute(sql.SQL("CREATE ROLE {} LOGIN CREATEROLE CREATEDB IN ROLE pg_monitor").format(_ident(name)))
+        try:
+            assert managed_admin_problems(su, name) == []
+            su.execute(sql.SQL("SET ROLE {}").format(_ident(name)))
+            su.execute("CREATE ROLE probe_actor NOLOGIN")                  # its creator holds ADMIN on it, without INHERIT or SET
+            su.execute("RESET ROLE")
+            assert managed_admin_problems(su, name) == []
+            su.execute(sql.SQL("GRANT probe_actor TO {} WITH INHERIT TRUE").format(_ident(name)))
+            assert managed_admin_problems(su, name) == ["member of probe_actor"]
+        finally:
+            su.execute("RESET ROLE")
+            su.execute("DROP ROLE IF EXISTS probe_actor")
+            su.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(_ident(name)))
+
+
 # Each needs a superuser: a migration must fail where none exists, and db.lint must refuse it before it gets there.
 NEEDS_SUPERUSER = [
     "SET session_replication_role = replica",
