@@ -675,3 +675,89 @@ async def test_a_group_whose_consumer_was_deleted_still_holds_back_what_it_has_n
     await redis.xgroup_delconsumer(S, "g", "gone")  # its pending entries go with it; 2,000 are still unread
     await StreamRetention(redis, log, Lease(), no_group_maxlen=100).trim_once([S])
     assert set(ids[1000:]) <= {i for i, _ in await redis.xrange(S)}
+
+
+NO_CONSUMERS = "has no consumers; it holds back trimming"
+
+
+async def _group_left_by_its_consumer(r) -> None:
+    """A group that has read, whose only consumer is gone: what a consumer that stops (it deletes itself) leaves."""
+    ids = await fill(r, 5)
+    await r.xgroup_create(S, "g", id="0")
+    await r.xreadgroup("g", "c", {S: ">"}, count=2)
+    await r.xack(S, "g", *ids[:2])
+    await r.xgroup_delconsumer(S, "g", "c")
+
+
+async def test_a_group_found_empty_on_one_pass_only_is_not_reported(redis, caplog) -> None:
+    """A stop, a restart or an idle removal between two passes empties a group for a moment: that is not a warning."""
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])
+        await redis.xreadgroup("g", "c", {S: ">"}, count=1)  # the consumer reads again before the next pass
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert NO_CONSUMERS not in caplog.text
+
+
+async def test_a_group_still_empty_on_the_next_pass_is_reported(redis, caplog) -> None:
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])
+        assert NO_CONSUMERS not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert f"Consumer group g on stream {S} {NO_CONSUMERS}" in caplog.text
+
+
+async def test_passes_a_second_apart_do_not_report_an_empty_group_before_the_grace(redis, caplog) -> None:
+    """A pass that ended on its budget is followed by the next after a second: two such passes are not two minutes."""
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        for _ in range(3):
+            await r.trim_once([S])
+            now[0] += 1.0
+        assert NO_CONSUMERS not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert NO_CONSUMERS in caplog.text
+
+
+async def test_an_empty_group_seen_before_a_consumer_came_back_starts_over(redis, caplog) -> None:
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    r = StreamRetention(redis, log, Lease(), monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])  # empty
+        await redis.xreadgroup("g", "c", {S: ">"}, count=1)
+        now[0] += 60.0
+        await r.trim_once([S])  # a consumer again
+        await redis.xgroup_delconsumer(S, "g", "c")
+        now[0] += 60.0
+        await r.trim_once([S])  # empty again: the first pass of a new spell
+    assert NO_CONSUMERS not in caplog.text
+
+
+async def test_a_pass_without_the_lease_forgets_the_empty_groups_seen_before_it(redis, caplog) -> None:
+    await _group_left_by_its_consumer(redis)
+    now = [0.0]
+    lease = Lease()
+    r = StreamRetention(redis, log, lease, monotonic=lambda: now[0])
+    with caplog.at_level(logging.WARNING):
+        await r.trim_once([S])
+        lease.ok = False
+        now[0] += 600.0
+        assert await r.trim_once([S]) == {}  # another replica leads: this one reads nothing
+        lease.ok = True
+        now[0] += 600.0
+        await r.trim_once([S])  # leading again: its first look at the group
+        assert NO_CONSUMERS not in caplog.text
+        now[0] += 60.0
+        await r.trim_once([S])
+    assert NO_CONSUMERS in caplog.text
