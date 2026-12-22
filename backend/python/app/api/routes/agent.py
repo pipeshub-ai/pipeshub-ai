@@ -345,7 +345,6 @@ def _parse_agent_capabilities(raw: dict[str, Any] | None) -> AgentCapabilities:
         web_search=bool(raw.get("webSearch", True)),
         deep_search=bool(raw.get("deepSearch", False)),
         actions=bool(raw.get("actions", True)),
-        mcp_servers=bool(raw.get("mcpServers", True)),
     )
 
 
@@ -360,8 +359,9 @@ def _turn_tool_attachments(
     """The toolsets, MCP servers and API toolset operations a turn may load.
 
     Each source passes three gates, and every gate only removes: the org's flag
-    (`ENABLE_ACTIONS`, `ENABLE_MCP`), the turn's switch (`agentCapabilities.actions`,
-    `.mcpServers`), then the turn's `tools` selection (None keeps everything attached).
+    (`ENABLE_ACTIONS`, `ENABLE_MCP`), the turn's Actions switch (`agentCapabilities.actions`,
+    which covers toolsets, API toolsets and MCP servers), then the turn's `tools` selection
+    (None keeps everything attached).
     Nothing a request sends can add a tool the agent does not have attached.
     """
     use_actions = actions_enabled and caps.actions
@@ -376,7 +376,7 @@ def _turn_tool_attachments(
         toolsets = narrowed
     mcp_servers = _mcp_servers_for_chat(
         agent.get("mcpServers") or [], set(tools) if tools is not None else None,
-    ) if mcp_enabled and caps.mcp_servers else []
+    ) if mcp_enabled and caps.actions else []
     api_tools = _api_toolset_tools_for_chat(agent.get("apiToolsetTools") or [], tools) if use_actions else []
     return toolsets, mcp_servers, api_tools
 
@@ -3585,12 +3585,17 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                         async for chunk in preflight:
                             yield chunk
                         return
+                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
                 if agent is None:
+                    # With Actions off the assistant loads no toolset or MCP credentials at all, so a
+                    # group the person switched off cannot fail the turn.
                     agent, prefetched_toolset_auth = await get_assistant_agent(
                         user_context["userId"], org_key, config_service, graph_provider,
                         toolset_registry, logger,
-                        actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, user_doc=user_doc,
-                        mcp_prefetch=prefetched_mcp,
+                        actions_enabled=actions_enabled if caps.actions else False,
+                        mcp_enabled=mcp_enabled if caps.actions else False,
+                        user_doc=user_doc,
+                        mcp_prefetch=prefetched_mcp if caps.actions else None,
                     )
                 agent.update(perm)
                 timer.mark("authz+agent")
@@ -3668,9 +3673,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     from app.agents.mcp.service import is_mcp_enabled
 
                     mcp_enabled = await is_mcp_enabled(config_service)
-                # The org's flags, this turn's Actions / MCP servers switches and its `tools`
-                # selection, in that order; the loaders below only see what passes all three.
-                caps = _parse_agent_capabilities(chat_query.agentCapabilities)
+                # The org's flags, this turn's Actions switch and its `tools` selection, in that
+                # order; the loaders below only see what passes all three.
                 agent_toolsets, agent_mcp_servers, turn_api_toolset_tools = _turn_tool_attachments(
                     agent, caps, actions_enabled=actions_enabled, mcp_enabled=mcp_enabled, tools=chat_query.tools,
                 )

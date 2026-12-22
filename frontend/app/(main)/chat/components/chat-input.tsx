@@ -653,6 +653,7 @@ export function ChatInput({
     agentId ? s.scopedAgentCapabilities[agentId] : undefined
   );
   const setScopedAgentCapabilities = useChatStore((s) => s.setScopedAgentCapabilities);
+  const restoreScopedAgentCapabilities = useChatStore((s) => s.restoreScopedAgentCapabilities);
   // Whole sources and the nodes a source is limited to both count as knowledge.
   const agentHasInternalSearch = hasAnyFilter(agentKnowledgeDefaults);
   const scopedInternalSearch = scopedAgentCapabilities?.internalSearch ?? true;
@@ -660,7 +661,8 @@ export function ChatInput({
   const universalAgentToolGroups = useChatStore((s) => s.universalAgentToolGroups);
   const actionsFlagOn = useFeatureFlagsStore(selectActionsEnabled);
   const mcpFlagOn = useFeatureFlagsStore(selectMcpEnabled);
-  const agentHasActions = useChatStore((s) => s.agentChatToolGroups.length > 0);
+  // The web-search group the agent's provider adds is not an action; the Web search switch governs it.
+  const agentHasActions = useChatStore((s) => s.agentChatToolGroups.some((g) => g.toolsetSlug !== 'web_search'));
   const agentHasMcpServers = useChatStore((s) => s.agentChatMcpGroups.length > 0);
   // Project-scoped chat (`/chat?projectId=` or the /projects workspace). Hydrated by
   // `useProjectScopeHydration`; null everywhere else.
@@ -673,6 +675,11 @@ export function ChatInput({
   const projectCaps = useChatStore((s) =>
     projectCapsKey ? s.scopedAgentCapabilities[projectCapsKey] : undefined
   );
+  // A reload starts with no scoped choices in the store: read the saved ones before the menu or a send uses them.
+  const scopedCapsKey = isAgentChat && agentId ? agentId : projectCapsKey;
+  useEffect(() => {
+    if (scopedCapsKey) restoreScopedAgentCapabilities(scopedCapsKey);
+  }, [scopedCapsKey, restoreScopedAgentCapabilities]);
   // An agent's or project's sources can't be searched in one request, so @ offers nothing there.
   // Editing or regenerating re-asks with the filters the question was first sent with.
   const mentionsOff = isAgentChat || isProjectChat || isActionMode;
@@ -701,38 +708,26 @@ export function ChatInput({
     const ownCaps = projectCapsKey
       ? { internalSearch: projectCaps?.internalSearch ?? true, webSearch: projectCaps?.webSearch ?? true }
       : settings.agentCapabilities;
-    // Actions and MCP servers: only where the turn can use the agent's tools (an agent, or agent mode), each with
-    // the org's flag on. The server drops what is off (`agentCapabilities.actions` / `.mcpServers`).
+    // Actions (the agent's toolsets and MCP servers): only where the turn can use them (an agent, or agent mode)
+    // and the org has either kind on. The server drops both when it is off (`agentCapabilities.actions`).
     const toolCaps = isAgentChat ? scopedAgentCapabilities : projectCapsKey ? projectCaps : settings.agentCapabilities;
-    const setToolCap = (caps: { actions?: boolean; mcpServers?: boolean }) => {
-      if (canPersistScoped) setScopedAgentCapabilities(agentId as string, caps);
-      else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, caps);
-      else if (!isAgentChat) setAgentCapabilities(caps);
+    const setActions = (on: boolean) => {
+      if (canPersistScoped) setScopedAgentCapabilities(agentId as string, { actions: on });
+      else if (projectCapsKey) setScopedAgentCapabilities(projectCapsKey, { actions: on });
+      else if (!isAgentChat) setAgentCapabilities({ actions: on });
     };
-    const toolsApply = (isAgentChat || settings.queryMode === 'agent') && (actionsFlagOn || mcpFlagOn);
-    const projectToolGroups = projectScope?.toolGroups ?? [];
-    const projectMcpGroups = projectScope?.mcpGroups ?? [];
-    const tools = toolsApply
-      ? {
-          actions: {
-            on: toolCaps?.actions ?? true,
-            // The assistant's catalog loads when its panel opens; its switch is there either way.
-            available:
-              actionsFlagOn &&
-              (isAgentChat ? canPersistScoped && agentHasActions : projectCapsKey ? projectToolGroups.length > 0 : true),
-            onToggle: (on: boolean) => setToolCap({ actions: on }),
-          },
-          mcpServers: {
-            on: toolCaps?.mcpServers ?? true,
-            available:
-              mcpFlagOn &&
-              (isAgentChat ? canPersistScoped && agentHasMcpServers : projectCapsKey ? projectMcpGroups.length > 0 : true),
-            onToggle: (on: boolean) => setToolCap({ mcpServers: on }),
-          },
-        }
-      : undefined;
+    const hasAttached = isAgentChat
+      ? canPersistScoped && ((actionsFlagOn && agentHasActions) || (mcpFlagOn && agentHasMcpServers))
+      : projectCapsKey
+        ? (actionsFlagOn && (projectScope?.toolGroups ?? []).length > 0) ||
+          (mcpFlagOn && (projectScope?.mcpGroups ?? []).length > 0)
+        : true; // The assistant's catalog loads when its panel opens; its switch is there either way.
+    const actions =
+      (isAgentChat || settings.queryMode === 'agent') && (actionsFlagOn || mcpFlagOn)
+        ? { on: toolCaps?.actions ?? true, available: hasAttached, onToggle: setActions }
+        : undefined;
     return {
-      tools,
+      actions,
       internalSearch: isAgentChat ? scopedInternalSearch : ownCaps.internalSearch,
       webSearch: isAgentChat ? scopedWebSearch && !agentChatWebSearchOff : ownCaps.webSearch && !webSearchNotSetUp,
       onToggleInternalSearch: (enabled: boolean) => {
@@ -802,14 +797,11 @@ export function ChatInput({
     agentHasMcpServers,
   ]);
 
-  const plusMenuTools = plusMenuCapabilities.tools;
+  const plusMenuActions = plusMenuCapabilities.actions;
   const showPlusMenuFilterBadge = hasNonDefaultSearchCapabilities(
     plusMenuCapabilities.internalSearch,
     plusMenuCapabilities.webSearch || webSearchNotSetUp || agentChatWebSearchOff,
-    plusMenuTools && {
-      actions: plusMenuTools.actions.on || !plusMenuTools.actions.available,
-      mcpServers: plusMenuTools.mcpServers.on || !plusMenuTools.mcpServers.available,
-    },
+    plusMenuActions ? plusMenuActions.on || !plusMenuActions.available : undefined,
   );
 
   // Context key for the active (agent-scoped or assistant) chat. All
@@ -1869,7 +1861,9 @@ export function ChatInput({
       });
       return;
     }
-    if (isUrlAgent || isUniversalAgentMode) {
+    // With Actions off the turn sends none of these tools, so there is no selection to check.
+    const actionsOff = plusMenuCapabilities.actions?.on === false;
+    if ((isUrlAgent || isUniversalAgentMode) && !actionsOff) {
       const isProjectAgentMode = isUniversalAgentMode && isProjectChat;
       const groups = isProjectAgentMode
         ? [...projectScope.toolGroups, ...projectScope.mcpGroups]

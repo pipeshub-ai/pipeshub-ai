@@ -527,8 +527,8 @@ const webSearchRequested = (tools: readonly string[] | undefined): boolean =>
  * Tool grants: the definition's tools, narrowed by the client's `tools`
  * (by fullName, as chat_stream filters) and `agentCapabilities`. A tool whose
  * identity cannot be expressed as a ToolId is left out, never widened.
- * `agentCapabilities.actions` / `.mcpServers` false leave out every toolset /
- * MCP server tool, whatever `tools` names (`agent.py` `_turn_tool_attachments`).
+ * `agentCapabilities.actions` false leaves out every toolset and MCP server
+ * tool, whatever `tools` names (`agent.py` `_turn_tool_attachments`).
  */
 function grantedTools(
   definition: AgentRunDefinition,
@@ -554,7 +554,6 @@ function grantedTools(
   };
 
   const actionsOn = input.agentCapabilities?.actions !== false;
-  const mcpServersOn = input.agentCapabilities?.mcpServers !== false;
   for (const toolset of actionsOn ? definition.toolsets : []) {
     for (const tool of toolset.tools) {
       if (!allowed(tool.fullName)) continue;
@@ -566,7 +565,7 @@ function grantedTools(
     }
   }
   const mcp: PipeshubRunSpecExtension['mcp'] = [];
-  for (const server of mcpServersOn ? definition.mcpServers : []) {
+  for (const server of actionsOn ? definition.mcpServers : []) {
     if (server.atFirstUse === true) {
       // Granted whole (D-LAZY-2): the tools its first listing in the run offers, pinned by the worker then; the run's
       // tool grants name none of them, and the client's tool list cannot name what nobody has listed yet.

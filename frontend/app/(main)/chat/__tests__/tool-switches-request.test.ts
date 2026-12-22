@@ -1,6 +1,6 @@
 /**
- * The "+" menu's Actions and MCP servers choices ride every message in `agentCapabilities`, for the
- * assistant, an agent and a project chat; the server drops the tools of a group switched off.
+ * The "+" menu's Actions choice rides every message in `agentCapabilities`, for the assistant, an agent
+ * and a project chat; with it off the server drops the agent's toolsets and MCP servers.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -69,8 +69,8 @@ function resetStore() {
 beforeEach(() => resetStore());
 afterEach(() => resetStore());
 
-describe('a message carries the Actions and MCP servers choices', () => {
-  it('sends nothing extra while both are on, so the server keeps every attached tool', () => {
+describe('a message carries the Actions choice', () => {
+  it('sends nothing extra while it is on, so the server keeps every attached tool', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     const caps = buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities;
     expect(caps).toBeDefined();
@@ -84,24 +84,27 @@ describe('a message carries the Actions and MCP servers choices', () => {
     expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).toMatchObject({ actions: false });
   });
 
-  it('from an agent chat, with that agent\'s own choice', () => {
-    useChatStore.getState().setScopedAgentCapabilities('agent-1', { mcpServers: false });
+  it('from an agent chat, with that agent\'s own choice and not the assistant\'s', () => {
     useChatStore.getState().setAgentCapabilities({ actions: false });
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { threadAgentId: 'agent-1' });
+    expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).not.toHaveProperty('actions');
+    useChatStore.getState().setScopedAgentCapabilities('agent-1', { actions: false });
     const request = buildStreamChatRequestForSlot(slotId, 'hi');
     expect(request?.agentId).toBe('agent-1');
-    expect(request?.agentCapabilities).toMatchObject({ mcpServers: false });
-    expect(request?.agentCapabilities).not.toHaveProperty('actions');
+    expect(request?.agentCapabilities).toMatchObject({ actions: false });
   });
 
   it('from a project chat, with the project\'s own choice', () => {
-    useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p-1'), { actions: false, mcpServers: false });
+    useChatStore.getState().setScopedAgentCapabilities(projectCapabilitiesKey('p-1'), { actions: false });
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { projectId: 'p-1' });
-    expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).toMatchObject({
-      actions: false,
-      mcpServers: false,
-    });
+    expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).toMatchObject({ actions: false });
+  });
+
+  it('never sends a separate MCP servers switch', () => {
+    useChatStore.getState().setAgentCapabilities({ actions: false });
+    const slotId = useChatStore.getState().createSlot('conv-1');
+    expect(buildStreamChatRequestForSlot(slotId, 'hi')?.agentCapabilities).not.toHaveProperty('mcpServers');
   });
 });

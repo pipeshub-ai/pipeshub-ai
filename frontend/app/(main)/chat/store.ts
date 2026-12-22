@@ -57,9 +57,8 @@ function lsGetAgentCapabilities(agentId?: string): AgentCapabilities {
     return {
       internalSearch: typeof parsed.internalSearch === 'boolean' ? parsed.internalSearch : true,
       webSearch: typeof parsed.webSearch === 'boolean' ? parsed.webSearch : true,
-      // Saved before these switches existed: absent, so on.
+      // Saved before the Actions switch existed: absent, so on.
       ...(typeof parsed.actions === 'boolean' ? { actions: parsed.actions } : {}),
-      ...(typeof parsed.mcpServers === 'boolean' ? { mcpServers: parsed.mcpServers } : {}),
     };
   } catch {
     return { ...DEFAULT_AGENT_CAPABILITIES };
@@ -961,6 +960,8 @@ interface ChatState {
    */
   scopedAgentCapabilities: Record<string, import('./types').AgentCapabilities>;
   setScopedAgentCapabilities: (agentId: string, caps: Partial<import('./types').AgentCapabilities>) => void;
+  /** Loads an agent's or project's saved "+" menu choices into the store, once per page load. */
+  restoreScopedAgentCapabilities: (agentId: string) => void;
 
   // ── Search actions ──
   setSearchResults: (
@@ -2259,6 +2260,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     lsSetAgentCapabilities(next);
     return { settings: { ...state.settings, agentCapabilities: next } };
   }),
+
+  restoreScopedAgentCapabilities: (agentId) => set((state) =>
+    state.scopedAgentCapabilities[agentId]
+      ? state
+      : { scopedAgentCapabilities: { ...state.scopedAgentCapabilities, [agentId]: lsGetAgentCapabilities(agentId) } },
+  ),
 
   setScopedAgentCapabilities: (agentId, caps) => set((state) => {
     const current: AgentCapabilities = state.scopedAgentCapabilities[agentId]

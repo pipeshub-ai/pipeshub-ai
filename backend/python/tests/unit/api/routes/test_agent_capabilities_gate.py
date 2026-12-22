@@ -56,15 +56,18 @@ class TestParseAgentCapabilities:
         caps = self._parse({"internalSearch": True, "webSearch": True})
         assert caps.deep_search is False
 
-    def test_actions_and_mcp_servers_default_on(self) -> None:
+    def test_actions_default_on(self) -> None:
         caps = self._parse({"internalSearch": True, "webSearch": True})
-        assert (caps.actions, caps.mcp_servers) == (True, True)
+        assert caps.actions is True
 
-    def test_actions_and_mcp_servers_parsed(self) -> None:
-        caps = self._parse({"actions": False, "mcpServers": True})
-        assert (caps.actions, caps.mcp_servers) == (False, True)
-        caps = self._parse({"actions": True, "mcpServers": False})
-        assert (caps.actions, caps.mcp_servers) == (True, False)
+    def test_actions_parsed(self) -> None:
+        assert self._parse({"actions": False}).actions is False
+        assert self._parse({"actions": True}).actions is True
+
+    def test_mcp_servers_key_is_not_a_switch(self) -> None:
+        caps = self._parse({"mcpServers": False})
+        assert caps.actions is True
+        assert not hasattr(caps, "mcp_servers")
 
     def test_unknown_keys_ignored(self) -> None:
         caps = self._parse({"internalSearch": False, "unknownFutureField": "x"})
@@ -211,31 +214,25 @@ class TestTurnToolAttachments:
         assert [s["instanceId"] for s in servers] == ["inst-m"]
         assert api == ["api-1:list_tickets"]
 
-    def test_actions_off_drops_toolsets_and_api_operations(self) -> None:
+    def test_actions_off_drops_toolsets_api_operations_and_mcp_servers(self) -> None:
         toolsets, servers, api = self._attach({"actions": False})
-        assert (toolsets, api) == ([], [])
-        assert [s["instanceId"] for s in servers] == ["inst-m"]
-
-    def test_mcp_off_drops_servers(self) -> None:
-        toolsets, servers, api = self._attach({"mcpServers": False})
-        assert servers == []
-        assert [t["instanceId"] for t in toolsets] == ["inst-1"]
+        assert (toolsets, servers, api) == ([], [], [])
 
     def test_switch_off_wins_over_tools_list(self) -> None:
         toolsets, servers, api = self._attach(
-            {"actions": False, "mcpServers": False},
+            {"actions": False},
             tools=["jira.search", "mcp_github_list_issues", "api-1:list_tickets"],
         )
         assert (toolsets, servers, api) == ([], [], [])
 
     def test_switch_on_cannot_override_org_flags(self) -> None:
         toolsets, servers, api = self._attach(
-            {"actions": True, "mcpServers": True}, actions_enabled=False, mcp_enabled=False,
+            {"actions": True}, actions_enabled=False, mcp_enabled=False,
         )
         assert (toolsets, servers, api) == ([], [], [])
 
     def test_tools_list_still_narrows_when_on(self) -> None:
-        toolsets, servers, api = self._attach({"actions": True, "mcpServers": True}, tools=["jira.search"])
+        toolsets, servers, api = self._attach({"actions": True}, tools=["jira.search"])
         assert [t["fullName"] for t in toolsets[0]["tools"]] == ["jira.search"]
         assert (servers, api) == ([], [])
 

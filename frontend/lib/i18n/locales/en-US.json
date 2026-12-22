@@ -1105,7 +1105,8 @@
       "notConnected": "Not connected",
       "connect": "Connect",
       "actionConnected": "{{name}} is connected",
-      "limitedToCount": "· {{count}} selected"
+      "limitedToCount": "· {{count}} selected",
+      "allTabsOff": "Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses."
     },
     "projectResources": {
       "noConnectors": "No connectors enabled for this project.",
@@ -1845,9 +1846,7 @@
       "newHarnessPaused": "New agent harness runs are paused for your organization. Chats use the classic chat until they resume.",
       "newHarnessPausedHint": "Paused for now: chats use the classic chat",
       "actions": "Actions",
-      "actionsTooltip": "Actions: let the agent act in its connected apps",
-      "mcpServers": "MCP servers",
-      "mcpServersTooltip": "MCP servers: let the agent use tools from its MCP servers"
+      "actionsTooltip": "Actions: let the agent use its connected apps and MCP servers"
     },
     "resizePanels": "Resize chat and preview panels",
     "sendMessage": "Send message",

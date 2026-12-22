@@ -177,25 +177,17 @@ describe('RunSpec resolution (P1.2)', () => {
       expect(pipeshub(narrowed)['mcp']).to.have.length(1);
     });
 
-    it('the Actions and MCP servers switches leave out their tools, whatever tools names', () => {
-      const caps = (actions: boolean, mcpServers: boolean) => ({
-        internalSearch: true,
-        webSearch: true,
-        actions,
-        mcpServers,
-      });
+    it('the Actions switch leaves out toolset and MCP tools, whatever tools names', () => {
+      const caps = (actions: boolean) => ({ internalSearch: true, webSearch: true, actions });
       const named = ['jira.search_issues', 'mcp_github_list_prs', 'web_search'];
+      const off = subject({ input: { agentCapabilities: caps(false) } });
+      expect(toolIds(off)).to.deep.equal(['web@serper/web_search']);
+      expect(pipeshub(off)['mcp']).to.deep.equal([]);
       expect(
-        toolIds(subject({ input: { agentCapabilities: caps(false, true) } })),
-      ).to.deep.equal(['mcp@mcp-9/list_prs', 'web@serper/web_search']);
-      expect(
-        toolIds(subject({ input: { tools: named, agentCapabilities: caps(false, true) } })),
-      ).to.deep.equal(['mcp@mcp-9/list_prs', 'web@serper/web_search']);
-      const mcpOff = subject({ input: { tools: named, agentCapabilities: caps(true, false) } });
-      expect(toolIds(mcpOff)).to.deep.equal(['jira@inst-42/search_issues', 'web@serper/web_search']);
-      expect(pipeshub(mcpOff)['mcp']).to.deep.equal([]);
+        toolIds(subject({ input: { tools: named, agentCapabilities: caps(false) } })),
+      ).to.deep.equal(['web@serper/web_search']);
       // On is the default, never a grant: the definition still bounds what a run gets.
-      expect(toolIds(subject({ input: { agentCapabilities: caps(true, true) } }))).to.deep.equal(
+      expect(toolIds(subject({ input: { agentCapabilities: caps(true) } }))).to.deep.equal(
         toolIds(subject()),
       );
     });
@@ -757,8 +749,8 @@ describe('spec pinning through ExecutionService', () => {
 
 describe('agentCapabilities on a durable run input', () => {
   const base = { query: 'q' };
-  it('carries the Actions and MCP servers switches', () => {
-    const caps = { internalSearch: true, webSearch: true, actions: false, mcpServers: false };
+  it('carries the Actions switch', () => {
+    const caps = { internalSearch: true, webSearch: true, actions: false };
     const parsed = runInputSchema.safeParse({ ...base, agentCapabilities: caps });
     expect(parsed.success).to.equal(true);
     if (parsed.success) expect(parsed.data.agentCapabilities).to.deep.equal(caps);
@@ -768,5 +760,6 @@ describe('agentCapabilities on a durable run input', () => {
     const caps = { internalSearch: true, webSearch: true };
     expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, extraTools: true } }).success).to.equal(false);
     expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, actions: 'off' } }).success).to.equal(false);
+    expect(runInputSchema.safeParse({ ...base, agentCapabilities: { ...caps, mcpServers: false } }).success).to.equal(false);
   });
 });

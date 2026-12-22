@@ -269,7 +269,6 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
       getToolCatalog: getProjectToolCatalog,
       internalSearchEnabled: hasAnyFilter(defaults) || Boolean(projectScope?.linkedKnowledgeBaseId),
       actionsOn: projectCaps?.actions !== false,
-      mcpServersOn: projectCaps?.mcpServers !== false,
     };
   }
 
@@ -287,7 +286,6 @@ function useScopedResourceSource(scope: ScopedResourcesSource) {
     getToolCatalog: getAgentToolCatalog,
     internalSearchEnabled: agentHasInternalSearch ? scopedCaps.internalSearch : false,
     actionsOn: scopedCaps.actions !== false,
-    mcpServersOn: scopedCaps.mcpServers !== false,
   };
 }
 
@@ -438,7 +436,6 @@ export function AgentScopedResourcesPanel({
     getToolCatalog,
     internalSearchEnabled,
     actionsOn,
-    mcpServersOn,
   } = useScopedResourceSource(source);
 
   const copy = useMemo(
@@ -594,14 +591,13 @@ export function AgentScopedResourcesPanel({
     setTools(null);
   }, [setScope, setTools]);
 
-  // The "+" menu's Actions / MCP servers switches turn their tab off the same way.
+  // The "+" menu's Actions switch (toolsets and MCP servers) turns both tabs off the same way.
   const disabledTabs = useMemo<TabValue[]>(
     () => [
       ...(!internalSearchEnabled ? (['connectors', 'collections'] as TabValue[]) : []),
-      ...(!actionsOn ? (['actions'] as TabValue[]) : []),
-      ...(!mcpServersOn ? (['mcp'] as TabValue[]) : []),
+      ...(!actionsOn ? (['actions', 'mcp'] as TabValue[]) : []),
     ],
-    [internalSearchEnabled, actionsOn, mcpServersOn]
+    [internalSearchEnabled, actionsOn]
   );
   const hiddenTabs = useMemo<TabValue[]>(
     () => [
@@ -617,6 +613,9 @@ export function AgentScopedResourcesPanel({
       if (fallback) setTab(fallback);
     }
   }, [disabledTabs, hiddenTabs, tab]);
+
+  // Every tab off (Internal search and Actions both switched off): say so instead of a disabled tab's body.
+  const allTabsOff = TAB_VALUES.every((v) => disabledTabs.includes(v) || hiddenTabs.includes(v));
 
   // A row matches on its own name or on the heading it is listed under.
   const collectionsLabel = t('nav.collections', { defaultValue: 'Collections' });
@@ -1025,7 +1024,14 @@ export function AgentScopedResourcesPanel({
         </IconButton>
       </Flex>
 
-      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0 }}>
+      {allTabsOff && (
+        <Text size="2" role="note" style={{ color: 'var(--slate-11)', padding: 'var(--space-2) var(--space-1)' }}>
+          {t('chat.agentResources.allTabsOff', {
+            defaultValue: 'Internal search and Actions are off. Turn one on in the + menu to choose what this chat uses.',
+          })}
+        </Text>
+      )}
+      <Flex align="center" gap="2" style={{ width: '100%', flexShrink: 0, display: allTabsOff ? 'none' : undefined }}>
         <TextField.Root
           size="2"
           placeholder={searchPlaceholder}
@@ -1039,7 +1045,7 @@ export function AgentScopedResourcesPanel({
         </TextField.Root>
       </Flex>
 
-      {(tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
+      {!allTabsOff && (tab === 'connectors' || tab === 'collections') && showKnowledgeClearedWarning && (
         <Callout.Root color="amber" size="1" style={{ flexShrink: 0 }}>
           <Callout.Icon>
             <MaterialIcon name="warning" size={16} color="var(--amber-11)" />
@@ -1053,7 +1059,7 @@ export function AgentScopedResourcesPanel({
       <Flex
         direction="column"
         gap="2"
-        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%', display: allTabsOff ? 'none' : undefined }}
       >
         {tab === 'connectors' && (
           <>

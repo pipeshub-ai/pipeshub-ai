@@ -1102,7 +1102,8 @@
       "notConnected": "연결 안 됨",
       "connect": "연결",
       "actionConnected": "{{name}} 연결됨",
-      "limitedToCount": "· {{count}}개로 제한됨"
+      "limitedToCount": "· {{count}}개로 제한됨",
+      "allTabsOff": "내부 검색과 액션이 꺼져 있습니다. 이 채팅에서 사용할 항목을 고르려면 + 메뉴에서 하나를 켜세요."
     },
     "projectResources": {
       "noConnectors": "이 프로젝트에 활성화된 커넥터가 없습니다.",
@@ -1843,9 +1844,7 @@
       "newHarnessPaused": "조직의 새 agent harness 실행이 일시 중지되었습니다. 재개될 때까지 채팅은 클래식 채팅을 사용합니다.",
       "newHarnessPausedHint": "일시 중지됨: 채팅은 클래식 채팅을 사용합니다",
       "actions": "액션",
-      "actionsTooltip": "액션: 에이전트가 연결된 앱에서 작업을 수행할 수 있습니다",
-      "mcpServers": "MCP 서버",
-      "mcpServersTooltip": "MCP 서버: 에이전트가 MCP 서버의 도구를 사용할 수 있습니다"
+      "actionsTooltip": "액션: 에이전트가 연결된 앱과 MCP 서버를 사용하도록 허용"
     },
     "resizePanels": "채팅 및 미리보기 패널 크기 조정",
     "steering": {

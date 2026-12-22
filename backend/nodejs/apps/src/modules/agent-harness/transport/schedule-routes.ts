@@ -74,7 +74,6 @@ const template = z
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
         actions: z.boolean().optional(),
-        mcpServers: z.boolean().optional(),
       })
       .strict()
       .optional(),

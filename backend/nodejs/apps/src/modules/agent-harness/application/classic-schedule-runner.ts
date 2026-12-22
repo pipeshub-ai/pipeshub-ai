@@ -141,6 +141,8 @@ export function classicTurnBody(
       ? { reasoningEffort: model.reasoningEffort }
       : {}),
     ...(input.tools !== undefined ? { tools: [...input.tools] } : {}),
+    // A schedule saved with Actions off keeps its toolsets and MCP servers out of every firing.
+    ...(input.agentCapabilities?.actions === false ? { agentCapabilities: { actions: false } } : {}),
   };
 }
 

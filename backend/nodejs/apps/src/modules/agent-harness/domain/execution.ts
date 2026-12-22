@@ -276,10 +276,8 @@ export interface RunInputSnapshot {
     internalSearch: boolean;
     webSearch: boolean;
     deepSearch?: boolean;
-    /** Off: the agent's attached toolsets are not loaded for the turn (absent = on). */
+    /** Off: the agent's attached toolsets and MCP servers are not loaded for the turn (absent = on). */
     actions?: boolean;
-    /** Off: the agent's attached MCP servers are not loaded for the turn (absent = on). */
-    mcpServers?: boolean;
   };
   model: {
     modelKey?: string;

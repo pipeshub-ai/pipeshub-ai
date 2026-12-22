@@ -3150,6 +3150,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         modelKey: { type: string, maxLength: 256 }
         modelName: { type: string, maxLength: 256 }
         modelProvider: { type: string, maxLength: 128 }
@@ -3560,6 +3561,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         model:
           type: object
           additionalProperties: false
@@ -3686,6 +3688,7 @@ components:
             internalSearch: { type: boolean }
             webSearch: { type: boolean }
             deepSearch: { type: boolean }
+            actions: { type: boolean, description: "false leaves out the agent's toolsets and MCP servers (absent = on)" }
         modelKey: { type: string }
         modelName: { type: string }
         modelProvider: { type: string }
@@ -13663,16 +13666,10 @@ components:
           type: boolean
           default: true
           description: |
-            Whether the agent may use its attached actions (toolsets, including API toolsets) for
-            this turn. `false` leaves out every action tool, whatever `tools` lists. `true` only
-            keeps what the agent has attached and the organization allows; it never adds a tool.
-        mcpServers:
-          type: boolean
-          default: true
-          description: |
-            Whether the agent may use tools from its attached MCP servers for this turn. `false`
-            leaves out every MCP tool, whatever `tools` lists. `true` only keeps what the agent has
-            attached and the organization allows; it never adds a tool.
+            Whether the agent may use its attached actions for this turn: its toolsets (including
+            API toolsets) and its MCP servers. `false` leaves out every one of those tools,
+            whatever `tools` lists. `true` only keeps what the agent has attached and the
+            organization allows; it never adds a tool.
     Filters:
       type: object
       nullable: true
@@ -14334,8 +14331,8 @@ components:
             request. When omitted the agent may use any configured tool. Applicable
             only when `chatMode` is `agent`. Web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
-            `agentCapabilities.actions` and `agentCapabilities.mcpServers` set to
-            `false` leave out every action or MCP tool, whatever this list names.
+            `agentCapabilities.actions` set to `false` leaves out every toolset
+            and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string
@@ -15099,9 +15096,8 @@ components:
             Regenerating a named agent's message (`AgentRegenerateRequest`),
             a list that leaves out `web_search` turns off the agent's web
             search for the turn, even when `agentCapabilities.webSearch` is
-            true. `agentCapabilities.actions` and `agentCapabilities.mcpServers`
-            set to `false` leave out every action or MCP tool, whatever this
-            list names.
+            true. `agentCapabilities.actions` set to `false` leaves out every
+            toolset and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
         protocol:
           type: string

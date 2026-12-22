@@ -1101,7 +1101,8 @@
       "notConnected": "No conectado",
       "connect": "Conectar",
       "actionConnected": "{{name}} está conectado",
-      "limitedToCount": "· {{count}} seleccionados"
+      "limitedToCount": "· {{count}} seleccionados",
+      "allTabsOff": "La búsqueda interna y las acciones están desactivadas. Activa una en el menú + para elegir qué usa este chat."
     },
     "projectResources": {
       "noConnectors": "No hay conectores habilitados para este proyecto.",
@@ -1853,9 +1854,7 @@
       "newHarnessPaused": "Las nuevas ejecuciones del agent harness están en pausa para tu organización. Los chats usan el chat clásico hasta que se reanuden.",
       "newHarnessPausedHint": "En pausa por ahora: los chats usan el chat clásico",
       "actions": "Acciones",
-      "actionsTooltip": "Acciones: el agente puede actuar en sus aplicaciones conectadas",
-      "mcpServers": "Servidores MCP",
-      "mcpServersTooltip": "Servidores MCP: el agente puede usar herramientas de sus servidores MCP"
+      "actionsTooltip": "Acciones: permite que el agente use sus aplicaciones conectadas y servidores MCP"
     },
     "resizePanels": "Redimensionar los paneles de chat y vista previa",
     "steering": {
