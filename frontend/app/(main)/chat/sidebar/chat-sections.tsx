@@ -43,7 +43,8 @@ function railRows(conversations: Conversation[], hasNextPage: boolean, limit: nu
  * The strongest mark of the chats a More hides, so a chat past the cap still says it needs the person: needs you over
  * working over finished and not seen, each as its row would mark it, from the list already loaded and this tab's own
  * runs (no added request): the server's run state where the agent harness sends one, and else what this tab is
- * answering, waiting on or saw finish out of view. The chat open now shows no finished mark, as its row would not.
+ * answering, waiting on or saw finish out of view. The chat open now shows no finished mark, as its row would not. An
+ * agent chat (a project's rail lists them) counts only what runs in that agent's scope.
  */
 function hiddenMark(
   hidden: Conversation[],
@@ -54,10 +55,10 @@ function hiddenMark(
   return strongestDot(
     hidden.map((c) =>
       sidebarDot(c.harnessState, {
-        streaming: isConversationStreamingInScope(slots, c.id, null),
+        streaming: isConversationStreamingInScope(slots, c.id, c.agentKey ?? null),
         unread: unread.has(c.id),
         active: c.id === currentConversationId,
-        waiting: waitsInScope(slots, c.id, null),
+        waiting: waitsInScope(slots, c.id, c.agentKey ?? null),
       }),
     ),
   );
@@ -74,9 +75,9 @@ const markOfKey = (key: string): SidebarDot | null => {
 /**
  * A More's mark: the one the slots draw where they draw one (`ChatSlots.useMoreMark`), else the strongest mark of the
  * chats it hides (`hiddenMark`) in the row mark's words for a screen reader, redrawn as the hidden chats' own state
- * changes and only when the mark does.
+ * changes and only when the mark does. A project's rail marks its Mores the same way.
  */
-function useRailMoreMark(hidden: Conversation[], currentConversationId: string | null): React.ReactNode {
+export function useRailMoreMark(hidden: Conversation[], currentConversationId: string | null): React.ReactNode {
   const { t } = useTranslation();
   const drawn = chatSlots.useMoreMark?.(hidden, currentConversationId);
   const key = useChatStore((s) =>

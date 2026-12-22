@@ -86,6 +86,7 @@ vi.mock('@/lib/api', async (importActual) => ({
 }));
 
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { RAIL_UNPINNED_ROWS } from '@/chat/constants';
 import { useChatStore } from '@/chat/store';
 import { useUserStore } from '@/lib/store/user-store';
 import type { ProjectConversationRow } from '@/chat/project-api';
@@ -104,7 +105,8 @@ import {
 
 const ME = 'u-me';
 const NOW = Date.now();
-const PAGE = 10;
+/** How many of its chats Your chats shows before More, as in the main rail. */
+const SHOWN = RAIL_UNPINNED_ROWS;
 
 function row(id: string, over: Partial<ProjectConversationRow> = {}): ProjectConversationRow {
   return {
@@ -179,9 +181,9 @@ function openSlot(convId: string, over: Record<string, unknown> = {}) {
 }
 const settle = () => act(() => new Promise((r) => setTimeout(r, SECTION_CHANGE_SETTLE_MS + 100)));
 
-/** Eleven of the viewer's private chats (Your chats has a second page) and one shared chat. */
+/** One more of the viewer's private chats than Your chats shows (it has More), and one shared chat. */
 function world() {
-  const mine = Array.from({ length: PAGE + 1 }, (_, i) => row(`Mine ${i + 1}`, { lastActivityAt: NOW - i * 1000 }));
+  const mine = Array.from({ length: SHOWN + 1 }, (_, i) => row(`Mine ${i + 1}`, { lastActivityAt: NOW - i * 1000 }));
   return [...mine, row('Already shared', { isShared: true, lastActivityAt: NOW - 50_000 })];
 }
 
@@ -206,9 +208,9 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     expect(titlesIn(sharedSection())).toEqual(['Already shared']);
-    // Eleven of mine: Your chats has a next page.
+    // One past what Your chats shows: More.
     expect(more(yourSection())).not.toBeNull();
     const before = listCalls();
 
@@ -218,8 +220,8 @@ describe('project rail: a chat changed section somewhere else', () => {
 
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Mine 1', 'Already shared']));
     expect(titlesIn(yourSection())).not.toContain('Mine 1');
-    expect(titlesIn(yourSection())).toHaveLength(PAGE);
-    // Ten of mine left: no next page any more.
+    expect(titlesIn(yourSection())).toHaveLength(SHOWN);
+    // As many of mine left as Your chats shows: no More.
     expect(more(yourSection())).toBeNull();
     // One read of each section's first page.
     expect(listCalls() - before).toBe(2);
@@ -248,7 +250,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     const before = listCalls();
 
     rows[0]!.isShared = true;
@@ -268,7 +270,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     const before = listCalls();
 
     rows[0]!.isShared = true;
@@ -286,7 +288,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
 
     // The next read is slow: events land while it is out.
     let release!: () => void;
@@ -318,7 +320,7 @@ describe('project rail: a chat changed section somewhere else', () => {
   it('stops listening once the rail is gone', async () => {
     serve(world());
     const { unmount } = renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     expect(h.handlers.get(CHAT_SECTION_CHANGED_EVENT)?.size).toBe(1);
     unmount();
     expect(h.handlers.get(CHAT_SECTION_CHANGED_EVENT)?.size ?? 0).toBe(0);
@@ -375,7 +377,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     const before = listCalls();
 
     // Connected and never dropped: a connect alone reads nothing.
@@ -402,7 +404,7 @@ describe('project rail: a chat changed section somewhere else', () => {
   it('stops listening for reconnects once the rail is gone', async () => {
     serve(world());
     const { unmount } = renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     expect(h.handlers.get('connect')?.size).toBe(1);
     expect(h.handlers.get('disconnect')?.size).toBe(1);
     unmount();
@@ -457,7 +459,7 @@ describe('project rail: a chat changed section somewhere else', () => {
     const rows = world();
     serve(rows);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(PAGE));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(SHOWN));
     const before = listCalls();
     // Shared in another tab after the rail read its sections, before this tab's socket was up.
     rows[0]!.isShared = true;

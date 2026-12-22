@@ -219,7 +219,11 @@ vi.mock('@/app/components/sidebar', async (importActual) => ({
 }));
 vi.mock('@/app/(main)/chat/sidebar/header', () => ({ ChatSidebarHeader: () => null }));
 vi.mock('@/app/(main)/chat/sidebar/static-nav-section', () => ({ StaticNavSection: () => null }));
-vi.mock('@/app/(main)/chat/sidebar/chat-sections', () => ({ ChatSections: () => <div data-testid="main-list">Your chats</div> }));
+// The main lists, a stand-in; the rail's own pieces (a project's More mark) stay real.
+vi.mock('@/app/(main)/chat/sidebar/chat-sections', async (importActual) => ({
+  ...(await importActual<typeof import('@/app/(main)/chat/sidebar/chat-sections')>()),
+  ChatSections: () => <div data-testid="main-list">Your chats</div>,
+}));
 vi.mock('@/app/(main)/chat/sidebar/more-chats-sidebar', () => ({ MoreChatsSidebar: () => null }));
 vi.mock('@/app/(main)/chat/sidebar/agent-scoped-chat-sidebar', () => ({ AgentScopedChatSidebar: () => <div data-testid="agent-list" /> }));
 vi.mock('@/app/(main)/chat/sidebar/agent-more-chats-sidebar', () => ({ AgentMoreChatsSidebar: () => null }));

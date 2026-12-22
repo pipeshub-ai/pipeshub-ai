@@ -9,7 +9,7 @@
  */
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, cleanup, act, fireEvent } from '@testing-library/react';
+import { render, cleanup, act, fireEvent, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import '@/lib/__tests__/test-i18n';
@@ -228,17 +228,41 @@ vi.mock('@/lib/store/toast-store', () => {
 // ── The sidebar root, real; only its heavy neighbours are stubs ──
 vi.mock('@/app/components/sidebar', async (importActual) => ({
   ...(await importActual<typeof import('@/app/components/sidebar')>()),
-  SidebarBase: ({ children, header, contentKey }: { children: React.ReactNode; header?: React.ReactNode; contentKey?: string }) => (
+  SidebarBase: ({
+    children,
+    header,
+    contentKey,
+    secondaryPanel,
+  }: {
+    children: React.ReactNode;
+    header?: React.ReactNode;
+    contentKey?: string;
+    secondaryPanel?: React.ReactNode;
+  }) => (
     <nav data-testid="sidebar" data-key={contentKey ?? ''}>
       {header}
       {children}
+      {/* Beside the rail's list, as the real one draws it: a click there does not pass through the list. */}
+      {secondaryPanel ? <div data-testid="more-panel">{secondaryPanel}</div> : null}
     </nav>
   ),
 }));
 vi.mock('@/app/(main)/chat/sidebar/header', () => ({ ChatSidebarHeader: () => null }));
 vi.mock('@/app/(main)/chat/sidebar/static-nav-section', () => ({ StaticNavSection: () => null }));
-vi.mock('@/app/(main)/chat/sidebar/chat-sections', () => ({ ChatSections: () => <div data-testid="main-list">Your chats</div> }));
-vi.mock('@/app/(main)/chat/sidebar/more-chats-sidebar', () => ({ MoreChatsSidebar: () => null }));
+// The main lists, a stand-in; the rail's own pieces (a project's More mark) stay real.
+vi.mock('@/app/(main)/chat/sidebar/chat-sections', async (importActual) => ({
+  ...(await importActual<typeof import('@/app/(main)/chat/sidebar/chat-sections')>()),
+  ChatSections: () => <div data-testid="main-list">Your chats</div>,
+}));
+// The More chats panel: nothing, or (`panel.real`) the real one, beside the rail.
+const panel = vi.hoisted(() => ({ real: false }));
+vi.mock('@/app/(main)/chat/sidebar/more-chats-sidebar', async (importActual) => {
+  const real = await importActual<typeof import('@/app/(main)/chat/sidebar/more-chats-sidebar')>();
+  return {
+    MoreChatsSidebar: (props: React.ComponentProps<typeof real.MoreChatsSidebar>) =>
+      panel.real ? <real.MoreChatsSidebar {...props} /> : null,
+  };
+});
 vi.mock('@/app/(main)/chat/sidebar/agent-scoped-chat-sidebar', () => ({ AgentScopedChatSidebar: () => <div data-testid="agent-list" /> }));
 vi.mock('@/app/(main)/chat/sidebar/agent-more-chats-sidebar', () => ({ AgentMoreChatsSidebar: () => null }));
 // Whether the sidebar root asks for the main lists, per render (the lists' own reads are not part of this test).
@@ -508,6 +532,7 @@ beforeEach(() => {
   otherReader.projectId = null;
   layout.pageHidden = false;
   rows.real = false;
+  panel.real = false;
   world.lists = {};
   who.n += 1;
   who.id = `user-${who.n}`;
@@ -800,6 +825,57 @@ describe('opening a chat from inside its project keeps the project view', () => 
     expect(after.at(-1)!.held).toBe(false);
     expect(after.at(-1)!.messages).toBe(true);
     expect(sharedProjectReads()).toHaveLength(1);
+    expect(window.location.search).toBe(`?projectId=${P}&conversationId=conv-1`);
+  });
+
+  it("a chat picked in the project's More panel: the rail stays as it was, as for a row of the rail, then the project's view", { timeout: 20000 }, async () => {
+    fetchConversation.mockImplementation((id: string) =>
+      later(id === 'conv-1' ? 300 : 0, () => ({ ...detail(P), conversation: { ...detail(P).conversation, id } })),
+    );
+    answerProject('ok', 0);
+    // One shared chat more than the rail shows: conv-1, the oldest, is only in More.
+    const shared = ['conv-a', 'conv-b', 'conv-c', 'conv-1'].map((id, i) => ({
+      _id: id, title: `Chat ${id}`, sessionType: 'chat', userId: 'u', initiator: 'u', isShared: true, isArchived: false,
+      status: 'complete', lastActivityAt: Date.now() - i * 1000, createdAt: 'x', updatedAt: 'x',
+    }));
+    listProjectConversations.mockImplementation((id: string, params?: { section?: string }) =>
+      later(0, () =>
+        id === P && params?.section === 'shared'
+          ? { conversations: shared, pagination: { ...PAGINATION, totalCount: shared.length } }
+          : { conversations: [], pagination: { ...PAGINATION, totalCount: 0 } },
+      ),
+    );
+    rows.real = true;
+    panel.real = true;
+    await open(`projectId=${P}&conversationId=conv-a`, 300);
+    expect(frames.at(-1)!.mode).toBe(`project:${P}`);
+    const list = document.querySelector<HTMLElement>('[data-chat-rail-list]')!;
+    expect(list.querySelector('a[href*="conversationId=conv-1"]')).toBeNull();
+    act(() => {
+      fireEvent.click(within(list).getByRole('button', { name: 'More' }));
+    });
+    await settle(150);
+    const pick = document.querySelector<HTMLAnchorElement>('[data-testid="more-panel"] a[href*="conversationId=conv-1"]');
+    if (!pick) throw new Error('no row for conv-1 in the More panel');
+    const mark = frames.length;
+    const rail = railElement();
+    const clickAt = performance.now() - t0;
+    act(() => {
+      fireEvent.click(pick);
+    });
+    await settle(600);
+    frames.push(snapshot());
+    const after = frames.slice(mark);
+    // Until the chat's history answers (300 ms): the rail as it was on screen, kept, and none of the chat's messages.
+    expect(after.filter((f) => f.t < clickAt + 250 && f.held).length).toBeGreaterThan(0);
+    expect(beyondHold(mark, clickAt + 250, 'conv-1')).toEqual([]);
+    expect(after.filter((f) => f.mode === 'main' || f.mode === 'opening')).toEqual([]);
+    expect(railElement()).toBe(rail);
+    expect(after.at(-1)!.mode).toBe(`project:${P}`);
+    expect(after.at(-1)!.held).toBe(false);
+    expect(after.at(-1)!.messages).toBe(true);
+    // The pick closed the panel.
+    expect(document.querySelector('[data-testid="more-panel"]')).toBeNull();
     expect(window.location.search).toBe(`?projectId=${P}&conversationId=conv-1`);
   });
 

@@ -23,8 +23,25 @@ vi.mock('react-i18next', async (importOriginal) => ({
 }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
 vi.mock('@/app/components/ui/chat-star-icon', () => ({ ChatStarIcon: () => null }));
+// The rail and, beside it, the More chats panel a section's More opens.
 vi.mock('@/app/components/sidebar', () => ({
-  SidebarBase: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SidebarBase: ({ children, secondaryPanel }: { children: React.ReactNode; secondaryPanel?: React.ReactNode }) => (
+    <div>
+      {children}
+      {secondaryPanel}
+    </div>
+  ),
+  SecondaryPanel: ({ header, children }: { header: React.ReactNode; children: React.ReactNode }) => (
+    <section data-testid="more-panel">
+      {header}
+      {children}
+    </section>
+  ),
+  SidebarBackHeader: ({ title, onBack }: { title: string; onBack: () => void }) => (
+    <button onClick={onBack} data-testid="more-panel-back">
+      {title}
+    </button>
+  ),
   ICON_SIZE_DEFAULT: 16,
   ELEMENT_HEIGHT: 32,
 }));
@@ -41,8 +58,15 @@ vi.mock('@/lib/navigation', () => ({
 }));
 vi.mock('../header', () => ({ ChatSidebarHeader: () => null }));
 vi.mock('../sidebar-item', () => ({
-  SidebarItem: ({ label, onClick }: { label: React.ReactNode; onClick?: () => void }) =>
-    onClick ? <button onClick={onClick}>{label}</button> : <span>{label}</span>,
+  SidebarItem: ({ label, onClick, rightSlot }: { label: React.ReactNode; onClick?: () => void; rightSlot?: React.ReactNode }) =>
+    onClick ? (
+      <span>
+        <button onClick={onClick}>{label}</button>
+        {rightSlot}
+      </span>
+    ) : (
+      <span>{label}</span>
+    ),
 }));
 // The row and its menu: the project rail hands each row the project it is in, which its menu and link use.
 vi.mock('../chat-section-element', () => ({
@@ -53,6 +77,10 @@ vi.mock('../chat-section-element', () => ({
   ),
   ChatItemSkeleton: () => <i data-testid="skeleton" />,
   GeneratingTitleItem: ({ slotId }: { slotId: string }) => <span data-testid="pending">{slotId}</span>,
+  StartChatButton: () => null,
+  // The mark a More carries for the chats it hides.
+  ChatDotMark: ({ dot }: { dot: string }) => <i data-testid="more-mark" data-dot={dot} />,
+  markWords: (_t: unknown, mark: { dot: string }) => mark.dot,
 }));
 vi.mock('@/chat/project-api', async (importActual) => ({
   ...(await importActual<typeof import('@/chat/project-api')>()),
@@ -64,7 +92,6 @@ vi.mock('@/lib/api', async (importActual) => ({
 }));
 
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { ErrorType } from '@/lib/api/api-error';
 import { chatSlots } from '@/config';
 import { useChatStore } from '@/chat/store';
 import { useUserStore } from '@/lib/store/user-store';
@@ -150,6 +177,10 @@ const privateChats = (count: number, before = NOW) =>
   Array.from({ length: count }, (_, i) => row(`Mine ${i + 1}`, { lastActivityAt: before - i * 1000 }));
 
 const more = (section: HTMLElement | null) => (section ? within(section).queryByRole('button', { name: 'common.more' }) : null);
+const panel = () => screen.queryByTestId('more-panel');
+/** `count` chats shared with people, newest first, all newer than `before`. */
+const sharedChats = (count: number, before = NOW) =>
+  Array.from({ length: count }, (_, i) => row(`Shared ${i + 1}`, { isShared: true, lastActivityAt: before - i * 1000 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -178,18 +209,23 @@ describe('project rail sections', () => {
 
     renderRail();
 
-    await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(6));
-    // Everything someone else can read too, the viewer's own chat the project reads included.
-    expect(titlesIn(sharedSection())).toEqual([
-      'Shared by me',
-      'Teammate open to project',
-      'Mine open to project',
-      'Shared with me',
-      'Teammate private',
-    ]);
+    // Everything someone else can read too, the viewer's own chat the project reads included: the first three show,
+    // as in the main rail, and More has the rest.
+    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Shared by me', 'Teammate open to project', 'Mine open to project']));
     expect(titlesIn(yourSection())).toEqual(['Private notes']);
     // Two sections and no other, the chats others read first, as in the main rail.
     expect(screen.getAllByRole('group').map((el) => el.getAttribute('aria-label'))).toEqual(['chat.sharedChats', 'chat.yourChats']);
+
+    fireEvent.click(more(sharedSection())!);
+    await waitFor(() =>
+      expect(titlesIn(panel())).toEqual([
+        'Shared by me',
+        'Teammate open to project',
+        'Mine open to project',
+        'Shared with me',
+        'Teammate private',
+      ]),
+    );
   });
 
   it('hides Group chats with no chat in it, but never Your chats', async () => {
@@ -268,7 +304,7 @@ describe('project rail sections', () => {
     expect(h.listConversations.mock.calls.length).toBe(loads);
   });
 
-  it('keeps date groups inside each section', async () => {
+  it('files Your chats under the day of their last activity and lists Group chats as one, as the main rail does', async () => {
     const old = Date.now() - 40 * DAY;
     listRows([
       row('Shared today', { isShared: true }),
@@ -279,11 +315,10 @@ describe('project rail sections', () => {
     renderRail();
     await waitFor(() => expect(screen.getAllByTestId('row')).toHaveLength(4));
 
-    for (const section of [sharedSection(), yourSection()]) {
-      expect(section).not.toBeNull();
-      expect(within(section!).getByText('timeGroup.today')).toBeTruthy();
-      expect(within(section!).getByText('timeGroup.older')).toBeTruthy();
-    }
+    expect(within(yourSection()!).getByText('timeGroup.today')).toBeTruthy();
+    expect(within(yourSection()!).getByText('timeGroup.older')).toBeTruthy();
+    expect(within(sharedSection()!).queryByText('timeGroup.today')).toBeNull();
+    expect(within(sharedSection()!).queryByText('timeGroup.older')).toBeNull();
     expect(titlesIn(sharedSection())).toEqual(['Shared today', 'Shared long ago']);
     expect(titlesIn(yourSection())).toEqual(['Mine today', 'Mine long ago']);
   });
@@ -455,7 +490,7 @@ describe('project rail sections', () => {
   });
 });
 
-describe('each section lists its own pages', () => {
+describe('each section shows its first chats, then More, as the main rail does', () => {
   it('asks for the first page of each section on its own', async () => {
     listRows([row('Shared', { isShared: true }), row('Mine')]);
     renderRail();
@@ -478,150 +513,122 @@ describe('each section lists its own pages', () => {
     renderRail();
 
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Older shared', 'Older teammate chat']));
-    expect(titlesIn(yourSection())).toHaveLength(10);
+    expect(titlesIn(yourSection())).toEqual(privateChats(5, now).map((r) => r.title));
   });
 
   it('shows Your chats when ten newer shared chats would fill a page', async () => {
     const now = Date.now();
-    listRows([
-      ...Array.from({ length: 10 }, (_, i) => row(`Shared ${i + 1}`, { isShared: true, lastActivityAt: now - i * 1000 })),
-      row('Older private', { lastActivityAt: now - DAY }),
-    ]);
+    listRows([...sharedChats(10, now), row('Older private', { lastActivityAt: now - DAY })]);
     renderRail();
 
     await waitFor(() => expect(titlesIn(yourSection())).toEqual(['Older private']));
-    expect(titlesIn(sharedSection())).toHaveLength(10);
+    expect(titlesIn(sharedSection())).toEqual(['Shared 1', 'Shared 2', 'Shared 3']);
   });
 
-  it('gives a section with more chats a More that loads its next page, and only its own', async () => {
-    listRows([...privateChats(13), row('Shared', { isShared: true })]);
+  it('shows the first three group chats and the first five of your chats, each with a More for the rest', async () => {
+    listRows([...privateChats(7), ...sharedChats(4)]);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    expect(more(sharedSection())).toBeNull();
+
+    await waitFor(() => expect(titlesIn(yourSection())).toEqual(privateChats(5).map((r) => r.title)));
+    expect(titlesIn(sharedSection())).toEqual(['Shared 1', 'Shared 2', 'Shared 3']);
+    expect(more(sharedSection())).not.toBeNull();
     expect(more(yourSection())).not.toBeNull();
+    // One page of each section is all the rail reads, whatever it holds.
+    expect(requests().sort()).toEqual(['own:1', 'shared:1']);
+  });
+
+  it('gives no More to a section whose chats all show', async () => {
+    listRows([...privateChats(5), ...sharedChats(3)]);
+    renderRail();
+
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
+    expect(titlesIn(sharedSection())).toHaveLength(3);
+    expect(more(yourSection())).toBeNull();
+    expect(more(sharedSection())).toBeNull();
+  });
+
+  it("opens all of Your chats in the project beside the rail, read from the project's list, and closes on a second More", async () => {
+    const mine = privateChats(7);
+    listRows([...mine, ...sharedChats(4)]);
+    renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
+    const railLoads = h.listConversations.mock.calls.length;
 
     fireEvent.click(more(yourSection())!);
 
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(13));
-    expect(titlesIn(yourSection())).toEqual(privateChats(13).map((r) => r.title));
-    expect(requests().filter((r) => r.startsWith('own')).sort()).toEqual(['own:1', 'own:2']);
-    expect(requests().filter((r) => r.startsWith('shared'))).toEqual(['shared:1']);
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 1, limit: 20 });
-    expect(titlesIn(sharedSection())).toEqual(['Shared']);
-    // The last page is in: no More.
-    expect(more(yourSection())).toBeNull();
+    expect(useChatStore.getState()).toMatchObject({
+      isMoreChatsPanelOpen: true,
+      moreChatsSectionType: 'your',
+      moreChatsProjectId: projectId,
+    });
+    await waitFor(() => expect(titlesIn(panel())).toEqual(mine.map((r) => r.title)));
+    // The panel's own request, of the project's own section: the rail reads nothing more.
+    expect(h.listConversations.mock.calls.slice(railLoads)).toEqual([[projectId, { page: 1, limit: 20, section: 'own' }, {}]]);
+    expect(titlesIn(yourSection())).toHaveLength(5);
+    // Its rows are the project's rows, and the project's list has no search to offer.
+    for (const el of within(panel()!).getAllByTestId('row')) expect(el.getAttribute('data-project')).toBe(projectId);
+    expect(within(panel()!).queryByRole('textbox')).toBeNull();
+
+    fireEvent.click(more(yourSection())!);
+    expect(panel()).toBeNull();
+    expect(useChatStore.getState().moreChatsProjectId).toBeNull();
   });
 
-  it("loads the shared section's next page into the shared section", async () => {
-    const now = Date.now();
-    const shared = Array.from({ length: 11 }, (_, i) =>
-      row(`Shared ${i + 1}`, { isShared: true, lastActivityAt: now - i * 1000 }),
-    );
-    listRows([...shared, row('Mine')]);
+  it("opens the shared section's own list from its More, in place of Your chats'", async () => {
+    listRows([...privateChats(7), ...sharedChats(4)]);
     renderRail();
-    await waitFor(() => expect(titlesIn(sharedSection())).toHaveLength(10));
-    expect(more(yourSection())).toBeNull();
+    await waitFor(() => expect(titlesIn(sharedSection())).toHaveLength(3));
+    fireEvent.click(more(yourSection())!);
+    await waitFor(() => expect(titlesIn(panel())).toHaveLength(7));
 
     fireEvent.click(more(sharedSection())!);
 
-    await waitFor(() => expect(titlesIn(sharedSection())).toHaveLength(11));
-    expect(titlesIn(sharedSection()).at(-1)).toBe('Shared 11');
-    expect(titlesIn(yourSection())).toEqual(['Mine']);
-    expect(more(sharedSection())).toBeNull();
+    await waitFor(() => expect(titlesIn(panel())).toEqual(sharedChats(4).map((r) => r.title)));
+    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, {}]);
+    expect(useChatStore.getState().moreChatsSectionType).toBe('shared');
   });
 
-  it('asks for a next page once, however often More is clicked while it is on its way', async () => {
-    const all = privateChats(25);
-    listRows(all);
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    let answer: (v: unknown) => void = () => {};
-    h.listConversations.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  it('closes the panel from its back arrow, and with the rail', async () => {
+    listRows(privateChats(7));
+    const view = renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
+    fireEvent.click(more(yourSection())!);
+    await waitFor(() => expect(panel()).not.toBeNull());
+
+    fireEvent.click(screen.getByTestId('more-panel-back'));
+    expect(panel()).toBeNull();
 
     fireEvent.click(more(yourSection())!);
-    fireEvent.click(more(yourSection())!);
-    fireEvent.click(more(yourSection())!);
-    await act(async () => answer(pageOf(all, { page: 1, limit: 20, section: 'own' })));
-
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(20));
-    expect(requests().filter((r) => r === 'own:2')).toHaveLength(1);
-    expect(requests()).not.toContain('own:3');
-    expect(more(yourSection())).not.toBeNull();
+    await waitFor(() => expect(panel()).not.toBeNull());
+    view.unmount();
+    expect(useChatStore.getState()).toMatchObject({ isMoreChatsPanelOpen: false, moreChatsProjectId: null });
   });
 
-  it('keeps the pages More opened when the list loads again', async () => {
-    listRows([...privateChats(13), row('Shared', { isShared: true })]);
+  it('draws no panel the main rail opened, nor one opened for another project', async () => {
+    listRows(privateChats(7));
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(13));
-    const before = h.listConversations.mock.calls.length;
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
 
-    // A chat elsewhere changed: the rail loads again.
-    act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
-
-    const again = h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params);
-    expect(again).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ section: 'own', page: 1, limit: 20 }),
-        expect.objectContaining({ section: 'shared', page: 1, limit: 10 }),
-      ]),
-    );
-    await act(async () => {});
-    expect(titlesIn(yourSection())).toHaveLength(13);
-    expect(more(yourSection())).toBeNull();
-    expect(titlesIn(sharedSection())).toEqual(['Shared']);
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your'));
+    expect(panel()).toBeNull();
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', `${projectId}-other`));
+    expect(panel()).toBeNull();
+    act(() => useChatStore.getState().toggleMoreChatsPanel('your', projectId));
+    expect(panel()).not.toBeNull();
   });
 
-  it('drops a next page that lands after the list was loaded again', async () => {
-    const all = privateChats(13);
-    listRows(all);
+  it('marks More with the strongest mark of the chats it hides, and leaves it plain when they have none', async () => {
+    listRows([...privateChats(7), ...sharedChats(4)]);
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    let answer: (v: unknown) => void = () => {};
-    h.listConversations.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(requests()).toContain('own:2'));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
+    expect(within(yourSection()!).queryByTestId('more-mark')).toBeNull();
+    expect(within(sharedSection()!).queryByTestId('more-mark')).toBeNull();
 
-    // A chat elsewhere changed: the rail loads every first page again, and those land first.
-    listRows(privateChats(12));
-    act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(requests().filter((r) => r.endsWith(':1'))).toHaveLength(4));
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    await act(async () => answer(pageOf(all, { page: 1, limit: 20, section: 'own' })));
+    // An answer in the seventh of my chats, the second it hides, finished out of view.
+    act(() => useChatStore.setState({ unreadConversationIds: new Set(['Mine 7']) }));
 
-    expect(titlesIn(yourSection())).toHaveLength(10);
-    expect(more(yourSection())).not.toBeNull();
-  });
-
-  it('shows a chat that came in since page 1 was read, and each chat once', async () => {
-    const all = privateChats(13);
-    listRows(all);
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    // A new chat at the top shifts every chat one place down.
-    listRows([row('Mine 0', { lastActivityAt: NOW + 1000 }), ...all]);
-
-    fireEvent.click(more(yourSection())!);
-
-    await waitFor(() => expect(requests()).toContain('own:2'));
-    await waitFor(() => expect(titlesIn(yourSection())).toEqual(['Mine 0', ...all.map((r) => r.title)]));
-  });
-
-  it('skips no chat when one it showed was deleted since', async () => {
-    const all = privateChats(25);
-    listRows(all);
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    // Deleted elsewhere: the eleventh chat is now on page 1, which is read already.
-    const left = all.filter((_, i) => i !== 2);
-    listRows(left);
-
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toEqual(left.slice(0, 20).map((r) => r.title)));
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toEqual(left.map((r) => r.title)));
+    await waitFor(() => expect(within(yourSection()!).getByTestId('more-mark').getAttribute('data-dot')).toBe('finished'));
+    expect(within(sharedSection()!).queryByTestId('more-mark')).toBeNull();
   });
 
   it('shows a chat in both lists once, in the shared section', async () => {
@@ -639,124 +646,22 @@ describe('each section lists its own pages', () => {
     expect(screen.getAllByTestId('row').map((el) => el.textContent)).toEqual(['Plan', 'Mine']);
   });
 
-  it('keeps More after a reload of the pages it opened while the section has more', async () => {
-    const all = privateChats(25);
-    listRows(all);
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(20));
-    const before = h.listConversations.mock.calls.length;
-
-    // The reload reads both opened pages as one page of 20: its page count is the server's for 20, not for 10.
-    act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
-    expect(h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params)).toContainEqual(
-      expect.objectContaining({ section: 'own', page: 1, limit: 20 }),
-    );
-    await act(async () => {});
-    expect(titlesIn(yourSection())).toHaveLength(20);
-    expect(more(yourSection())).not.toBeNull();
-
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(25));
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 1, limit: 30 });
-    expect(more(yourSection())).toBeNull();
-  });
-
-  it('asks a reload for at most the 100 chats the route gives at once, however many pages More opened', async () => {
-    const all = privateChats(115);
-    // As the route does: a page of more than 100 is refused.
-    h.listConversations.mockImplementation((_projectId: string, params: ListParams) =>
-      params.limit > 100 ? Promise.reject(new Error('400')) : Promise.resolve(pageOf(all, params)),
-    );
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    for (let shown = 20; shown <= 110; shown += 10) {
-      fireEvent.click(more(yourSection())!);
-      await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(Math.min(shown, 115)));
-    }
-    expect(requests()).toContain('own:11');
-    const before = h.listConversations.mock.calls.length;
-
-    act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(h.listConversations.mock.calls.length).toBe(before + 2));
-    const own = h.listConversations.mock.calls.slice(before).map(([, params]: [string, ListParams]) => params).find((p) => p.section === 'own');
-    expect(own).toMatchObject({ page: 1, limit: 100 });
-    // The reload answered: ten pages shown, with More for the rest.
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(100));
-    expect(more(yourSection())).not.toBeNull();
-  });
-
-  it('asks for a next page again after one that failed', async () => {
-    listRows(privateChats(13));
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    h.listConversations.mockImplementationOnce(() => Promise.reject(new Error('offline')));
-
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(requests().filter((r) => r === 'own:2')).toHaveLength(1));
-    await act(async () => {});
-    expect(titlesIn(yourSection())).toHaveLength(10);
-
-    fireEvent.click(more(yourSection())!);
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(13));
-    expect(requests().filter((r) => r === 'own:2')).toHaveLength(2);
-  });
-
-  it.each([403, 404] as const)('says the project is gone when a next page answers %i, as a reload would', async (statusCode) => {
-    listRows(privateChats(13));
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    h.listConversations.mockImplementationOnce(() =>
-      Promise.reject({ type: statusCode === 404 ? ErrorType.NOT_FOUND : ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode }),
-    );
-
-    fireEvent.click(more(yourSection())!);
-
-    expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
-    expect(titlesIn(yourSection())).toEqual([]);
-    expect(more(yourSection())).toBeNull();
-  });
-
-  it('keeps the project gone when a reload asked before More\'s 403 lands after it', async () => {
-    const rows = privateChats(13);
-    listRows(rows);
-    renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    // A reload goes out and is held; then More is refused.
-    const held: Array<() => void> = [];
-    h.listConversations.mockImplementation((_projectId: string, params: ListParams) =>
-      params.limit === 10
-        ? new Promise((resolve) => held.push(() => resolve(pageOf(rows, params))))
-        : Promise.reject({ type: ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode: 403 }),
-    );
-    act(() => useChatStore.getState().bumpConversationsVersion());
-    await waitFor(() => expect(held).toHaveLength(2));
-
-    fireEvent.click(more(yourSection())!);
-    expect(await screen.findByText('chat.projects.unavailable')).toBeTruthy();
-
-    await act(async () => held.forEach((answer) => answer()));
-    expect(screen.queryByText('chat.projects.unavailable')).not.toBeNull();
-    expect(titlesIn(yourSection())).toEqual([]);
-  });
-
   it('keeps a section with a next page, and its More, when every chat it shows moved out', async () => {
     const now = Date.now();
     // Eleven of my chats shared with people: page 1 holds ten, and each is open here, unshared since it loaded.
-    const shared = Array.from({ length: 11 }, (_, i) => row(`Shared ${i + 1}`, { isShared: true, lastActivityAt: now - i * 1000 }));
+    const shared = sharedChats(11, now);
     listRows(shared);
     shared.slice(0, 10).forEach((r) => openSlot(r._id));
     renderRail();
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(5));
     expect(titlesIn(sharedSection())).toEqual([]);
     expect(more(sharedSection())).not.toBeNull();
 
     fireEvent.click(more(sharedSection())!);
 
-    await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Shared 11']));
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'shared', page: 1, limit: 20 });
+    // The server's shared section, as it stands: the panel lists what the route says, and the rail keeps its refiling.
+    await waitFor(() => expect(titlesIn(panel())).toHaveLength(11));
+    expect(h.listConversations.mock.calls.at(-1)).toEqual([projectId, { page: 1, limit: 20, section: 'shared' }, {}]);
   });
 });
 

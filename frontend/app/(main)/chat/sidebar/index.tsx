@@ -103,11 +103,11 @@ function ChatSidebarRoot() {
   // While this open waits to learn whether the project the address names may show (`waiting`), the rail is neutral:
   // nothing of that project, and no other list either.
   const opening = !agentId && !projectId && ((Boolean(addressProjectId) && waiting) || flagsPending);
-  // A click on a row of the project's rail on screen keeps that rail while the chat's open waits for its answers, as
-  // the main rail stays when a chat opens from it: no placeholder rows, no new rail, nothing drawn that was not on
-  // screen. The chat itself still waits (the page reads `useShownProject` too), and a refusal or the chat found
-  // elsewhere ends the hold in the plain view. Only that click's own address holds, and only for the wait: a notice,
-  // Back or a pasted link naming the project waits in the neutral state.
+  // A click on a row of the project's rail on screen, or of its More panel, keeps that rail while the chat's open waits
+  // for its answers, as the main rail stays when a chat opens from it: no placeholder rows, no new rail, nothing drawn
+  // that was not on screen. The chat itself still waits (the page reads `useShownProject` too), and a refusal or the
+  // chat found elsewhere ends the hold in the plain view. Only that click's own address holds, and only for the wait: a
+  // notice, Back or a pasted link naming the project waits in the neutral state.
   const [railShown, setRailShown] = useState<string | null>(null);
   const [railClick, setRailClick] = useState<RailClick | null>(null);
   const addressKey = searchKey(searchParams);
@@ -141,6 +141,7 @@ function ChatSidebarRoot() {
 
   const isMoreChatsPanelOpen = useChatStore((s) => s.isMoreChatsPanelOpen);
   const moreChatsSectionType = useChatStore((s) => s.moreChatsSectionType);
+  const moreChatsProjectId = useChatStore((s) => s.moreChatsProjectId);
   const toggleMoreChatsPanel = useChatStore((s) => s.toggleMoreChatsPanel);
   const closeMoreChatsPanel = useChatStore((s) => s.closeMoreChatsPanel);
   const isAgentMoreChatsPanelOpen = useChatStore((s) => s.isAgentMoreChatsPanelOpen);
@@ -153,6 +154,11 @@ function ChatSidebarRoot() {
 
   // More stays open from page to page here; pages with a rail of their own never show it, so it closes with this one.
   useEffect(() => () => useChatStore.getState().closeMoreChatsPanel(), []);
+  // A project's More lists that project's chats: it closes once the rail shows anything else (another project, an
+  // agent's chats or the main ones), so it never opens again under a rail it was not opened from.
+  useEffect(() => {
+    if (moreChatsProjectId !== null && (agentId || moreChatsProjectId !== railProjectId)) closeMoreChatsPanel();
+  }, [moreChatsProjectId, agentId, railProjectId, closeMoreChatsPanel]);
 
   useEffect(() => {
     if (pathname === '/chat' || pathname === '/chat/' || pathname.startsWith('/chat/')) {
@@ -189,9 +195,28 @@ function ChatSidebarRoot() {
       secondaryPanel = <AgentMoreChatsSidebar agentId={agentId} onBack={closeAgentMoreChatsPanel} />;
       onDismissSecondaryPanel = closeAgentMoreChatsPanel;
     }
-  } else if (isMain && isMoreChatsPanelOpen && moreChatsSectionType) {
-    secondaryPanel = <MoreChatsSidebar sectionType={moreChatsSectionType} onBack={closeMoreChatsPanel} />;
-    onDismissSecondaryPanel = closeMoreChatsPanel;
+  } else if (isMoreChatsPanelOpen && moreChatsSectionType) {
+    // The main rail's sections, or the project's whose rail is on screen.
+    const projectMore = moreChatsProjectId !== null && moreChatsProjectId === railProjectId;
+    if ((isMain && moreChatsProjectId === null) || projectMore) {
+      const panel = (
+        <MoreChatsSidebar
+          sectionType={moreChatsSectionType}
+          projectId={projectMore ? moreChatsProjectId : undefined}
+          onBack={closeMoreChatsPanel}
+        />
+      );
+      // A chat picked in a project's panel keeps the project's rail on screen while its open waits, as a click on a
+      // row of the rail does. The wrapper draws no box of its own.
+      secondaryPanel = projectMore ? (
+        <div style={{ display: 'contents' }} onClickCapture={noteRailClick}>
+          {panel}
+        </div>
+      ) : (
+        panel
+      );
+      onDismissSecondaryPanel = closeMoreChatsPanel;
+    }
   }
 
   return (

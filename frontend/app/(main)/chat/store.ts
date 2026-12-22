@@ -539,6 +539,8 @@ interface ChatState {
   unreadConversationIds: Set<string>;
   isMoreChatsPanelOpen: boolean;
   moreChatsSectionType: MoreChatsSection | null;
+  /** The project whose rail the open More chats panel lists a section of; null for the main rail's. */
+  moreChatsProjectId: string | null;
   /**
    * The rows of the open More chats panel. Kept here, not in the panel, so a delete, archive, rename or
    * pin made from any row (the rail's or the panel's) changes the panel too.
@@ -786,7 +788,8 @@ interface ChatState {
   setSharedConversations: (conversations: Conversation[]) => void;
   setPagination: (pagination: ConversationsListResponse['pagination'] | null) => void;
   setSharedPagination: (pagination: ConversationsListResponse['pagination'] | null) => void;
-  toggleMoreChatsPanel: (sectionType: MoreChatsSection) => void;
+  /** Opens the More chats panel on a section of the main rail, or of `projectId`'s rail; open on it already, closes it. */
+  toggleMoreChatsPanel: (sectionType: MoreChatsSection, projectId?: string | null) => void;
   closeMoreChatsPanel: () => void;
   setMoreChatsSearch: (search: string) => void;
   /** Start the More chats list over (new open, section or search); returns the new list's key. */
@@ -1159,9 +1162,11 @@ function patchMoreChatsRows(
  * to: Your chats for the viewer's own chats, Shared chats for the others.
  */
 function moreRowMissingFromRail(
-  state: Pick<ChatState, 'conversations' | 'sharedConversations' | 'moreChats' | 'moreChatsSectionType'>,
+  state: Pick<ChatState, 'conversations' | 'sharedConversations' | 'moreChats' | 'moreChatsSectionType' | 'moreChatsProjectId'>,
   conversationId: string,
 ): { list: 'conversations' | 'sharedConversations'; row: Conversation } | null {
+  // A project's More lists that project's chats, which the main rail's lists leave to the project.
+  if (state.moreChatsProjectId !== null) return null;
   const listed = (rows: Conversation[]) => rows.some((c) => c.id === conversationId);
   if (listed(state.conversations) || listed(state.sharedConversations)) return null;
   const row = state.moreChats.rows.find((c) => c.id === conversationId);
@@ -1194,6 +1199,7 @@ const initialState = {
   unreadConversationIds: new Set<string>(),
   isMoreChatsPanelOpen: false,
   moreChatsSectionType: null as MoreChatsSection | null,
+  moreChatsProjectId: null as string | null,
   moreChats: EMPTY_MORE_CHATS,
   conversationsVersion: 0,
 
@@ -1564,12 +1570,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setSharedPagination: (sharedPagination) => set({ sharedPagination }),
 
-  toggleMoreChatsPanel: (sectionType) =>
+  toggleMoreChatsPanel: (sectionType, projectId = null) =>
     set((state) => {
-      if (state.isMoreChatsPanelOpen && state.moreChatsSectionType === sectionType) {
+      if (state.isMoreChatsPanelOpen && state.moreChatsSectionType === sectionType && state.moreChatsProjectId === projectId) {
         return {
           isMoreChatsPanelOpen: false,
           moreChatsSectionType: null,
+          moreChatsProjectId: null,
           moreChats: closedMoreChats(state.moreChats),
           moreChatsSearch: '',
         };
@@ -1578,6 +1585,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return {
         isMoreChatsPanelOpen: true,
         moreChatsSectionType: sectionType,
+        moreChatsProjectId: projectId,
         moreChats: { ...EMPTY_MORE_CHATS, key: state.moreChats.key + 1, isLoading: true },
         moreChatsSearch: '',
         isAgentMoreChatsPanelOpen: false,
@@ -1589,6 +1597,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => ({
       isMoreChatsPanelOpen: false,
       moreChatsSectionType: null,
+      moreChatsProjectId: null,
       moreChats: closedMoreChats(state.moreChats),
       moreChatsSearch: '',
     })),
@@ -1641,6 +1650,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         agentMoreChatsPagination: null,
         isMoreChatsPanelOpen: false,
         moreChatsSectionType: null,
+        moreChatsProjectId: null,
         moreChats: closedMoreChats(state.moreChats),
       };
     }),
@@ -2163,6 +2173,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       conversationsLoadedAt: null,
       isMoreChatsPanelOpen: false,
       moreChatsSectionType: null,
+      moreChatsProjectId: null,
       moreChats: closedMoreChats(state.moreChats),
       moreChatsSearch: '',
       agentConversations: [],
@@ -2646,7 +2657,7 @@ if (typeof window !== 'undefined') {
   const trackedFields = [
     'slots', 'activeSlotId', 'conversations', 'sharedConversations',
     'isConversationsLoading', 'conversationsError', 'pagination',
-    'pendingConversations', 'isMoreChatsPanelOpen', 'moreChatsSectionType', 'moreChats',
+    'pendingConversations', 'isMoreChatsPanelOpen', 'moreChatsSectionType', 'moreChatsProjectId', 'moreChats',
     'agentSidebarAgentId', 'agentConversations', 'agentConversationsPagination',
     'projectRail', 'isAgentConversationsLoading', 'agentConversationsError', 'isAgentMoreChatsPanelOpen', 'agentMoreChatsPagination',
     'agentStreamTools',

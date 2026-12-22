@@ -21,7 +21,6 @@ import { isGoneError } from '@/lib/api/api-error';
 import { usePendingForSidebar } from './use-pending-for-sidebar';
 import {
   ProjectApi,
-  type ProjectConversationRow,
   type ProjectConversationSection,
   type ProjectConversationsResult,
 } from '@/chat/project-api';
@@ -31,12 +30,21 @@ import { ChatSidebarHeader } from './header';
 import { ChatSidebarFooter } from '@/config';
 import { Link } from '@/lib/navigation';
 import { SidebarItem } from './sidebar-item';
-import { ChatSectionHeader } from './chat-section-header';
-import { ChatSectionElement, ChatItemSkeleton, GeneratingTitleItem } from './chat-section-element';
-import { groupByTime, getNonEmptyGroups, type TimeGroupKey } from '@/lib/utils/group-by-time';
+import { ChatItemSkeleton } from './chat-section-element';
+import { ChatSection } from './chat-section';
+import { useRailMoreMark } from './chat-sections';
+import { MoreChatsSidebar } from './more-chats-sidebar';
+import { groupConversationsWithPinned } from './time-group';
+import { projectRowToConversation } from './project-rail-rows';
 import { useLocalDay } from '@/lib/hooks/use-local-day';
-import { ONLY_ME_PARAM, SIDEBAR_LISTS_STALE_MS, SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE } from '../constants';
-import { chatExtension, chatSlots } from '@/config';
+import {
+  ONLY_ME_PARAM,
+  RAIL_SHARED_UNPINNED_ROWS,
+  RAIL_UNPINNED_ROWS,
+  SIDEBAR_LISTS_STALE_MS,
+  SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE,
+} from '../constants';
+import { chatSlots } from '@/config';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { startListRead, withHeldTitlesBy } from '@/chat/utils/held-titles';
 import {
@@ -127,65 +135,25 @@ function sectionListOf(
 ): ProjectRailSection {
   return {
     // A rename made here may be newer than what this read found; the rail is not reloaded after it.
-    rows: withHeldTitlesBy(result.conversations, read, (row) => row._id).map((row) => toConversation(row, userId, projectId)),
+    rows: withHeldTitlesBy(result.conversations, read, (row) => row._id).map((row) =>
+      projectRowToConversation(row, userId, projectId),
+    ),
     page,
     totalPages: result.pagination?.totalPages ?? page,
   };
 }
 
-/** The most pages of a section a reload asks for at once: the route's largest page holds 100 chats. */
-const MAX_RELOADED_PAGES = Math.floor(100 / SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE);
-
-/** A section's first `pages` pages, read as one: what a reload returns for a section "More" had opened. */
-function reloadedListOf(
-  result: ProjectConversationsResult,
-  pages: number,
-  read: number,
-  userId: string | null,
-  projectId: string,
-): ProjectRailSection {
-  const totalCount = result.pagination?.totalCount;
-  return {
-    ...sectionListOf(result, pages, read, userId, projectId),
-    ...(typeof totalCount === 'number' && {
-      totalPages: Math.ceil(totalCount / SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE),
-    }),
-  };
-}
-
-const TIME_GROUP_I18N: Record<TimeGroupKey, string> = {
-  Today: 'timeGroup.today',
-  Yesterday: 'timeGroup.yesterday',
-  'Previous 7 Days': 'timeGroup.previous7Days',
-  Older: 'timeGroup.older',
-};
-
 /**
- * `GET /projects/:id/conversations` returns raw Mongo rows with no computed
- * `isOwner` — derive it from the caller's id, same signal `userId`/`initiator`
- * carry elsewhere. `projectId` is stamped back onto the row (the API omits it
- * since every row here is already scoped to this project) so
- * `ChatSectionElement`'s menu offers "Remove from project".
+ * A section's chats as the rail shows them, as the main rail does: its first `cap`, then "More" when it has more,
+ * loaded past the cap or on the server, which opens all of them in the More chats panel. `hidden`: the loaded chats past
+ * the cap, whose strongest mark More carries. A next page counts even when every chat the section listed has moved out
+ * of it since: More still reaches the rest.
  */
-function toConversation(
-  row: ProjectConversationRow,
-  currentUserId: string | null,
-  projectId: string,
-): Conversation {
+function railSectionOf(conversations: Conversation[], list: ProjectRailSection, cap: number) {
   return {
-    id: row._id,
-    title: chatExtension.formatConversationTitle(row.title) || '',
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    isShared: row.isShared,
-    sharedWith: [],
-    lastActivityAt: row.lastActivityAt,
-    status: row.status,
-    isOwner: row.userId === currentUserId || row.initiator === currentUserId,
-    projectId: row.sessionType === 'agent' ? undefined : projectId,
-    agentKey: row.sessionType === 'agent' ? row.agentKey : undefined,
-    projectVisibility: row.projectVisibility,
-    ...chatExtension.conversationFields(row, { ownerFromAccess: true }),
+    rows: conversations.slice(0, cap),
+    hidden: conversations.slice(cap),
+    hasMore: conversations.length > cap || list.page < list.totalPages,
   };
 }
 
@@ -225,8 +193,10 @@ function dropProjectRail(projectId: string): void {
  * The middle of the chat rail inside a project-scoped conversation (`chat/sidebar/index.tsx`), and of the Projects
  * page's own rail (`ProjectConversationsSidebar`, in `@sidebar/projects`).
  *
- * Rows render through `ChatSectionElement` (not a plain `SidebarItem`) so
- * rename/delete/archive/move-to-project match the main chat sidebar exactly.
+ * Its sections are the main rail's (`ChatSection`): Group chats shows its first RAIL_SHARED_UNPINNED_ROWS chats and
+ * Your chats its first RAIL_UNPINNED_ROWS by day, each with More, which opens the rest of that section of this
+ * project in the More chats panel. Rows render through `ChatSectionElement`, so rename/delete/archive/move-to-project
+ * match the main chat sidebar exactly.
  */
 export const ProjectConversationsRail = React.memo(function ProjectConversationsRail({
   projectId,
@@ -306,18 +276,15 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     const loadNo = ++projectRailLoads;
     if (!shown) setIsLoading(true);
     setConversationsFailed(false);
-    // A reload keeps the pages "More" opened, so a chat sent elsewhere does not fold a section back.
-    const pagesOpen = SECTIONS.map((section) =>
-      Math.min(MAX_RELOADED_PAGES, Math.max(1, cachedProjectRail(projectId)?.lists[section].page ?? 1)),
-    );
     try {
-      // Each section asks for its own first page, so one never pushes the other out of view.
-      // The row shows its own "Failed to load"; the chat page owns the one toast.
+      // Each section asks for its own first page, so one never pushes the other out of view; the rail shows the first
+      // few of each, and More opens the rest in the More chats panel. The rail shows its own "Failed to load"; the
+      // chat page owns the one toast.
       const answers = await Promise.all(
-        SECTIONS.map((section, i) =>
+        SECTIONS.map((section) =>
           ProjectApi.listConversations(
             projectId,
-            { page: 1, limit: pagesOpen[i] * SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE, section },
+            { page: 1, limit: SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE, section },
             { suppressErrorToast: true },
           ),
         ),
@@ -328,7 +295,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       // The rail has moved on to another project, whose rows the store has now.
       if (shownProject.current !== projectId) return false;
       const state = useChatStore.getState();
-      const [shared, own] = answers.map((answer, i) => reloadedListOf(answer, pagesOpen[i], read, userId, projectId));
+      const [shared, own] = answers.map((answer) => sectionListOf(answer, 1, read, userId, projectId));
       state.setProjectRail({
         projectId,
         userId,
@@ -355,57 +322,6 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       if (shownProject.current === projectId && loadNo >= projectRailShownLoad) setIsLoading(false);
     }
   }, [projectId]);
-
-  // Sections with a next page on its way: a second click on "More" does not ask for it again.
-  const moreOut = useRef(new Set<string>());
-  const loadMore = useCallback(
-    async (section: ProjectConversationSection) => {
-      const cached = cachedProjectRail(projectId);
-      const current = cached?.lists[section];
-      const key = `${projectId}|${section}`;
-      if (!current || current.page >= current.totalPages || moreOut.current.has(key)) return;
-      const userId = getCurrentUserId();
-      const read = startListRead();
-      const shownLoad = projectRailShownLoad;
-      moreOut.current.add(key);
-      const nextPage = current.page + 1;
-      // From the top while one request can hold it: a chat that left the section since would shift a later page past one.
-      const fromTop = nextPage <= MAX_RELOADED_PAGES;
-      try {
-        const next = await ProjectApi.listConversations(projectId, {
-          page: fromTop ? 1 : nextPage,
-          limit: (fromTop ? nextPage : 1) * SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE,
-          section,
-        });
-        const now = cachedProjectRail(projectId);
-        // A reload landed while this was out and started the pages over: this page belongs to the list it replaced.
-        if (!now || getCurrentUserId() !== userId || projectRailShownLoad !== shownLoad) return;
-        if (now.lists[section].page !== current.page) return;
-        const page = (fromTop ? reloadedListOf : sectionListOf)(next, nextPage, read, userId, projectId);
-        const before = fromTop ? [] : now.lists[section].rows;
-        const have = new Set(before.map((row) => row.id));
-        useChatStore.getState().setProjectRail({
-          ...now,
-          lists: {
-            ...now.lists,
-            [section]: { ...page, rows: [...before, ...page.rows.filter((row) => !have.has(row.id))] },
-          },
-        });
-      } catch (error) {
-        // Deleted, or no longer theirs to open: gone, as a reload says it.
-        if (isGoneError(error) && getCurrentUserId() === userId && projectRailShownLoad === shownLoad && shownProject.current === projectId) {
-          dropProjectRail(projectId);
-          // As in `load`: a reload asked before this answer does not show the project again.
-          projectRailShownLoad = ++projectRailLoads;
-          setListGone(true);
-        }
-        // Otherwise the request already told the user why; "More" stays, so a click asks again.
-      } finally {
-        moreOut.current.delete(key);
-      }
-    },
-    [projectId],
-  );
 
   // A chat of this project changed section somewhere else, or the socket was down: the sections are read again, once
   // for a burst.
@@ -505,7 +421,7 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
   const sharedStart = chatSlots.useSharedChatsStart?.({ projectId, openNewChat: handleNewProjectChat }) ?? null;
 
   // Every section's rows, each chat once: one in two lists (it moved between their loads) keeps the first place.
-  // A section's own rows are already distinct (`loadMore` adds only new ones).
+  // A section's own rows are already distinct (one page of the route).
   const listed = useMemo(() => {
     const seen = new Set<string>();
     return SECTIONS.flatMap((listedIn) =>
@@ -538,66 +454,28 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     }
     return sharing;
   }, [liveKey, readOverSlots]);
-  const rowsIn = (section: ProjectConversationSection) =>
-    rows.filter(
-      // An agent chat's slot says whether it can be continued privately, not whether it is shared: its row decides.
-      ({ id, conversation, listedIn }) =>
-        sectionOf(listedIn, conversation, conversation.agentKey ? undefined : live.get(id)) === section,
-    );
-  const renderGroups = (section: ProjectConversationSection) =>
-    getNonEmptyGroups(
-      groupByTime(rowsIn(section), ({ conversation }) => conversation.lastActivityAt, { now: today }),
-    ).map(([label, groupRows]) => (
-      <Flex direction="column" key={label}>
-        <Flex align="center" style={{ height: 28, padding: '0 var(--space-3)' }}>
-          <Text size="1" style={{ color: 'var(--slate-11)' }}>
-            {t(TIME_GROUP_I18N[label])}
-          </Text>
-        </Flex>
-        <Flex direction="column" gap="1">
-          {groupRows.map(({ id, conversation }) => (
-            <ChatSectionElement
-              key={id}
-              conversation={conversation}
-              isActive={currentConversationId === id}
-              onClick={handleSelectConversation}
-              agentId={conversation.agentKey}
-              projectId={conversation.projectId}
-            />
-          ))}
-        </Flex>
-      </Flex>
-    ));
-
-  /** A section with its heading: one with nothing in it shows only when it has words for that. */
-  const renderSection = (
-    section: ProjectConversationSection,
-    title: string,
-    { onAdd, addAriaLabel, emptyText }: { onAdd?: () => void; addAriaLabel?: string; emptyText?: string } = {},
-  ) => {
-    const groups = renderGroups(section);
-    const pending = pendingProjectChats.filter((_, i) => pendingSections[i] === section);
-    const hasMore = lists[section].page < lists[section].totalPages;
-    const isEmpty = groups.length === 0 && pending.length === 0 && !hasMore;
-    if (isEmpty && !emptyText) return null;
-    return (
-      <Flex direction="column" gap="2" role="group" aria-label={title}>
-        <ChatSectionHeader title={title} size="rail" onAdd={onAdd} addAriaLabel={addAriaLabel} />
-        <Flex direction="column">
-          {isEmpty && (
-            <Text size="1" weight="medium" style={{ padding: '0 var(--space-3)', color: 'var(--text-secondary)' }}>
-              {emptyText}
-            </Text>
-          )}
-          {pending.map((p) => (
-            <GeneratingTitleItem key={p.slotId} slotId={p.slotId} />
-          ))}
-          {groups}
-          {hasMore && <MoreButton onClick={() => loadMore(section)} />}
-        </Flex>
-      </Flex>
-    );
-  };
+  // Each section's chats, refiled by what this tab has learnt since the read: the first few show, More has the rest.
+  const sections = useMemo(() => {
+    const rowsIn = (section: ProjectConversationSection) =>
+      rows.flatMap(({ id, conversation, listedIn }) =>
+        // An agent chat's slot says whether it can be continued privately, not whether it is shared: its row decides.
+        sectionOf(listedIn, conversation, conversation.agentKey ? undefined : live.get(id)) === section ? [conversation] : [],
+      );
+    return {
+      shared: railSectionOf(rowsIn('shared'), lists.shared, RAIL_SHARED_UNPINNED_ROWS),
+      own: railSectionOf(rowsIn('own'), lists.own, RAIL_UNPINNED_ROWS),
+    };
+  }, [rows, live, lists]);
+  // Your chats by the day of their last activity, as in the main rail; Group chats as one list.
+  const ownDays = useMemo(() => groupConversationsWithPinned(sections.own.rows, today), [sections.own.rows, today]);
+  const sharedMoreMark = useRailMoreMark(sections.shared.hidden, currentConversationId);
+  const ownMoreMark = useRailMoreMark(sections.own.hidden, currentConversationId);
+  const toggleMoreChatsPanel = useChatStore((s) => s.toggleMoreChatsPanel);
+  const sharedPending = pendingProjectChats.filter((_, i) => pendingSections[i] === 'shared');
+  const ownPending = pendingProjectChats.filter((_, i) => pendingSections[i] === 'own');
+  // Group chats, as in the main rail, only with a chat in it, or a way to start one.
+  const showShared =
+    sections.shared.rows.length > 0 || sections.shared.hasMore || sharedPending.length > 0 || sharedStart !== null;
 
   const backItem = (
     <SidebarItem
@@ -676,36 +554,58 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
           </Flex>
         ) : (
           // The chats others read too, as in the main rail, only when there is one or one can be started; then Your chats,
-          // always, with a + for a chat only the viewer can see.
+          // always, with a + for a chat only the viewer can see. Each shows its first few, then More for the rest.
           <Flex direction="column" gap="4">
-            {renderSection('shared', t('chat.sharedChats'), {
-              onAdd: sharedStart?.onAdd,
-              addAriaLabel: sharedStart?.addLabel,
-              emptyText: sharedStart?.emptyText,
-            })}
-            {renderSection('own', t('chat.yourChats'), {
-              onAdd: handleNewOwnChat,
-              addAriaLabel: t('chat.projects.newOnlyYouChat'),
-              emptyText: t('chat.yourChatsEmpty'),
-            })}
+            {showShared && (
+              <Flex direction="column" role="group" aria-label={t('chat.sharedChats')}>
+                <ChatSection
+                  variant="rail"
+                  title={t('chat.sharedChats')}
+                  conversations={sections.shared.rows}
+                  isLoading={false}
+                  hasError={false}
+                  currentConversationId={currentConversationId}
+                  onSelectConversation={handleSelectConversation}
+                  onAdd={sharedStart?.onAdd}
+                  addLabel={sharedStart?.addLabel}
+                  onNewChat={handleNewProjectChat}
+                  skeletonCount={YOUR_CHATS_SKELETON_COUNT}
+                  hasMore={sections.shared.hasMore}
+                  onMore={() => toggleMoreChatsPanel('shared', projectId)}
+                  moreMark={sharedMoreMark}
+                  pendingConversations={sharedPending}
+                  emptyStateText={sharedStart?.emptyText ?? null}
+                  scopedRows
+                />
+              </Flex>
+            )}
+            <Flex direction="column" role="group" aria-label={t('chat.yourChats')}>
+              <ChatSection
+                variant="rail"
+                title={t('chat.yourChats')}
+                timeGroups={ownDays}
+                isLoading={false}
+                hasError={false}
+                currentConversationId={currentConversationId}
+                onSelectConversation={handleSelectConversation}
+                onAdd={handleNewOwnChat}
+                addLabel={t('chat.projects.newOnlyYouChat')}
+                onNewChat={handleNewProjectChat}
+                skeletonCount={YOUR_CHATS_SKELETON_COUNT}
+                hasMore={sections.own.hasMore}
+                onMore={() => toggleMoreChatsPanel('your', projectId)}
+                moreMark={ownMoreMark}
+                pendingConversations={ownPending}
+                emptyStateText={t('chat.yourChatsEmpty')}
+                scopedRows
+              />
+            </Flex>
           </Flex>
         )}
       </Flex>
     </Flex>
   );
 });
-
-/** "⋯ More" under a section that has a next page: it loads that page into the section. */
-function MoreButton({ onClick }: { onClick: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <SidebarItem
-      icon={<MaterialIcon name="more_horiz" size={ICON_SIZE_DEFAULT} color="var(--slate-11)" />}
-      label={t('common.more')}
-      onClick={onClick}
-    />
-  );
-}
 
 /** A project's chats in a rail of their own: the Projects page's (`@sidebar/projects`). */
 export function ProjectConversationsSidebar({ projectId }: ProjectConversationsSidebarProps) {
@@ -714,11 +614,23 @@ export function ProjectConversationsSidebar({ projectId }: ProjectConversationsS
   const isMobile = useIsBelowDesktop();
   // As in the chat page's rail: what others do in the listed chats reaches their rows. Never changes while the app runs.
   chatSlots.useRailEffects?.();
+  // A section's More opens the rest of it beside the rail, as on the chat page, and closes with this rail.
+  const moreSection = useChatStore((s) =>
+    s.isMoreChatsPanelOpen && s.moreChatsProjectId === projectId ? s.moreChatsSectionType : null,
+  );
+  const closeMoreChatsPanel = useChatStore((s) => s.closeMoreChatsPanel);
+  useEffect(() => () => useChatStore.getState().closeMoreChatsPanel(), []);
   return (
     <SidebarBase
       header={<ChatSidebarHeader />}
       footer={<ChatSidebarFooter />}
       footerHeight="auto"
+      secondaryPanel={
+        moreSection ? (
+          <MoreChatsSidebar sectionType={moreSection} projectId={projectId} onBack={closeMoreChatsPanel} />
+        ) : undefined
+      }
+      onDismissSecondaryPanel={moreSection ? closeMoreChatsPanel : undefined}
       isMobile={isMobile}
       mobileOpen={isMobileOpen}
       onMobileClose={closeMobile}
