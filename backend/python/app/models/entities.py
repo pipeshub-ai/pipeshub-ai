@@ -871,7 +871,6 @@ class Record(StampedOnce):
     def to_kafka_record(self) -> dict:
         raise NotImplementedError("Implement this method in the subclass")
 
-
 def link_source_of(record: object) -> object:
     """The source name the link rule reads for a record: ``Record.link_source``, else a record-like object's own."""
     return record.link_source if isinstance(record, Record) else getattr(record, "connector_name", None)
