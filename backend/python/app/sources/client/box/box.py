@@ -6,7 +6,7 @@ import math
 import random
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 import requests
@@ -495,12 +495,14 @@ class BoxRESTClientWithCCG(_SessionOwner):
         enterprise_id: str,
         user_id: Optional[str] = None,
         pool_size: int = DEFAULT_POOL_SIZE,
+        read_only: Optional[ReadOnlyGuard] = None,
     ) -> None:
         self.client_id = client_id
         self.client_secret = client_secret
         self.enterprise_id = enterprise_id
         self.user_id = user_id
         self.pool_size = pool_size
+        self.read_only = read_only
         self.box_client = None
 
     async def create_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
@@ -663,6 +665,7 @@ class BoxCCGConfig:
         base_url: Present for parity; not used by Box SDK
         ssl: Unused; kept for interface parity
         pool_size: HTTP connections kept for the threads that call Box through this client
+        read_only: a guard every request of the client passes (box_network_session), set from its construction
     """
     client_id: str
     client_secret: str
@@ -671,6 +674,7 @@ class BoxCCGConfig:
     base_url: str = "https://api.box.com"   # not used by SDK
     ssl: bool = True
     pool_size: int = DEFAULT_POOL_SIZE
+    read_only: Optional[ReadOnlyGuard] = field(default=None, repr=False, compare=False)
 
     async def create_client(self) -> BoxRESTClientWithCCG:
         """Create a Box client."""
@@ -680,10 +684,11 @@ class BoxCCGConfig:
             enterprise_id=self.enterprise_id,
             user_id=self.user_id,
             pool_size=self.pool_size,
+            read_only=self.read_only,
         )
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "read_only"}
 
 
 class BoxClient(IClient):

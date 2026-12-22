@@ -292,10 +292,6 @@ class TestTheListsHoldOnlyReads:
         method = ast.parse(body).body[0]
         assert graph_read_writes(method, method.name)
 
-    def test_the_box_connector_builds_its_client_read_only(self) -> None:
-        text = (ROOT / "app/connectors/sources/box/connector.py").read_text()
-        assert "client.get_client().read_only = self._read_only" in text
-
 
 class TestPlantedWritesAreCaught:
     """Negative controls: each planted write must fail the scan."""

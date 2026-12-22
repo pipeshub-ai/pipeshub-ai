@@ -10,6 +10,7 @@ batch of GETs still go out.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import time
@@ -22,6 +23,7 @@ import pytest
 import requests
 from azure.core.credentials import AccessToken
 from box_sdk_gen import CreateFolderParent
+from box_sdk_gen.networking.box_network_client import BoxNetworkClient
 from kiota_abstractions.method import Method as M
 from kiota_abstractions.request_information import RequestInformation
 from msgraph import GraphServiceClient
@@ -31,7 +33,12 @@ from requests.adapters import HTTPAdapter
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
-from app.sources.client.box.box import BoxClient, BoxRESTClientViaToken
+from app.sources.client.box.box import (
+    BoxCCGConfig,
+    BoxClient,
+    BoxRESTClientViaToken,
+    box_network_session,
+)
 from app.sources.client.http.read_only import (
     ReadOnlyGuard,
     SourceWriteRefused,
@@ -39,6 +46,7 @@ from app.sources.client.http.read_only import (
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.sources.external.box.box import BoxDataSource
+from tests.support.read_only_census import ClientCensus, assert_every_client_refuses_writes
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -183,7 +191,6 @@ class TestAmbiguousRequestsAreRefused:
         info = RequestInformation(M.GET, f"{GRAPH}/drives/d/items/i")
         info.headers.add(header, "DELETE")
         await _refused(client.request_adapter.send_primitive_async(info, "bytes", {}), guard, sent)
-        guard.start_run()
         search = RequestInformation(M.POST, f"{GRAPH}/search/query")
         search.headers.add(header, "DELETE")
         search.set_stream_content(b"{}", "application/json")
@@ -327,8 +334,85 @@ class TestReadsStillGoOut:
         assert guard.logger.log.called
         assert "secret" not in str(guard.logger.log.call_args) + str(guard.refused)
 
-    def test_a_new_run_starts_with_no_refusal(self, guard) -> None:
+    def test_an_operation_fails_only_for_a_refusal_made_while_it_ran(self, guard) -> None:
         with pytest.raises(SourceWriteRefused):
             guard.check("PUT", "https://api.box.com/2.0/files/1")
-        guard.start_run()
-        guard.raise_if_refused()
+        with guard.operation():
+            pass
+
+        def swallowed() -> None:
+            with contextlib.suppress(SourceWriteRefused):
+                guard.check("DELETE", "https://api.box.com/2.0/files/1")
+
+        with pytest.raises(SourceWriteRefused), guard.operation():
+            swallowed()
+
+    def test_a_nested_or_concurrent_operation_cannot_clear_another_s_refusal(self, guard) -> None:
+        """Counted, never reset: an inner operation that starts after the refusal does not hide it from the outer."""
+        with pytest.raises(SourceWriteRefused), guard.operation():
+            with contextlib.suppress(SourceWriteRefused):
+                guard.check("PATCH", "https://api.box.com/2.0/files/1")
+            with guard.operation():
+                pass
+
+    def test_a_body_that_raised_keeps_its_own_error(self, guard) -> None:
+        with pytest.raises(KeyError), guard.operation():
+            with contextlib.suppress(SourceWriteRefused):
+                guard.check("PATCH", "https://api.box.com/2.0/files/1")
+            raise KeyError("x")
+
+
+UNGUARDED = {
+    "httpx alias": lambda: __import__("httpx").AsyncClient(),
+    "httpx module function client": lambda: httpx.Client(),
+    "requests alias": lambda: __import__("requests").Session(),
+    "kiota factory": lambda: __import__(
+        "kiota_http.kiota_client_factory", fromlist=["x"]).KiotaClientFactory.create_with_default_middleware(),
+    "graph factory": lambda: __import__("msgraph_core", fromlist=["x"]).GraphClientFactory.create_with_default_middleware(),
+    "graph adapter without a guard": lambda: credential_graph_adapter(_Credential(), read_only=None),  # type: ignore[arg-type]
+    "box session without a guard": lambda: box_network_session(4),
+    "fresh box network client": lambda: BoxNetworkClient(),
+}
+
+
+class TestTheCensusFindsEveryUnguardedClient:
+    """The census (``tests/support/read_only_census.py``) the connector census tests use: every client built without
+    the guard, however it is reached, fails it; every client the guard builds passes."""
+
+    @pytest.mark.parametrize("build", UNGUARDED.values(), ids=UNGUARDED.keys())
+    async def test_an_unguarded_client(self, build: Callable[[], object], monkeypatch: pytest.MonkeyPatch) -> None:
+        census = ClientCensus().watch(monkeypatch)
+        build()
+        with pytest.raises((AssertionError, pytest.fail.Exception)):
+            await assert_every_client_refuses_writes(census, monkeypatch)
+
+    async def test_a_second_box_client_built_without_the_guard(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        census = ClientCensus().watch(monkeypatch)
+        client = await BoxClient.build_with_config(BoxCCGConfig(client_id="c", client_secret="s", enterprise_id="1"))
+        await client.get_client().create_client()
+        with pytest.raises((AssertionError, pytest.fail.Exception)):
+            await assert_every_client_refuses_writes(census, monkeypatch)
+
+    async def test_an_aiohttp_session_or_a_raw_connection(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import http.client
+
+        import aiohttp
+        census = ClientCensus().watch(monkeypatch)
+        async with aiohttp.ClientSession():
+            pass
+        with pytest.raises(AssertionError):
+            await assert_every_client_refuses_writes(census, monkeypatch)
+        census = ClientCensus().watch(monkeypatch)
+        http.client.HTTPSConnection("example.invalid")
+        with pytest.raises(AssertionError):
+            await assert_every_client_refuses_writes(census, monkeypatch)
+
+    async def test_the_guarded_clients_pass(self, guard, monkeypatch: pytest.MonkeyPatch) -> None:
+        census = ClientCensus().watch(monkeypatch)
+        credential_graph_adapter(_Credential(), read_only=guard)  # type: ignore[arg-type]
+        guard.httpx_client()
+        box_network_session(4, guard)
+        client = await BoxClient.build_with_config(
+            BoxCCGConfig(client_id="c", client_secret="s", enterprise_id="1", read_only=guard))
+        await client.get_client().create_client()
+        assert await assert_every_client_refuses_writes(census, monkeypatch) >= 4

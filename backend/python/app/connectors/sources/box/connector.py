@@ -870,9 +870,10 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 client_secret=client_secret,
                 enterprise_id=enterprise_id,
                 pool_size=workers,
+                # Part of the client from its construction: no session of it is built without the guard.
+                read_only=self._read_only,
             )
             client = await BoxClient.build_with_config(config_obj)
-            client.get_client().read_only = self._read_only
             await client.get_client().create_client()
             if self.data_source is not None:
                 self.data_source.close()
@@ -1106,7 +1107,6 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         self._item_reads = {}
         # The scope the mixin's coverage rule reads is this run's, never one an earlier run passed to a removal.
         self._folder_scope_used = None
-        self._read_only.start_run()
         if self.data_source is not None:
             self.data_source.start_run()
 
@@ -3963,10 +3963,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         async with self._one_sync_at_a_time(), self._governed_run():
             ended = False
+            # Refusals are counted, never reset: one made after this point fails this run, even where it was caught.
+            run_refusals = self._read_only.refusals
             try:
                 await self._run_sync()
-                # A refused write fails the run even where the code above caught the refusal.
-                self._read_only.raise_if_refused()
+                self._read_only.raise_if_refused(run_refusals)
                 ended = True
             finally:
                 await self._place_what_the_run_could_not_vouch_for(ended=ended)
@@ -4548,7 +4549,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         """
         async with self._one_sync_at_a_time(), self._governed_run():
             try:
-                await self._run_incremental_sync()
+                with self._read_only.operation():
+                    await self._run_incremental_sync()
             finally:
                 await self._withhold_content_hidden_this_run()
 
@@ -5340,7 +5342,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             raise to_stream_error(e, connector=self.display_name) from e
 
     async def stream_record(self, record: Record) -> StreamingResponse:
-        """Stream a Box file."""
+        """Stream a Box file. A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            return await self._stream_record(record)
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         signed_url = await self.get_signed_url(record)
         if not signed_url:
             raise not_found_at_source(self.display_name)
@@ -5424,6 +5430,11 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             executor.shutdown(wait=False, cancel_futures=True)
 
     async def reindex_records(self, records: List[Record]) -> None:
+        """Reindex a list of Box records (``_reindex_records``). A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            await self._reindex_records(records)
+
+    async def _reindex_records(self, records: List[Record]) -> None:
         """
         Reindex a list of Box records.
         """

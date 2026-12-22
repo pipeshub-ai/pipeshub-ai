@@ -4,7 +4,7 @@ Their sync and permission sync only read, and an install may give them read acce
 (the Box SDK's requests session, the Microsoft Graph client's middleware, the SharePoint REST httpx client) send
 every request through ``ReadOnlyGuard.check``. It lets through GET and HEAD, and the few POSTs that only read
 (``READ_ONLY_POSTS``). Anything else is refused before it is sent: it raises ``SourceWriteRefused``, is logged, and
-is kept on the guard, so the run fails even when a caller swallows the error (``raise_if_refused``). However the
+is counted on the guard, so the run fails even when a caller swallows the error (``operation``). However the
 code above builds the call (a bound method passed along, ``getattr``, a raw SDK client, a hand-built request), it
 cannot write. The static check in ``tests/unit/connectors/test_source_read_only_calls.py`` is the second line.
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -25,7 +26,7 @@ from requests.adapters import HTTPAdapter
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
 
     from requests import PreparedRequest, Response
 
@@ -39,6 +40,7 @@ READ_ONLY_POSTS: tuple[tuple[str, re.Pattern[str], str], ...] = (
 )
 
 _logger = logging.getLogger(__name__)
+_KEPT = 20
 
 
 class SourceWriteRefused(RuntimeError):
@@ -93,11 +95,15 @@ def reads_only(method: str, url: str, body: bytes | None, headers: Mapping[str, 
 
 
 class ReadOnlyGuard:
-    """One connector's guard: refuses what does not only read, and remembers each refusal for the run's end."""
+    """One connector's guard: refuses what does not only read, and counts each refusal so the operation that made it
+    fails (``operation``)."""
 
     def __init__(self, source: str, logger: logging.Logger | None = None) -> None:
         self.source = source
         self.logger = logger or _logger
+        # Every refusal since the guard was made, never reset: a nested or concurrent operation cannot clear one.
+        self.refusals = 0
+        # The latest refusals, for the error an operation raises.
         self.refused: list[str] = []
 
     def check(self, method: str, url: str, body: bytes | None = None,
@@ -108,20 +114,27 @@ class ReadOnlyGuard:
         parts = urlsplit(url)
         verb = (method or "").upper()
         what = f"{verb} {parts.scheme}://{parts.netloc}{parts.path}"
-        self.refused.append(what)
+        self.refusals += 1
+        self.refused = [*self.refused[-(_KEPT - 1):], what]
         log_event(self.logger, "source_access.write_refused", level=logging.ERROR,
                   source=self.source, method=verb, host=parts.netloc, path=parts.path)
         raise SourceWriteRefused(f"{self.source} is read-only here; refused {what}")
 
-    def start_run(self) -> None:
-        self.refused = []
-
-    def raise_if_refused(self) -> None:
-        """At a run's end: fail it if anything was refused, even if the caller caught the refusal."""
-        if self.refused:
+    def raise_if_refused(self, since: int = 0) -> None:
+        """Fail an operation if anything was refused after ``since`` (``refusals`` when it began), even if the code
+        that sent it caught the refusal."""
+        if self.refusals > since:
             raise SourceWriteRefused(
-                f"{self.source}: {len(self.refused)} request(s) that are not reads were refused: {self.refused[0]}"
+                f"{self.source}: {self.refusals - since} request(s) that are not reads were refused: {self.refused[-1]}"
             )
+
+    @contextmanager
+    def operation(self) -> Iterator[int]:
+        """A sync run, a reindex or a stream: it fails if anything was refused while it ran, even if a caller caught
+        the refusal. Yields ``refusals`` at its start. A body that raised keeps its own error."""
+        since = self.refusals
+        yield since
+        self.raise_if_refused(since)
 
     def httpx_transport(self, inner: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncBaseTransport:
         return _ReadOnlyTransport(self, inner or httpx.AsyncHTTPTransport())

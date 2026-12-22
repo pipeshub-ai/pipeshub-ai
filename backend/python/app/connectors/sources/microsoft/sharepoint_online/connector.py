@@ -4483,7 +4483,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         remove what it did not see (full_sync_coverage).
         """
         self._metadata_reader().new_sync()
-        self._read_only.start_run()
+        # Refusals are counted, never reset: one made after this point fails this run.
+        run_refusals = self._read_only.refusals
         start_time = datetime.now()
         # Before any read: a confirmation (re-scan and freshness bound) counts from when this run's reads began.
         run_started_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -4655,7 +4656,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             # Checked again: a licence that lapsed partway left items unread.
             # A site this run could not read is kept only inside the freshness bound: the run confirms nothing.
             if (self._health.complete and not withheld and (self._rewrite_all_items or graph_missing is False)
-                    and not self._read_only.refused and not self._unread_site_ids
+                    and self._read_only.refusals == run_refusals and not self._unread_site_ids
                     and not await self._copies_no_source_access()):
                 await self._record_permissions_confirmed(run_started_ms, full_read=self._rewrite_all_items)
 
@@ -4679,7 +4680,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     recipient_user_ids=[self.created_by],
                 )
             # A refused write fails the run even where the code above caught the refusal.
-            self._read_only.raise_if_refused()
+            self._read_only.raise_if_refused(run_refusals)
             self._health.raise_if_incomplete()
 
         except SharePointSyncIncomplete:
@@ -4819,7 +4820,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         )
 
     async def stream_record(self, record: Record) -> StreamingResponse:
-        """Stream record content (file or page) from SharePoint."""
+        """Stream record content (file or page) from SharePoint. A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            return await self._stream_record(record)
+
+    async def _stream_record(self, record: Record) -> StreamingResponse:
         try:
             if record.record_type == RecordType.FILE:
                 # Get signed URL for file download
@@ -5073,6 +5078,11 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             self.logger.error(f"❌ Error during SharePoint connector cleanup: {e}")
 
     async def reindex_records(self, records: List[Record]) -> None:
+        """Reindex records for SharePoint (``_reindex_records``). A refused write fails it, even one a caller caught."""
+        with self._read_only.operation():
+            await self._reindex_records(records)
+
+    async def _reindex_records(self, records: List[Record]) -> None:
         """Reindex records for SharePoint.
 
         Each record is read again at the source, against the saved sync filters: an instance that has not synced
