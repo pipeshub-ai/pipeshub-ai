@@ -81,26 +81,30 @@ def _tool_record_key(record: Any) -> str | None:  # noqa: ANN401
     return str(key) if key else None
 
 
+def tool_record_slot(record: Any) -> tuple[bool, str] | None:  # noqa: ANN401
+    """Where ``record`` sits in ``tool_records``: its identity, a listing's row (``LISTED_FACTS_KEY``) apart from the record
+    it lists, since the row quotes what a listing said, not the record's content. ``None``: it has no identity."""
+    key = _tool_record_key(record)
+    return None if key is None else (LISTED_FACTS_KEY in record, key)
+
+
 def dedupe_append_tool_records(existing: Any, shown: list[Any]) -> list[Any]:  # noqa: ANN401
     """The run's ``tool_records`` after ``shown`` (the records the model was just shown), newest-shown last.
 
-    A record shown again replaces its earlier copy, at the end. A listing's row (``LISTED_FACTS_KEY``) quotes what a listing said,
-    not the record's content, so it is kept as it is. A record with no identity is appended. Accumulated state of the wrong shape
-    starts over, as ``dedupe_append_final_results`` does.
+    A record shown again replaces its earlier copy, at the end; a listing's row listed again replaces the earlier row
+    (``tool_record_slot``). A record with no identity is appended. Accumulated state of the wrong shape starts over, as
+    ``dedupe_append_final_results`` does. The citation journal restores ``tool_records`` with this merge too.
     """
-    new: dict[str, Any] = {}
+    new: dict[tuple[bool, str], Any] = {}
     unkeyed: list[Any] = []
     for record in shown:
-        key = _tool_record_key(record)
-        if key is None:
+        slot = tool_record_slot(record)
+        if slot is None:
             unkeyed.append(record)
         else:
-            new.pop(key, None)
-            new[key] = record
-    kept = [
-        r for r in (existing if isinstance(existing, list) else [])
-        if not (isinstance(r, dict) and LISTED_FACTS_KEY not in r and _tool_record_key(r) in new)
-    ]
+            new.pop(slot, None)
+            new[slot] = record
+    kept = [r for r in (existing if isinstance(existing, list) else []) if tool_record_slot(r) not in new]
     return [*kept, *new.values(), *unkeyed]
 
 

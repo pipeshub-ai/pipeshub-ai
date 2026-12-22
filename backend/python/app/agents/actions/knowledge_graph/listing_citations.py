@@ -21,6 +21,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.citations import LISTED_FACTS_KEY, listing_citation_url
 
+from .ops.results import dedupe_append_tool_records
 from .views import _compact_date
 
 if TYPE_CHECKING:
@@ -117,7 +118,5 @@ async def cite_listed_records(
         rid = r.get("id") if isinstance(r, dict) else None
         if rid in listed and r.get(LISTED_FACTS_KEY):
             listed[rid][LISTED_FACTS_KEY] = _joined(r[LISTED_FACTS_KEY], listed[rid][LISTED_FACTS_KEY])
-    state["tool_records"] = [
-        r for r in existing if not (isinstance(r, dict) and LISTED_FACTS_KEY in r and r.get("id") in listed)
-    ] + list(listed.values())
+    state["tool_records"] = dedupe_append_tool_records(existing, list(listed.values()))
     return {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}

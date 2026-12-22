@@ -8,6 +8,7 @@ These run the real search pipeline with records of that shape; only retrieval, b
 from __future__ import annotations
 
 import re
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,8 +16,11 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops.results import dedupe_append_tool_records
 from app.agents.actions.knowledge_graph.ops.search import execute_search
+from app.agents.actions.knowledge_graph.ops.timeline import _remember_shown, _Shown
+from app.harness.citations import EVENT, CitationJournal
 from app.models.blocks import BlockType
 from app.utils.citations import LISTED_FACTS_KEY, normalize_citations_and_chunks
+from harness_core.journal import JournalEvent
 
 _SEARCH = "app.agents.actions.knowledge_graph.ops.search"
 _BUILDER = "app.modules.retrieval.context.builder"
@@ -132,3 +136,50 @@ def test_records_keyed_by_graph_key_or_content_id_and_unkeyed_ones_are_kept() ->
     got = dedupe_append_tool_records([by_key, by_vrid, nothing, "not a record"], [{"_key": "k1", "n": 2}, {"virtual_record_id": "y", "n": 2}])
     assert got[:2] == [nothing, "not a record"] and [r.get("n") for r in got[2:]] == [2, 2]
     assert dedupe_append_tool_records({"oops": 1}, [by_vrid]) == [by_vrid]
+
+
+def _context(state: dict[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(tool_state=state, root_agent_spec=None)
+
+
+def _event(seq: int, data: dict[str, Any]) -> JournalEvent:
+    return JournalEvent(
+        org_id="org-1", session_id="ses-1", stream_id="ses-1", seq=seq, run_id="run-1", attempt_id="att-1", fence=1,
+        type=EVENT, schema_version=1, critical=False, ts="2026-10-01T12:00:00Z", writer="worker", visibility="owner",
+        data=data,
+    )
+
+
+async def _restored_ids(events: list[JournalEvent]) -> list[str]:
+    resumed: dict[str, Any] = {}
+    await CitationJournal(_context(resumed)).restore(events)
+    return [r["id"] for r in resumed.get("tool_records") or []]
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_restores_tool_records_after_a_search_shows_a_record_again() -> None:
+    """The citation journal rebuilds the list a search left, though a re-shown record moved: every record, in order."""
+    state = _state()
+    journal = CitationJournal(_context(state))
+    events = []
+    for seq, vrids in enumerate((["a", "b"], ["c", "a"]), 1):
+        await _search(state, vrids)
+        delta = journal.delta(f"c{seq}")
+        assert delta is not None
+        events.append(_event(seq, dict(delta)))
+    assert _ids(state) == ["rec-b", "rec-c", "rec-a"]
+    assert await _restored_ids(events) == _ids(state)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_run_restores_tool_records_after_a_timeline_shows_a_record_again() -> None:
+    state: dict[str, Any] = {}
+    journal = CitationJournal(_context(state))
+    events = []
+    for seq, vrids in enumerate((["a", "b"], ["c", "a"]), 1):
+        _remember_shown(state, _Shown(records={v: _record(v) for v in vrids}))
+        delta = journal.delta(f"c{seq}")
+        assert delta is not None
+        events.append(_event(seq, dict(delta)))
+    assert _ids(state) == ["rec-b", "rec-c", "rec-a"]
+    assert await _restored_ids(events) == _ids(state)
