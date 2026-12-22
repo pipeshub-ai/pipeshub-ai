@@ -281,12 +281,12 @@ async def test_one_attempt_per_content_rev(sweep: Sweep, caplog: pytest.LogCaptu
     # Reported once, one record's content: not an alert.
     logged_line(caplog.records, logging.WARNING, "points_repair.given_up: record r1")
     assert not [rec for rec in caplog.records if "points_repair.given_up: record r1" in rec.getMessage() and rec.levelno != logging.WARNING]
-    assert sweep.state()["reported"] == ["r1"]
+    assert sweep.state()["reported"] == {"r1": "rev-1"}
 
     sweep.graph.records["r1"]["contentRev"] = "rev-2"
     fourth = await sweep.run(now=NOW + 3 * HOUR_MS)
     assert fourth.requeued == 1 and sweep.published_keys() == ["r1", "r1"]
-    assert sweep.state()["tried"] == {"r1": "rev-2"} and sweep.state()["reported"] == []
+    assert sweep.state()["tried"] == {"r1": "rev-2"} and sweep.state()["reported"] == {}
 
 
 async def test_a_record_that_got_its_points_back_is_forgotten(sweep: Sweep) -> None:
@@ -576,7 +576,7 @@ async def test_a_report_whose_state_write_failed_is_not_repeated(sweep: Sweep, c
         await sweep.run(now=NOW + 2 * HOUR_MS)  # not reported again; this save lands
 
     assert len([r for r in caplog.records if "points_repair.given_up: record r1" in r.getMessage()]) == 1
-    assert sweep.state()["reported"] == ["r1"]
+    assert sweep.state()["reported"] == {"r1": "rev-1"}
 
 
 async def test_a_pass_that_gives_up_on_many_records_alerts_once(sweep: Sweep, caplog: pytest.LogCaptureFixture) -> None:
@@ -593,3 +593,51 @@ async def test_a_pass_that_gives_up_on_many_records_alerts_once(sweep: Sweep, ca
     assert first is not None and first.newly_given_up == 3
     surges = [r for r in caplog.records if r.getMessage().startswith("points_repair.given_up_surge")]
     assert [r.levelno for r in surges] == [logging.ERROR], "one alert for the pass that found them, none for the next"
+
+
+async def test_an_unsaved_report_does_not_hide_a_newer_revision_another_replica_tried(
+    sweep: Sweep, caplog: pytest.LogCaptureFixture,
+) -> None:
+    sweep.graph.records["r1"] = record("r1", "v1")
+    await sweep.run()
+    sweep.graph.records["r1"]["indexingStatus"] = "COMPLETED"
+    sweep.kv.refuse_writes = True
+    with pytest.raises(ConfigStoreUnavailable):
+        await sweep.run(now=NOW + HOUR_MS)  # this replica reports rev-1; its state write fails
+    sweep.kv.refuse_writes = False
+
+    # Meanwhile another replica, holding the lease, requeued the record's new revision and saved that it tried it.
+    sweep.graph.records["r1"]["contentRev"] = "rev-2"
+    sweep.kv.data[state_key(ORG)] = {**sweep.state(), "tried": {"r1": "rev-2"}, "reported": {}}
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="repair"):
+        again = await sweep.run(now=NOW + 2 * HOUR_MS)  # rev-2 also indexed to no points
+
+    assert again.newly_given_up == 1
+    logged_line(caplog.records, logging.WARNING, "points_repair.given_up: record r1")
+    assert sweep.state()["reported"] == {"r1": "rev-2"}
+
+
+async def test_a_pass_that_fails_after_its_give_ups_still_alerts(
+    sweep: Sweep, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for n in range(3):
+        sweep.graph.records[f"r{n}"] = record(f"r{n}", f"v{n}")
+    await sweep.run(alert_given_up=2)
+    for n in range(3):
+        sweep.graph.records[f"r{n}"]["indexingStatus"] = "COMPLETED"
+    read = sweep.graph.get_documents_paginated
+
+    async def second_page_fails(*a: object, **k: object) -> list[dict[str, Any]]:
+        if k.get("after_key"):
+            raise ConnectionError("graph down")
+        return await read(*a, **k)
+
+    monkeypatch.setattr(sweep.graph, "get_documents_paginated", second_page_fails)
+    with caplog.at_level(logging.WARNING, logger="repair"), pytest.raises(ConnectionError):
+        await sweep.run(now=NOW + HOUR_MS, alert_given_up=2, page_size=2)
+
+    # The two give-ups on the first page are saved as reported, so this pass is the only one that can alert on them.
+    logged_line(caplog.records, logging.ERROR, "points_repair.given_up_surge")
+    assert sorted(sweep.state()["reported"]) == ["r0", "r1"]
