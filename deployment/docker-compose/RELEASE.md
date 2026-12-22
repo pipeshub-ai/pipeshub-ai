@@ -158,16 +158,17 @@ version label (`org.opencontainers.image.version`), skipped every gate above,
 and is not signed by the release workflow. The same build argument sets the
 `APP_VERSION` the app reads to know its own release, so every install of such
 an image gets no update notice and no one-click upgrade. That is what happened
-to 1.1.0 and 1.3.0, each after its run failed. The **Release — published image labels** workflow checks the latest
-release's tags, and `:latest` and `:slim`, every three hours, and opens an
-issue when one does not carry the release's version.
+to 1.1.0 and 1.3.0, each after its run failed. The **Release — published image labels** workflow checks the newest release
+tag's images, and `:latest` and `:slim`, every three hours, and opens an issue
+when one does not carry that release's version.
 
 What to do instead depends on the failure:
 
 | The run failed at | Do this |
 |-------------------|---------|
 | Resolve: `released_heads.json does not hold the migration heads` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit (or tag the next patch version) |
-| A runner that shut down, a registry or network timeout | **Re-run failed jobs** on the run. Nothing was promoted, so a re-run is safe |
+| A runner that shut down, a registry or network timeout, before **Publish release tags** | **Re-run failed jobs** on the run. Nothing was published, so a re-run is safe |
+| **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**. A manual run without promote stops at the partial set it left: delete those tags on Docker Hub and re-run, or run again with **promote** |
 | Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
 
 A release that already went out with hand-pushed images is repaired by

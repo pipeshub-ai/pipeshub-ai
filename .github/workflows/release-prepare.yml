@@ -113,7 +113,8 @@ jobs:
           sys.exit(0 if ok else "released_heads.json is not a release name and its epochs; nothing was pushed")
           PY
           path=backend/db/released_heads.json
-          branch="release/record-heads-v${VERSION}"
+          # One branch per target and version, so preparing a hotfix branch never takes over main's pull request.
+          branch="release/record-heads-v${VERSION}-${BASE//\//-}"
           repo="$GITHUB_REPOSITORY"
           # A branch left by an earlier run is moved to this run's base, so the pull request holds one fresh commit.
           if gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
@@ -125,7 +126,7 @@ jobs:
           gh api -X PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" \
             -f message="chore(release): record the migration heads of v${VERSION}" \
             -f content="$(base64 -w0 "$file")" >/dev/null
-          if [ -n "$(gh pr list --repo "$repo" --head "$branch" --state open --json number --jq '.[].number')" ]; then
+          if [ -n "$(gh pr list --repo "$repo" --head "$branch" --base "$BASE" --state open --json number --jq '.[].number')" ]; then
             echo "::notice::The pull request for $branch is updated."
             exit 0
           fi
