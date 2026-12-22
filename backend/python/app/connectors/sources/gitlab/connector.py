@@ -623,9 +623,6 @@ class GitLabConnector(BaseConnector):
             else:
                 self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
-        except Exception as e:
-            self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
-            raise
 
     async def run_incremental_sync(self) -> None:
         """Incremental sync delegates to the same full sync (GitLab handles deltas via checkpoints)."""

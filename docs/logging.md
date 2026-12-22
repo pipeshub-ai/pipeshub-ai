@@ -386,7 +386,7 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | Event | Level | Fields |
 | --- | --- | --- |
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
-| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
+| `sync_run.end` | INFO; WARNING for `partial` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
@@ -401,6 +401,9 @@ A run that went on past parts of the source it could not read fails with the cla
 when the call site passes it, and is `unavailable` when the call site says the source's answer failed or came back cut),
 or `internal` once a part failed in our own code or was given a reason with neither. Only
 `internal` is an ERROR. SharePoint's `SyncHealth` does this.
+A connector's own "incomplete" error (a type whose name contains `Incomplete`, such as `IncompleteSyncError`), when it
+did not stamp a class, is a WARNING until the third failed run in a row (`MAIL_AFTER_FAILED_SYNCS`, when the owner is
+mailed), then an ERROR. If the count cannot be read, it is an ERROR.
 
 Counts on `sync_run.end`, each left out when 0. Unlike `agent_turn.end`, which prints its zero counts, a sync line stays
 short: a count that is absent is 0.

@@ -915,6 +915,22 @@ class TestOptionalComponentRetry:
 
         assert max(sleeps) == cm._RETRY_MAX_DELAY_SECONDS
 
+    async def test_a_long_outage_alerts_once_and_the_rest_are_warnings(self, caplog) -> None:
+        import app.connectors_main as cm
+
+        attempt = AsyncMock(side_effect=[RuntimeError("down")] * 8 + [None])
+
+        async def fake_sleep(delay) -> None:
+            pass
+
+        with patch("app.connectors_main.asyncio.sleep", side_effect=fake_sleep), caplog.at_level(logging.WARNING, "t"):
+            await cm._keep_trying("code_graph", attempt, logging.getLogger("t"), RuntimeError("first"))
+
+        levels = [r.levelno for r in caplog.records if "failed to start" in r.getMessage()]
+        assert len(levels) == 8
+        assert levels.count(logging.ERROR) == 1
+        assert levels.index(logging.ERROR) == cm._RETRY_ALERT_AT_ATTEMPT - 2  # attempt 1 is the boot's own
+
     async def test_shutdown_cancels_a_pending_retry(self) -> None:
         import asyncio
 

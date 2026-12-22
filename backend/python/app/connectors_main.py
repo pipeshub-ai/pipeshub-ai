@@ -1250,6 +1250,8 @@ async def start_messaging_producer(app_container: ConnectorAppContainer) -> None
 _REQUIRED_CONSUMERS = frozenset({"entity", "sync"})
 _RETRY_FIRST_DELAY_SECONDS = 5.0
 _RETRY_MAX_DELAY_SECONDS = 300.0
+# Down this many attempts in a row (about five minutes) is an outage, not a blip: one ERROR, the rest WARNING.
+_RETRY_ALERT_AT_ATTEMPT = 6
 
 # What /health reports. Started consumers are read live through is_running();
 # components still retrying or that failed outright are recorded here.
@@ -1274,8 +1276,11 @@ async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: 
             raise
         except Exception as e:
             _component_status[name] = {"state": "retrying", "attempts": attempts, "error": str(e)}
-            logger.error(f"❌ {name} failed to start (attempt {attempts}); retrying in "
-                         f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {e}")
+            logger.log(
+                logging.ERROR if attempts == _RETRY_ALERT_AT_ATTEMPT else logging.WARNING,
+                f"{name} failed to start (attempt {attempts}); retrying in "
+                f"{min(delay * 2, _RETRY_MAX_DELAY_SECONDS):.0f}s: {e}",
+            )
             delay = min(delay * 2, _RETRY_MAX_DELAY_SECONDS)
             continue
         _component_status.pop(name, None)

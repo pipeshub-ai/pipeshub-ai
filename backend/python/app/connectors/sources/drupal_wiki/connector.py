@@ -698,7 +698,6 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                     "and update it in the connector settings. What already synced is unchanged."
                 ),
             )
-            self.logger.error("Drupal Wiki sync stopped: %s", e)
             raise
         except Exception as e:
             await self.notify(
@@ -707,7 +706,6 @@ class DrupalWikiConnector(DrupalWikiPermissionsMixin, BaseConnector):
                 title=self._notification_title("sync did not finish"),
                 message=f"{describe_exception(e)[:300]}\n\nWhat already synced is unchanged.",
             )
-            self.logger.error("Drupal Wiki sync failed: %s", describe_exception(e), exc_info=True)
             raise
 
     async def on_background_init_failed(self, error: Exception | None) -> None:

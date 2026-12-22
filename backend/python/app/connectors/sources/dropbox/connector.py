@@ -1738,7 +1738,6 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             await self._sync_steps()
         except Exception as ex:
-            self.logger.error(f"❌ Error in DropBox connector run: {type(ex).__name__}")
             if is_auth_error(ex):
                 self._health.auth_failed(ex)
             else:

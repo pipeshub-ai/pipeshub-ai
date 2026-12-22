@@ -2636,18 +2636,12 @@ class LocalFsConnector(BaseConnector):
         except LocalFsDesktopOfflineError:
             raise
         except LocalFsRootUnavailableError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_root_unavailable(exc)
             raise
         except LocalFsDeviceMismatchError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_device_mismatch(exc, owner_device_name)
             raise
         except LocalFsDeviceUnclaimedError:
-            self.logger.error(
-                "Local FS: sync aborted — connector %s has no owner device",
-                self.connector_id,
-            )
             await self._notify_device_unclaimed()
             raise
         except LocalFsDesktopError as exc:

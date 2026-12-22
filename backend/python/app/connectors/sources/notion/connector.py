@@ -3728,41 +3728,28 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         Returns:
             Tuple of (List of FileRecord objects, Dict of block_id -> List of (comment_dict, block_id) tuples)
         """
-        try:
-            file_records: List[FileRecord] = []
+        file_records: List[FileRecord] = []
 
-            # Single traversal to collect attachment blocks and all block IDs
-            attachment_blocks, all_block_ids = await self._fetch_attachment_blocks_and_block_ids_recursive(page_id)
+        # Single traversal to collect attachment blocks and all block IDs
+        attachment_blocks, all_block_ids = await self._fetch_attachment_blocks_and_block_ids_recursive(page_id)
 
-            # Create file records from attachment blocks
-            for block in attachment_blocks:
-                file_record = self._transform_to_file_record(block, page_id, page_url)
-                if file_record:
-                    file_records.append(file_record)
+        # Create file records from attachment blocks
+        for block in attachment_blocks:
+            file_record = self._transform_to_file_record(block, page_id, page_url)
+            if file_record:
+                file_records.append(file_record)
 
-            # Fetch comments for page and all collected block IDs
-            all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
+        # Fetch comments for page and all collected block IDs
+        all_comments = await self._fetch_comments_for_blocks(page_id, all_block_ids)
 
-            # Group comments by block_id
-            comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}
-            for comment, block_id in all_comments:
-                if block_id not in comments_by_block:
-                    comments_by_block[block_id] = []
-                comments_by_block[block_id].append((comment, block_id))
+        # Group comments by block_id
+        comments_by_block: Dict[str, List[Tuple[Dict[str, Any], str]]] = {}
+        for comment, block_id in all_comments:
+            if block_id not in comments_by_block:
+                comments_by_block[block_id] = []
+            comments_by_block[block_id].append((comment, block_id))
 
-            return file_records, comments_by_block
-
-        except Exception as e:
-            # Raised, not swallowed: an empty result would read as "the page has no attachments
-            # or comments", and the sync would save the page as complete.
-            self.logger.error(
-                "Failed to fetch attachments and comments for page_id=%s page_url=%r: %s",
-                page_id,
-                page_url,
-                e,
-                exc_info=True,
-            )
-            raise
+        return file_records, comments_by_block
 
     async def _fetch_attachment_blocks_and_block_ids_recursive(
         self,
@@ -3793,79 +3780,74 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         page_size = 100  # Notion API max
 
         while True:
-            try:
-                datasource = await self._get_fresh_datasource()
-                response = await datasource.retrieve_block_children(
-                    block_id=block_id,
-                    start_cursor=cursor,
-                    page_size=page_size
+            datasource = await self._get_fresh_datasource()
+            response = await datasource.retrieve_block_children(
+                block_id=block_id,
+                start_cursor=cursor,
+                page_size=page_size
+            )
+
+            if not response.success:
+                error_msg = response.error if response else "No response"
+                self.logger.error(
+                    "attachments_traversal: retrieve_block_children failed block_id=%s error_msg=%r",
+                    block_id,
+                    error_msg,
                 )
+                raise Exception(f"Notion API error while fetching block children for {block_id}: {error_msg}")
 
-                if not response.success:
-                    error_msg = response.error if response else "No response"
-                    self.logger.error(
-                        "attachments_traversal: retrieve_block_children failed block_id=%s error_msg=%r",
-                        block_id,
-                        error_msg,
-                    )
-                    raise Exception(f"Notion API error while fetching block children for {block_id}: {error_msg}")
+            data = response.data.json() if response.data else {}
 
-                data = response.data.json() if response.data else {}
+            if not isinstance(data, dict):
+                self.logger.warning(f"Expected dictionary but got {type(data)} for block {block_id}")
+                break
 
-                if not isinstance(data, dict):
-                    self.logger.warning(f"Expected dictionary but got {type(data)} for block {block_id}")
-                    break
+            results = data.get("results", [])
+            if not results:
+                break
 
-                results = data.get("results", [])
-                if not results:
-                    break
+            # Process each block
+            for block in results:
+                block_type = block.get("type", "")
+                block_id_found = block.get("id")
 
-                # Process each block
-                for block in results:
-                    block_type = block.get("type", "")
-                    block_id_found = block.get("id")
+                # Skip child pages, databases, and data sources (don't recurse)
+                if block_type in ["child_page", "child_database", "data_source"]:
+                    continue
 
-                    # Skip child pages, databases, and data sources (don't recurse)
-                    if block_type in ["child_page", "child_database", "data_source"]:
-                        continue
+                # Collect block ID for comment fetching (all blocks except skipped types)
+                # Note: Image blocks are included for comment fetching, but skipped as FileRecords
+                if block_id_found:
+                    all_block_ids.append(block_id_found)
 
-                    # Collect block ID for comment fetching (all blocks except skipped types)
-                    # Note: Image blocks are included for comment fetching, but skipped as FileRecords
-                    if block_id_found:
-                        all_block_ids.append(block_id_found)
-
-                    # Skip image blocks (we don't want images as FileRecords)
-                    if block_type == "image":
-                        # Still recurse into image blocks if they have children
-                        has_children = block.get("has_children", False)
-                        if has_children and block_id_found:
-                            child_attachments, child_block_ids = await self._fetch_attachment_blocks_and_block_ids_recursive(block_id_found)
-                            attachment_blocks.extend(child_attachments)
-                            all_block_ids.extend(child_block_ids)
-                        continue
-
-                    # Check if this is an attachment block (file, video, pdf, audio)
-                    # Note: bookmark and embed are handled by parser as LINK blocks, not FileRecords
-                    if block_type in ["file", "video", "pdf", "audio"]:
-                        attachment_blocks.append(block)
-
-                    # Recurse into blocks with children (except skipped types)
+                # Skip image blocks (we don't want images as FileRecords)
+                if block_type == "image":
+                    # Still recurse into image blocks if they have children
                     has_children = block.get("has_children", False)
                     if has_children and block_id_found:
                         child_attachments, child_block_ids = await self._fetch_attachment_blocks_and_block_ids_recursive(block_id_found)
                         attachment_blocks.extend(child_attachments)
                         all_block_ids.extend(child_block_ids)
+                    continue
 
-                # Check for more pages
-                has_more = data.get("has_more", False)
-                cursor = data.get("next_cursor")
+                # Check if this is an attachment block (file, video, pdf, audio)
+                # Note: bookmark and embed are handled by parser as LINK blocks, not FileRecords
+                if block_type in ["file", "video", "pdf", "audio"]:
+                    attachment_blocks.append(block)
 
-                if not has_more or not cursor:
-                    break
+                # Recurse into blocks with children (except skipped types)
+                has_children = block.get("has_children", False)
+                if has_children and block_id_found:
+                    child_attachments, child_block_ids = await self._fetch_attachment_blocks_and_block_ids_recursive(block_id_found)
+                    attachment_blocks.extend(child_attachments)
+                    all_block_ids.extend(child_block_ids)
 
-            except Exception as e:
-                self.logger.error(f"Error fetching attachment blocks and block IDs for {block_id}: {e}", exc_info=True)
-                raise
+            # Check for more pages
+            has_more = data.get("has_more", False)
+            cursor = data.get("next_cursor")
+
+            if not has_more or not cursor:
+                break
 
         return attachment_blocks, all_block_ids
 
@@ -3963,7 +3945,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             except HTTPException:
                 raise
             except Exception as e:
-                self.logger.error(f"Error fetching comments for block {block_id}: {e}", exc_info=True)
                 raise to_stream_error(e, connector=self.display_name) from e
 
         return all_comments

@@ -664,7 +664,6 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             await notify_sync_outcome(self, None, self._skipped)
 
         except Exception as e:
-            self.logger.error(f"Error during Outlook Personal sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
 

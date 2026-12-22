@@ -1332,7 +1332,6 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             if not await self._notify_if_signed_out(e):
                 await self.notify(
                     type=NotificationType.CONNECTOR_SYNC_ERROR,

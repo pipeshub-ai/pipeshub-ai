@@ -27,6 +27,7 @@ from app.ee.permission_sync.github_teams import GitHubTeamsPermissionsMixin
 from app.models.entities import RecordGroup, RecordGroupType
 from app.models.permission import Permission, PermissionType
 from app.sources.external.github.github_async import GhObject
+from app.utils import error_class
 
 from .constants import HTTP_NOT_FOUND
 from .repo_scope import REPO_MISSING
@@ -125,9 +126,8 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
             except Exception as e:
                 failed_repos.append(str(getattr(repo, "full_name", "?")))
                 self.failures.append(f"{getattr(repo, 'full_name', '?')}: {e}")
-                self.logger.error(
-                    "Unhandled error syncing GitHub repo %s (id=%s); continuing: %s",
-                    getattr(repo, "full_name", "?"), getattr(repo, "id", "?"), e, exc_info=True,
+                error_class.log_failure(
+                    self.logger, "github.repo_failed", e, repo=getattr(repo, "full_name", "?"), repo_id=getattr(repo, "id", "?"),
                 )
 
         c.run_state.raise_if_rejected()
@@ -197,9 +197,8 @@ class ProjectsSync(GitHubTeamsPermissionsMixin):
                     ok = False
             except Exception as e:
                 ok = False
-                self.logger.error(
-                    "Unhandled error syncing %s for repo %s (id=%s); continuing: %s",
-                    step_name, repo.full_name, repo.id, e, exc_info=True,
+                error_class.log_failure(
+                    self.logger, "github.repo_step_failed", e, step=step_name, repo=repo.full_name, repo_id=repo.id,
                 )
         return ok
 

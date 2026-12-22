@@ -33,6 +33,7 @@ from app.connectors.core.base.token_service.oauth_service import (
 )
 from app.connectors.core.sync.run_context import get_run_sync_id, note_backoff_wait
 from app.sources.client.github.github import GitHubResponse
+from app.utils import error_class
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import classify_error
@@ -416,7 +417,7 @@ class RuntimeHelper:
         except asyncio.CancelledError:
             raise
         except asyncio.TimeoutError:
-            self.logger.error(
+            self.logger.warning(
                 "GitHub op %s exceeded %.0fs wall-clock budget; returning success=False.",
                 label,
                 budget,
@@ -432,7 +433,7 @@ class RuntimeHelper:
             # Data-source methods normally convert exceptions to success=False,
             # but anything raised outside that try (or by a non-data-source op)
             # would otherwise unwind past callers' `if not res.success` fallbacks.
-            self.logger.error("GitHub op %s raised %s: %s", label, type(e).__name__, e, exc_info=True)
+            error_class.log_failure(self.logger, "github.op_failed", e, op=label)
             return GitHubResponse(
                 success=False,
                 data=None,

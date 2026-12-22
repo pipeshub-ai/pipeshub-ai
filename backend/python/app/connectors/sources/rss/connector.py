@@ -384,70 +384,63 @@ class RSSConnector(BaseConnector):
 
     async def run_sync(self) -> None:
         """Main sync method: parse feeds, crawl articles, and index content."""
-        try:
-            # Scheduled syncs reuse this instance, and feeds no longer in the
-            # settings are deleted below, so the list must be the saved one.
-            await self._load_config(use_cache=False)
-            self.logger.info(f"🚀 Starting RSS sync for {len(self.feed_urls)} feed(s)")
-            # The instance outlives a sync (scheduled syncs reuse it), so a set left
-            # from the last run would skip every entry and no change would be indexed.
-            self.processed_urls.clear()
+        await self._load_config(use_cache=False)
+        self.logger.info(f"🚀 Starting RSS sync for {len(self.feed_urls)} feed(s)")
+        # The instance outlives a sync (scheduled syncs reuse it), so a set left
+        # from the last run would skip every entry and no change would be indexed.
+        self.processed_urls.clear()
 
-            if self.scope == ConnectorScope.TEAM.value:
-                await self.data_entities_processor.ensure_team_app_edge(
-                    self.connector_id
-                )
-                app_users = []
-            else:
-                # Personal: create user-app edge only for the creator
-                if self.created_by:
-                    creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
-                    if creator_user and getattr(creator_user, "email", None):
-                        app_users = self.get_app_users([creator_user])
-                        await self.data_entities_processor.on_new_app_users(app_users)
-                    else:
-                        self.logger.warning(
-                            "Creator user not found or has no email for created_by %s; skipping user-app edges.",
-                            self.created_by,
-                        )
-                        app_users = []
+        if self.scope == ConnectorScope.TEAM.value:
+            await self.data_entities_processor.ensure_team_app_edge(
+                self.connector_id
+            )
+            app_users = []
+        else:
+            # Personal: create user-app edge only for the creator
+            if self.created_by:
+                creator_user = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
+                if creator_user and getattr(creator_user, "email", None):
+                    app_users = self.get_app_users([creator_user])
+                    await self.data_entities_processor.on_new_app_users(app_users)
                 else:
                     self.logger.warning(
-                        "Personal connector has no created_by; skipping user-app edges."
+                        "Creator user not found or has no email for created_by %s; skipping user-app edges.",
+                        self.created_by,
                     )
                     app_users = []
+            else:
+                self.logger.warning(
+                    "Personal connector has no created_by; skipping user-app edges."
+                )
+                app_users = []
 
-            # Step 2: Process each feed
-            total_articles = 0
-            failed_feeds: dict[str, str] = {}
-            for feed_url in self.feed_urls:
-                try:
-                    count = await self._process_feed(feed_url, app_users)
-                    total_articles += count
-                except FeedUnreadableError as e:
-                    self.logger.warning(f"⚠️ Skipping feed {redact_url(feed_url)}: {e}")
-                    failed_feeds[feed_url] = str(e)
-                except Exception as e:
-                    self.logger.error(
-                        f"❌ Error processing feed {redact_url(feed_url)}: {e}", exc_info=True
-                    )
-                    failed_feeds[feed_url] = "it could not be saved"
+        # Step 2: Process each feed
+        total_articles = 0
+        failed_feeds: dict[str, str] = {}
+        for feed_url in self.feed_urls:
+            try:
+                count = await self._process_feed(feed_url, app_users)
+                total_articles += count
+            except FeedUnreadableError as e:
+                self.logger.warning(f"⚠️ Skipping feed {redact_url(feed_url)}: {e}")
+                failed_feeds[feed_url] = str(e)
+            except Exception as e:
+                self.logger.error(
+                    f"❌ Error processing feed {redact_url(feed_url)}: {e}", exc_info=True
+                )
+                failed_feeds[feed_url] = "it could not be saved"
 
-            await self._remove_unconfigured_feeds()
+        await self._remove_unconfigured_feeds()
 
-            if failed_feeds:
-                await self._notify_failed_feeds(failed_feeds)
-            if failed_feeds and len(failed_feeds) == len(self.feed_urls):
-                raise RuntimeError(f"None of the {len(self.feed_urls)} feed(s) could be read")
+        if failed_feeds:
+            await self._notify_failed_feeds(failed_feeds)
+        if failed_feeds and len(failed_feeds) == len(self.feed_urls):
+            raise RuntimeError(f"None of the {len(self.feed_urls)} feed(s) could be read")
 
-            self.logger.info(
-                f"✅ RSS sync completed: {total_articles} articles processed across "
-                f"{len(self.feed_urls) - len(failed_feeds)} of {len(self.feed_urls)} feed(s)"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during RSS sync: {e}", exc_info=True)
-            raise
+        self.logger.info(
+            f"✅ RSS sync completed: {total_articles} articles processed across "
+            f"{len(self.feed_urls) - len(failed_feeds)} of {len(self.feed_urls)} feed(s)"
+        )
 
     async def _remove_unconfigured_feeds(self) -> None:
         """Delete the feeds, with their articles, taken out of the Feed URLs setting.

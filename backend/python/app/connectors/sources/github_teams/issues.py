@@ -355,7 +355,7 @@ class IssuesSync:
                 per_page=ISSUE_PAGE_SIZE, page=page, after=cursor,
             )
             if not issues_res.success:
-                self.logger.error(
+                self.logger.warning(
                     "Error fetching issues for %s (page %s): %s; not advancing the checkpoint "
                     "so this page is retried next sync.", repo.full_name, page, issues_res.error,
                 )

@@ -1107,7 +1107,6 @@ class KnowledgeBaseService:
             )
 
             if result:
-                self.logger.info(f"Knowledge base retrieved successfully: {result}")
                 return result
             else:
                 self.logger.warning("Knowledge base not found after permission check")

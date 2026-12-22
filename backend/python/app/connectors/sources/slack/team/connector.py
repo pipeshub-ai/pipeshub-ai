@@ -962,9 +962,6 @@ class SlackConnector(SlackWorkspacePermissionsMixin, SlackFullSyncKeepMixin, Sla
 
         except SlackTokenRefusedError:
             raise  # the user was notified where Slack refused it; sync_run.end logs it
-        except Exception as exc:
-            self.logger.error(f"❌ Sync failed: {exc}", exc_info=True)
-            raise
 
     # =========================================================================
     # 2.  Phase 1 — User sync

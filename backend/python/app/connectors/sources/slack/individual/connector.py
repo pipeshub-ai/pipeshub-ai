@@ -775,64 +775,59 @@ class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseCo
         Phase 3 — Messages    (sync_channel_messages)     → per-RecordGroup checkpoint
         Phase 4 — Thread-growth (_sync_thread_growth)      → incremental thread detection
         """
-        try:
-            self.logger.info(
-                f"🚀 Slack Individual sync — org {self.data_entities_processor.org_id}, "
-                f"user {self.authenticated_user_id}"
+        self.logger.info(
+            f"🚀 Slack Individual sync — org {self.data_entities_processor.org_id}, "
+            f"user {self.authenticated_user_id}"
+        )
+
+        if not self.external_client:
+            raise RuntimeError("Call init() first.")
+
+        # Set when a read fails and the sync carries on without it; see
+        # full_sync_coverage.
+        self._full_sync_read_failed = False
+        self._kept_channel_ids = set()
+        self._kept_channel_read_from = {}
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "slack", self.connector_id, self.logger
+        )
+        self.logger.info(
+            "sync_filters: %s", self.sync_filters
+        )
+
+        # Phase 1 — Users (warms all user caches as a side-effect)
+        # Only the authenticated user gets an AppUser node + User-App edge.
+        # All other workspace members are cached in-memory only (for @mention
+        # text replacement and display names).
+        await self._sync_users()
+        if not self.authenticated_user_email:
+            raise RuntimeError(
+                "Cannot proceed: authenticated user email could not be resolved. "
+                "Aborting sync to prevent creating inaccessible records."
             )
+        # Phase 2 — Channels → RecordGroups + HAS_PERMISSION (auth user only)
+        channels = await self._sync_channels()
 
-            if not self.external_client:
-                raise RuntimeError("Call init() first.")
+        # Phase 3 — Messages per channel (per-RecordGroup sync point)
+        for rg in channels:
+            if rg.external_group_id:
+                try:
+                    await self.sync_channel_messages(rg.external_group_id)
+                except Exception as exc:
+                    self._full_sync_read_failed = True
+                    self.logger.error(
+                        f"Channel message sync failed for "
+                        f"{rg.external_group_id}: {exc}",
+                        exc_info=True,
+                    )
 
-            # Set when a read fails and the sync carries on without it; see
-            # full_sync_coverage.
-            self._full_sync_read_failed = False
-            self._kept_channel_ids = set()
-            self._kept_channel_read_from = {}
+        await self._keep_unread_channels()
 
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "slack", self.connector_id, self.logger
-            )
-            self.logger.info(
-                "sync_filters: %s", self.sync_filters
-            )
+        # Phase 4 — Thread-growth detection (edit detection bypassed for now)
+        await self._sync_thread_growth()
 
-            # Phase 1 — Users (warms all user caches as a side-effect)
-            # Only the authenticated user gets an AppUser node + User-App edge.
-            # All other workspace members are cached in-memory only (for @mention
-            # text replacement and display names).
-            await self._sync_users()
-            if not self.authenticated_user_email:
-                raise RuntimeError(
-                    "Cannot proceed: authenticated user email could not be resolved. "
-                    "Aborting sync to prevent creating inaccessible records."
-                )
-            # Phase 2 — Channels → RecordGroups + HAS_PERMISSION (auth user only)
-            channels = await self._sync_channels()
-
-            # Phase 3 — Messages per channel (per-RecordGroup sync point)
-            for rg in channels:
-                if rg.external_group_id:
-                    try:
-                        await self.sync_channel_messages(rg.external_group_id)
-                    except Exception as exc:
-                        self._full_sync_read_failed = True
-                        self.logger.error(
-                            f"Channel message sync failed for "
-                            f"{rg.external_group_id}: {exc}",
-                            exc_info=True,
-                        )
-
-            await self._keep_unread_channels()
-
-            # Phase 4 — Thread-growth detection (edit detection bypassed for now)
-            await self._sync_thread_growth()
-
-            self.logger.info("✅ Slack Individual sync complete")
-
-        except Exception as exc:
-            self.logger.error(f"❌ Sync failed: {exc}", exc_info=True)
-            raise
+        self.logger.info("✅ Slack Individual sync complete")
 
     # =========================================================================
     # 2.  Phase 1 — User sync

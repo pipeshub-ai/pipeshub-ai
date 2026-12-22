@@ -410,7 +410,8 @@ class ConnectorFactory:
             try:
                 success = await connector.init()
                 if not success:
-                    logger.error(
+                    # The connector logged why; a refused setup is the customer's to fix.
+                    logger.warning(
                         f"Failed to initialize {name} {connector_id} connector"
                     )
                     await connector.on_background_init_failed(None)

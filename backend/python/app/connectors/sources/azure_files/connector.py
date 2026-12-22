@@ -771,9 +771,8 @@ class AzureFilesConnector(BaseConnector):
                     raise RuntimeError(f"No share could be read: {', '.join(sorted(self._unread_shares))}")
 
             self.logger.info("Azure Files full sync completed.")
-        except CredentialsRejectedError as ex:
+        except CredentialsRejectedError:
             self._sync_incomplete = True
-            self.logger.error(f"Azure Files sync stopped: {ex}")
             await self._notify_problem(
                 NotificationType.CONNECTOR_AUTH_ERROR, "Credentials rejected",
                 "Azure refused the connector's credentials, so the sync stopped and nothing was removed. "
@@ -781,9 +780,8 @@ class AzureFilesConnector(BaseConnector):
                 "update the connector's credentials.",
             )
             raise
-        except Exception as ex:
+        except Exception:
             self._sync_incomplete = True
-            self.logger.error(f"Error in Azure Files connector run: {ex}", exc_info=True)
             raise
 
     async def _selected_share_timestamps_and_gone(self, share_names: list[str]) -> tuple[dict[str, int], set[str]]:

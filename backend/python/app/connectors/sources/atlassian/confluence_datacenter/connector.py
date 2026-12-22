@@ -515,52 +515,47 @@ class ConfluenceDataCenterConnector(ConfluenceDataCenterPermissionsMixin, Conflu
             - Comments (inline, footer)
         """
         self._sync_read_incomplete = False
-        try:
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(f"🚀 Starting Confluence Data Center sync for org: {org_id}")
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(f"🚀 Starting Confluence Data Center sync for org: {org_id}")
 
-            # Ensure client is initialized
-            if not self.external_client or not self.data_source:
-                raise Exception("Confluence client not initialized. Call init() first.")
+        # Ensure client is initialized
+        if not self.external_client or not self.data_source:
+            raise Exception("Confluence client not initialized. Call init() first.")
 
-            # Reset so a value left by an earlier run never counts as this run's listing.
-            self._user_listing = None
-            await self.drop_authenticator_link_if_listed()
+        # Reset so a value left by an earlier run never counts as this run's listing.
+        self._user_listing = None
+        await self.drop_authenticator_link_if_listed()
 
-            # Load sync and indexing filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "confluencedatacenter", self.connector_id, self.logger
-            )
-            await self._open_audit_window()
+        # Load sync and indexing filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "confluencedatacenter", self.connector_id, self.logger
+        )
+        await self._open_audit_window()
 
-            # Step 1: Sync users
-            async with self.removing_listed_authenticator_link_on_failure():
-                await self._sync_users()
-            await self._register_authenticated_identity()
+        # Step 1: Sync users
+        async with self.removing_listed_authenticator_link_on_failure():
+            await self._sync_users()
+        await self._register_authenticated_identity()
 
-            # Step 2: Sync groups and memberships
-            await self._sync_user_groups()
+        # Step 2: Sync groups and memberships
+        await self._sync_user_groups()
 
-            # Step 3: Sync spaces
-            spaces = await self._sync_spaces()
-            await self._remove_spaces_out_of_scope(spaces)
+        # Step 3: Sync spaces
+        spaces = await self._sync_spaces()
+        await self._remove_spaces_out_of_scope(spaces)
 
-            # Step 4: Sync pages and blogposts per space, then remove what left the source
-            await self._sync_spaces_content(spaces)
+        # Step 4: Sync pages and blogposts per space, then remove what left the source
+        await self._sync_spaces_content(spaces)
 
-            # Step 5: Sync permission changes from audit log
-            # This catches permission changes that don't update content's lastModified
-            await self._sync_permission_changes_from_audit_log()
+        # Step 5: Sync permission changes from audit log
+        # This catches permission changes that don't update content's lastModified
+        await self._sync_permission_changes_from_audit_log()
 
-            # Step 6: Backfill placeholder ancestors that out-of-scope sync filters left
-            # unreconciled (metadata + permissions only; they remain non-indexed stubs).
-            await self._sweep_placeholder_records(org_id)
+        # Step 6: Backfill placeholder ancestors that out-of-scope sync filters left
+        # unreconciled (metadata + permissions only; they remain non-indexed stubs).
+        await self._sweep_placeholder_records(org_id)
 
-            self.logger.info("✅ Confluence sync completed successfully")
-
-        except Exception as e:
-            self.logger.error(f"❌ Error during Confluence sync: {e}", exc_info=True)
-            raise
+        self.logger.info("✅ Confluence sync completed successfully")
 
     # Bound the per-level source fanout; Confluence is rate-limited.
     _PLACEHOLDER_SWEEP_CONCURRENCY = 5

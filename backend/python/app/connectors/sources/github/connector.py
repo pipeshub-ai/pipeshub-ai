@@ -310,43 +310,39 @@ class GithubConnector(GitHubTeamsConnector):
     @reports_failed_sync("GitHub")
     async def run_sync(self) -> None:
         """Sync every repo the configured account reaches; skip org member/email sync."""
-        try:
-            self.record_sync_point.org_id = self.data_entities_processor.org_id
-            await self.repos.timestamps.cancel()
-            await self.runtime.refresh_token_if_needed()
-            self.logger.info("Starting GitHub Personal sync")
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "github", self.connector_id, self.logger
+        self.record_sync_point.org_id = self.data_entities_processor.org_id
+        await self.repos.timestamps.cancel()
+        await self.runtime.refresh_token_if_needed()
+        self.logger.info("Starting GitHub Personal sync")
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "github", self.connector_id, self.logger
+        )
+        self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
+        self._require_scope_filter()
+        # Force a fresh ConnectorGroup upsert each run so re-runs after the
+        # creator email is rotated pick up the new identity instead of
+        # reusing a stale cached permission.
+        self._connector_group_permission = None
+
+        if not self.creator_email and self.created_by:
+            await self._load_creator_email()
+
+        if not self.creator_email:
+            self.logger.warning(
+                "GitHub Personal connector %s: no creator email — "
+                "record groups will sync without user permissions",
+                self.connector_id,
             )
-            self.repos.forget_targets()  # the saved pins now apply: an earlier run's targets must not answer reads before each repository runs
-            self._require_scope_filter()
-            # Force a fresh ConnectorGroup upsert each run so re-runs after the
-            # creator email is rotated pick up the new identity instead of
-            # reusing a stale cached permission.
-            self._connector_group_permission = None
+        else:
+            await self.ensure_creator_user_app_relation()
 
-            if not self.creator_email and self.created_by:
-                await self._load_creator_email()
-
-            if not self.creator_email:
-                self.logger.warning(
-                    "GitHub Personal connector %s: no creator email — "
-                    "record groups will sync without user permissions",
-                    self.connector_id,
-                )
-            else:
-                await self.ensure_creator_user_app_relation()
-
-            self.logger.info("Starting sync of GitHub repositories")
-            await self.projects.sync_all_repos()
-            self.repos.timestamps.schedule()
-            if self.projects.failures:
-                raise GitHubSyncIncompleteError(
-                    "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
-                )
-        except Exception as e:
-            self.logger.error("Error in GitHub Personal sync: %s", e, exc_info=True)
-            raise
+        self.logger.info("Starting sync of GitHub repositories")
+        await self.projects.sync_all_repos()
+        self.repos.timestamps.schedule()
+        if self.projects.failures:
+            raise GitHubSyncIncompleteError(
+                "GitHub Personal sync did not complete: " + "; ".join(self.projects.failures[:10])
+            )
 
     async def run_incremental_sync(self) -> None:
         await self.run_sync()

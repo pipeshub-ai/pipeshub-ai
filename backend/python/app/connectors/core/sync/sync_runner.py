@@ -1091,6 +1091,25 @@ async def _failed_syncs_in_a_row(
     return next_streak(app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW), outcome)
 
 
+def _is_incomplete(error: BaseException) -> bool:
+    # The connectors' own types (IncompleteSyncError, SyncIncompleteError, DriveSyncIncomplete, ...) share only the name.
+    return any("Incomplete" in cls.__name__ for cls in type(error).__mro__)
+
+
+async def _incomplete_sync_level(
+    graph_provider: IGraphDBProvider, logger: logging.Logger, connector_id: str, error: BaseException,
+) -> int | None:
+    """A sync that wrote what it could but skipped part of the source: WARNING, and ERROR from the
+    ``MAIL_AFTER_FAILED_SYNCS``-th failed run in a row (when its owner is mailed too). None leaves the class's level: any
+    other failure, a class that is not an ERROR anyway, or one a connector stamped (SharePoint's ``internal`` stays ours)."""
+    if not _is_incomplete(error) or error_class.is_stamped(error):
+        return None
+    if error_class.level_for(error_class.classify_error(error)) < logging.ERROR:
+        return None
+    streak = await _failed_syncs_in_a_row(graph_provider, logger, connector_id, SyncRunOutcome.FAILED)
+    return logging.ERROR if streak is None or streak >= MAIL_AFTER_FAILED_SYNCS else logging.WARNING
+
+
 async def _finish_then_finalize(
     on_finished: Callable[[str | None], Awaitable[None]] | None,
     failure_reason: str | None,
@@ -1397,7 +1416,8 @@ async def run_sync_task(
         )
         # The run's one failure line; the task manager then logs the same exception at DEBUG.
         if error is not None:
-            error_class.log_failure(logger, "sync_run.end", error, reason=stop_cause, **end_fields)
+            level = await _incomplete_sync_level(graph_provider, logger, connector_id, error)
+            error_class.log_failure(logger, "sync_run.end", error, level=level, reason=stop_cause, **end_fields)
         elif outcome is SyncRunOutcome.STOPPED:
             log_event(
                 logger, "sync_run.end", level=logging.WARNING if lease_lost else logging.INFO,

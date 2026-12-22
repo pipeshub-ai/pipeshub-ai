@@ -690,38 +690,33 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Bring the graph in step with the account."""
+        self.logger.info("📦 [Sync] Starting Snowflake sync...")
+        # Before anything that can raise: a failed sync must not report the
+        # previous one's tables again.
+        self.sync_stats = SyncStats()
+        self.sync_outcome = SyncOutcome()
+        self._profiling_budget = ProfilingBudget()
+        self._dropped_columns = []
+        self._written_tables = set()
+        self._skipped_part = False
+
+        if not self.data_fetcher:
+            raise ConnectionError("Snowflake connector not initialized")
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "snowflake", self.connector_id, self.logger
+        )
         try:
-            self.logger.info("📦 [Sync] Starting Snowflake sync...")
-            # Before anything that can raise: a failed sync must not report the
-            # previous one's tables again.
-            self.sync_stats = SyncStats()
-            self.sync_outcome = SyncOutcome()
-            self._profiling_budget = ProfilingBudget()
-            self._dropped_columns = []
-            self._written_tables = set()
-            self._skipped_part = False
-
-            if not self.data_fetcher:
-                raise ConnectionError("Snowflake connector not initialized")
-
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "snowflake", self.connector_id, self.logger
-            )
-            try:
-                await self._sync_catalog()
-            finally:
-                # Also after a failure: the tables saved before it still changed.
-                await self._resolve_restructured()
-                await self._announce_renames()
-            self.sync_stats.log_summary(self.logger)
-            self.logger.info(
-                f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
-                f"{len(self.sync_outcome.removed)} record(s) removed"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
-            raise
+            await self._sync_catalog()
+        finally:
+            # Also after a failure: the tables saved before it still changed.
+            await self._resolve_restructured()
+            await self._announce_renames()
+        self.sync_stats.log_summary(self.logger)
+        self.logger.info(
+            f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
+            f"{len(self.sync_outcome.removed)} record(s) removed"
+        )
 
     async def run_incremental_sync(self) -> None:
         """Every sync compares the catalog with the saved state; there is one path."""

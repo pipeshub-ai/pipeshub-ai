@@ -1511,7 +1511,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
             await self._process_users_in_batches(self.synced_users)
         except Exception as e:
             self._sync_health.record("workspace", e, "directory")
-            self.logger.error(f"❌ Error in Google Gmail workspace connector run: {e}", exc_info=True)
             await self._report_sync_problems()
             raise
         await self._report_sync_problems()
@@ -2137,7 +2136,6 @@ class GoogleGmailTeamConnector(GmailWorkspacePermissionsMixin, BaseConnector):
                 self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
-            self.logger.error(f"Parent message ID not found for attachment record {record.id}")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Parent message not found for attachment"

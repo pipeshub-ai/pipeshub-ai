@@ -1345,7 +1345,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Jira sync: {e}", exc_info=True)
             # Skip if init/multi-site already notified for this failure
             if await self._notify_if_signed_out(e):
                 pass

@@ -227,3 +227,33 @@ async def test_the_mail_gets_a_root_relative_link() -> None:
     connector = _connector((service, {"redirect_link": "workspace/connectors/team/"}))
     await mail_failing_streak(connector, 3, LOG)
     assert service.publish_notification.await_args.kwargs["redirect_link"] == "/workspace/connectors/team/"
+
+
+class _DriveSyncIncomplete(RuntimeError):
+    pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "level"), [(None, logging.WARNING), (1, logging.WARNING), (2, logging.ERROR), (7, logging.ERROR)])
+async def test_an_incomplete_sync_warns_until_the_third_failed_run_in_a_row(stored, level) -> None:
+    graph = _graph({} if stored is None else {ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW: stored})
+    assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", _DriveSyncIncomplete("2 folders unread")) == level
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_sync_whose_streak_cannot_be_read_still_alerts() -> None:
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(side_effect=RuntimeError("graph down"))
+    assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", _DriveSyncIncomplete()) == logging.ERROR
+
+
+@pytest.mark.asyncio
+async def test_other_failures_and_a_stamped_class_keep_their_own_level() -> None:
+    from app.utils.error_class import mark_error
+
+    stamped = _DriveSyncIncomplete()
+    mark_error(stamped, "internal")
+    graph = _graph({})
+    assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", RuntimeError("boom")) is None
+    assert await sync_runner._incomplete_sync_level(graph, LOG, "c1", stamped) is None
+    graph.get_document.assert_not_awaited()

@@ -1096,7 +1096,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self._sync_read_incomplete = True
             self._quota_hit_in_run = True
         except Exception as e:
-            self.logger.error(f"❌ Error during Confluence sync: {e}", exc_info=True)
             if isinstance(e, ReconnectRequiredError):
                 # One notice: the reconnect one replaces the list of steps it stopped.
                 self._sync_problems = []

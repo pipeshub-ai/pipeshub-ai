@@ -434,103 +434,94 @@ class ConfluenceDataCenterPersonalConnector(ConfluenceDataCenterRemovalMixin, Ba
         4. Blogposts per space (inherit from space)
         """
         self._sync_read_incomplete = False
-        try:
-            org_id = self.data_entities_processor.org_id
-            self.logger.info(
-                f"▶️ Confluence DC Personal connector {self.connector_id}: run_sync starting for org {org_id}"
-            )
+        org_id = self.data_entities_processor.org_id
+        self.logger.info(
+            f"▶️ Confluence DC Personal connector {self.connector_id}: run_sync starting for org {org_id}"
+        )
 
-            # Ensure client is initialized
-            if not self.external_client or not self.data_source:
-                if not await self.init():
-                    raise RuntimeError(
-                        f"Confluence Data Center Personal connector {self.connector_id} init failed"
-                    )
+        # Ensure client is initialized
+        if not self.external_client or not self.data_source:
+            if not await self.init():
+                raise RuntimeError(
+                    f"Confluence Data Center Personal connector {self.connector_id} init failed"
+                )
 
-            # Force fresh ConnectorGroup permission on each run (Jira DC Personal pattern)
-            self._connector_group_permission = None
+        # Force fresh ConnectorGroup permission on each run (Jira DC Personal pattern)
+        self._connector_group_permission = None
 
-            # Resolve creator email
-            if not self.creator_email and self.created_by:
-                try:
-                    creator = await self.data_entities_processor.get_user_by_user_id(
-                        self.created_by, org_id=org_id
-                    )
-                    if creator and getattr(creator, "email", None):
-                        self.creator_email = creator.email
-                except Exception as e:
-                    self.logger.warning(
-                        "Confluence DC Personal connector %s: could not resolve creator "
-                        "email for created_by %s: %s",
-                        self.connector_id,
-                        self.created_by,
-                        e,
-                    )
-
-            if not self.creator_email:
+        # Resolve creator email
+        if not self.creator_email and self.created_by:
+            try:
+                creator = await self.data_entities_processor.get_user_by_user_id(
+                    self.created_by, org_id=org_id
+                )
+                if creator and getattr(creator, "email", None):
+                    self.creator_email = creator.email
+            except Exception as e:
                 self.logger.warning(
-                    "Confluence DC Personal connector %s: no creator email — "
-                    "spaces will sync without user permissions",
+                    "Confluence DC Personal connector %s: could not resolve creator "
+                    "email for created_by %s: %s",
                     self.connector_id,
-                )
-            else:
-                self.logger.info(
-                    "Confluence DC Personal connector %s: creator_email=%s",
-                    self.connector_id,
-                    self.creator_email,
+                    self.created_by,
+                    e,
                 )
 
-            # Ensure ConnectorGroup permission
-            await self.ensure_creator_user_app_relation()
-
-            # Load sync and indexing filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service,
-                "confluencedatacenter",
+        if not self.creator_email:
+            self.logger.warning(
+                "Confluence DC Personal connector %s: no creator email — "
+                "spaces will sync without user permissions",
                 self.connector_id,
-                self.logger,
             )
+        else:
             self.logger.info(
-                "Confluence DC Personal connector %s: filters loaded (sync_keys=%s, indexing_keys=%s)",
+                "Confluence DC Personal connector %s: creator_email=%s",
                 self.connector_id,
-                list((self.sync_filters or {}).keys()),
-                list((self.indexing_filters or {}).keys()),
+                self.creator_email,
             )
 
-            # Sync spaces (simplified - no permission API calls)
-            spaces = await self._sync_spaces()
-            self.logger.info(
-                "Confluence DC Personal connector %s: %s space record groups prepared for sync",
-                self.connector_id,
-                len(spaces),
-            )
+        # Ensure ConnectorGroup permission
+        await self.ensure_creator_user_app_relation()
 
-            await self._remove_spaces_out_of_scope(spaces)
+        # Load sync and indexing filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service,
+            "confluencedatacenter",
+            self.connector_id,
+            self.logger,
+        )
+        self.logger.info(
+            "Confluence DC Personal connector %s: filters loaded (sync_keys=%s, indexing_keys=%s)",
+            self.connector_id,
+            list((self.sync_filters or {}).keys()),
+            list((self.indexing_filters or {}).keys()),
+        )
 
-            # Sync content per space; each type's sync also removes what left the space
-            for space in spaces:
-                space_key = space.short_name
+        # Sync spaces (simplified - no permission API calls)
+        spaces = await self._sync_spaces()
+        self.logger.info(
+            "Confluence DC Personal connector %s: %s space record groups prepared for sync",
+            self.connector_id,
+            len(spaces),
+        )
 
-                # Pages
-                self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
+        await self._remove_spaces_out_of_scope(spaces)
 
-                # Blogposts
-                self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
-                await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
+        # Sync content per space; each type's sync also removes what left the space
+        for space in spaces:
+            space_key = space.short_name
 
-            self.logger.info(
-                "✅ Confluence DC Personal connector %s sync completed",
-                self.connector_id,
-            )
+            # Pages
+            self.logger.info(f"Syncing pages for space: {space.name} ({space_key})")
+            await self._sync_content(space_key, RecordType.CONFLUENCE_PAGE, space=space)
 
-        except Exception as e:
-            self.logger.error(
-                "Error during Confluence DC Personal sync: %s",
-                e,
-                exc_info=True
-            )
-            raise
+            # Blogposts
+            self.logger.info(f"Syncing blogposts for space: {space.name} ({space_key})")
+            await self._sync_content(space_key, RecordType.CONFLUENCE_BLOGPOST, space=space)
+
+        self.logger.info(
+            "✅ Confluence DC Personal connector %s sync completed",
+            self.connector_id,
+        )
 
     async def _sync_spaces(self) -> list[RecordGroup]:
         """

@@ -635,114 +635,108 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
         """Main sync orchestration method"""
         self.logger.info(f"🔄 Starting Zammad sync for connector {self.connector_id}")
 
-        try:
-            # Ensure connector is initialized before proceeding
-            if not self.external_client:
-                await self.init()
+        if not self.external_client:
+            await self.init()
 
-            # Fails early when the connector's config or token is missing.
-            await self._get_fresh_datasource()
+        # Fails early when the connector's config or token is missing.
+        await self._get_fresh_datasource()
 
-            # Load filters
-            sync_filters, indexing_filters = await load_connector_filters(
-                self.config_service,
-                "zammad",
-                self.connector_id,
-                self.logger
+        # Load filters
+        sync_filters, indexing_filters = await load_connector_filters(
+            self.config_service,
+            "zammad",
+            self.connector_id,
+            self.logger
+        )
+        # Store filters for use in sync methods
+        self.sync_filters = sync_filters
+        self.indexing_filters = indexing_filters
+        self._ticket_count_unsupported = False
+        self._incomplete = []
+
+        # Step 1: Roles, read first: who is staff and who a customer, and who may
+        # read a group's tickets, depend on the roles' permissions and group access.
+        self.logger.info("🎭 Step 1: Reading roles...")
+        roles_data, roles_read = await self._fetch_roles()
+        if roles_read is not ReadOutcome.COMPLETE:
+            self._incomplete.append(f"the role list ({roles_read.value})")
+        # Refused to a dead token is not refused to this account. Until Zammad says which it is,
+        # the refusal could be either, so members stay as stored.
+        sign_in_unconfirmed = False
+        if roles_read is ReadOutcome.REFUSED:
+            sign_in_unconfirmed = not await self._stop_if_signed_out()
+        roles = {int(r["id"]): RoleAccess.from_role(r) for r in roles_data if str(r.get("id", "")).isdigit()}
+
+        # Step 2: Fetch and sync users
+        self.logger.info("👤 Step 2: Syncing users...")
+        users, user_email_map = await self._fetch_users(roles if roles_read is ReadOutcome.COMPLETE else None)
+        if self._users_read is ReadOutcome.REFUSED:
+            sign_in_unconfirmed = not await self._stop_if_signed_out() or sign_in_unconfirmed
+        elif self._users_read is ReadOutcome.COMPLETE and not await self._user_list_shows_others():
+            # A list that may hold only the token's own record says nothing of anyone else: links,
+            # group members and role members all stay as stored, as after a read cut short.
+            self._users_read = ReadOutcome.INTERRUPTED
+        if sign_in_unconfirmed:
+            self._incomplete.append("the check that Zammad still accepts the access token")
+        if users:
+            await self.data_entities_processor.on_new_app_users(users)
+            self.logger.info(f"✅ Synced {len(users)} users")
+        if self._users_read is not ReadOutcome.COMPLETE:
+            self._incomplete.append(f"the user list ({self._users_read.value})")
+        else:
+            await self._withdraw_departed_users(users)
+        if ReadOutcome.REFUSED in (self._users_read, roles_read):
+            self.run_state.note(
+                "Zammad refused the list of users or roles, so access is not up to date. Give the connector's "
+                "token the ticket.agent and admin.role permissions."
             )
-            # Store filters for use in sync methods
-            self.sync_filters = sync_filters
-            self.indexing_filters = indexing_filters
-            self._ticket_count_unsupported = False
-            self._incomplete = []
+        # Group and role members are built from the user and role lists, and
+        # writing them replaces what is stored: from a list cut short, everyone
+        # not on it would lose access through every group and role.
+        keep_members = ReadOutcome.INTERRUPTED in (self._users_read, roles_read) or sign_in_unconfirmed
+        readers = GroupReaders(self._user_access, roles)
 
-            # Step 1: Roles, read first: who is staff and who a customer, and who may
-            # read a group's tickets, depend on the roles' permissions and group access.
-            self.logger.info("🎭 Step 1: Reading roles...")
-            roles_data, roles_read = await self._fetch_roles()
-            if roles_read is not ReadOutcome.COMPLETE:
-                self._incomplete.append(f"the role list ({roles_read.value})")
-            # Refused to a dead token is not refused to this account. Until Zammad says which it is,
-            # the refusal could be either, so members stay as stored.
-            sign_in_unconfirmed = False
-            if roles_read is ReadOutcome.REFUSED:
-                sign_in_unconfirmed = not await self._stop_if_signed_out()
-            roles = {int(r["id"]): RoleAccess.from_role(r) for r in roles_data if str(r.get("id", "")).isdigit()}
+        # Step 3: Fetch and sync groups (creates BOTH RecordGroups AND UserGroups)
+        self.logger.info("👥 Step 3: Syncing groups...")
+        group_record_groups, group_user_groups = await self._fetch_groups(user_email_map, readers)
 
-            # Step 2: Fetch and sync users
-            self.logger.info("👤 Step 2: Syncing users...")
-            users, user_email_map = await self._fetch_users(roles if roles_read is ReadOutcome.COMPLETE else None)
-            if self._users_read is ReadOutcome.REFUSED:
-                sign_in_unconfirmed = not await self._stop_if_signed_out() or sign_in_unconfirmed
-            elif self._users_read is ReadOutcome.COMPLETE and not await self._user_list_shows_others():
-                # A list that may hold only the token's own record says nothing of anyone else: links,
-                # group members and role members all stay as stored, as after a read cut short.
-                self._users_read = ReadOutcome.INTERRUPTED
-            if sign_in_unconfirmed:
-                self._incomplete.append("the check that Zammad still accepts the access token")
-            if users:
-                await self.data_entities_processor.on_new_app_users(users)
-                self.logger.info(f"✅ Synced {len(users)} users")
-            if self._users_read is not ReadOutcome.COMPLETE:
-                self._incomplete.append(f"the user list ({self._users_read.value})")
-            else:
-                await self._withdraw_departed_users(users)
-            if ReadOutcome.REFUSED in (self._users_read, roles_read):
-                self.run_state.note(
-                    "Zammad refused the list of users or roles, so access is not up to date. Give the connector's "
-                    "token the ticket.agent and admin.role permissions."
-                )
-            # Group and role members are built from the user and role lists, and
-            # writing them replaces what is stored: from a list cut short, everyone
-            # not on it would lose access through every group and role.
-            keep_members = ReadOutcome.INTERRUPTED in (self._users_read, roles_read) or sign_in_unconfirmed
-            readers = GroupReaders(self._user_access, roles)
+        # IMPORTANT: Sync UserGroups BEFORE RecordGroups!
+        # so UserGroups must exist first for permission edges to be created.
+        if keep_members:
+            self.logger.warning(
+                "⚠️ The user or role list was not read in full, so group members stay as stored this sync"
+            )
+        elif group_user_groups:
+            await self.data_entities_processor.on_new_user_groups(group_user_groups)
+            self.logger.info(f"✅ Synced {len(group_user_groups)} groups as UserGroups")
 
-            # Step 3: Fetch and sync groups (creates BOTH RecordGroups AND UserGroups)
-            self.logger.info("👥 Step 3: Syncing groups...")
-            group_record_groups, group_user_groups = await self._fetch_groups(user_email_map, readers)
+        if group_record_groups:
+            await self.data_entities_processor.on_new_record_groups(group_record_groups)
+            self.logger.info(f"✅ Synced {len(group_record_groups)} groups as RecordGroups")
 
-            # IMPORTANT: Sync UserGroups BEFORE RecordGroups!
-            # so UserGroups must exist first for permission edges to be created.
-            if keep_members:
-                self.logger.warning(
-                    "⚠️ The user or role list was not read in full, so group members stay as stored this sync"
-                )
-            elif group_user_groups:
-                await self.data_entities_processor.on_new_user_groups(group_user_groups)
-                self.logger.info(f"✅ Synced {len(group_user_groups)} groups as UserGroups")
+        # Step 4: Sync roles and their members
+        if keep_members:
+            self.logger.warning(
+                "⚠️ The user or role list was not read in full, so roles and their members stay as stored this sync"
+            )
+        else:
+            await self._sync_roles(roles_data, user_email_map)
 
-            if group_record_groups:
-                await self.data_entities_processor.on_new_record_groups(group_record_groups)
-                self.logger.info(f"✅ Synced {len(group_record_groups)} groups as RecordGroups")
+        # Step 5: Sync tickets (linked to group RecordGroups via group_id)
+        self.logger.info("🎫 Step 5: Syncing tickets...")
+        await self._sync_tickets_for_groups(group_record_groups)
 
-            # Step 4: Sync roles and their members
-            if keep_members:
-                self.logger.warning(
-                    "⚠️ The user or role list was not read in full, so roles and their members stay as stored this sync"
-                )
-            else:
-                await self._sync_roles(roles_data, user_email_map)
+        await self._remove_tickets_in_excluded_groups()
 
-            # Step 5: Sync tickets (linked to group RecordGroups via group_id)
-            self.logger.info("🎫 Step 5: Syncing tickets...")
-            await self._sync_tickets_for_groups(group_record_groups)
+        # Step 6: Sync knowledge base (always fetch, indexing filters control indexing_status)
+        self.logger.info("📚 Step 6: Syncing knowledge base...")
+        await self._sync_knowledge_bases()
 
-            await self._remove_tickets_in_excluded_groups()
-
-            # Step 6: Sync knowledge base (always fetch, indexing filters control indexing_status)
-            self.logger.info("📚 Step 6: Syncing knowledge base...")
-            await self._sync_knowledge_bases()
-
-            if self._incomplete:
-                await self._stop_if_signed_out()
-                # Everything readable has been written; the run still must not count as a success.
-                raise ZammadSyncIncompleteError(self._incomplete)
-            self.logger.info(f"✅ Zammad sync completed for connector {self.connector_id}")
-
-        except Exception as e:
-            self.logger.error(f"❌ Zammad sync failed: {e}", exc_info=True)
-            raise
+        if self._incomplete:
+            await self._stop_if_signed_out()
+            # Everything readable has been written; the run still must not count as a success.
+            raise ZammadSyncIncompleteError(self._incomplete)
+        self.logger.info(f"✅ Zammad sync completed for connector {self.connector_id}")
 
     def _is_group_allowed_by_filter(self, group_id: str) -> bool:
         """

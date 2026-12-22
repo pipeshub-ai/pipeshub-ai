@@ -1186,7 +1186,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.info("Using user OAuth credentials for Drive access")
             # A personal connection has no service account to fall back on.
             except GoogleAuthError as e:
-                self.logger.error(f"Failed to create Drive client: {e}")
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
                     detail="Couldn't connect to Google Drive to download this file. Reconnect the Gmail connector, then try again."
@@ -1429,7 +1428,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
-            self.logger.error(f"Parent message ID not found for attachment record {record.id}")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Parent message not found for attachment"
@@ -1766,7 +1764,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await self._sync_user_mailbox(user_email)
         except Exception as e:
             self._sync_health.record(user_email, e, "mailbox")
-            self.logger.error(f"❌ Error during sync: {e}", exc_info=True)
             await self._report_sync_problems()
             raise
         await self._report_sync_problems()

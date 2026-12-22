@@ -647,8 +647,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                     "dependentGroups": sorted(self._dependent_groups),
                 })
             self.logger.info("BookStack sync finished%s.", "" if self._health.ok else " with problems")
-        except Exception as ex:
-            self.logger.error(f"Error in BookStack connector run: {ex}", exc_info=True)
+        except Exception:
             self._health.fail("the run stopped on an error")
             raise
         finally:
@@ -1646,21 +1645,16 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         Runs an incremental sync based on last sync timestamp.
         BookStack doesn't have a native incremental sync API, so we check for updates.
         """
-        try:
-            self.logger.info("Starting BookStack incremental sync.")
+        self.logger.info("Starting BookStack incremental sync.")
 
-            # BookStack doesn't have a cursor-based API like Dropbox,
-            # so we would need to implement timestamp-based checking
-            # or use the audit log API to detect changes
+        # BookStack doesn't have a cursor-based API like Dropbox,
+        # so we would need to implement timestamp-based checking
+        # or use the audit log API to detect changes
 
-            # For now, run a full sync
-            await self.run_sync()
+        # For now, run a full sync
+        await self.run_sync()
 
-            self.logger.info("BookStack incremental sync completed.")
-
-        except Exception as ex:
-            self.logger.error(f"Error in BookStack incremental sync: {ex}", exc_info=True)
-            raise
+        self.logger.info("BookStack incremental sync completed.")
 
     def handle_webhook_notification(self, notification: Dict) -> None:
         """

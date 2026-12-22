@@ -194,7 +194,7 @@ class PullRequestsSync:
                 per_page=PR_PAGE_SIZE, page=page,
             )
             if not res.success:
-                self.logger.error(
+                self.logger.warning(
                     "Error fetching pull requests for %s (page %s): %s; not advancing the "
                     "checkpoint so this page is retried next sync.",
                     repo.full_name, page, res.error,

@@ -1037,7 +1037,6 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(f"❌ Error during Linear sync: {e}", exc_info=True)
             if isinstance(e, LinearAuthError):
                 if not await switched_off_after_rejection(self, e):
                     await notify_reconnect(self, self._sync_failure_message(e))

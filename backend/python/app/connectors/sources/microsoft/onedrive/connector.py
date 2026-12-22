@@ -2278,9 +2278,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     },
                 )
 
-        except Exception as e:
-            self.logger.error(f"❌ Error in OneDrive connector run: {e}")
-            raise
         finally:
             await self._collect_action_items()
 
@@ -2379,9 +2376,6 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             self.logger.info("Incremental sync completed")
 
-        except Exception as e:
-            self.logger.error(f"❌ Error in incremental sync: {e}")
-            raise
         finally:
             await self._collect_action_items()
 

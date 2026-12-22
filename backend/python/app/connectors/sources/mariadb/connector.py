@@ -504,38 +504,33 @@ class MariaDBConnector(SqlSyncLifecycleMixin, BaseConnector):
 
     async def run_sync(self) -> None:
         """Bring the graph in step with the database."""
+        self.logger.info("📦 [Sync] Starting MariaDB sync...")
+        # Before anything that can raise: a failed sync must not report the
+        # previous one's changes.
+        self.sync_stats = SyncStats()
+        self.sync_outcome = SyncOutcome()
+        self._profiling_budget = ProfilingBudget()
+        self._profiled = set()
+        self._written_tables = set()
+        self._skipped_part = False
+
+        if not self.data_source:
+            raise ConnectionError("MariaDB connector not initialized")
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "mariadb", self.connector_id, self.logger
+        )
         try:
-            self.logger.info("📦 [Sync] Starting MariaDB sync...")
-            # Before anything that can raise: a failed sync must not report the
-            # previous one's changes.
-            self.sync_stats = SyncStats()
-            self.sync_outcome = SyncOutcome()
-            self._profiling_budget = ProfilingBudget()
-            self._profiled = set()
-            self._written_tables = set()
-            self._skipped_part = False
-
-            if not self.data_source:
-                raise ConnectionError("MariaDB connector not initialized")
-
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "mariadb", self.connector_id, self.logger
-            )
-            try:
-                await self._sync_catalog()
-            finally:
-                # Also after a failure: the tables written before it still changed.
-                await self._resolve_restructured()
-                await self._announce_renames()
-            self.sync_stats.log_summary(self.logger)
-            self.logger.info(
-                f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
-                f"{len(self.sync_outcome.removed)} record(s) removed"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
-            raise
+            await self._sync_catalog()
+        finally:
+            # Also after a failure: the tables written before it still changed.
+            await self._resolve_restructured()
+            await self._announce_renames()
+        self.sync_stats.log_summary(self.logger)
+        self.logger.info(
+            f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
+            f"{len(self.sync_outcome.removed)} record(s) removed"
+        )
 
     full_sync_deletes_unseen = True
 

@@ -1208,9 +1208,8 @@ class WebConnector(BaseConnector):
                 message=message + self._budget_summary(budget_stop) + self._identity_hint() + self._robots_summary(),
             )
 
-        except BrowserUnavailableError as e:
+        except BrowserUnavailableError:
             # Raised before process_retry_urls, so no page is recorded as unreachable for a fault of ours.
-            self.logger.error("❌ Web sync stopped, headless browser unavailable: %s", e)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, "browser_unavailable")
             await self.notify(
                 type=NotificationType.CONNECTOR_SYNC_ERROR,
@@ -1229,7 +1228,6 @@ class WebConnector(BaseConnector):
             )
             raise
         except Exception as e:
-            self.logger.error(f"❌ Error during web sync: {e}", exc_info=True)
             await self._save_unfinished_run(sync_point_key, sync_point, report, RunOutcome.FAILED, type(e).__name__)
             raise
         finally:

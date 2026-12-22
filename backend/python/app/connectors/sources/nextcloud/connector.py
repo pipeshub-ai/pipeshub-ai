@@ -1599,15 +1599,7 @@ class NextcloudConnector(BaseConnector):
 
             # 1. Check if we have an existing activity cursor
             sync_point_key = "activity_cursor"
-            try:
-                cursor_data = await self.activity_sync_point.read_sync_point(sync_point_key)
-            except Exception:
-                # A full sync in its place can't see deletions and would move the cursor past them.
-                self.logger.error(
-                    "❌ [Smart Sync] Could not read the saved activity cursor. This sync stops here "
-                    "and the next one will try again."
-                )
-                raise
+            cursor_data = await self.activity_sync_point.read_sync_point(sync_point_key)
 
             # 2. DECISION LOGIC: Incremental vs Full
             if cursor_data and cursor_data.get('cursor') and not full_sync_due(cursor_data):
@@ -1620,7 +1612,6 @@ class NextcloudConnector(BaseConnector):
             await self._run_full_sync_internal()
 
         except Exception as ex:
-            self.logger.error(f"Error in Nextcloud Smart Sync: {ex}", exc_info=True)
             if self.app_password_rejected and not isinstance(ex, ALREADY_NOTIFIED_ERRORS):
                 # A preview or indexing fetch met the 401 while this sync ran. Nextcloud then throttles
                 # the address (429), so the sync's own requests never see a 401 to report.

@@ -166,6 +166,7 @@ from app.sources.external.microsoft.users_groups.users_groups import (
     UsersGroupsDataSource,
     UsersGroupsResponse,
 )
+from app.utils.error_class import mark_error
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import (
     datetime_to_epoch_ms,
@@ -521,22 +522,27 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         if response.success:
             return
         error = response.error
-        self.logger.error(f"Connection test failed checking {permission}: {error}")
+        self.logger.warning(f"Connection test failed checking {permission}: {error}")
         problem = describe_sign_in_error(error)
         if problem:
             raise ConnectorInitError(problem)
         status = graph_error_status(error)
+        # The customer's app registration, which they fix from this message: logged as the refusal it is, not our bug.
         if status == HttpStatusCode.FORBIDDEN.value or "Authorization_RequestDenied" in str(error) or "ErrorAccessDenied" in str(error):
-            raise ConnectorInitError(
+            refused = ConnectorInitError(
                 f"The app is missing the Microsoft Graph application permission {permission}, or admin "
                 "consent was not granted for it. Add it in the app registration's API permissions and "
                 "grant admin consent."
             )
+            mark_error(refused, "forbidden")
+            raise refused
         if status == HttpStatusCode.UNAUTHORIZED.value:
-            raise ConnectorInitError(
+            refused = ConnectorInitError(
                 "Microsoft rejected the app's token (401). Check the Directory (Tenant) ID, the "
                 "Application (Client) ID and the client secret."
             )
+            mark_error(refused, "auth_expired")
+            raise refused
         raise ConnectorInitError(f"Could not check the {permission} permission: Microsoft Graph returned an error ({status or 'no status'}).")
 
     async def _get_credentials(self, connector_id: str) -> OutlookCredentials:
@@ -656,7 +662,6 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             await notify_sync_outcome(self, None, self._skipped)
 
         except Exception as e:
-            self.logger.error(f"Error during Outlook sync: {e}")
             await notify_sync_outcome(self, e, self._skipped)
             raise
         finally:

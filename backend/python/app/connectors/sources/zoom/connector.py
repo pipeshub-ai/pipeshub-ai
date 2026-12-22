@@ -354,64 +354,59 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         Every user is attempted. A run that left part of Zoom unread ends as incomplete once the others are done."""
         self._read_everything = True
         self._user_list_refused = False
-        try:
-            if not self.data_source:
-                await self.init()
+        if not self.data_source:
+            await self.init()
 
-            self._user_listing = None
-            await self.drop_authenticator_link_if_listed()
+        self._user_listing = None
+        await self.drop_authenticator_link_if_listed()
 
-            await self._load_filters()
+        await self._load_filters()
 
-            today = self._today()
+        today = self._today()
 
-            self.logger.info(
-                "🚀 Zoom: per-user report sync up to %s", self._date_str(today)
+        self.logger.info(
+            "🚀 Zoom: per-user report sync up to %s", self._date_str(today)
+        )
+
+        users = await self._list_users()
+        self.logger.info("👥 Zoom: %d active users found.", len(users))
+        self._user_emails = {u.id.strip(): u.email.strip().lower() for u in users if u.id.strip() and u.email.strip()}
+        if not users and self._user_list_refused:
+            raise self._user_list_error()
+
+        app_users = self._build_app_users(users)
+        if app_users:
+            await self.data_entities_processor.on_new_app_users(app_users)
+            self.logger.info("👥 Zoom: synced %d app users", len(app_users))
+        await self._register_authenticated_identity()
+
+        refused = 0
+        for zoom_user in users:
+            try:
+                await self._sync_meetings_for_user(zoom_user, today)
+            except ReconnectRequiredError:
+                raise
+            except Exception as exc:
+                refused += isinstance(exc, ZoomRefusedError)
+                self.logger.error(
+                    "❌ Zoom: error syncing user %s: %s", zoom_user.id or "unknown", exc, exc_info=True
+                )
+                self._read_everything = False
+                continue
+
+        if users and refused == len(users):
+            self.run_state.note(
+                "Zoom refused every user's meeting report. Add the scope report:read:user:admin to the Zoom app "
+                "(reports need a paid Zoom plan) and reconnect the connector."
             )
-
-            users = await self._list_users()
-            self.logger.info("👥 Zoom: %d active users found.", len(users))
-            self._user_emails = {u.id.strip(): u.email.strip().lower() for u in users if u.id.strip() and u.email.strip()}
-            if not users and self._user_list_refused:
-                raise self._user_list_error()
-
-            app_users = self._build_app_users(users)
-            if app_users:
-                await self.data_entities_processor.on_new_app_users(app_users)
-                self.logger.info("👥 Zoom: synced %d app users", len(app_users))
-            await self._register_authenticated_identity()
-
-            refused = 0
-            for zoom_user in users:
-                try:
-                    await self._sync_meetings_for_user(zoom_user, today)
-                except ReconnectRequiredError:
-                    raise
-                except Exception as exc:
-                    refused += isinstance(exc, ZoomRefusedError)
-                    self.logger.error(
-                        "❌ Zoom: error syncing user %s: %s", zoom_user.id or "unknown", exc, exc_info=True
-                    )
-                    self._read_everything = False
-                    continue
-
-            if users and refused == len(users):
-                self.run_state.note(
-                    "Zoom refused every user's meeting report. Add the scope report:read:user:admin to the Zoom app "
-                    "(reports need a paid Zoom plan) and reconnect the connector."
-                )
-                raise ZoomIncompleteSyncError("Zoom refused the meeting reports of every user")
-            if self._user_list_refused:
-                raise self._user_list_error()
-            if not self._read_everything:
-                raise ZoomIncompleteSyncError(
-                    "Zoom sync incomplete: some users or meetings could not be read; see the errors above"
-                )
-            self.logger.info("✅ Zoom: sync complete.")
-
-        except Exception as exc:
-            self.logger.error("❌ Zoom: sync failed: %s", exc, exc_info=True)
-            raise
+            raise ZoomIncompleteSyncError("Zoom refused the meeting reports of every user")
+        if self._user_list_refused:
+            raise self._user_list_error()
+        if not self._read_everything:
+            raise ZoomIncompleteSyncError(
+                "Zoom sync incomplete: some users or meetings could not be read; see the errors above"
+            )
+        self.logger.info("✅ Zoom: sync complete.")
 
     def _user_list_error(self) -> ZoomIncompleteSyncError:
         self.run_state.note(
