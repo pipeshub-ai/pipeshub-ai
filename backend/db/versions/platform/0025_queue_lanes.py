@@ -3,8 +3,8 @@ from alembic import op
 from db.lib.ddl import ensure_partitioned_index
 from db.lib.run_sql import run_sql
 
-revision = "platform_0024"
-down_revision = "platform_0023"
+revision = "platform_0025"
+down_revision = "platform_0024"
 branch_labels = None
 depends_on = None
 older_code_compatible = (
