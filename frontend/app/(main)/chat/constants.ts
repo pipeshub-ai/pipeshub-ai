@@ -211,6 +211,9 @@ export const MORE_CHATS_PAGE_SIZE = 20;
 /** Page size for GET /api/v1/projects/:id/conversations in the project-scoped sidebar. */
 export const SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE = 10;
 
+/** `/chat/?projectId=…&onlyMe=1`: the new chat the + on a project's Your chats starts, which only its author can see. */
+export const ONLY_ME_PARAM = 'onlyMe';
+
 /** Page size for the initial agent sidebar conversations fetch (page 1). */
 export const SIDEBAR_AGENT_CONVERSATIONS_PAGE_SIZE = 10;
 

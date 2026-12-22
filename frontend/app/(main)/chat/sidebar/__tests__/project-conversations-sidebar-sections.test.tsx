@@ -134,9 +134,9 @@ function listRows(rows: ProjectConversationRow[]) {
   );
 }
 
-/** The list requests made, as `section:page`. */
+/** The list requests made, as `section:last page of ten it reads`: More asks from the top, so page 2 comes with page 1. */
 const requests = () =>
-  h.listConversations.mock.calls.map(([, params]: [string, ListParams]) => `${params.section}:${params.page}`);
+  h.listConversations.mock.calls.map(([, { section, page, limit }]: [string, ListParams]) => `${section}:${page - 1 + limit / 10}`);
 
 /** A slot for `convId`, as opening the chat in this tab leaves it. */
 function openSlot(convId: string, over: Record<string, unknown> = {}): string {
@@ -424,11 +424,12 @@ describe('project rail sections', () => {
 
     fireEvent.click(within(yourSection()!).getByRole('button', { name: 'chat.projects.newOnlyYouChat' }));
 
-    expect(window.location.search).toBe(`?projectId=${projectId}`);
+    expect(window.location.search).toBe(`?projectId=${projectId}&onlyMe=1`);
     expect(useChatStore.getState().activeSlotId).toBeNull();
     expect(useChatStore.getState().onlyMeChatIn).toBe(projectId);
 
     fireEvent.click(screen.getByText('chat.projects.newChatInProject'));
+    expect(window.location.search).toBe(`?projectId=${projectId}`);
     expect(useChatStore.getState().onlyMeChatIn).toBeNull();
   });
 });
@@ -484,7 +485,7 @@ describe('each section lists its own pages', () => {
     expect(titlesIn(yourSection())).toEqual(privateChats(13).map((r) => r.title));
     expect(requests().filter((r) => r.startsWith('own')).sort()).toEqual(['own:1', 'own:2']);
     expect(requests().filter((r) => r.startsWith('shared'))).toEqual(['shared:1']);
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 2, limit: 10 });
+    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 1, limit: 20 });
     expect(titlesIn(sharedSection())).toEqual(['Shared']);
     // The last page is in: no More.
     expect(more(yourSection())).toBeNull();
@@ -519,7 +520,7 @@ describe('each section lists its own pages', () => {
     fireEvent.click(more(yourSection())!);
     fireEvent.click(more(yourSection())!);
     fireEvent.click(more(yourSection())!);
-    await act(async () => answer(pageOf(all, { page: 2, limit: 10, section: 'own' })));
+    await act(async () => answer(pageOf(all, { page: 1, limit: 20, section: 'own' })));
 
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(20));
     expect(requests().filter((r) => r === 'own:2')).toHaveLength(1);
@@ -567,25 +568,39 @@ describe('each section lists its own pages', () => {
     act(() => useChatStore.getState().bumpConversationsVersion());
     await waitFor(() => expect(requests().filter((r) => r.endsWith(':1'))).toHaveLength(6));
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    await act(async () => answer(pageOf(all, { page: 2, limit: 10, section: 'own' })));
+    await act(async () => answer(pageOf(all, { page: 1, limit: 20, section: 'own' })));
 
     expect(titlesIn(yourSection())).toHaveLength(10);
     expect(more(yourSection())).not.toBeNull();
   });
 
-  it('adds from a next page only the chats its section does not show yet', async () => {
+  it('shows a chat that came in since page 1 was read, and each chat once', async () => {
     const all = privateChats(13);
     listRows(all);
     renderRail();
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
-    // A new chat at the top shifts every chat one place down: page 2 now starts with the last chat page 1 showed.
+    // A new chat at the top shifts every chat one place down.
     listRows([row('Mine 0', { lastActivityAt: NOW + 1000 }), ...all]);
 
     fireEvent.click(more(yourSection())!);
 
     await waitFor(() => expect(requests()).toContain('own:2'));
-    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(13));
-    expect(titlesIn(yourSection())).toEqual(all.map((r) => r.title));
+    await waitFor(() => expect(titlesIn(yourSection())).toEqual(['Mine 0', ...all.map((r) => r.title)]));
+  });
+
+  it('skips no chat when one it showed was deleted since', async () => {
+    const all = privateChats(25);
+    listRows(all);
+    renderRail();
+    await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(10));
+    // Deleted elsewhere: the eleventh chat is now on page 1, which is read already.
+    const left = all.filter((_, i) => i !== 2);
+    listRows(left);
+
+    fireEvent.click(more(yourSection())!);
+    await waitFor(() => expect(titlesIn(yourSection())).toEqual(left.slice(0, 20).map((r) => r.title)));
+    fireEvent.click(more(yourSection())!);
+    await waitFor(() => expect(titlesIn(yourSection())).toEqual(left.map((r) => r.title)));
   });
 
   it('shows a chat in both lists once, in the shared section', async () => {
@@ -624,7 +639,7 @@ describe('each section lists its own pages', () => {
 
     fireEvent.click(more(yourSection())!);
     await waitFor(() => expect(titlesIn(yourSection())).toHaveLength(25));
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 3, limit: 10 });
+    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'own', page: 1, limit: 30 });
     expect(more(yourSection())).toBeNull();
   });
 
@@ -691,7 +706,7 @@ describe('each section lists its own pages', () => {
     // A reload goes out and is held; then More is refused.
     const held: Array<() => void> = [];
     h.listConversations.mockImplementation((_projectId: string, params: ListParams) =>
-      params.page === 1
+      params.limit === 10
         ? new Promise((resolve) => held.push(() => resolve(pageOf(rows, params))))
         : Promise.reject({ type: ErrorType.AUTHORIZATION_ERROR, message: 'no', statusCode: 403 }),
     );
@@ -720,7 +735,7 @@ describe('each section lists its own pages', () => {
     fireEvent.click(more(sharedSection())!);
 
     await waitFor(() => expect(titlesIn(sharedSection())).toEqual(['Shared 11']));
-    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'shared', page: 2 });
+    expect(h.listConversations.mock.calls.at(-1)?.[1]).toMatchObject({ section: 'shared', page: 1, limit: 20 });
   });
 });
 

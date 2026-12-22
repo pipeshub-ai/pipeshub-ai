@@ -7,9 +7,11 @@
 
 import React, { forwardRef } from 'react';
 import dynamic from 'next/dynamic';
+import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes, RefObject } from 'react';
 import type { ThreadMessageLike } from '@assistant-ui/react';
+import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { ShareAdapter, SharedMember } from '@/app/components/share/types';
 import { StreamError } from '@/lib/api/stream-errors';
 import { useChatStore } from './store';
@@ -851,9 +853,18 @@ const PLAIN_QUEUE_LIST: QueueListExtension = {
   rowTags: (_item, { files }) => files,
 };
 
-function QueueBanners({ slotId }: { slotId: string | null }) {
+/** Above the box: that the new chat the + on a project's Your chats started is one only its author can see. */
+function DefaultComposerBanners({ slotId }: { slotId: string | null }) {
+  const { t } = useTranslation();
   useQueuedSends(slotId);
-  return null;
+  const onlyMe = useChatStore((s) => s.activeSlotId === null && s.onlyMeChatIn !== null && s.onlyMeChatIn === s.activeProjectId);
+  if (!onlyMe) return null;
+  return (
+    <Flex align="center" gap="1" style={{ paddingBottom: 'var(--space-2)' }}>
+      <MaterialIcon name="lock" size={14} color="var(--slate-11)" />
+      <Text size="1" color="gray">{t('chat.projects.newOnlyYouChat')}</Text>
+    </Flex>
+  );
 }
 
 const PLAIN_COMPOSER_INPUT: ComposerInputExtension = {
@@ -973,7 +984,7 @@ export const defaultChatSlots: ChatSlots = {
   useConversationShareAdapter: useLegacyShareAdapter,
   useChatHeader: () => NO_HEADER,
   useEmptyState: () => null,
-  ComposerBanners: QueueBanners,
+  ComposerBanners: DefaultComposerBanners,
   useComposerSend: () => NO_COMPOSER_SEND,
   useProjectComposer: () => NO_PROJECT_COMPOSER,
   useQueueList: () => PLAIN_QUEUE_LIST,

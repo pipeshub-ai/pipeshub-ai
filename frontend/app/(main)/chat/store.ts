@@ -1515,6 +1515,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...slot,
           convId,
           isTemp: true,
+          // The header's name for a chat in no list it reads (a project's), once its pending row is gone.
+          ...(title ? { conversationTitle: title } : {}),
           conversationProjectId: startedInProject(slot),
           conversationProjectOpen: currentOpenSeq(),
         },

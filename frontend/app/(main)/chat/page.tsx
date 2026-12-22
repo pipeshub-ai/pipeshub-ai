@@ -82,7 +82,7 @@ import { isGoneError, isProcessedError, isTransientError } from '@/lib/api/api-e
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useServicesHealthStore } from '@/lib/store/services-health-store';
 import { useBrand } from '@/lib/branding';
-import { CHAT_MIN_WIDTH_PX, chatContentColumnStyle, clampSplitWidth } from './constants';
+import { CHAT_MIN_WIDTH_PX, ONLY_ME_PARAM, chatContentColumnStyle, clampSplitWidth } from './constants';
 import { useChatPageOptions } from './chat-page-options';
 import { useColumnOpensPerChat } from './components/answer-panel/answer-panel-store';
 import { usePanelStart } from './components/answer-panel/panel-preference';
@@ -807,6 +807,13 @@ function ChatContent() {
       urlSyncingRef.current = false;
     });
   }, [conversationId, agentId, projectId, embedded]);
+
+  // After the effect above and `setActiveProjectId`, which both drop the choice: the address keeps it, so a reload, or
+  // the one render that still names the chat the + was pressed on, can't turn a private chat into the project's default.
+  const onlyMeProject = !conversationId && !agentId && searchParams.get(ONLY_ME_PARAM) === '1' ? projectId : null;
+  useEffect(() => {
+    if (onlyMeProject) useChatStore.setState({ onlyMeChatIn: onlyMeProject });
+  }, [onlyMeProject]);
 
   // ── Store → URL sync ──────────────────────────────────────────────
   // When streaming completes and assigns a convId to a temp slot, update URL.

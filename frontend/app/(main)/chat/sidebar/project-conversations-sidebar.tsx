@@ -35,7 +35,7 @@ import { ChatSectionHeader } from './chat-section-header';
 import { ChatSectionElement, ChatItemSkeleton, GeneratingTitleItem } from './chat-section-element';
 import { groupByTime, getNonEmptyGroups, type TimeGroupKey } from '@/lib/utils/group-by-time';
 import { useLocalDay } from '@/lib/hooks/use-local-day';
-import { SIDEBAR_LISTS_STALE_MS, SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE } from '../constants';
+import { ONLY_ME_PARAM, SIDEBAR_LISTS_STALE_MS, SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE } from '../constants';
 import { chatExtension, chatSlots } from '@/config';
 import { getCurrentUserId } from '@/chat/utils/current-user-id';
 import { startListRead, withHeldTitlesBy } from '@/chat/utils/held-titles';
@@ -370,23 +370,27 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
       const read = startListRead();
       const shownLoad = projectRailShownLoad;
       moreOut.current.add(key);
+      const nextPage = current.page + 1;
+      // From the top while one request can hold it: a chat that left the section since would shift a later page past one.
+      const fromTop = nextPage <= MAX_RELOADED_PAGES;
       try {
         const next = await ProjectApi.listConversations(projectId, {
-          page: current.page + 1,
-          limit: SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE,
+          page: fromTop ? 1 : nextPage,
+          limit: (fromTop ? nextPage : 1) * SIDEBAR_PROJECT_CONVERSATIONS_PAGE_SIZE,
           section,
         });
         const now = cachedProjectRail(projectId);
         // A reload landed while this was out and started the pages over: this page belongs to the list it replaced.
         if (!now || getCurrentUserId() !== userId || projectRailShownLoad !== shownLoad) return;
         if (now.lists[section].page !== current.page) return;
-        const page = sectionListOf(next, current.page + 1, read, userId, projectId);
-        const have = new Set(now.lists[section].rows.map((row) => row.id));
+        const page = (fromTop ? reloadedListOf : sectionListOf)(next, nextPage, read, userId, projectId);
+        const before = fromTop ? [] : now.lists[section].rows;
+        const have = new Set(before.map((row) => row.id));
         useChatStore.getState().setProjectRail({
           ...now,
           lists: {
             ...now.lists,
-            [section]: { ...page, rows: [...now.lists[section].rows, ...page.rows.filter((row) => !have.has(row.id))] },
+            [section]: { ...page, rows: [...before, ...page.rows.filter((row) => !have.has(row.id))] },
           },
         });
       } catch (error) {
@@ -437,6 +441,26 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     load();
   }, [projectId, versions, load]);
 
+  // Back at the window, stale sections are read again: a chat a teammate made visible to the project announces itself
+  // to its owner only. At most every 5 s while the server keeps failing, as the main rail does.
+  useEffect(() => {
+    let nextAskAt = 0;
+    const onFocus = () => {
+      const now = Date.now();
+      const cached = cachedProjectRail(projectId);
+      if (!cached || document.visibilityState !== 'visible') return;
+      if (now - cached.loadedAt < SIDEBAR_LISTS_STALE_MS || now < nextAskAt) return;
+      nextAskAt = now + 5_000;
+      void load();
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [projectId, load]);
+
   const handleBackToProject = () => {
     if (isMobile) closeMobile();
   };
@@ -457,10 +481,10 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
    * the new-chat state. If already on the matching URL, `replaceState`
    * avoids a no-op push that would add a duplicate history entry.
    */
-  const handleNewProjectChat = () => {
+  const openNewChat = (onlyMe: boolean) => {
     if (isMobile) closeMobile();
     useChatStore.getState().clearActiveSlot();
-    const href = `/chat/?projectId=${encodeURIComponent(projectId)}`;
+    const href = `/chat/?projectId=${encodeURIComponent(projectId)}${onlyMe ? `&${ONLY_ME_PARAM}=1` : ''}`;
     if (pathname === '/chat' || pathname === '/chat/') {
       window.history.replaceState(null, '', href);
     } else {
@@ -468,9 +492,11 @@ export const ProjectConversationsRail = React.memo(function ProjectConversations
     }
   };
 
+  const handleNewProjectChat = () => openNewChat(false);
+
   /** The + on Your chats: a new chat that goes under that heading, so nobody else can read it, whatever the setting. */
   const handleNewOwnChat = () => {
-    handleNewProjectChat();
+    openNewChat(true);
     useChatStore.setState({ onlyMeChatIn: projectId });
   };
 

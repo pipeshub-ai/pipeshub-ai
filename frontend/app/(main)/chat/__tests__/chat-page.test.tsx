@@ -2057,6 +2057,35 @@ describe('Chat page — a project chat opens in its project', () => {
     expect(fetchConversation).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the + on Your chats’ choice of a private chat, though the page still draws the chat it left once more', async () => {
+    fetchConversation.mockResolvedValue(chatIn('p-1'));
+    getProject.mockResolvedValue({ ...PROJECT, _id: 'p-1', id: 'p-1' });
+    const { rerender } = openAt('projectId=p-1&conversationId=conv-1');
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+
+    // What the + does; the router hands the page the new address a render later.
+    act(() => {
+      useChatStore.getState().clearActiveSlot();
+      window.history.replaceState(null, '', '/chat/?projectId=p-1&onlyMe=1');
+      useChatStore.setState({ onlyMeChatIn: 'p-1' });
+    });
+    follow(rerender, '/chat/?projectId=p-1&onlyMe=1');
+    expect(useChatStore.getState().onlyMeChatIn).toBe('p-1');
+    expect(useChatStore.getState().activeSlotId).toBeNull();
+
+    // New chat above it asks for no such thing.
+    act(() => useChatStore.getState().clearActiveSlot());
+    follow(rerender, '/chat/?projectId=p-1');
+    expect(useChatStore.getState().onlyMeChatIn).toBeNull();
+  });
+
+  it('a reload of that new chat is still a chat only its author can see', async () => {
+    getProject.mockResolvedValue({ ...PROJECT, _id: 'p-1', id: 'p-1' });
+    openAt('projectId=p-1&onlyMe=1');
+    await waitFor(() => expect(useChatStore.getState().activeProjectId).toBe('p-1'));
+    expect(useChatStore.getState().onlyMeChatIn).toBe('p-1');
+  });
+
   it('corrects a wrong project in the address to the chat’s own', async () => {
     fetchConversation.mockResolvedValue(chatIn('p-1'));
     getProject.mockImplementation(async (id: string) => ({ ...PROJECT, _id: id, id, name: id === 'p-9' ? 'Old home' : 'Launch plan' }));

@@ -148,6 +148,29 @@ describe('the project rail shown again', () => {
     }
   });
 
+  it('back at the window, loads again once stale, not before, and once for one return', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] });
+    try {
+      renderRail();
+      await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b']));
+      // A teammate makes a chat visible to the project: nothing tells this person.
+      h.listConversations.mockResolvedValue(listed(['a', 'b', 'c']));
+      act(() => void window.dispatchEvent(new Event('focus')));
+      expect(h.listConversations).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + SIDEBAR_LISTS_STALE_MS + 1);
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b', 'Chat c']));
+      expect(h.listConversations).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a version bump loads again in place', async () => {
     renderRail();
     await waitFor(() => expect(titles()).toEqual(['Chat a', 'Chat b']));
