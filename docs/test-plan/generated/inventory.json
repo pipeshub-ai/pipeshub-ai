@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4644,
- "claimedTests": 51086,
+ "claimedTests": 51091,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -24720,14 +24720,14 @@
    "name": "Frontend chat surfaces",
    "status": "built",
    "files": 714,
-   "tests": 7151,
+   "tests": 7156,
    "filesByLevel": {
     "e2e-browser": 81,
     "unit": 633
    },
    "testsByLevel": {
     "e2e-browser": 355,
-    "unit": 6796
+    "unit": 6801
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -24839,7 +24839,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-extension.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-open-in-project.entry-points.test.tsx",
@@ -24863,7 +24863,7 @@
      "path": "frontend/app/(main)/chat/__tests__/chat-page.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 118
+     "tests": 120
     },
     {
      "path": "frontend/app/(main)/chat/__tests__/chat-share-adapter.test.ts",
@@ -27455,7 +27455,7 @@
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-cache.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 12
+     "tests": 13
     },
     {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-row-menus.test.tsx",
@@ -27473,7 +27473,7 @@
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar-sections.test.tsx",
      "level": "unit",
      "markers": [],
-     "tests": 37
+     "tests": 38
     },
     {
      "path": "frontend/app/(main)/chat/sidebar/__tests__/project-conversations-sidebar.test.tsx",
