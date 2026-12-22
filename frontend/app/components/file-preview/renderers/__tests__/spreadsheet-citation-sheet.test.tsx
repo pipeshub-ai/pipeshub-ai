@@ -128,6 +128,22 @@ describe('spreadsheet citation sheet selection', () => {
     });
   });
 
+  it('links the row to a citation whose sheet name is not in the workbook', async () => {
+    const citations: PreviewCitation[] = [
+      { id: 'c1', content: 'March reconciliation marker', paragraphNumbers: [7], sheetName: 'March' },
+    ];
+    const onHighlightClick = vi.fn();
+    const view = render(rendererElement({ citations, activeCitationId: null, onHighlightClick }));
+
+    await waitFor(() => {
+      expect(highlightedRow(view.container)?.textContent).toContain('JAN-111');
+    });
+    const row = highlightedRow(view.container)!;
+    expect(row.getAttribute('data-citation-id')).toBe('c1');
+    fireEvent.click(row);
+    expect(onHighlightClick).toHaveBeenCalledWith('c1');
+  });
+
   it('keeps a manually selected sheet after a citation jump', async () => {
     const citations: PreviewCitation[] = [
       { id: 'c1', content: 'February reconciliation marker', paragraphNumbers: [7], sheetName: 'February' },
@@ -139,6 +155,50 @@ describe('spreadsheet citation sheet selection', () => {
     });
     fireEvent.click(sheetTab(view.container, 'January'));
     await expectSelectedSheet(view.container, 'JAN-111');
+  });
+
+  it('does not highlight the same row on a manually selected sheet after a citation jump', async () => {
+    const citations: PreviewCitation[] = [
+      { id: 'c1', content: 'February reconciliation marker', paragraphNumbers: [7], sheetName: 'February' },
+    ];
+    const view = mount(citations);
+
+    await waitFor(() => {
+      expect(highlightedRow(view.container)?.textContent).toContain('FEB-222');
+    });
+    fireEvent.click(sheetTab(view.container, 'January'));
+    await waitFor(() => {
+      const row = highlightedRow(view.container);
+      expect(row?.textContent).toContain('JAN-111');
+      expect(row?.style.backgroundColor).not.toBe('rgba(16, 185, 129, 0.25)');
+    });
+
+    fireEvent.click(sheetTab(view.container, 'February'));
+    await waitFor(() => {
+      const row = highlightedRow(view.container);
+      expect(row?.textContent).toContain('FEB-222');
+      expect(row?.style.backgroundColor).toBe('rgba(16, 185, 129, 0.25)');
+    });
+  });
+
+  it('highlights the cited row again when the workbook reloads', async () => {
+    const citations: PreviewCitation[] = [
+      { id: 'c1', content: 'February reconciliation marker', paragraphNumbers: [7], sheetName: 'February' },
+    ];
+    const view = mount(citations);
+
+    await waitFor(() => {
+      expect(highlightedRow(view.container)?.textContent).toContain('FEB-222');
+    });
+    fireEvent.click(sheetTab(view.container, 'January'));
+    await expectSelectedSheet(view.container, 'JAN-111');
+
+    view.rerender(rendererElement({ citations, fileUrl: 'blob:http://localhost/report-reloaded.xlsx' }));
+    await waitFor(() => {
+      const row = highlightedRow(view.container);
+      expect(row?.textContent).toContain('FEB-222');
+      expect(row?.style.backgroundColor).toBe('rgba(16, 185, 129, 0.25)');
+    });
   });
 
   it('jumps back on a repeat citation click after manual sheet selection', async () => {
@@ -172,5 +232,35 @@ describe('spreadsheet citation sheet selection', () => {
 
     view.rerender(rendererElement({ citations, activeCitationId: 'c2' }));
     await expectSelectedSheet(view.container, 'FEB-222');
+  });
+
+  it('does not highlight or scroll again when a new equal citations array cites a missing row', async () => {
+    const citations: PreviewCitation[] = [
+      { id: 'c1', content: 'row beyond the workbook', paragraphNumbers: [999], sheetName: 'January' },
+    ];
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    // applyHighlight schedules the 700ms pulse dismiss; scrollToRow is called
+    // from the same site, so no new highlight timer implies no new scroll either.
+    const highlightTimers = () => setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 700).length;
+
+    try {
+      const view = mount(citations);
+
+      // The first navigation still highlights, even though the row is absent.
+      await waitFor(() => {
+        expect(highlightTimers()).toBe(1);
+      });
+
+      // A fresh array with the same content re-runs the citation effect.
+      const nextCitations: PreviewCitation[] = [
+        { id: 'c1', content: 'row beyond the workbook', paragraphNumbers: [999], sheetName: 'January' },
+      ];
+      view.rerender(rendererElement({ citations: nextCitations }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      expect(highlightTimers()).toBe(1);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 });

@@ -317,7 +317,11 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
   const scrollTokenRef = useRef(0);
   // Tracks the last citation navigation (citation/click version + workbook) so a
   // manual sheet change does not snap the preview back to the cited sheet.
-  const citationNavRef = useRef<{ key: string; workbook: WorkbookData | null }>({ key: '', workbook: null });
+  const citationNavRef = useRef<{ key: string; workbook: WorkbookData | null; sheet: string | null }>({
+    key: '',
+    workbook: null,
+    sheet: null,
+  });
 
   // Backend block numbers for CSV files are 0-based while our __rowNum is
   // 1-based (Excel convention). Mirrors the old UI (excel-highlighter.tsx).
@@ -468,12 +472,13 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
     const bySheet = new Map<string, Map<number, string>>();
     const fallback = new Map<number, string>();
     if (!citations?.length) return { bySheet, fallback };
+    const sheetNames = new Set(state.availableSheets);
     for (const c of citations) {
       if (!c.paragraphNumbers?.length) continue;
       for (const row of c.paragraphNumbers) {
         // For CSV files, block numbers are 0-based — shift by +1 to match __rowNum.
         const rowNum = row + rowOffset;
-        if (c.sheetName) {
+        if (c.sheetName && sheetNames.has(c.sheetName)) {
           let sheetMap = bySheet.get(c.sheetName);
           if (!sheetMap) {
             sheetMap = new Map<number, string>();
@@ -486,7 +491,7 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
       }
     }
     return { bySheet, fallback };
-  }, [citations, rowOffset]);
+  }, [citations, rowOffset, state.availableSheets]);
 
   const getCitationIdForRow = useCallback(
     (sheet: string, rowNum: number): string | undefined =>
@@ -576,14 +581,20 @@ export function SpreadsheetRenderer({ fileUrl, fileName, fileType, citations, ac
       citationNavRef.current.key !== navKey || citationNavRef.current.workbook !== state.workbookData;
 
     if (isNewNavigation) {
-      citationNavRef.current = { key: navKey, workbook: state.workbookData };
       const targetSheet = findSheetForRow(rowNum, citation.sheetName);
+      citationNavRef.current = {
+        key: navKey,
+        workbook: state.workbookData,
+        // No matching row: store null so later runs of this same navigation
+        // return early instead of re-highlighting and re-scrolling.
+        sheet: targetSheet,
+      };
       if (targetSheet && targetSheet !== state.selectedSheet) {
         // Switch sheet first — effect will re-run once selectedSheet updates
         dispatch({ type: 'SET_SELECTED_SHEET', sheet: targetSheet });
         return;
       }
-    } else if (!state.workbookData[state.selectedSheet]?.data.some((r) => r.__rowNum === rowNum)) {
+    } else if (citationNavRef.current.sheet !== state.selectedSheet) {
       return;
     }
 
