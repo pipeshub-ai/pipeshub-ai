@@ -2669,7 +2669,13 @@ class EventProcessor:
             if DEDUP_ATTACH_TEST_DELAY_SECONDS > 0:
                 await asyncio.sleep(DEDUP_ATTACH_TEST_DELAY_SECONDS)
             completed = bool(attached_vrid) and twin.get("indexingStatus") == ProgressStatus.COMPLETED.value
-            if completed and match.same_collection and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection):
+            # A repository file indexed to no points on purpose (a catalog, anything under ``locale/``) has none to find, and
+            # neither will its copy: an empty answer says nothing was lost, and indexing the copy itself would write none either.
+            points_expected = not (_gets_no_points(twin) and _gets_no_points(doc))
+            if (
+                completed and match.same_collection and points_expected
+                and not await self._vrid_has_points_in(org_id, attached_vrid, current_collection)
+            ):
                 # The twin's vectors were deleted under it (a delete or purge that won the guard first): copying its status
                 # would leave this record COMPLETED with nothing to find it by.
                 self.logger.warning(
@@ -2695,7 +2701,8 @@ class EventProcessor:
                 # The vectors this record needs already exist.
                 try:
                     await self._attach_to_finished_twin(
-                        twin, doc, content_rev=content_rev, verify_points_in=current_collection if completed else None
+                        twin, doc, content_rev=content_rev,
+                        verify_points_in=current_collection if completed and points_expected else None,
                     )
                 except AttachAborted as aborted:
                     self.logger.warning("Attach of %s to %s aborted: %s; indexing it itself", _record_key(doc), _record_key(twin), aborted)
