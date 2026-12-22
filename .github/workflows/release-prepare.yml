@@ -42,7 +42,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+          # The whole value: grep would pass a valid first line followed by anything.
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::'$VERSION' is not a version (expected 1.2.3 or 1.2.3-beta.1, no leading v)"
             exit 1
           fi
@@ -116,16 +117,21 @@ jobs:
           # One branch per target and version, so preparing a hotfix branch never takes over main's pull request.
           branch="release/record-heads-v${VERSION}-${BASE//\//-}"
           repo="$GITHUB_REPOSITORY"
-          # A branch left by an earlier run is moved to this run's base, so the pull request holds one fresh commit.
-          if gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$BASE_SHA" -F force=true >/dev/null
-          else
-            gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$BASE_SHA" >/dev/null
-          fi
-          blob="$(gh api "repos/$repo/contents/$path?ref=$branch" --jq .sha)"
-          gh api -X PUT "repos/$repo/contents/$path" -f branch="$branch" -f sha="$blob" \
+          # The commit is made on a branch of its own first, and the pull request's branch moved to it in one step: a run
+          # that stops partway never leaves that branch reset without the file. A branch left by an earlier run is replaced,
+          # so the pull request holds one fresh commit.
+          tmp="${branch}-run-${GITHUB_RUN_ID}"
+          gh api "repos/$repo/git/refs" -f ref="refs/heads/$tmp" -f sha="$BASE_SHA" >/dev/null
+          blob="$(gh api "repos/$repo/contents/$path?ref=$tmp" --jq .sha)"
+          commit="$(gh api -X PUT "repos/$repo/contents/$path" -f branch="$tmp" -f sha="$blob" \
             -f message="chore(release): record the migration heads of v${VERSION}" \
-            -f content="$(base64 -w0 "$file")" >/dev/null
+            -f content="$(base64 -w0 "$file")" --jq .commit.sha)"
+          if gh api "repos/$repo/git/ref/heads/$branch" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$repo/git/refs/heads/$branch" -f sha="$commit" -F force=true >/dev/null
+          else
+            gh api "repos/$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
+          fi
+          gh api -X DELETE "repos/$repo/git/refs/heads/$tmp" >/dev/null
           if [ -n "$(gh pr list --repo "$repo" --head "$branch" --base "$BASE" --state open --json number --jq '.[].number')" ]; then
             echo "::notice::The pull request for $branch is updated."
             exit 0

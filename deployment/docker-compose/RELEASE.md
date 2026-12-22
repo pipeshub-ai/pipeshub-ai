@@ -168,7 +168,7 @@ What to do instead depends on the failure:
 |-------------------|---------|
 | Resolve: `released_heads.json does not hold the migration heads` | Run **Release — prepare** for the version, merge its pull request, delete the failed tag on both sides and tag the merge commit (or tag the next patch version) |
 | A runner that shut down, a registry or network timeout, before **Publish release tags** | **Re-run failed jobs** on the run. Nothing was published, so a re-run is safe |
-| **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**. A manual run without promote stops at the partial set it left: delete those tags on Docker Hub and re-run, or run again with **promote** |
+| **Publish release tags**, partway | A tag push publishes with promote, which overwrites: **Re-run failed jobs**, unless a newer release has published since (a re-run would move `:latest` and `:slim` back to this one): then fix forward with the next patch version. A manual run of a prerelease without promote stops at the partial set it left: delete those tags on Docker Hub and re-run it, or run it again with **promote** from the release tag (**Use workflow from**: `v<version>`), not a branch, since only a run from a tag signs the images |
 | Verify, Security, Scan | A real problem in the release: fix forward and tag again, as above |
 
 A release that already went out with hand-pushed images is repaired by
