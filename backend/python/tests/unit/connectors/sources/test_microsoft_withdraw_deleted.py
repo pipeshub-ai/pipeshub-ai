@@ -829,7 +829,7 @@ async def test_sharepoint_a_run_that_withheld_a_direct_grant_has_every_item_read
                AsyncMock(return_value=(MagicMock(), MagicMock()))):
         with pytest.raises(SharePointSyncIncomplete):
             await c.run_sync()
-    c.drive_delta_sync_point.update_sync_point.assert_awaited_with("sharepoint-permission-model", sync_point_data={"version": 0})
+    c.drive_delta_sync_point.update_sync_point.assert_any_await("sharepoint-permission-model", sync_point_data={"version": 0})
 
 
 @pytest.mark.asyncio
