@@ -60,9 +60,9 @@ class ScanError(Exception):
 
 
 def regular_file(path: Path) -> Path:
-    """A profile or exception file, refused unless it is a regular file: the rule of gate.py's gate_file. A symlink's
-    target can change outside the paths that run the chart part, which would change a render or what is accepted with
-    no scan of that change."""
+    """A profile, exception file or the config gate, refused unless it is a regular file: the rule of gate.py's
+    gate_file. A symlink's target can change outside the paths that run the chart part, which would change a render,
+    what is accepted or the gate's verdict with no scan of that change."""
     if path.is_symlink() or not path.is_file():
         raise ScanError(f"chart scan input is not a regular file: {path}")
     return path
@@ -217,6 +217,11 @@ def exceptions_for(name: str, exceptions_dir: Path = EXCEPTIONS, overlay_excepti
 def scan_profile(name: str, profile: dict, out: Path, repo: Path = REPO, exceptions_dir: Path = EXCEPTIONS,
                  overlay_exceptions: Path | None = None) -> list[str]:
     """Render, scan and gate one profile; return the problems (empty when it passes)."""
+    try:
+        # Its exit code is the verdict on every profile: a linked script that exits 0 would pass any finding.
+        gate = regular_file(HERE / "chart_config_gate.py")
+    except ScanError as err:
+        return [f"{name}: {err}"]
     work = out / name
     work.mkdir(parents=True, exist_ok=True)
     rendered = work / "rendered.yaml"
@@ -227,7 +232,6 @@ def scan_profile(name: str, profile: dict, out: Path, repo: Path = REPO, excepti
     rendered.write_text(res.stdout, encoding="utf-8")
     manifests = work / "manifests"
     shutil.rmtree(manifests, ignore_errors=True)
-    gate = HERE / "chart_config_gate.py"
     res = run([sys.executable, "-I", str(gate), "split", str(rendered), str(manifests)])
     if res.returncode != 0:
         return [f"{name}: split failed: {res.stderr.strip()}"]

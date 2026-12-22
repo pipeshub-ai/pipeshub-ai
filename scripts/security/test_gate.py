@@ -543,6 +543,18 @@ class PartEdgeTest(unittest.TestCase):
             (committed / "a.txt").unlink()
             self.assertIsNone(chart_scan.exceptions_for("a", committed, overlay))
 
+    def test_a_symlinked_config_gate_is_refused_before_anything_runs(self) -> None:
+        # Its exit code decides every profile, so a link to a script that exits 0 would pass every finding.
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp)
+            (here / "real_gate.py").write_bytes((HERE / "chart_config_gate.py").read_bytes())
+            (here / "chart_config_gate.py").symlink_to(here / "real_gate.py")
+            with mock.patch.object(chart_scan, "HERE", here), \
+                    mock.patch.object(chart_scan, "run", side_effect=AssertionError("a tool ran")):
+                problems = chart_scan.scan_profile("eks", {}, here / "out", here, here)
+            self.assertEqual(len(problems), 1)
+            self.assertRegex(problems[0], r"^eks: chart scan input is not a regular file: .*chart_config_gate.py$")
+
     def test_a_symlinked_profile_or_exception_directory_is_refused(self) -> None:
         # Path.glob and read_text follow a linked directory, and the files under it are not links themselves.
         with tempfile.TemporaryDirectory() as tmp:
@@ -667,6 +679,7 @@ class PartEdgeTest(unittest.TestCase):
     def test_the_committed_gate_inputs_are_regular_files(self) -> None:
         for name in ("gitleaks.toml", "gitleaksignore", "tools.json", "tools.lock", "chart_scan.py"):
             self.assertEqual(gate.gate_file(HERE / name), HERE / name)
+        self.assertEqual(chart_scan.regular_file(HERE / "chart_config_gate.py"), HERE / "chart_config_gate.py")
         self.assertEqual(gate.gate_tree(HERE / "semgrep"), HERE / "semgrep")
         script = gate.hardening_script(HERE.parents[1])
         self.assertIsNotNone(script)
