@@ -214,5 +214,5 @@ async def test_registered_tool_preserves_provider_publication_field(recipient, m
         service = WebSearchService(providers, Allow(), cooldowns=Cooldowns())
         tool = create_web_search_tool(service, CallerContext("org", "user"))
         output = json.loads(await tool.ainvoke({"query": "public example"}))
-    assert output["results"][0]["published"] == expected
+    assert output["web_results"][0]["published"] == expected
     assert recipient["received"][0][1] == f"Bearer {KEY}"
