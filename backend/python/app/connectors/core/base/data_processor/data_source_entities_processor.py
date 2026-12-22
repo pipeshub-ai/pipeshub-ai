@@ -7035,7 +7035,7 @@ class DataSourceEntitiesProcessor:
         ``authenticatedAs`` link points at; None when there is no link or the account carries no id. A failed read
         raises: a caller decides from it whether the credentials moved."""
         async with self.data_store_provider.transaction() as tx_store:
-            _, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+            _, authenticator = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
             key = authenticator.get("_key") or authenticator.get("id")
             if not key:
                 return None

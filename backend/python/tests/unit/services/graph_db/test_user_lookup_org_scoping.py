@@ -606,6 +606,40 @@ class TestConnectorsReadTheirCreatorInTheirOwnOrg:
         assert user.get("_key") == key
 
 
+    @pytest.mark.parametrize(("org_id", "key"), [(ORG_B, f"key-{ORG_B}"), (ORG_A, None)])
+    async def test_the_linked_source_account_is_read_through_the_authenticator_in_the_processors_org(self, org_id, key) -> None:
+        from contextlib import asynccontextmanager
+
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            DataSourceEntitiesProcessor,
+        )
+
+        users = _UsersByOrg(ORG_B)
+        tx = MagicMock(
+            get_app_by_id=AsyncMock(return_value=MagicMock(authenticated_by=USER_ID)),
+            get_user_by_user_id=users,
+            get_edges_from_node=AsyncMock(return_value=[{"connectorId": "conn-1", "_to": "users/acct-1"}]),
+            get_edge=AsyncMock(return_value={"sourceUserId": "src-1"}),
+        )
+
+        @asynccontextmanager
+        async def transaction():
+            yield tx
+
+        processor = DataSourceEntitiesProcessor.__new__(DataSourceEntitiesProcessor)
+        processor.org_id = org_id
+        processor.data_store_provider = MagicMock(transaction=transaction)
+        linked = await processor.get_linked_source_user_id("conn-1", None)
+        assert users.asked == [org_id]  # never an unscoped read, which could return another org's user
+        if key:
+            assert linked == "src-1"
+            tx.get_edges_from_node.assert_awaited_once()
+            assert tx.get_edges_from_node.await_args.args[0] == f"users/{key}"
+        else:
+            assert linked is None
+            tx.get_edges_from_node.assert_not_awaited()
+
+
 def _provider(store: str) -> object:
     from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
     from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
