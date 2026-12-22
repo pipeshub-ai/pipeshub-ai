@@ -3063,6 +3063,10 @@ async def handle_toolset_oauth_callback(
             # state_user_id carries the agentKey for agent OAuth flows
             agent_key_from_state = state_user_id
             auth_storage_path = _get_agent_auth_path(instance_id, agent_key_from_state)
+            # Read before the code is spent and the tokens are written: a role that cannot be read then
+            # fails the callback without leaving new tokens under the previous setByAdmin.
+            setter_is_admin = await credential_setter_is_admin(request)
+            await retire_tool_confirmation(config_service, agent_key_from_state, by_admin=setter_is_admin)
         else:
             auth_storage_path = _get_user_auth_path(instance_id, user_id)
 
@@ -3103,8 +3107,6 @@ async def handle_toolset_oauth_callback(
 
         # Update auth record (user or agent depending on flow). A failed read or write reaches
         # the outer except: a record without isAuthenticated must not be reported as connected.
-        setter_is_admin = await credential_setter_is_admin(request) if is_agent_flow else False
-
         def apply_callback(current: Any) -> Any:  # noqa: ANN401
             updated_auth = dict(current) if isinstance(current, dict) else {}
             updated_auth["isAuthenticated"] = True
@@ -3617,14 +3619,7 @@ async def _build_toolsets_list_response(
             "supportedAuthTypes": meta.get("supported_auth_types", []) if meta else [],
             "documentationLinks": doc_links,
             "toolCount": len(meta.get("tools", [])) if meta else 0,
-            "tools": [
-                {
-                    "name": t.get("name", ""),
-                    "fullName": f"{toolset_type}.{t.get('name', '')}",
-                    "description": t.get("description", ""),
-                }
-                for t in (meta.get("tools", []) if meta else [])
-            ],
+            "tools": [_tool_row(toolset_type, t) for t in (meta.get("tools", []) if meta else [])],
             "isConfigured": True,
             "isAuthenticated": is_authenticated,
             # WP-64: why a sign-in is no longer there and since when (the harness withdrew one its vendor rejected),
@@ -3714,14 +3709,7 @@ async def _build_toolsets_list_response(
                 "supportedAuthTypes": supported_auth_types,
                 "documentationLinks": syn_doc_links,
                 "toolCount": len(raw_tools),
-                "tools": [
-                    {
-                        "name": t.get("name", ""),
-                        "fullName": f"{toolset_type}.{t.get('name', '')}",
-                        "description": t.get("description", ""),
-                    }
-                    for t in raw_tools
-                ],
+                "tools": [_tool_row(toolset_type, t) for t in raw_tools],
                 "isConfigured": False,
                 "isAuthenticated": False,
                 "isFromRegistry": True,
@@ -3872,6 +3860,21 @@ async def credential_setter_is_admin(
     return is_admin
 
 
+async def retire_tool_confirmation(config_service: ConfigurationService, agent_key: str, *, by_admin: bool) -> None:
+    """A service account agent's toolset credential is about to change: unless an org admin sets the new one,
+    its tool confirmation goes, since the admin confirmed what the old account could list. Removing a credential
+    always retires it. Run before the change, so a mark that cannot be dropped (503) leaves the credential as it
+    was rather than keeping a confirmation over a different account."""
+    if by_admin:
+        return
+    try:
+        await agent_tool_confirmation.forget(config_service, current_org_id(), agent_key)
+    except Exception as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("change this agent's credentials"),
+        ) from e
+
+
 @router.get("/agents/{agent_key}", dependencies=[Depends(require_scopes(OAuthScopes.AGENT_READ))])
 @inject
 async def get_agent_toolsets(
@@ -3930,12 +3933,30 @@ async def get_agent_toolsets(
     )
 
 
+def _tool_row(toolset_type: str, tool: dict[str, Any]) -> dict[str, Any]:
+    """A tool as the toolset lists show it. Its tags go with it: the agent builder reads the ``people`` class
+    from them to leave listing tools out when a whole toolset is dropped on a service account agent."""
+    tags: list[dict[str, str]] = []
+    for tag in tool.get("tags") or []:
+        key = tag.get("key") if isinstance(tag, dict) else getattr(tag, "key", None)
+        value = tag.get("value") if isinstance(tag, dict) else getattr(tag, "value", None)
+        if isinstance(key, str) and isinstance(value, str):
+            tags.append({"key": key, "value": value})
+    return {
+        "name": tool.get("name", ""),
+        "fullName": f"{toolset_type}.{tool.get('name', '')}",
+        "description": tool.get("description", ""),
+        "tags": tags,
+    }
+
+
 def _agent_tool_confirmation_answer(agent: dict[str, Any], confirmation: dict[str, Any] | None) -> dict[str, Any]:
     service_agent = bool(agent.get("isServiceAccount", False))
     return {
         "serviceAccount": service_agent,
         # Only a service agent's tools run with a shared credential; any other agent has nothing to confirm.
-        "confirmed": (not service_agent) or confirmation is not None,
+        # A confirmation covers the tools selected when it was given; one this agent added since is unconfirmed.
+        "confirmed": (not service_agent) or agent_tool_confirmation.covers(confirmation, agent.get("toolsets")),
         "confirmedAt": (confirmation or {}).get("confirmedAt"),
         "adminOnly": agent_credentials_admin_only(),
     }
@@ -3978,7 +3999,8 @@ async def confirm_agent_tools(agent_key: str, request: Request) -> dict[str, Any
     user_context = _get_user_context(request)
     try:
         confirmation = await agent_tool_confirmation.confirm(
-            request.app.state.config_service, current_org_id(), agent_key, user_context["user_id"], reason="confirm",
+            request.app.state.config_service, current_org_id(), agent_key, user_context["user_id"],
+            toolsets=agent.get("toolsets"), reason="confirm",
         )
     except Exception as e:
         raise HTTPException(
@@ -4069,6 +4091,8 @@ async def authenticate_agent_toolset(
     ):
         raise InvalidAuthConfigError("username and password are required for BASIC_AUTH auth type")
 
+    setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
     now = get_epoch_timestamp_in_ms()
     agent_auth = {
         "isAuthenticated": True,
@@ -4079,7 +4103,7 @@ async def authenticate_agent_toolset(
         "credentials": {},
         "updatedAt": now,
         "agentKey": agent_key,
-        "setByAdmin": await credential_setter_is_admin(request),
+        "setByAdmin": setter_is_admin,
     }
 
     try:
@@ -4118,6 +4142,7 @@ async def update_agent_toolset_credentials(
     org_id = current_org_id()
     records = legacy_records(config_service)
     setter_is_admin = await credential_setter_is_admin(request)
+    await retire_tool_confirmation(config_service, agent_key, by_admin=setter_is_admin)
 
     def apply(existing_auth: Any) -> Any:  # noqa: ANN401
         if not existing_auth or not isinstance(existing_auth, dict):
@@ -4172,6 +4197,7 @@ async def remove_agent_toolset_credentials(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to remove agent credentials.",
     )
@@ -4211,6 +4237,7 @@ async def reauthenticate_agent_toolset(
     except Exception as e:
         error_class.log_failure(logger, "toolset.route.failed", e, op="cancel_refresh")
 
+    await retire_tool_confirmation(config_service, agent_key, by_admin=False)
     await _remove_credentials(
         config_service, instance_id, agent_key, _get_user_context(request)["user_id"], "Failed to clear agent credentials.",
     )

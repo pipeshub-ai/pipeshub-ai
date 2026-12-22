@@ -1244,6 +1244,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Box>
         ) : null}
 
+        {editingKey && loadedAgent && isServiceAccount ? (
+          <AgentToolConfirmationBanner agentKey={editingKey} isAdmin={isAdmin} />
+        ) : null}
+
         {((loadedAgent && !canPersist) || error || banner || success || showDeprecatedBanner || saveBlockedByEmptyMcpServers) && (
           <Flex
             direction="column"
@@ -1264,9 +1268,6 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
                     : t('chat.viewAgentTooltipIndividual')}
                 </Callout.Text>
               </Callout.Root>
-            ) : null}
-            {editingKey && loadedAgent && isServiceAccount ? (
-              <AgentToolConfirmationBanner agentKey={editingKey} isAdmin={isAdmin} />
             ) : null}
             {error ? (
               <Callout.Root color="red" variant="surface" size="1">

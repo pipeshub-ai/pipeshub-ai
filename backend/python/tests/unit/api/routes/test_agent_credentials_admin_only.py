@@ -1,4 +1,4 @@
-"""D-141: only an org admin sets a service account agent's credentials and its tool list.
+"""Only an org admin sets a service account agent's credentials and its tool list.
 
 Everyone who uses a service account agent acts with its stored credentials, so choosing them, or the tools that
 run with them, is an org-level grant. This build makes that admin-only (``edition_config.agent_credentials_admin_only``,
@@ -129,6 +129,51 @@ class TestSettingAServiceAgentsCredential:
         assert record["setByAdmin"] is False
 
 
+class TestACredentialChangeRetiresTheConfirmation:
+    """The admin confirmed what the old account could list: a credential removed, or set by someone who is not
+    an admin, drops the mark, so a still-selected listing tool waits for an admin again."""
+
+    async def _confirmed(self) -> FakeConfigurationService:
+        config = _config()
+        await _confirmations().confirm(config, ORG, AGENT, "admin-1", toolsets=[], reason="confirm")
+        return config
+
+    async def _remove(self, config: FakeConfigurationService) -> Any:  # noqa: ANN401
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=dict(SERVICE_AGENT))), \
+             patch("app.api.routes.toolset_resolvers.fetch_caller_role", new=ROLES["admin"]), \
+             patch.object(toolsets, "_remove_credentials", new=AsyncMock()) as remove:
+            await toolsets.remove_agent_toolset_credentials(AGENT, INSTANCE, _request(config), config_service=config)
+        return remove
+
+    async def test_removing_the_credential_retires_it(self) -> None:
+        config = await self._confirmed()
+        remove = await self._remove(config)
+
+        remove.assert_awaited_once()
+        assert not await _confirmations().is_confirmed(config, ORG, AGENT)
+
+    async def test_a_mark_that_cannot_be_dropped_leaves_the_credential(self) -> None:
+        config = await self._confirmed()
+        config.delete_config = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        with pytest.raises(HTTPException) as caught:
+            await self._remove(config)
+
+        assert caught.value.status_code == 503
+
+    async def test_an_editor_setting_one_retires_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(edition_config, "agent_credentials_admin_only", False)
+        config = await self._confirmed()
+        await _save_credential("editor", config)
+
+        assert not await _confirmations().is_confirmed(config, ORG, AGENT)
+
+    async def test_an_admin_setting_one_keeps_it(self) -> None:
+        config = await self._confirmed()
+        await _save_credential("admin", config)
+
+        assert await _confirmations().is_confirmed(config, ORG, AGENT)
+
+
 STORED_TOOLS = [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]
 
 
@@ -147,16 +192,34 @@ class TestChangingAServiceAgentsTools:
     def test_adding_or_removing_a_tool_is_a_change(self, body: dict[str, Any]) -> None:
         assert service_module._changes_tool_list(body, {"toolsets": STORED_TOOLS, "mcpServers": [], "apiToolsetTools": []})
 
+    def test_a_toolset_name_compares_as_it_is_stored(self) -> None:
+        """The toolset edge keeps the name without spaces or underscores: resending the builder's form is no
+        change, so it needs no admin."""
+        stored = [{"name": "jiradatacenter", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]
+        body = {"toolsets": [{"name": "jira_data_center", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]}
+        assert not service_module._changes_tool_list(body, {"toolsets": stored})
+
+    def test_an_mcp_server_sent_without_a_name_is_a_change(self) -> None:
+        """The save drops an entry without a name, which detaches the server: it cannot compare as unchanged."""
+        stored = [{"instanceId": "m-1", "name": "x", "tools": [{"name": "t"}]}]
+        body = {"mcpServers": [{"instanceId": "m-1", "tools": [{"name": "t"}]}]}
+        assert service_module._changes_tool_list(body, {"mcpServers": stored})
+
     def test_mcp_servers_that_could_not_be_read_count_as_changed(self) -> None:
         assert service_module._changes_tool_list({"mcpServers": []}, {"mcpServers": [], "mcpServersUnavailable": True})
 
-    async def _update(self, admin_check: Any, body: dict[str, Any]) -> tuple[AgentService, Any]:  # noqa: ANN401
+    async def _update(
+        self, admin_check: Any, body: dict[str, Any], config: FakeConfigurationService | None = None,  # noqa: ANN401
+    ) -> tuple[AgentService, Any]:
         graph = AsyncMock()
-        service = AgentService(graph=graph, config=FakeConfigurationService({}), logger=MagicMock(), admin_check=admin_check)
+        service = AgentService(
+            graph=graph, config=config or FakeConfigurationService({}), logger=MagicMock(), admin_check=admin_check,
+        )
         stored = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
         actor = AgentActor(user_key="k-1", user_id="u-1", org_id=ORG)
         with patch.object(service_module, "check_agent_permission_or_503", new=AsyncMock(return_value={"can_edit": True, "user_role": "WRITER"})), \
-             patch.object(service_module, "get_agent_or_503", new=AsyncMock(return_value=stored)):
+             patch.object(service_module, "get_agent_or_503", new=AsyncMock(return_value=stored)), \
+             patch.object(service_module, "_assert_toolsets_visible", new=AsyncMock(return_value={})):
             return service, await service.update(actor, AGENT, AgentPatch.model_validate(body))
 
     async def test_an_editor_who_is_not_an_admin_cannot_add_a_tool(self) -> None:
@@ -167,6 +230,37 @@ class TestChangingAServiceAgentsTools:
 
         assert caught.value.status_code == 403
         assert "tools of a service account agent" in refuse.await_args.kwargs["detail"]
+
+    async def test_an_unchanged_list_is_not_rewritten(self) -> None:
+        """Nothing to write: rewriting from this request's copy, read before an admin's change commits, would
+        restore the list the admin replaced."""
+        refuse = AsyncMock(side_effect=HTTPException(status_code=403, detail="no"))
+        body = {"name": "Renamed", "toolsets": [{"name": "Jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}]}]}
+        service, answer = await self._update(refuse, body)
+
+        refuse.assert_not_awaited()
+        assert answer["status"] == "success" and "toolsConfirmed" not in answer
+        graph = service._graph  # pyright: ignore[reportPrivateUsage]
+        saved = graph.update_agent.await_args.args[1]
+        assert "toolsets" not in saved and saved["name"] == "Renamed"
+        graph.begin_transaction.assert_not_awaited()
+
+    async def test_an_admins_change_confirms_the_tools_it_saves(self) -> None:
+        config = FakeConfigurationService({})
+        body = {"toolsets": [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]}
+        _, answer = await self._update(AsyncMock(), body, config)
+
+        assert answer["toolsConfirmed"] is True
+        confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
+        assert confirmation["tools"] == {"jira": ["list_users", "search_issues"]}
+
+    async def test_a_confirmation_that_is_not_saved_is_reported_apart_from_the_save(self) -> None:
+        config = FakeConfigurationService({})
+        config.set_config = AsyncMock(side_effect=ConnectionError("store down"))  # type: ignore[method-assign]
+        body = {"toolsets": [{"name": "jira", "instanceId": INSTANCE, "tools": [{"name": "list_users"}]}]}
+        _, answer = await self._update(AsyncMock(), body, config)
+
+        assert answer["status"] == "success" and answer["toolsConfirmed"] is False
 
     async def test_a_role_that_cannot_be_read_is_a_503_never_a_change(self) -> None:
         from app.api.routes.agent import _only_an_administrator_may_bind
@@ -193,6 +287,18 @@ class TestConfirmingAnAgent:
         assert answer["confirmed"] is True and answer["serviceAccount"] is True
         assert await _confirmations().is_confirmed(config, ORG, AGENT)
 
+    async def test_a_confirmation_covers_the_tools_selected_when_it_was_given(self) -> None:
+        config = _config()
+        agent = {**SERVICE_AGENT, "toolsets": STORED_TOOLS}
+        await self._confirm("admin", agent, config)
+        confirmation = await _confirmations().read_confirmation(config, ORG, AGENT)
+        assert confirmation["tools"] == {"jira": ["search_issues"]}
+
+        added = {**agent, "toolsets": [{"name": "jira", "tools": [{"name": "search_issues"}, {"name": "list_users"}]}]}
+        with patch.object(toolsets, "_resolve_agent_with_permission", new=AsyncMock(return_value=added)):
+            answer = await toolsets.get_agent_tool_confirmation(AGENT, _request(config))
+        assert answer["confirmed"] is False
+
     @pytest.mark.parametrize(("caller", "status", "error"), [("editor", 403, HTTPException), ("unknown", 503, AuthRejected)])
     async def test_anyone_else_is_refused_and_nothing_is_confirmed(self, caller: str, status: int, error: type) -> None:
         config = _config()
@@ -217,7 +323,7 @@ class TestConfirmingAnAgent:
 
     async def test_admins_list_the_service_agents_no_admin_has_confirmed(self) -> None:
         config = _config()
-        await _confirmations().confirm(config, ORG, "agent-done", "admin-1", reason="confirm")
+        await _confirmations().confirm(config, ORG, "agent-done", "admin-1", toolsets=[], reason="confirm")
         graph = AsyncMock()
         graph.get_all_agents = AsyncMock(return_value=[
             {"_key": "agent-done", "name": "Done", "isServiceAccount": True},

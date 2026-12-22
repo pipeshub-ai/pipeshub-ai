@@ -1350,6 +1350,13 @@ class ConfluenceDataCenter:
                     "guidance": "Provide a display name, username, or userKey.",
                 })
             query = query.strip()
+            # The search appends `*` to the term: a term of only wildcards becomes `user.fullname ~ "*"`, which
+            # matches every user, so this lookup would list the directory (as the Cloud action refuses too).
+            if not query.replace("*", "").replace("?", "").strip():
+                return False, json.dumps({
+                    "error": "Query must contain non-wildcard characters.",
+                    "guidance": "Pass a name fragment, username or userKey; the action adds its own wildcard.",
+                })
             exact = await self._resolve_user_exact(query)
             if exact is not None:
                 return exact

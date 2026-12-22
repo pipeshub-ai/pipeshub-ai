@@ -2,6 +2,7 @@ import { apiClient } from '@/lib/api';
 import { i18n } from '@/lib/i18n';
 import {
   refreshSwrKey,
+  revalidateSwrKey,
   revalidateSwrNamespace,
   SWR_NS,
   writeSwrKey,
@@ -547,6 +548,11 @@ function emptyPagination(): AgentsListPagination {
 
 /** SWR key of one agent's detail (`GET /agents/:agentKey`). */
 export const agentDetailKey = (agentKey: string) => [SWR_NS.agentDetails, agentKey] as const;
+/** Whether an admin confirmed a service account agent's tools; a save can change it. */
+export const agentToolConfirmationKey = (agentKey: string) =>
+  [SWR_NS.agentDetails, agentKey, 'toolConfirmation'] as const;
+/** For an org admin: the service account agents waiting for a confirmation; any agent save can change it. */
+export const agentsAwaitingConfirmationKey = [SWR_NS.agentLists, 'awaitingConfirmation'] as const;
 
 // The chat page, the agent sidebar and the model loader ask for the same agent at once on open.
 const pendingAgentRequests = new Map<string, Promise<GetAgentResult>>();
@@ -946,6 +952,8 @@ export const AgentsApi = {
     // Not the PUT answer: only GET stamps tools removed from the server as deprecated.
     // The next reader waits for the saved agent rather than flashing the old one.
     refreshSwrKey(agentDetailKey(agentKey));
+    // A tool change confirms the agent, or (`toolsConfirmed: false`) leaves it waiting: the banner reads which.
+    revalidateSwrKey(agentToolConfirmationKey(agentKey));
     if (data?.agent && typeof data.agent === 'object') {
       return data.agent;
     }

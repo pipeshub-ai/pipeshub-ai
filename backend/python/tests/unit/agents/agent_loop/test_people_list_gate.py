@@ -1,4 +1,4 @@
-"""D-141: a tool that lists people runs on a shared credential only when an admin chose it and confirmed the agent.
+"""A tool that lists people runs on a shared credential only when an admin chose it and confirmed the agent.
 
 A service account agent's tools run with the agent's stored credential for everyone who uses it, so a tool
 declared ``people=enumerate`` (users, members, groups, sharees, roles or access requests) would show each of
@@ -109,15 +109,18 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RecordingFactory]:
         yield recording
 
 
-def _config(*, confirmed: bool = False) -> FakeConfigurationService:
-    """The durable world's config, with each owner's stored Jira credential: the agent's, and the asker's own."""
+def _config(*, confirmed: bool = False, confirmed_tools: list[str] = PICKED) -> FakeConfigurationService:
+    """The durable world's config, with each owner's stored Jira credential: the agent's, and the asker's own.
+    ``confirmed_tools``: the Jira tools the agent selected when an admin confirmed it."""
     config = w.Services().config
     config.answer("/services/toolsets/", lambda key: {
         "isAuthenticated": True,
         "auth": {"token": AGENT_TOKEN if key.endswith(f"/{w.AGENT}") else ASKER_TOKEN},
     })
     if confirmed:
-        config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {"confirmedBy": "admin-1", "confirmedAt": 1})
+        config.put(f"/services/agent-tool-confirmations/{w.ORG}/{w.AGENT}", {
+            "confirmedBy": "admin-1", "confirmedAt": 1, "tools": {"jira": sorted(confirmed_tools)},
+        })
     return config
 
 
@@ -196,6 +199,20 @@ class TestAServiceAccountAgent:
 
         assert {SEARCH_ISSUES, SEARCH_USERS, LIST_USERS} <= offered
 
+    async def test_a_confirmation_covers_only_the_tools_selected_when_it_was_given(
+        self, factory: _RecordingFactory, assembly: str, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The run's list names a listing tool the admin did not see (a published version older than the
+        confirmed draft, or a list changed since): it stays held, and the tools the admin saw still run."""
+        config = _config(confirmed=True, confirmed_tools=["search_issues", "search_users"])
+        with caplog.at_level(logging.INFO):
+            offered = await _offered(assembly, _agent(service=True), config)
+
+        assert LIST_USERS not in offered
+        assert {SEARCH_ISSUES, SEARCH_USERS} <= offered
+        line = logged_line(caplog.records, logging.INFO, "toolset.people_lists_held")
+        assert getattr(line, "reason", None) == "not_confirmed"
+
 
 async def test_an_enumerate_tool_is_never_offered_by_default(factory: _RecordingFactory) -> None:
     """On the chat path an entry saved without tools loads all of its toolset's tools: never those that list people.
@@ -262,3 +279,13 @@ def test_the_shipped_toolsets_declare_only_known_people_classes() -> None:
     assert set(seen.values()) <= {"resolve", "enumerate"}
     for listing in ("slack.get_users_list", "slack.get_channel_members", "lumos.list_users", "lumos.list_access_requests"):
         assert seen.get(listing) == "enumerate", listing
+
+
+def test_a_tool_that_reads_every_teams_members_lists_people() -> None:
+    """Linear's toolset is not discovered yet; its team listing reads every member of every team, so it carries the
+    class for the day it is."""
+    from app.agent_loop_lib.tools.decorators import TOOL_META_ATTR
+    from app.agents.actions.linear.linear import Linear
+
+    tags = getattr(Linear.get_teams, TOOL_META_ATTR).tags
+    assert Tag("people", "enumerate") in tags

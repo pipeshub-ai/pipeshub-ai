@@ -2094,6 +2094,8 @@ async def handle_oauth_callback(
                 "error": "agent_access_revoked",
                 "errorMessage": "You can no longer edit this agent, so its sign-in wasn't saved.",
             }, e, error_class="forbidden" if e.status_code in (403, 404) else None)
+        # Read before the code is spent: a role that cannot be read then fails the sign-in before the exchange.
+        setter_is_admin = await credential_setter_is_admin(request)
     instance = await _get_org_instance(instance_id, config_service, org_id, initiated_by)
     if not instance:
         return _callback_failure(request, {
@@ -2180,7 +2182,7 @@ async def handle_oauth_callback(
         FINGERPRINT_FIELD: signed_in_for or await mcp_service.current_target_fingerprint(instance, config_service),
     }
     if state_record.get("ownerType") == "agent":
-        record["setByAdmin"] = await credential_setter_is_admin(request)
+        record["setByAdmin"] = setter_is_admin
     failure: ConfigStoreUnavailable | None = None
     try:
         saved = await legacy_records(config_service).save("mcp", org_id, instance_id, user_id, record, user_id=user_id)

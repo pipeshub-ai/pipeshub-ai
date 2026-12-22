@@ -1453,6 +1453,38 @@ class TestHandleToolsetOAuthCallbackFlows:
         assert saved_val["agentKey"] == "agent-1"
 
     @pytest.mark.asyncio
+    async def test_agent_flow_reads_the_setters_role_before_the_code_is_spent(self) -> None:
+        """A role that cannot be read fails the sign-in before the code exchange, so no new token is written
+        under the record's previous ``setByAdmin``."""
+        from app.api.routes.toolsets import handle_toolset_oauth_callback
+        cs = AsyncMock()
+        cs.get_config = AsyncMock(return_value={})
+        cs.set_config = AsyncMock()
+        bridge_cas(cs)
+
+        encoded_state = self._encode_state("orig-state", "i1", "agent-1", is_agent=True)
+        instances = [{"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "OAUTH", "oauthConfigId": "cfg-1"}]
+        oauth_cfg = {"_id": "cfg-1", "config": {"clientId": "cid", "clientSecret": "cs"}}
+        req = _make_request()
+        req.app.state.toolset_registry = _make_oauth_registry("jira")
+        mock_provider = AsyncMock()
+        mock_provider.handle_callback = AsyncMock()
+        mock_provider.close = AsyncMock()
+
+        with patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
+             patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.credential_setter_is_admin", new_callable=AsyncMock, side_effect=HTTPException(status_code=503, detail="role unknown")), \
+             patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
+             patch("app.api.routes.toolsets._get_oauth_config_by_id", new_callable=AsyncMock, return_value=oauth_cfg), \
+             patch("app.api.routes.toolsets._build_oauth_config", new_callable=AsyncMock, return_value={"clientId": "cid", "clientSecret": "cs"}), \
+             patch("app.api.routes.toolsets.OAuthProvider", return_value=mock_provider):
+            result = await handle_toolset_oauth_callback(req, code="auth-code", state=encoded_state, error=None, base_url=None, config_service=cs)
+
+        assert result["success"] is False
+        mock_provider.handle_callback.assert_not_awaited()
+        cs.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_handle_callback_raises_generic_exception(self):
         """Lines 2426-2434 — generic exception uses extract_oauth_error_message."""
         from app.api.routes.toolsets import handle_toolset_oauth_callback
@@ -2105,6 +2137,7 @@ class TestAgentCredentialEndpointErrors:
         req = _make_request()
 
         with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.retire_tool_confirmation", new_callable=AsyncMock), \
              patch.dict("sys.modules", {"app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None)))}):
             with pytest.raises(HTTPException) as exc:
                 await remove_agent_toolset_credentials("a1", "i1", req, config_service=cs)
@@ -2146,6 +2179,7 @@ class TestReauthenticateAgentToolsetErrors:
         req = _make_request()
 
         with patch("app.api.routes.toolsets._require_agent_edit_access", new_callable=AsyncMock, return_value={"_key": "a1"}), \
+             patch("app.api.routes.toolsets.retire_tool_confirmation", new_callable=AsyncMock), \
              patch("app.api.routes.toolsets._get_user_context", return_value={"user_id": "u1", "org_id": "o1"}), \
              patch("app.api.routes.toolsets._load_toolset_instances", new_callable=AsyncMock, return_value=instances), \
              patch.dict("sys.modules", {"app.connectors.core.base.token_service.startup_service": MagicMock(startup_service=MagicMock(get_toolset_token_refresh_service=MagicMock(return_value=None)))}):

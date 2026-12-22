@@ -357,36 +357,46 @@ def shares_credential(context: "AgentContext") -> bool:
 
 
 class PeopleListGate:
-    """Which `people=enumerate` tools a run on a shared credential may be offered (D-141): only those the
-    agent's tool list names, and only once an org admin has confirmed the agent. The confirmation is read
-    once per load, and only when such a tool is named; a read that fails raises, so the toolset fails to
-    load rather than offer them."""
+    """Which `people=enumerate` tools a run on a shared credential may be offered: only those the agent's tool
+    list names and an org admin confirmed (`agent_tool_confirmation`: a confirmation covers the tools selected
+    when it was given). The confirmation is read once per load, and only when such a tool is named; a read that
+    fails raises, so the toolset fails to load rather than offer them."""
 
     def __init__(self, context: "AgentContext") -> None:
         self._context = context
-        self._confirmed: bool | None = None
+        self._confirmed: dict[str, frozenset[str]] | None = None
 
-    async def _is_confirmed(self) -> bool:
+    async def _confirmed_tools(self) -> dict[str, frozenset[str]]:
         if self._confirmed is None:
-            from app.agents.agent_tool_confirmation import is_confirmed
+            from app.agents.agent_tool_confirmation import (
+                confirmed_tools,
+                read_confirmation,
+            )
 
             context = self._context
-            self._confirmed = await is_confirmed(
+            self._confirmed = confirmed_tools(await read_confirmation(
                 context.config_service, context.org_id, str(context.credential_owner or ""),
-            )
+            ))
         return self._confirmed
 
     async def hold(self, ts_name: str, tools: list["Tool"], selected: set[str] | None) -> list["Tool"]:
         listing = [t for t in tools if TAG_PEOPLE_ENUMERATE in t.tags]
         if not listing or not shares_credential(self._context):
             return tools
-        # Not named on the agent: never offered by default. Named: offered once an admin confirmed the agent.
-        held = {t.name for t in listing} if selected is None or not await self._is_confirmed() else set()
+        # Not named on the agent: never offered by default. Named: offered once an admin confirmed that tool.
+        if selected is None:
+            held, reason = {t.name for t in listing}, "not_selected"
+        else:
+            confirmed = await self._confirmed_tools()
+            covered = {
+                tool for name, names in confirmed.items() if configured_name_matches(ts_name, name) for tool in names
+            }
+            held, reason = {t.name for t in listing if _short_name(t) not in covered}, "not_confirmed"
         if not held:
             return tools
         log_event(
             logger, "toolset.people_lists_held", toolset=ts_name, tools=len(held),
-            agent_key=self._context.credential_owner, reason="not_selected" if selected is None else "not_confirmed",
+            agent_key=self._context.credential_owner, reason=reason,
         )
         return [t for t in tools if t.name not in held]
 

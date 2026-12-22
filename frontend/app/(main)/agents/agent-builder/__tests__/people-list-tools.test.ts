@@ -1,7 +1,43 @@
-import { describe, it, expect } from 'vitest';
+import type { Edge, Node } from '@xyflow/react';
+import type { TFunction } from 'i18next';
+import { describe, it, expect, vi } from 'vitest';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { mapToSidebar, toolPeopleClass } from '@/app/(main)/toolsets/api';
+import { handleFlowCanvasDrop } from '../components/canvas-drop-handler';
 import { buildToolsetDragPayload, toolsetDropSelection } from '../sidebar-toolset-utils';
+import type { FlowNodeData } from '../types';
+
+vi.mock('@/lib/api', () => ({
+  apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
+}));
+
+function drop(nodes: Node<FlowNodeData>[], payload: Record<string, string>): Node<FlowNodeData>[] {
+  let next = nodes;
+  handleFlowCanvasDrop(
+    {
+      preventDefault: () => {},
+      dataTransfer: { getData: (key: string) => payload[key] ?? '' },
+    } as unknown as React.DragEvent,
+    {
+      flowPointer: { x: 0, y: 0 },
+      nodes,
+      setNodes: (update) => {
+        next = typeof update === 'function' ? update(next) : update;
+      },
+      setEdges: (() => {}) as React.Dispatch<React.SetStateAction<Edge[]>>,
+      nodeTemplates: [],
+      configuredConnectors: [],
+      activeAgentConnectors: [],
+      readOnly: false,
+      t: ((key: string) => key) as unknown as TFunction,
+      onError: () => {},
+    },
+  );
+  return next;
+}
+
+const selectedOn = (nodes: Node<FlowNodeData>[]) =>
+  nodes.flatMap((n) => ((n.data.config as { selectedTools?: string[] } | undefined)?.selectedTools ?? []));
 
 function slack(): BuilderSidebarToolset {
   return mapToSidebar({
@@ -17,7 +53,7 @@ function slack(): BuilderSidebarToolset {
   });
 }
 
-describe('tools that list people (D-141)', () => {
+describe('tools that list people', () => {
   it('reads the class a tool declares in its tags', () => {
     expect(toolPeopleClass([{ key: 'people', value: 'enumerate' }])).toBe('enumerate');
     expect(toolPeopleClass([{ key: 'people', value: 'resolve' }])).toBe('resolve');
@@ -32,6 +68,22 @@ describe('tools that list people (D-141)', () => {
     expect(JSON.parse(payload.selectedTools)).toEqual(['send_message', 'resolve_user']);
     // Still offered to pick one at a time.
     expect(JSON.parse(payload.allTools).map((t: { toolName: string }) => t.toolName)).toContain('get_users_list');
+  });
+
+  it('reads the tags the toolset list answers with', () => {
+    // The row shape the list routes return (`_tool_row`): tags as key/value objects.
+    const row = mapToSidebar({
+      toolsetType: 'slack',
+      tools: [{ name: 'get_users_list', fullName: 'slack.get_users_list', description: '', tags: [{ key: 'people', value: 'enumerate' }] }],
+    });
+    expect(row.tools[0].people).toBe('enumerate');
+  });
+
+  it('leaves them out when the drop merges into a node already on the canvas', () => {
+    const one: BuilderSidebarToolset = { ...slack(), tools: slack().tools.filter((t) => t.name === 'send_message') };
+    const first = drop([], buildToolsetDragPayload(one, { serviceAccount: true }));
+    const merged = drop(first, buildToolsetDragPayload(slack(), { serviceAccount: true }));
+    expect(selectedOn(merged)).toEqual(['send_message', 'resolve_user']);
   });
 
   it('adds every tool on any other agent', () => {

@@ -5,6 +5,7 @@ import { Button, Flex, Text } from '@radix-ui/themes';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
+import { agentsAwaitingConfirmationKey } from '@/app/(main)/agents/api';
 import { selectRefreshedIsAdmin, useUserStore } from '@/lib/store/user-store';
 
 /**
@@ -15,7 +16,7 @@ export function AgentsAwaitingConfirmation() {
   const { t } = useTranslation();
   const router = useRouter();
   const isAdmin = useUserStore(selectRefreshedIsAdmin);
-  const { data } = useSWR(isAdmin === true ? 'agentsAwaitingConfirmation' : null, () =>
+  const { data } = useSWR(isAdmin === true ? agentsAwaitingConfirmationKey : null, () =>
     ToolsetsApi.listAgentsAwaitingConfirmation()
   );
   if (!data || data.length === 0) return null;
@@ -30,6 +31,9 @@ export function AgentsAwaitingConfirmation() {
         borderBottom: '1px solid var(--border-subtle)',
         background: 'var(--amber-2)',
         flexShrink: 0,
+        // The list is not paged: bounded, so many waiting agents never squeeze out the agent list below.
+        maxHeight: 'min(30vh, 160px)',
+        overflowY: 'auto',
       }}
     >
       <Text size="1" style={{ color: 'var(--amber-11)' }}>

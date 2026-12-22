@@ -21274,6 +21274,12 @@ components:
           nullable: true
           allOf: [{ $ref: '#/components/schemas/AgentVersionSummary' }]
           description: The version this save published; null for a draft save or a failed publish
+        toolsConfirmed:
+          type: boolean
+          description: >-
+            Present when an org admin changed a service account agent's tools: whether that save also confirmed
+            them. `false`: the tools were saved but not confirmed, so the ones that list people stay held until
+            an admin confirms the agent (`POST /toolsets/agents/{agentKey}/tool-confirmation`).
 
     AgentDeleteResponse:
       type: object
@@ -29840,6 +29846,17 @@ components:
                 type: string
               description:
                 type: string
+              tags:
+                type: array
+                description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                items:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    key:
+                      type: string
+                    value:
+                      type: string
         isConfigured:
           type: boolean
         isAuthenticated:
@@ -33068,6 +33085,17 @@ components:
                             type: string
                           description:
                             type: string
+                          tags:
+                            type: array
+                            description: The tool's tags; `people` (`resolve` or `enumerate`) says whether it finds or lists people.
+                            items:
+                              type: object
+                              additionalProperties: false
+                              properties:
+                                key:
+                                  type: string
+                                value:
+                                  type: string
                     isConfigured:
                       type: boolean
                     isAuthenticated:
@@ -76301,9 +76329,10 @@ paths:
                   confirmed:
                     type: boolean
                     description: |-
-                      Whether an org admin has confirmed the agent's tools. Always true for an agent that is not a
-                      service account agent. While false, the agent's tools that list people, members, groups, sharees,
-                      roles or access requests are not offered to its runs.
+                      Whether an org admin has confirmed the tools the agent selects now. A confirmation covers the
+                      tools selected when it was given, so a tool added since makes this false again. Always true for
+                      an agent that is not a service account agent. Tools that list people, members, groups,
+                      sharees, roles or access requests run only once an admin confirmed them.
                   confirmedAt:
                     type: integer
                     nullable: true
@@ -76311,6 +76340,13 @@ paths:
                   adminOnly:
                     type: boolean
                     description: Whether only an org admin sets a service account agent's credentials and tool list.
+        '400':
+          description: |-
+            The path value contains `/`, `\`, `?`, `#`, `%` or a control character, or is `.` or `..`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: |-
             Missing or invalid bearer token.
