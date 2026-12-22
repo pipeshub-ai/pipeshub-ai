@@ -115,3 +115,51 @@ def test_fragment_container_quotes_inline_image_text() -> None:
     assert display == READ_TEXT
     # The page's own text is what a #:~:text= link can find; read text is not on the page.
     assert fragment == ""
+
+
+# The third record path and the reader's own results only (promoted from QA's citation probe).
+OTHER_TEXT = "Protocol 7 dose 40 mg confidential"
+
+
+def _other_url(rec: str, block_index: int) -> str:
+    return f"{BASE}/record/{rec}/preview#blockIndex={block_index}"
+
+
+def _named_record(rec: str, vrid: str, text: str | None) -> dict:
+    record = _record(_image_block(description=text))
+    return {**record, "id": rec, "virtual_record_id": vrid, "record_name": f"{rec}.tiff"}
+
+
+def test_agent_record_found_only_in_the_search_map_quotes_its_read_text() -> None:
+    """The agent's record path through ``virtual_record_id_to_result`` when the record is not in ``records``."""
+    rec = _named_record("rec-a", "vr-a", READ_TEXT)
+    _, citations = normalize_citations_and_chunks_for_agent(
+        f"Released [1]({_other_url('rec-a', 0)}).", [], virtual_record_id_to_result={"vr-a": rec}, records=[],
+    )
+    assert citations and citations[0]["content"] == READ_TEXT
+    assert citations[0]["metadata"]["blockText"] == READ_TEXT
+
+
+def test_a_record_the_reader_did_not_get_is_not_cited_and_its_text_is_not_shown() -> None:
+    """A link the model writes to a record outside the reader's results (a guessed id) gives no citation."""
+    mine = _named_record("rec-a", "vr-a", READ_TEXT)
+    answer = f"Dose [1]({_other_url('rec-hidden', 0)}) and lot [2]({_other_url('rec-a', 0)})."
+    for normalize in (normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent):
+        _, citations = normalize(answer, [], records=[mine], virtual_record_id_to_result={"vr-a": mine})
+        assert OTHER_TEXT not in repr(citations)
+        assert all(c["metadata"].get("recordId") != "rec-hidden" for c in citations)
+        assert [c["content"] for c in citations] == [READ_TEXT]
+
+
+def test_a_search_result_quote_is_its_own_text_never_a_neighbours() -> None:
+    """Two image hits: each citation quotes its own result's text, and a hit with none says Image."""
+    docs = [
+        {"virtual_record_id": "vr-a", "block_index": 0, "block_type": BlockType.IMAGE.value, "content": PNG_URI,
+         "image_description": READ_TEXT, "block_web_url": _other_url("rec-a", 0),
+         "metadata": {"recordId": "rec-a", "recordName": "a.tiff", "blockText": READ_TEXT}},
+        {"virtual_record_id": "vr-b", "block_index": 0, "block_type": BlockType.IMAGE.value, "content": PNG_URI,
+         "block_web_url": _other_url("rec-b", 0), "metadata": {"recordId": "rec-b", "recordName": "b.png", "blockText": "image"}},
+    ]
+    for normalize in (normalize_citations_and_chunks, normalize_citations_and_chunks_for_agent):
+        _, citations = normalize(f"B [1]({_other_url('rec-b', 0)}) A [2]({_other_url('rec-a', 0)}).", docs)
+        assert [c["content"] for c in citations] == ["Image", READ_TEXT]
