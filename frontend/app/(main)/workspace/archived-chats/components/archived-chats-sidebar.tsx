@@ -5,6 +5,8 @@ import { Flex, Box, Text, DropdownMenu } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { Fold } from '@/app/components/ui/fold';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { SidebarItem } from '@/chat/sidebar/sidebar-item';
 import {
@@ -184,8 +186,6 @@ const SectionHeader = ({ label, count }: { label: string; count?: number }) => (
       weight="medium"
       style={{
         color: 'var(--slate-11)',
-        textTransform: 'uppercase',
-        letterSpacing: '0.06em',
       }}
     >
       {label}
@@ -312,7 +312,7 @@ function AgentGroupSection({
         </Text>
       </button>
 
-      {isExpanded && (
+      <Fold open={isExpanded}>
         <Flex direction="column" gap="0" style={{ paddingLeft: 8 }}>
           {group.conversations.map((conv) => {
             const isActive =
@@ -365,7 +365,7 @@ function AgentGroupSection({
             />
           )}
         </Flex>
-      )}
+      </Fold>
     </Box>
   );
 }
@@ -513,11 +513,7 @@ export function ArchivedChatsSidebar({
               count={assistantChatsTotalCount}
             />
             {isLoading ? (
-              <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('action.loading')}
-                </Text>
-              </Flex>
+              <ListSkeleton variant="sidebar-row" count={5} statusLabel={t('action.loading')} />
             ) : (
               <>
                 {conversations.map((conversation) => {
@@ -591,11 +587,7 @@ export function ArchivedChatsSidebar({
               count={agentGroupsTotalCount}
             />
             {isLoadingAgentGroups ? (
-              <Flex align="center" justify="center" style={{ paddingTop: 'var(--space-8)' }}>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  {t('action.loading')}
-                </Text>
-              </Flex>
+              <ListSkeleton variant="sidebar-row" count={3} statusLabel={t('action.loading')} />
             ) : (
               <Flex direction="column" gap="1" style={{ marginTop: 'var(--space-4)' }}>
                 {agentGroups.map((group) => (

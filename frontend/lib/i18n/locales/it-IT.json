@@ -671,12 +671,15 @@
     "bulkDeleteConfirm_one": "Elimina {{count}} elemento",
     "bulkDeleteConfirm_other": "Elimina {{count}} elementi",
     "bulkDeleteConfirm_many": "Elimina {{count}} elementi",
-    "replaceFileSupports": "Supporta: solo {{fileType}}",
+    "replaceFileLimits": "Solo file .{{extension}}, fino a {{maxMb}} MB",
+    "currentFile": "File attuale",
+    "newFile": "Nuovo file",
     "folderDetails": "Dettagli cartella",
     "deleteAnswersNote": "Le risposte che lo hanno usato verranno rimosse. Puoi porre di nuovo quelle domande.",
     "deleteAnswersNoteBulk": "Le risposte che li hanno usati verranno rimosse. Puoi porre di nuovo quelle domande."
   },
   "table": {
+    "clearSelection": "Cancella selezione",
     "fileName": "Nome file",
     "resizeColumn": "Ridimensiona la colonna {{column}}",
     "name": "Nome",
@@ -1084,7 +1087,8 @@
     "askAboutPaste": "Chiedi qualcosa sul contenuto incollato...",
     "hints": {
       "sources": "Digita @ per cercare in una raccolta o un'app",
-      "commands": "Digita / per vedere i comandi"
+      "commands": "Digita / per vedere i comandi",
+      "sourcesAndCommands": "Digita @ per cercare in una raccolta o un'app, o / per vedere i comandi"
     },
     "quick": "Rapida",
     "listening": "In ascolto...",
@@ -5295,7 +5299,7 @@
           "label": "Richiede attenzione ({{count}})",
           "none": "Nulla richiede attenzione.",
           "warning": "{{items}} elementi in {{container}} sono nascosti. L'account di sincronizzazione non può leggere le autorizzazioni di questo contenitore.",
-          "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sincronizza autorizzazioni ora.",
+          "fix": "Soluzione: concedi all'account di sincronizzazione {{permission}} in {{vendor}}, poi scegli Sync now.",
           "showAll": "Mostra altri {{count}}",
           "warningNoContainer": "Alcuni elementi sono nascosti perché l'account di sincronizzazione non può leggerne le autorizzazioni.",
           "rebuild": "L'indice delle autorizzazioni di questo connettore deve essere ricostruito completamente. Fino ad allora la ricerca verifica ogni risultato, quindi nulla viene nascosto.",
@@ -5957,6 +5961,7 @@
         "createTitle": "Nuova skill",
         "reviewTitle": "Esamina e modifica candidata",
         "bodyHint": "Scrivi le istruzioni che l'agente seguirà quando usa questa skill. Usa titoli, elenchi e blocchi di codice markdown.",
+        "metadataHint": "Tutti i campi di questa scheda sono facoltativi.",
         "bodySourceMode": "Mostrato come sorgente markdown: questo testo ha una formattazione che l'editor avanzato cambierebbe (ad esempio una tabella, un'immagine, un elenco di attività o HTML). Viene salvato esattamente come scritto.",
         "uploading": "Caricamento {{percent}}%",
         "creating": "Creazione…",
@@ -6719,26 +6724,18 @@
         "connectors": "Connettori",
         "toolsets": "Azioni"
       },
-      "typeSelector": {
-        "connectorLabel": "Tipo di connettore",
-        "toolsetLabel": "Tipo di azione",
-        "loading": "Caricamento…"
-      },
       "scope": {
         "team": "Team",
         "personal": "Personale"
       },
       "loading": "Caricamento…",
       "search": {
-        "placeholder": "Cerca app…"
+        "placeholder": "Cerca app o servizi…"
       },
       "empty": {
-        "title": "Nessuna app OAuth per {{typeLabel}}",
-        "connectorDescription": "Aggiungi un'app OAuth per consentire ai connettori di questo tipo di autenticarsi con le tue credenziali.",
-        "connectorDescriptionPersonal": "Aggiungi un'app OAuth per consentire a questo tipo di connettore di autenticarsi per tuo conto.",
-        "toolsetDescription": "Aggiungi un'app OAuth per consentire alle azioni di questo tipo di autenticarsi con le tue credenziali.",
-        "noSearchResults": "Nessuna app OAuth corrisponde alla ricerca.",
-        "addButton": "Aggiungi app OAuth"
+        "title": "Ancora nessuna app OAuth",
+        "description": "Aggiungine una perché connettori e azioni accedano con le tue credenziali.",
+        "noSearchResults": "Nessuna app OAuth corrisponde alla ricerca."
       },
       "form": {
         "titleCreate": "Aggiungi app OAuth per {{typeName}}",
@@ -6767,8 +6764,8 @@
       "card": {
         "default": "Predefinita",
         "locked": "Bloccata",
-        "edit": "Modifica",
-        "delete": "Elimina"
+        "inheritedStatus": "Sola lettura",
+        "managedByParent": "Configurata dall'amministratore della piattaforma, l'unico che può modificarla."
       },
       "delete": {
         "title": "Eliminare \"{{name}}\"?",
@@ -6781,10 +6778,22 @@
         "successMessage": "App OAuth \"{{name}}\" eliminata."
       },
       "errors": {
+        "load": "Impossibile caricare le app OAuth.",
         "loadTypes": "Impossibile caricare i tipi di app OAuth disponibili.",
-        "loadConnectors": "Impossibile caricare le app OAuth dei connettori.",
-        "loadToolsets": "Impossibile caricare le app OAuth delle azioni.",
         "deleteGeneric": "Impossibile eliminare l'app OAuth."
+      },
+      "usedFor": "Usata per",
+      "kind": {
+        "connector": "Connettore",
+        "action": "Azione"
+      },
+      "appCount_one": "{{count}} app",
+      "appCount_many": "{{count}} app",
+      "appCount_other": "{{count}} app",
+      "picker": {
+        "description": "Scegli il servizio a cui accede quest'app.",
+        "search": "Cerca servizi…",
+        "none": "Nessun servizio corrisponde alla ricerca."
       }
     },
     "serviceAccounts": {
@@ -7300,7 +7309,7 @@
     "remove": "Rimuovi",
     "palette": "Palette",
     "addToCanvas": "Aggiungi al canvas",
-    "paletteDragHint": "Trascina i blocchi sul canvas",
+    "paletteDragHint": "Trascina un blocco sul canvas, oppure passaci sopra e fai clic su +",
     "paletteTapHint": "Tocca + per aggiungere un blocco al canvas",
     "loadingAgent": "Caricamento agente…",
     "agentLoadFailedTitle": "Impossibile caricare questo agente",
@@ -7377,6 +7386,7 @@
     "dropOnlyOneToolGroup": "È consentito un solo gruppo di strumenti {{type}}. Rimuovi prima il nodo esistente.",
     "dropDuplicateConnector": "{{name}} è già stato aggiunto a questo agente",
     "dropDuplicateKB": "{{name}} è già stato aggiunto a questo agente",
+    "dropDuplicateModel": "{{name}} è già stato aggiunto a questo agente",
     "dropDuplicateSkill": "{{name}} è già stato aggiunto a questo agente",
     "coreNodeTitle": "Agente",
     "coreNodeBadge": "Core",
@@ -9360,7 +9370,6 @@
         "noSyscallFilter": "I motori di programmazione vengono eseguiti su gVisor senza il suo filtro delle syscall — manca un livello di difesa.",
         "syscallFilterGuide": "come attivarlo"
       },
-      "orgDescription": "Il motore a cui le chat in modalità Agente affidano il lavoro su codice e file quando una persona non ne ha scelto uno.",
       "setup": {
         "title": "Configurazione del motore",
         "count": "{{ok}} di {{total}} pronti",

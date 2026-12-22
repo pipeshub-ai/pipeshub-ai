@@ -3332,7 +3332,7 @@ function KnowledgeBasePageContent() {
   }, [tickedRows, selectedKbId, bulkDeleteSelected, refreshDataAfterDelete]);
 
   // Derive current title based on mode. A search keeps the scope's name, so the
-  // chat box still says what it searches ("Ask in 'Docs'", not "Ask in 'Results'").
+  // chat box still says what it searches ("Ask about Docs", not "Ask about Results").
   const currentTitle = useMemo(() => {
     if (isAllRecordsMode) {
       if (allRecordsSidebarSelection.type === 'collection') {
@@ -3606,6 +3606,8 @@ function KnowledgeBasePageContent() {
                 transform: 'translateX(-50%)',
                 zIndex: 20,
                 pointerEvents: 'none',
+                // Comes back after the selection tray has slid away, instead of under it
+                animation: 'side-panel-fade-in var(--motion-control) var(--motion-ease) 120ms backwards',
               }}
             >
               <ChatWidgetWrapper

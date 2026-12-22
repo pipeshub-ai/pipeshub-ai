@@ -284,7 +284,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
             >
               {t('workspace.connectors.instanceCard.syncStrategy')}
             </Text>
@@ -311,7 +311,7 @@ export function InstanceCard({
             <Text
               size="1"
               weight="medium"
-              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, textTransform: 'uppercase', letterSpacing: '0.04px', lineHeight: '16px' }}
+              style={{ color: 'var(--gray-11)', width: isMobile ? 'auto' : 164, flexShrink: 0, lineHeight: '16px' }}
             >
               {t('workspace.connectors.settingsTab.enabledBy')}
             </Text>
@@ -347,8 +347,6 @@ export function InstanceCard({
                 color: 'var(--gray-11)',
                 width: isMobile ? 'auto' : 164,
                 flexShrink: 0,
-                textTransform: 'uppercase',
-                letterSpacing: '0.04px',
                 lineHeight: '16px',
               }}
             >

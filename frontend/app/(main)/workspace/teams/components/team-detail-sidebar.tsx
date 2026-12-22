@@ -232,7 +232,7 @@ export function TeamDetailSidebar({
             />
           ) : (
             <Text size="2" style={{ color: 'var(--slate-11)' }}>
-              -
+              —
             </Text>
           )}
         </Box>

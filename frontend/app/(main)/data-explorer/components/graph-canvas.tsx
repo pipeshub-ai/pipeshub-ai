@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Button, Card, Flex, IconButton, Kbd, Spinner, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -346,7 +346,7 @@ function ContextMenu({ x, y, group, edgeCounts, onClose, onExpand, onExpandEdge,
     return () => window.removeEventListener('mousedown', away);
   }, [onClose]);
   return (
-    <Card ref={ref} size="1" role="menu" style={{ position: 'absolute', left: x, top: y, minWidth: 200, padding: 4, zIndex: 5, boxShadow: 'var(--shadow-4)' }}>
+    <Card ref={ref} size="1" role="menu" className="menu-in" style={{ ...({ '--menu-origin': 'top left' } as CSSProperties), position: 'absolute', left: x, top: y, minWidth: 200, padding: 4, zIndex: 5, boxShadow: 'var(--shadow-4)' }}>
       <Flex direction="column">
         <MenuItem icon="unfold_more" label={group ? t('dataExplorer.inspector.loadMore') : t('dataExplorer.inspector.expandAll')} onClick={onExpand} />
         {(edgeCounts ?? []).slice(0, 8).map((c) => (

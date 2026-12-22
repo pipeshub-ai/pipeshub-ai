@@ -254,15 +254,12 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
           aria-label={type === 'file' ? t('kb.upload.addFiles') : t('kb.upload.addFolder')}
           data-testid={`upload-add-${type}-compact`}
           style={{
-            cursor: 'pointer',
-            backgroundColor: 'var(--emerald-9)',
-            color: 'white',
             whiteSpace: 'nowrap',
             flexShrink: 0,
             padding: '0 var(--space-2)',
           }}
         >
-          <MaterialIcon name="add" size={16} color="white" />
+          <MaterialIcon name="add" size={16} />
         </Button>
       </>
     );
@@ -301,7 +298,7 @@ function DropZone({ type, onDrop, isEmpty, compact = false }: DropZoneProps) {
         background: isDragOver ? 'var(--accent-a2)' : 'rgba(255, 255, 255, 0.00)',
         padding: isEmpty ? 'var(--space-8)' : 'var(--space-4)',
         cursor: 'pointer',
-        transition: 'all 0.15s ease',
+        transition: 'background-color 150ms ease, border-color 150ms ease',
         height: '100%',
         display: 'flex',
         alignItems: 'center',
@@ -1126,7 +1123,7 @@ export function UploadDataSidebar({
           }}
         >
           <Button
-            variant="soft"
+            variant="outline"
             color="gray"
             size={isMobile ? '3' : '2'}
             data-testid="upload-sidebar-cancel"

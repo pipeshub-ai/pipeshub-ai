@@ -61,7 +61,7 @@ const page = (agents: AgentListRecord[], totalItems = agents.length, limit = 50)
 });
 const lastRequest = () => agentsApi.getAgents.mock.calls.at(-1)?.[0];
 const currentUrl = () => window.location.pathname + window.location.search;
-const header = () => screen.getByText('Agents', { selector: 'span' }).closest('.rt-Flex')!.parentElement as HTMLElement;
+const header = () => screen.getByText('Agents', { selector: 'h1' }).closest('.rt-Flex')!.parentElement as HTMLElement;
 
 /** Opens a Radix dropdown from the keyboard, the way jsdom can. */
 async function openMenu(trigger: HTMLElement) {

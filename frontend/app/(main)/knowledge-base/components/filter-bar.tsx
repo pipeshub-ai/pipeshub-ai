@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon, FilterDropdown, DateRangePicker, type DateFilterType, type FilterOption } from '@/app/components/ui';
+import { pressable } from '@/app/components/ui/pressable';
 import { PersonMark } from '@/app/components/ui/person-mark';
 import { ConnectorIcon } from '@/app/components/ui/ConnectorIcon';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
@@ -479,7 +480,7 @@ export function FilterBar({ pageViewMode }: KBFilterBarProps) {
         <Flex
           align="center"
           gap="1"
-          onClick={resetFilter}
+          {...pressable(resetFilter)}
           style={{
             height: 32,
             padding: '0 8px',

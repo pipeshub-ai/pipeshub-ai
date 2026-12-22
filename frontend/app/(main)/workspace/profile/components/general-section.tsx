@@ -101,6 +101,8 @@ export function GeneralSection({
         <SettingsRowTextField
           value={emailLoading ? t('common.loading') : email}
           readOnly
+          variant="soft"
+          color="gray"
           style={{ color: 'var(--gray-11)' }}
         >
           <TextField.Slot side="right">

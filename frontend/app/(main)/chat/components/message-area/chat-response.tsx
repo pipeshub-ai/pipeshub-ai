@@ -132,9 +132,7 @@ import {
   sourceConnectors,
 } from '../answer-panel/sources-button';
 import type { SentCommand } from '../../commands';
-import { FileIcon } from '@/app/components/ui/file-icon';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { getMimeTypeExtension } from '@/lib/utils/file-icon-utils';
 import type { CutShortReason } from '@/lib/contracts/harness/generated/core/enums';
 import { budgetScopeOf, cutShortOf } from '../../cut-short';
 import type { BudgetScope } from '../../types';
@@ -160,11 +158,7 @@ import { ContextCompactedRow } from './context-compacted-row';
 import { useMessageRun } from '../activity-panel/use-activity-run';
 import { useRunAgentVersion } from '../../hooks/use-run-agent-version';
 import { RunVersionLabel } from './run-version-label';
-import {
-  isDocxFile,
-  resolvePreviewMimeAfterStream,
-  streamRecordForPreview,
-} from '@/app/components/file-preview/utils';
+import { useAttachmentPreview } from '../../hooks/use-attachment-preview';
 import { KnowledgeBaseApi, KnowledgeHubApi } from '@/knowledge-base/api';
 import type { KnowledgeHubApiResponse, NodeType } from '@/knowledge-base/types';
 import { FolderDetailsSidebar } from '@/knowledge-base/components/dialogs/folder-details-sidebar';
@@ -176,7 +170,6 @@ import { useInlineCitationPopoverStore } from './response-tabs/citations/citatio
 import { useNarrationGlide } from './narration-glide';
 import { useMinutesLeft } from './use-minutes-left';
 import { useChatPageOptions } from '../../chat-page-options';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 
 /** The question's time: the clock today, the date and the clock before today. */
 function formatQuestionTime(isoString: string): string {
@@ -322,9 +315,6 @@ export interface ChatResponseProps {
   /** Row layout from the list body. */
   layout?: ChatResponseLayout;
 }
-
-/** The newest preview request across every reply row: the preview is one shared panel, so a request from another row is stale too. */
-let latestPreviewRequest = 0;
 
 type HiddenReason = NonNullable<ChatResponseProps['answerHidden']>['reason'];
 
@@ -510,79 +500,12 @@ export const ChatResponse = React.memo(function ChatResponse({
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
   const updateSlot = useChatStore((s) => s.updateSlot);
-  const setPreviewFile = useChatStore((s) => s.setPreviewFile);
   const clearPreview = useChatStore((s) => s.clearPreview);
-  const setPreviewMode = useChatStore((s) => s.setPreviewMode);
 
   /** Attachment currently shown in the lightweight text preview dialog (pasted-text attachments only). */
   const [textPreviewAttachment, setTextPreviewAttachment] = useState<AttachmentRef | null>(null);
 
-  /**
-   * Opens a file in the preview panel. Uploaded attachments show the preview only;
-   * collection and connector records (`withDetails`) also get the Details tab.
-   */
-  const handleAttachmentPreview = useCallback(
-    async (att: AttachmentRef, options?: { withDetails?: boolean }) => {
-      const requestSeq = ++latestPreviewRequest;
-      // Stale when another file was opened since, or the preview was closed.
-      const isStale = () =>
-        requestSeq !== latestPreviewRequest || useChatStore.getState().previewFile?.id !== att.recordId;
-      const hideFileDetails = !options?.withDetails;
-      const base = { id: att.recordId, name: att.recordName, hideFileDetails, showDownload: true };
-      setPreviewFile({ ...base, url: '', type: att.mimeType, isLoading: true });
-      setPreviewMode('panel');
-
-      try {
-        // Details first, as in All records, so a record that can't be previewed skips the stream.
-        const recordDetails = options?.withDetails
-          ? await KnowledgeBaseApi.getRecordDetails(att.recordId, { suppressErrorToast: true }).catch(() => undefined)
-          : undefined;
-        if (isStale()) return;
-        const record = recordDetails?.record;
-        const mimeType = record?.mimeType || att.mimeType;
-        const name = record?.recordName || att.recordName;
-        const details = {
-          recordDetails,
-          hideFileDetails: hideFileDetails || !recordDetails,
-          webUrl: record?.webUrl || undefined,
-          size: record?.sizeInBytes ?? record?.fileRecord?.sizeInBytes ?? undefined,
-        };
-        if (record?.previewRenderable === false) {
-          setPreviewFile({ ...base, ...details, url: '', type: mimeType, isLoading: false, previewRenderable: false });
-          return;
-        }
-        const { blob, asPdf } = await streamRecordForPreview(
-          (streamOptions) => KnowledgeBaseApi.streamRecord(att.recordId, streamOptions),
-          mimeType,
-          name,
-        );
-        if (isStale()) return;
-        const resolvedType = resolvePreviewMimeAfterStream(mimeType, name, blob, asPdf);
-        const extension = record?.fileRecord?.extension ?? att.extension;
-        const isDocx = isDocxFile(mimeType, att.recordName, name, att.extension, extension);
-        const url = isDocx ? '' : URL.createObjectURL(blob);
-        setPreviewFile({
-          ...base,
-          ...details,
-          url,
-          blob: isDocx ? blob : undefined,
-          type: resolvedType,
-          isLoading: false,
-          previewRenderable: true,
-        });
-      } catch (error) {
-        if (isStale()) return;
-        setPreviewFile({
-          ...base,
-          url: '',
-          type: att.mimeType,
-          error: getUserFacingErrorMessage(error, t('artifacts.previewFailed')),
-          isLoading: false,
-        });
-      }
-    },
-    [setPreviewFile, setPreviewMode],
-  );
+  const handleAttachmentPreview = useAttachmentPreview();
 
   const artifactActions = useArtifactActions(latestArtifactVersions);
 
@@ -1732,7 +1655,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       {/* Attachment chips — uploaded files sent with this message */}
       {attachments && attachments.length > 0 && (
         <Flex
-          align="center"
+          align="end"
           gap="2"
           style={{
             marginBottom: 'var(--space-3)',
@@ -1752,58 +1675,12 @@ export const ChatResponse = React.memo(function ChatResponse({
                 />
               );
             }
-            const openAttachment = () => handleAttachmentPreview(att);
             return (
-              <Flex
+              <AttachmentChip
                 key={att.virtualRecordId || att.recordId}
-                align="center"
-                gap="1"
-                role="button"
-                tabIndex={0}
-                title={att.recordName}
-                onClick={openAttachment}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    // Space would otherwise scroll the transcript.
-                    e.preventDefault();
-                    openAttachment();
-                  }
-                }}
-                style={{
-                  flexShrink: 0,
-                  padding: 'var(--space-1) var(--space-2)',
-                  backgroundColor: 'var(--gray-a2)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 'var(--radius-1)',
-                  maxWidth: '200px',
-                  cursor: 'pointer',
-                  transition: 'background-color 0.15s',
-                }}
-                onMouseEnter={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a4)';
-                }}
-                onMouseLeave={(e) => {
-                  (e.currentTarget as HTMLElement).style.backgroundColor = 'var(--gray-a2)';
-                }}
-              >
-                <FileIcon
-                  extension={getMimeTypeExtension(att.mimeType) || att.extension || undefined}
-                  filename={att.recordName}
-                  size={14}
-                  fallbackIcon="insert_drive_file"
-                />
-                <Text
-                  size="1"
-                  style={{
-                    color: 'var(--text-secondary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {att.recordName}
-                </Text>
-              </Flex>
+                attachment={att}
+                onOpen={(a) => void handleAttachmentPreview(a)}
+              />
             );
           })}
         </Flex>
@@ -1992,7 +1869,7 @@ export const ChatResponse = React.memo(function ChatResponse({
           </Text>
           {answerHidden.reason === 'access_check_unavailable'
             ? !columnMode && (
-                <Button size="1" variant="soft" onClick={retryAccess}>
+                <Button size="1" variant="soft" color="gray" onClick={retryAccess}>
                   {t('action.tryAgain')}
                 </Button>
               )

@@ -214,7 +214,7 @@ export default function McpAccessPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Flex justify="between" align="end" gap="3" wrap="wrap" style={{ marginBottom: 'var(--space-6)' }}>
+        <Flex justify="between" align="start" gap="3" wrap="wrap" style={{ marginBottom: 'var(--space-6)' }}>
           <Box style={{ minWidth: 0 }}>
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.mcpAccess.title')}

@@ -658,10 +658,13 @@
     "bulkDeleteTitle_other": "刪除 {{count}} 個項目？",
     "bulkDeleteBody": "此操作無法復原。所有選取的項目都將被永久刪除。",
     "bulkDeleteConfirm_other": "刪除 {{count}} 個項目",
-    "replaceFileSupports": "支援：僅 {{fileType}}",
+    "replaceFileLimits": "僅支援 .{{extension}} 檔案，上限 {{maxMb}} MB",
+    "currentFile": "目前檔案",
+    "newFile": "新檔案",
     "folderDetails": "資料夾詳細資訊"
   },
   "table": {
+    "clearSelection": "清除選取",
     "fileName": "檔案名稱",
     "resizeColumn": "調整「{{column}}」欄寬",
     "name": "名稱",
@@ -1063,7 +1066,8 @@
     "askAboutPaste": "針對貼上的內容提問...",
     "hints": {
       "sources": "輸入 @ 搜尋集合或應用程式",
-      "commands": "輸入 / 查看指令"
+      "commands": "輸入 / 查看指令",
+      "sourcesAndCommands": "輸入 @ 搜尋集合或應用程式，輸入 / 查看指令"
     },
     "sendMessage": "傳送訊息",
     "quick": "快速",
@@ -5190,7 +5194,7 @@
           "label": "需要處理（{{count}}）",
           "none": "沒有需要處理的事項。",
           "warning": "{{container}} 中有 {{items}} 個項目被隱藏。同步帳戶無法讀取此容器的權限。",
-          "fix": "解決方式：在 {{vendor}} 中為同步帳戶授予 {{permission}} 權限，然後選擇「立即同步權限」。",
+          "fix": "解決方式：在 {{vendor}} 中為同步帳戶授予 {{permission}} 權限，然後選擇「Sync now」。",
           "showAll": "再顯示 {{count}} 項",
           "warningNoContainer": "同步帳戶無法讀取部分項目的權限，因此這些項目被隱藏。",
           "rebuild": "此連接器的權限索引需要完整重建。在此之前，搜尋會逐筆檢查結果，因此不會因此隱藏任何內容。",
@@ -5830,6 +5834,7 @@
         "createTitle": "新增技能",
         "reviewTitle": "審核並編輯候選項目",
         "bodyHint": "撰寫代理程式使用此技能時要遵循的指示。可使用 Markdown 標題、清單與程式碼區塊。",
+        "metadataHint": "此分頁中的所有欄位皆為選填。",
         "bodySourceMode": "以 Markdown 原始碼顯示：此文字包含編輯器會變更的格式（例如表格、圖片、工作清單或 HTML）。將依原樣儲存。",
         "uploading": "正在上傳 {{percent}}%",
         "creating": "正在建立…",
@@ -6596,26 +6601,18 @@
         "connectors": "連接器",
         "toolsets": "動作"
       },
-      "typeSelector": {
-        "connectorLabel": "連接器類型",
-        "toolsetLabel": "動作類型",
-        "loading": "正在載入…"
-      },
       "scope": {
         "team": "團隊",
         "personal": "個人"
       },
       "loading": "正在載入…",
       "search": {
-        "placeholder": "搜尋應用程式…"
+        "placeholder": "搜尋應用程式或服務…"
       },
       "empty": {
-        "title": "{{typeLabel}} 沒有 OAuth 應用程式",
-        "connectorDescription": "新增 OAuth 應用程式，讓此類型的連接器可使用您的憑證進行驗證。",
-        "connectorDescriptionPersonal": "新增 OAuth 應用程式，讓此連接器類型能以您的身分進行驗證。",
-        "toolsetDescription": "新增 OAuth 應用程式，讓此類型的動作可使用您的憑證進行驗證。",
-        "noSearchResults": "沒有符合搜尋條件的 OAuth 應用程式。",
-        "addButton": "新增 OAuth 應用程式"
+        "title": "尚無 OAuth 應用程式",
+        "description": "新增一個，讓連接器和動作使用您自己的憑證登入。",
+        "noSearchResults": "沒有符合搜尋條件的 OAuth 應用程式。"
       },
       "form": {
         "titleCreate": "為 {{typeName}} 新增 OAuth 應用程式",
@@ -6644,8 +6641,8 @@
       "card": {
         "default": "預設",
         "locked": "已鎖定",
-        "edit": "編輯",
-        "delete": "刪除"
+        "inheritedStatus": "唯讀",
+        "managedByParent": "由平台管理員設定，只有平台管理員可以變更。"
       },
       "delete": {
         "title": "要刪除「{{name}}」嗎？",
@@ -6658,10 +6655,21 @@
         "successMessage": "OAuth 應用程式「{{name}}」已刪除。"
       },
       "errors": {
+        "load": "無法載入 OAuth 應用程式。",
         "loadTypes": "無法載入可用的 OAuth 應用程式類型。",
-        "loadConnectors": "無法載入連接器的 OAuth 應用程式。",
-        "loadToolsets": "無法載入動作的 OAuth 應用程式。",
         "deleteGeneric": "無法刪除 OAuth 應用程式。"
+      },
+      "usedFor": "用途",
+      "kind": {
+        "connector": "連接器",
+        "action": "動作"
+      },
+      "appCount_one": "{{count}} 個應用程式",
+      "appCount_other": "{{count}} 個應用程式",
+      "picker": {
+        "description": "選擇此應用程式要登入的服務。",
+        "search": "搜尋服務…",
+        "none": "沒有符合搜尋條件的服務。"
       }
     },
     "serviceAccounts": {
@@ -7163,7 +7171,7 @@
     "remove": "移除",
     "palette": "元件面板",
     "addToCanvas": "新增至畫布",
-    "paletteDragHint": "將區塊拖曳到畫布",
+    "paletteDragHint": "將區塊拖曳到畫布，或將指標移到區塊上並點按 +",
     "paletteTapHint": "點按 + 將區塊新增到畫布",
     "loadingAgent": "正在載入代理程式…",
     "agentLoadFailedTitle": "無法載入此代理程式",
@@ -7240,6 +7248,7 @@
     "dropOnlyOneToolGroup": "只允許一個 {{type}} 工具群組。請先移除現有的節點。",
     "dropDuplicateConnector": "{{name}} 已加入此代理",
     "dropDuplicateKB": "{{name}} 已加入此代理",
+    "dropDuplicateModel": "{{name}} 已加入此代理",
     "dropDuplicateSkill": "{{name}} 已加入此代理",
     "coreNodeTitle": "代理",
     "coreNodeBadge": "核心",
@@ -9128,7 +9137,6 @@
         "noSyscallFilter": "程式碼引擎在 gVisor 上執行，但未啟用其自身的系統呼叫過濾器——少了一層防護。",
         "syscallFilterGuide": "如何開啟"
       },
-      "orgDescription": "成員未選擇其他引擎時，代理模式聊天將程式碼與檔案工作交給的引擎。",
       "setup": {
         "title": "引擎設定",
         "count": "{{total}} 項中 {{ok}} 項就緒",

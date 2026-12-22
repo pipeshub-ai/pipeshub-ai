@@ -25,8 +25,7 @@ import { FlowNode } from './flow-node';
 import CustomEdge from './custom-edge';
 import { addNodeAtViewportCenter, handleFlowCanvasDrop } from './canvas-drop-handler';
 import { InitialFlowFraming } from './initial-flow-framing';
-import { useCanHover } from '@/lib/hooks/use-can-hover';
-import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { FLOW_EDGE } from '../flow-theme';
 import { useThemeAppearance } from '@/app/components/theme-provider';
 
@@ -57,7 +56,14 @@ function CanvasControlsInner({ insetLeft }: { insetLeft: number }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   return (
-    <Controls showZoom={false} showFitView={false} showInteractive={false}>
+    <Controls
+      showZoom={false}
+      showFitView={false}
+      showInteractive={false}
+      // Beside the floating palette, not under it; moves with the palette's slide.
+      className="agent-builder-canvas-controls"
+      style={{ left: Math.max(0, insetLeft - 16) }}
+    >
       <button
         type="button"
         className="react-flow__controls-button"
@@ -137,13 +143,10 @@ export function AgentBuilderCanvas(props: {
   const { appearance } = useThemeAppearance();
   const rfRef = useRef<ReactFlowInstance<Node<FlowNodeData>> | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  // Touch screens pan with one finger; a mouse keeps drag-to-select.
-  const canHover = useCanHover();
   const isMobile = useIsMobile();
-  const isBelowDesktop = useIsBelowDesktop();
-  // On tablets the open palette floats over the canvas's left edge (see agent-builder.tsx).
+  // The open palette floats over the canvas's left edge (see agent-builder.tsx): framing and controls keep clear of it.
   const paletteInset =
-    sidebarOpen && isBelowDesktop && !isMobile && typeof window !== 'undefined'
+    sidebarOpen && !isMobile && typeof window !== 'undefined'
       ? Math.min(sidebarWidth, window.innerWidth * 0.85) + 16
       : 0;
 
@@ -289,8 +292,10 @@ export function AgentBuilderCanvas(props: {
         }}
         style={{ width: '100%', height: '100%' }}
         panOnScroll
-        selectionOnDrag={!readOnly && canHover}
-        panOnDrag={readOnly || !canHover ? true : [1, 2]}
+        // Dragging empty canvas pans, with any button or finger. Shift+drag still draws a selection box.
+        panOnDrag
+        selectionOnDrag={false}
+        selectionKeyCode={readOnly ? null : 'Shift'}
         nodesDraggable={!readOnly}
         nodesConnectable={!readOnly}
         proOptions={{ hideAttribution: true }}

@@ -204,7 +204,7 @@ function PersonalAccessTokensPageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchTokens()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchTokens()}>
               {t('workspace.personalAccessTokens.retry')}
             </Button>
           </Flex>

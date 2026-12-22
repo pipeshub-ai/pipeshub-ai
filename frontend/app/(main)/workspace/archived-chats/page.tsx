@@ -2,7 +2,7 @@
 
 import React, { useEffect, useCallback, useState, useMemo, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Box, IconButton } from '@radix-ui/themes';
+import { Flex, Box, IconButton, VisuallyHidden } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
@@ -188,6 +188,9 @@ function ArchivedChatsPageContent() {
 
   return (
     <Flex style={{ height: '100%', width: '100%', overflow: 'hidden' }}>
+      <VisuallyHidden>
+        <h1>{t('workspace.archivedChats.title')}</h1>
+      </VisuallyHidden>
       {/* Left: archived chats list. On phones the list and the conversation take turns. */}
       {(!isMobile || !conversationId) && <ArchivedChatsSidebar
         fullWidth={isMobile}

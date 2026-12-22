@@ -28,7 +28,6 @@ import type {
 } from '../../types';
 import { IndexingStatsPanel } from '@/app/components/indexing-stats/indexing-stats-panel';
 import { CodeGraphStatus } from './code-graph-status';
-import { LastRunSummary } from './last-run-summary';
 import { PermissionFreshness } from './permission-freshness';
 import { ActionItemsCallout } from './action-items-callout';
 import { AccessCheckDialog } from './access-check-dialog';
@@ -344,15 +343,8 @@ export function OverviewTab({
       {stats?.byRecordType?.some((t) => t.recordType === 'CODE_FILE' && t.total > 0) && (
         <CodeGraphStatus connectorId={instance._key} />
       )}
-      <LastRunSummary instance={instance} />
-
-      {/* keyed by connector: its save feedback and any save still in flight belong to that connector alone */}
-      <PermissionFreshness
-        key={instance._key}
-        instance={instance}
-        onSyncNow={instance.isActive && !isSyncRunning(instance.status) ? handleOverviewResync : undefined}
-        syncBusy={isHeaderSyncBusy}
-      />
+      {/* Only when permissions need someone; renders nothing otherwise. */}
+      <PermissionFreshness key={instance._key} instance={instance} />
 
       {/* Shared stats panel */}
       <IndexingStatsPanel

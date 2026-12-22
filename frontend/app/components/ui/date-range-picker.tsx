@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { Flex, Box, Text, Button, Popover, IconButton, Tabs } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { useTranslation } from 'react-i18next';
 
 /**
@@ -415,7 +416,7 @@ export function DateRangePicker({
   };
 
   // Handle clear button click
-  const handleClear = (e: React.MouseEvent) => {
+  const handleClear = (e: React.SyntheticEvent) => {
     e.stopPropagation();
     setSelectedStart(null);
     setSelectedEnd(null);
@@ -552,7 +553,8 @@ export function DateRangePicker({
       <Flex
         align="center"
         justify="center"
-        onClick={handleClear}
+        {...pressable(handleClear)}
+        aria-label={t('chat.composerFilters.clearDate')}
         style={{
           padding: '0 4px',
           height: '100%',
@@ -944,12 +946,7 @@ export function DateRangePicker({
           <Button
             variant="solid"
             size="1"
-            style={{
-              cursor: isApplyDisabled ? 'not-allowed' : 'pointer',
-              width: '100%',
-              height: 'var(--space-6)',
-              ...(!isApplyDisabled ? { backgroundColor: 'var(--accent-8)' } : {}),
-            }}
+            style={{ width: '100%', height: 'var(--space-6)' }}
             disabled={isApplyDisabled}
             onClick={handleApply}
           >

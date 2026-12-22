@@ -2,11 +2,12 @@
 
 import { useTranslation } from 'react-i18next';
 
-import React, { useId, useState } from 'react';
-import { Flex, Box, Text, Checkbox } from '@radix-ui/themes';
-import { EmptyIcon } from '@/app/components/ui/empty-icon';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Flex, Box, Text, Checkbox, VisuallyHidden } from '@radix-ui/themes';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { TableSkeleton, type TableSkeletonColumnShape } from '@/app/components/data-display';
+import { isPlainRowClick, nextSelection } from '@/app/components/data-display/table-selection';
+import { ColumnResizeHandle } from '@/app/(main)/knowledge-base/components/kb-column-widths';
 
 // ========================================
 // Types
@@ -48,7 +49,7 @@ export interface EntityDataTableProps<T> {
   hoveredRowId?: string | null;
   /** Callback when a row is clicked (not checkbox or actions) */
   onRowClick?: (item: T) => void;
-  /** Accessible name of the row list at phone width, e.g. the page title */
+  /** Accessible name of the table (or of the row list at phone width), e.g. the page title */
   ariaLabel?: string;
   /** Rows to mark (e.g. those matching a search), with a tinted background and an accent edge */
   isRowHighlighted?: (item: T) => boolean;
@@ -61,17 +62,36 @@ export interface EntityDataTableProps<T> {
 /** Matches the people-table spec: 44px select column, 12px cell inset */
 const CHECKBOX_COL_WIDTH = 44;
 const CELL_PADDING = '0 var(--space-3)';
+/** Clicks on these, inside a row, never open the row. */
+const ROW_CONTROLS = 'button, a, input, select, textarea, label, [role="menuitem"], [role="menu"], [data-table-stop]';
 
 /**
  * EntityDataTable — reusable data table for Users, Groups, Teams.
  *
  * Features:
- * - Checkbox column for selection
+ * - Checkbox column for selection; shift-click selects a range, Escape clears
  * - Configurable columns via ColumnConfig[]
- * - Hover state on rows
- * - Optional action menu column
+ * - Hover state on rows; row actions appear on hover with a mouse and always on touch
+ * - A refetch keeps the rows on screen under a thin progress line; the skeleton is for the first load only
+ * - A row click opens the row, but not when it ends a text selection or a drag
  * - At phone width (≤768 px) a list of cards: first column as the title, the rest as label/value lines
  */
+/** A column dragged narrower stops here, or at its own minWidth if wider. */
+const RESIZE_FLOOR_PX = 56;
+/** Widths a user dragged, saved per table: a table is known by its column keys. */
+const widthsStorageKey = (keys: string[]) => `pipeshub.table.columnWidths.${keys.join(',')}`;
+
+function readWidths(key: string): Record<string, number> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(key) ?? '{}') as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.entries(parsed).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1]))
+    );
+  } catch {
+    return {};
+  }
+}
+
 const EMPTY_SELECTION: Set<string> = new Set();
 const NO_SELECTION_CHANGE = (): void => undefined;
 
@@ -97,32 +117,147 @@ export function EntityDataTable<T>({
   const tableMinWidth =
     38 + columns.reduce((sum, c) => sum + (px(c.width) || px(c.minWidth) || 160), 0) + 80;
   const [hoveredRowId, setHoveredRowId] = useState<string | null>(null);
+  const [headStuck, setHeadStuck] = useState(false);
+
+  // Column resizing: dragging the edge between two columns moves width from one to the other, so the edge follows
+  // the pointer, nothing else moves and the table never grows past its frame. Double-click puts the table back.
+  const storageKey = widthsStorageKey(allColumns.map((c) => c.key));
+  const [widths, setWidths] = useState<Record<string, number>>({});
+  // Read before paint but after hydration, so server and client agree
+  useLayoutEffect(() => setWidths(readWidths(storageKey)), [storageKey]);
+  const headRef = useRef<HTMLDivElement>(null);
+  /** A column's size: the width a user dragged it to, else its configured width; a filling column keeps filling. */
+  const columnSize = (col: ColumnConfig<T>): { width?: string; minWidth?: string; flex?: string | number } => {
+    const w = widths[col.key];
+    if (w === undefined) return { width: col.width, minWidth: col.minWidth, flex: col.width ? undefined : 1 };
+    return col.width ? { width: `${w}px`, minWidth: col.minWidth } : { flex: `1 1 ${w}px`, minWidth: col.minWidth };
+  };
+  const startResize = (e: React.PointerEvent, index: number) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const left = columns[index];
+    const right = columns[index + 1];
+    // Every column as it is on screen: the first drag fixes them all, so later drags trade exact pixels
+    const cells = Array.from(headRef.current?.querySelectorAll<HTMLElement>('[data-col-key]') ?? []);
+    const base: Record<string, number> = Object.fromEntries(
+      cells.map((c) => [c.dataset.colKey ?? '', c.getBoundingClientRect().width])
+    );
+    const floor = (c: ColumnConfig<T>) => Math.max(px(c.minWidth) || 0, RESIZE_FLOOR_PX);
+    const lo = Math.min(0, floor(left) - (base[left.key] ?? 0));
+    const hi = Math.max(0, (base[right.key] ?? 0) - floor(right));
+    const handle = e.currentTarget as HTMLElement;
+    const startX = e.clientX;
+    const before = widths;
+    let latest = before;
+    let frame = 0;
+    const onMove = (ev: PointerEvent) => {
+      const d = Math.min(hi, Math.max(lo, ev.clientX - startX));
+      latest = {
+        ...Object.fromEntries(Object.entries(base).map(([k, v]) => [k, Math.round(v)])),
+        [left.key]: Math.round((base[left.key] ?? 0) + d),
+        [right.key]: Math.round((base[right.key] ?? 0) - d),
+      };
+      if (!frame) {
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          setWidths(latest);
+        });
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (frame) cancelAnimationFrame(frame);
+      delete handle.dataset.active;
+      document.body.style.removeProperty('cursor');
+      document.body.style.removeProperty('user-select');
+      setWidths(latest);
+      if (latest !== before) {
+        try {
+          window.localStorage.setItem(storageKey, JSON.stringify(latest));
+        } catch {
+          // Storage full or blocked: the widths still apply for this visit
+        }
+      }
+    };
+    handle.dataset.active = '';
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+  const resetWidths = () => {
+    setWidths({});
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // Nothing saved to remove
+    }
+  };
   const baseId = useId();
+  // The last row whose box was clicked: a shift-click selects from it to the clicked row.
+  const anchorIdRef = useRef<string | null>(null);
+  // Read from the click that toggled a checkbox (Radix hands onCheckedChange no event).
+  const shiftKeyRef = useRef(false);
+  const pointerDownRef = useRef<{ x: number; y: number } | null>(null);
   // Below desktop the table scrolls sideways; pin the ⋯ menu to the right edge so it stays in view.
   const stickyActions: React.CSSProperties = isBelowDesktop
     ? { position: 'sticky', right: 0, zIndex: 1, backgroundColor: 'inherit', boxShadow: '-1px 0 0 var(--olive-3)' }
     : {};
 
+  const orderedIds = data.map((item) => getItemId(item));
   const allSelected = data.length > 0 && data.every((item) => selectedIds.has(getItemId(item)));
   const someSelected = data.some((item) => selectedIds.has(getItemId(item))) && !allSelected;
 
   const handleSelectAll = () => {
+    anchorIdRef.current = null;
     if (allSelected) {
       onSelectionChange(new Set());
     } else {
-      onSelectionChange(new Set(data.map((item) => getItemId(item))));
+      onSelectionChange(new Set(orderedIds));
     }
   };
 
   const handleSelectItem = (id: string) => {
-    const next = new Set(selectedIds);
-    if (next.has(id)) {
-      next.delete(id);
-    } else {
-      next.add(id);
-    }
-    onSelectionChange(next);
+    onSelectionChange(nextSelection(selectedIds, orderedIds, anchorIdRef.current, id, shiftKeyRef.current));
+    anchorIdRef.current = id;
+    shiftKeyRef.current = false;
   };
+
+  // Capture phase: runs before the checkbox's own click handler calls onCheckedChange.
+  const selectionEvents = {
+    onClickCapture: (e: React.MouseEvent) => {
+      shiftKeyRef.current = e.shiftKey;
+    },
+    // A shift-click on a checkbox must not also select the page's text between the two rows.
+    onMouseDownCapture: (e: React.MouseEvent) => {
+      if (e.shiftKey && (e.target as HTMLElement).closest('[data-table-select]')) e.preventDefault();
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      // Only keys pressed inside the table: an open row menu is portalled out of it and closes on its own Escape.
+      if (e.key !== 'Escape' || selectedIds.size === 0) return;
+      if (!e.currentTarget.contains(e.target as Node)) return;
+      anchorIdRef.current = null;
+      onSelectionChange(new Set());
+    },
+  };
+
+  const rowClickEvents = (item: T) => ({
+    onPointerDown: (e: React.PointerEvent) => {
+      pointerDownRef.current = { x: e.clientX, y: e.clientY };
+    },
+    onClick: (e: React.MouseEvent) => {
+      const down = pointerDownRef.current;
+      pointerDownRef.current = null;
+      // A control inside the row (its menu, a link, a portalled menu item) does its own thing.
+      if ((e.target as HTMLElement).closest?.(ROW_CONTROLS) && e.target !== e.currentTarget) return;
+      const selection = typeof window === 'undefined' ? '' : window.getSelection()?.toString() ?? '';
+      if (isPlainRowClick(down, e, selection)) onRowClick?.(item);
+    },
+  });
 
   // Every load, first or refetch, shows the shimmer skeleton in place of the rows; no separate spinner.
   // A refetch keeps the rows on screen while something is selected: bulk actions must not act on rows nobody can see.
@@ -135,10 +270,13 @@ export function EntityDataTable<T>({
     overflowY: 'auto',
   };
 
+  const selectionStatus =
+    selectable && selectedIds.size > 0 ? t('table.selected', { count: selectedIds.size }) : '';
+
   if (isMobile) {
     const [titleColumn, ...detailColumns] = columns;
     return (
-      <Flex direction="column" data-testid="entity-data-table" style={{ flex: 1, overflow: 'hidden' }}>
+      <Flex direction="column" data-testid="entity-data-table" style={{ flex: 1, overflow: 'hidden' }} {...selectionEvents}>
         {selectable && (
         <Flex
           align="center"
@@ -164,9 +302,11 @@ export function EntityDataTable<T>({
         </Flex>
         )}
 
-        <Box className="no-scrollbar" style={bodyStyle}>
+        <Box className="no-scrollbar" style={bodyStyle} aria-busy={isLoading || undefined}>
           {showSkeleton ? (
-            <TableSkeleton rows={6} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
+            <Box aria-hidden>
+              <TableSkeleton rows={6} hasCheckbox={selectable} columns={[{ barWidth: 0.6 }]} hasRowActions={Boolean(renderRowActions)} />
+            </Box>
           ) : null}
           <Box role="list" aria-label={ariaLabel}>
             {rows.map((item, index) => {
@@ -180,7 +320,7 @@ export function EntityDataTable<T>({
                   tabIndex={0}
                   align="start"
                   gap="1"
-                  onClick={() => onRowClick?.(item)}
+                  {...rowClickEvents(item)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && e.target === e.currentTarget) onRowClick?.(item);
                   }}
@@ -195,6 +335,7 @@ export function EntityDataTable<T>({
                   {/* A label so the whole 44 px square toggles the small checkbox */}
                   {selectable ? (
                   <label
+                    data-table-select
                     onClick={(e) => e.stopPropagation()}
                     style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, flexShrink: 0, cursor: 'pointer' }}
                   >
@@ -239,6 +380,7 @@ export function EntityDataTable<T>({
             })}
           </Box>
         </Box>
+        <VisuallyHidden role="status">{selectionStatus}</VisuallyHidden>
       </Flex>
     );
   }
@@ -248,13 +390,29 @@ export function EntityDataTable<T>({
     <Flex
       direction="column"
       data-testid="entity-data-table"
-      className={isBelowDesktop ? undefined : 'no-scrollbar'}
+      // The slim table scrollbar shows where you are in a long list
+      data-table-scroll-area
       style={{ flex: 1, minHeight: 0, overflowX: 'auto', overflowY: 'auto' }}
+      onScroll={(e) => {
+        const stuck = e.currentTarget.scrollTop > 0;
+        if (stuck !== headStuck) setHeadStuck(stuck);
+      }}
+      {...selectionEvents}
     >
-    <Flex direction="column" style={{ flex: '1 0 auto', minWidth: isBelowDesktop ? tableMinWidth : undefined }}>
+    <Flex
+      direction="column"
+      role="table"
+      aria-label={ariaLabel}
+      aria-busy={isLoading || undefined}
+      style={{ flex: '1 0 auto', minWidth: isBelowDesktop ? tableMinWidth : undefined }}
+    >
       {/* Table Header */}
       <Flex
+        ref={headRef}
+        role="row"
         align="center"
+        className="table-head"
+        data-stuck={headStuck}
         style={{
           height: 40,
           borderBottom: '1px solid var(--olive-3)',
@@ -268,6 +426,7 @@ export function EntityDataTable<T>({
         {/* Checkbox column */}
         {selectable ? (
         <Flex
+          role="columnheader"
           align="center"
           style={{ width: CHECKBOX_COL_WIDTH, flexShrink: 0, paddingLeft: 'var(--space-3)', boxSizing: 'border-box' }}
           onClick={(e) => e.stopPropagation()}
@@ -277,34 +436,42 @@ export function EntityDataTable<T>({
             checked={allSelected ? true : someSelected ? 'indeterminate' : false}
             onCheckedChange={handleSelectAll}
             disabled={isLoading}
+            aria-label={t('table.selectAll')}
             style={{ cursor: 'pointer' }}
           />
         </Flex>
         ) : (
-          <Box style={{ width: 'var(--space-2)', flexShrink: 0 }} />
+          <Box aria-hidden style={{ width: 'var(--space-2)', flexShrink: 0 }} />
         )}
 
-        {/* Data columns */}
-        {columns.map((col) => (
-          <Flex
-            key={col.key}
-            align="center"
-            style={{
-              width: col.width,
-              minWidth: col.minWidth,
-              flex: col.width ? undefined : 1,
-              padding: CELL_PADDING,
-            }}
-          >
-            <Text size="1" style={{ color: 'var(--olive-11)' }}>
-              {col.label}
-            </Text>
-          </Flex>
+        {/* Data columns; every edge between two of them can be dragged */}
+        {columns.map((col, index) => (
+          <React.Fragment key={col.key}>
+            <Flex
+              role="columnheader"
+              data-col-key={col.key}
+              align="center"
+              style={{ ...columnSize(col), padding: CELL_PADDING }}
+            >
+              <Text size="1" style={{ color: 'var(--olive-11)' }}>
+                {col.label}
+              </Text>
+            </Flex>
+            {index < columns.length - 1 && (
+              <ColumnResizeHandle
+                label={t('table.resizeColumn', { column: col.label })}
+                onPointerDown={(e) => startResize(e, index)}
+                onReset={resetWidths}
+              />
+            )}
+          </React.Fragment>
         ))}
 
-        {/* Actions column header (empty) */}
+        {/* Actions column header: no visible label, named for screen readers */}
         {renderRowActions && (
-          <Box style={{ width: '80px', flexShrink: 0, alignSelf: 'stretch', ...stickyActions }} />
+          <Box role="columnheader" style={{ width: '80px', flexShrink: 0, alignSelf: 'stretch', ...stickyActions }}>
+            <VisuallyHidden>{t('table.actions')}</VisuallyHidden>
+          </Box>
         )}
       </Flex>
 
@@ -315,26 +482,32 @@ export function EntityDataTable<T>({
           flex: '1 0 auto',
         }}
       >
-        {/* Loading skeleton (first load and refetch) */}
+
+        {/* Loading skeleton (first load, nothing to show yet) */}
         {showSkeleton ? (
-          <TableSkeleton
-            rows={6}
-            checkboxWidth={CHECKBOX_COL_WIDTH}
-            cellPadding={CELL_PADDING}
-            columns={columns.map<TableSkeletonColumnShape>((col, i) => ({
-              width: col.width,
-              minWidth: col.minWidth,
-              barWidth: i === 0 ? 0.6 : 0.75,
-            }))}
-            hasRowActions={Boolean(renderRowActions)}
-          />
+          // Without checkboxes, the same inset the rows have
+          <Box aria-hidden style={{ paddingLeft: selectable ? undefined : 'var(--space-2)' }}>
+            <TableSkeleton
+              rows={6}
+              hasCheckbox={selectable}
+              checkboxWidth={CHECKBOX_COL_WIDTH}
+              cellPadding={CELL_PADDING}
+              columns={columns.map<TableSkeletonColumnShape>((col, i) => {
+                const { width, minWidth, flex } = columnSize(col);
+                return { width, minWidth, flex: flex === undefined ? undefined : String(flex), barWidth: i === 0 ? 0.6 : 0.75 };
+              })}
+              hasRowActions={Boolean(renderRowActions)}
+            />
+          </Box>
         ) : null}
 
-        {rows.map((item) => {
+        <Box role="rowgroup">
+        {rows.map((item, index) => {
           const id = getItemId(item);
           const isSelected = selectedIds.has(id);
           const isHovered = hoveredRowId === id;
           const isHighlighted = isRowHighlighted?.(item) === true;
+          const nameId = `${baseId}-name-${index}`;
 
           return (
             <Flex
@@ -348,8 +521,8 @@ export function EntityDataTable<T>({
               }}
               onMouseEnter={() => setHoveredRowId(id)}
               onMouseLeave={() => setHoveredRowId(null)}
-              onClick={() => onRowClick?.(item)}
-              className="entity-table-row"
+              {...rowClickEvents(item)}
+              className="entity-table-row table-row"
               style={{
                 height: '60px',
                 borderBottom: '1px solid var(--gray-a5)',
@@ -362,38 +535,40 @@ export function EntityDataTable<T>({
                       ? 'var(--olive-3)'
                       : 'var(--olive-1)',
                 boxShadow: isHighlighted ? 'inset 3px 0 0 var(--accent-9)' : undefined,
-                transition: 'background-color 120ms ease',
+                transition: 'background-color var(--motion-micro) var(--motion-ease)',
                 cursor: 'pointer',
-                userSelect: 'none',
               }}
             >
               {/* Checkbox cell */}
               {selectable ? (
               <Flex
+                role="cell"
+                data-table-select
                 align="center"
-                style={{ width: CHECKBOX_COL_WIDTH, flexShrink: 0, paddingLeft: 'var(--space-3)', boxSizing: 'border-box' }}
+                style={{ width: CHECKBOX_COL_WIDTH, flexShrink: 0, paddingLeft: 'var(--space-3)', boxSizing: 'border-box', alignSelf: 'stretch' }}
                 onClick={(e) => e.stopPropagation()}
               >
                 <Checkbox
                   size="2"
                   checked={isSelected}
                   onCheckedChange={() => handleSelectItem(id)}
+                  aria-labelledby={nameId}
                   style={{ cursor: 'pointer' }}
                 />
               </Flex>
               ) : (
-                <Box style={{ width: 'var(--space-2)', flexShrink: 0 }} />
+                <Box aria-hidden style={{ width: 'var(--space-2)', flexShrink: 0 }} />
               )}
 
               {/* Data cells */}
-              {columns.map((col) => (
+              {columns.map((col, colIndex) => (
                 <Flex
                   key={col.key}
+                  id={colIndex === 0 ? nameId : undefined}
+                  role="cell"
                   align="center"
                   style={{
-                    width: col.width,
-                    minWidth: col.minWidth,
-                    flex: col.width ? undefined : 1,
+                    ...columnSize(col),
                     padding: CELL_PADDING,
                     overflow: 'hidden',
                   }}
@@ -405,8 +580,10 @@ export function EntityDataTable<T>({
               {/* Actions cell */}
               {renderRowActions && (
                 <Flex
+                  role="cell"
                   align="center"
                   gap="1"
+                 
                   style={{ width: '80px', flexShrink: 0, alignSelf: 'stretch', padding: '0 var(--space-2)', ...stickyActions }}
                 >
                   {renderRowActions(item)}
@@ -415,8 +592,10 @@ export function EntityDataTable<T>({
             </Flex>
           );
         })}
+        </Box>
       </Box>
     </Flex>
+    <VisuallyHidden role="status">{selectionStatus}</VisuallyHidden>
     </Flex>
   );
 }

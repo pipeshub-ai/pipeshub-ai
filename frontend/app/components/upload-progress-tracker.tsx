@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Flex, Box, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { SegmentedTabs } from '@/app/components/ui/segmented-tabs';
 import { FileIcon } from '@/app/components/ui/file-icon';
 import { useUploadStore } from '@/lib/store/upload-store';
 import type { UploadItem, UploadSession } from '@/lib/store/upload-store';
@@ -510,45 +511,21 @@ export function UploadProgressTracker() {
 
         {/* Filter tabs — view all, only completed, or only failed. */}
         {bodyMounted && (
-          <Flex gap="1" style={{ paddingTop: 'var(--space-3)' }}>
-            {TRACKER_TABS.map((tab) => {
-              const isActive = activeTab === tab;
-              const isFailedTab = tab === 'failed';
-              return (
-                <Box
-                  key={tab}
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setActiveTab(tab)}
-                  style={{
-                    cursor: 'pointer',
-                    padding: '3px 10px',
-                    borderRadius: '999px',
-                    fontSize: '12px',
-                    fontWeight: 500,
-                    lineHeight: 1.5,
-                    whiteSpace: 'nowrap',
-                    transition: 'background-color 0.15s ease, color 0.15s ease',
-                    color: isActive
-                      ? 'var(--slate-1)'
-                      : isFailedTab
-                        ? 'var(--red-11)'
-                        : 'var(--slate-11)',
-                    backgroundColor: isActive
-                      ? isFailedTab
-                        ? 'var(--red-9)'
-                        : 'var(--slate-12)'
-                      : 'var(--olive-3)',
-                  }}
-                >
-                  {t(`uploadProgress.tab_${tab}`, {
-                    defaultValue: tab === 'all' ? 'All' : tab === 'completed' ? 'Completed' : 'Failed',
-                  })}{' '}
-                  ({tabCount(tab)})
-                </Box>
-              );
-            })}
-          </Flex>
+          <Box style={{ paddingTop: 'var(--space-3)' }}>
+            <SegmentedTabs<TrackerTab>
+              kind="tabs"
+              size="1"
+              fill
+              value={activeTab}
+              onValueChange={setActiveTab}
+              items={TRACKER_TABS.map((tab) => ({
+                value: tab,
+                label: `${t(`uploadProgress.tab_${tab}`, {
+                  defaultValue: tab === 'all' ? 'All' : tab === 'completed' ? 'Completed' : 'Failed',
+                })} (${tabCount(tab)})`,
+              }))}
+            />
+          </Box>
         )}
 
         {/* Content - stacked session cards */}

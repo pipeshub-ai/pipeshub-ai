@@ -123,7 +123,7 @@ const nameField = () => screen.getByPlaceholderText('e.g. Support bot') as HTMLI
 
 async function renderNewAgent() {
   renderInTheme(<AgentBuilder agentKey={null} />);
-  await screen.findByRole('group', { name: 'Sub-agent models' });
+  await waitFor(() => section());
   fireEvent.change(nameField(), { target: { value: 'Sales helper' } });
 }
 
@@ -135,7 +135,12 @@ async function renderExistingAgent(roleModels?: RoleModels) {
   return agent;
 }
 
-const section = () => within(screen.getByRole('group', { name: 'Sub-agent models' }));
+/** The card's Sub-agent models section starts closed: opens it, then looks inside. */
+const section = () => {
+  const toggle = screen.queryByRole('button', { name: /Sub-agent models/, expanded: false });
+  if (toggle) fireEvent.click(toggle);
+  return within(screen.getByRole('group', { name: 'Sub-agent models' }));
+};
 const rows = () => section().queryAllByTestId('sub-agent-model-row');
 
 async function modelSelect(role: string) {

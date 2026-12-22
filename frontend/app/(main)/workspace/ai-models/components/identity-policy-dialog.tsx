@@ -205,7 +205,7 @@ export function IdentityPolicyDialog({ open, onClose }: IdentityPolicyDialogProp
           {error ? <Text size="2" style={{ color: 'var(--red-11)' }}>{error}</Text> : null}
 
           <Flex justify="end" gap="2">
-            <Button type="button" variant="soft" color="gray" onClick={onClose}>
+            <Button type="button" variant="outline" color="gray" onClick={onClose}>
               {t('workspace.aiModels.cancel')}
             </Button>
             <Button

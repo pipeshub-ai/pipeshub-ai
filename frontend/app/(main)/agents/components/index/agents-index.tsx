@@ -254,8 +254,8 @@ export function AgentsIndex() {
         <Flex align="center" gap="2" style={{ minWidth: 0 }}>
           <SidebarExpandButton placement="inline" />
           <MaterialIcon name="smart_toy" size={16} color="var(--text-secondary)" />
-          <Text size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
-            {t('agents.pageTitle')}
+          <Text asChild size="2" weight="medium" style={{ color: 'var(--text-primary)', whiteSpace: 'nowrap' }}>
+            <h1>{t('agents.pageTitle')}</h1>
           </Text>
         </Flex>
         {/* Find, then the page's primary furthest right: the Collections header's order. */}
@@ -294,6 +294,7 @@ export function AgentsIndex() {
               size="2"
               color="gray"
               className="ghost-box touch-hit"
+              style={isMobile ? undefined : { width: FIND_BUTTON.height, height: FIND_BUTTON.height }}
               onClick={() => setImportOpen(true)}
               aria-label={t('agentTransfer.import.button')}
               title={t('agentTransfer.import.button')}
@@ -302,7 +303,7 @@ export function AgentsIndex() {
             </IconButton>
           )}
           {canCreateAgent && (
-            <Button data-tour="new-agent" size="1" variant="solid" className="touch-hit" onClick={() => router.push('/agents/new')}>
+            <Button data-tour="new-agent" size="1" variant="solid" className="touch-hit" style={{ height: FIND_BUTTON.height }} onClick={() => router.push('/agents/new')}>
               <MaterialIcon name="add" size={16} />
               {t('chat.newAgent')}
             </Button>

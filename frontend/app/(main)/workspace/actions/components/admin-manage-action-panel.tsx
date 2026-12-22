@@ -20,7 +20,6 @@ import {
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FootNote } from '@/app/components/ui/foot-note';
 import { ShowStoredValuesButton } from '@/app/components/ui/show-stored-values-button';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { useRevealScope, useSecretRevealAvailable } from '@/lib/hooks/use-secret-reveal-available';
 import { SERVICE_SECRET_PLACEHOLDER } from '@/lib/constants/config-secret-placeholder';
 import {
@@ -49,6 +48,9 @@ import {
   WORKSPACE_DRAWER_POPPER_Z_INDEX,
 } from '@/app/(main)/workspace/components/workspace-right-panel';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import { ShimmerBar } from '@/app/components/data-display/page-skeletons';
+import { Status } from '@/app/(main)/workspace/components/settings-skeletons';
+import { CredentialFieldsSkeleton } from '@/app/(main)/workspace/connectors/components/setup-form-skeletons';
 
 /** Pick the OAuth app row for this instance when id is missing or stale. */
 function resolveLinkedOauthConfig(
@@ -760,9 +762,9 @@ export function AdminManageActionPanel({
 
           <FormField label={t('workspace.actions.manage.oauthAppHeading')}>
             {oauthConfigsLoading ? (
-              <Text size="2" color="gray">
-                {t('workspace.actions.manage.loadingOauthApps', 'Loading OAuth apps…')}
-              </Text>
+              <Status label={t('workspace.actions.manage.loadingOauthApps', 'Loading OAuth apps…')}>
+                <ShimmerBar height={32} radius="var(--radius-2)" />
+              </Status>
             ) : oauthConfigs.length === 0 ? (
               <Text size="2" color="gray">
                 {t('workspace.actions.manage.noOauthApps', 'No OAuth apps configured')}
@@ -818,8 +820,8 @@ export function AdminManageActionPanel({
       {oauth ? (
         <>
           {credentialsSectionLoading ? (
-            <Flex align="center" justify="center" mt="1" style={{ width: '100%', minHeight: 120 }}>
-              <LottieLoader variant="loader" size={40} showLabel label={t('agentBuilder.loadingSchema')} />
+            <Flex direction="column" mt="1">
+              <CredentialFieldsSkeleton label={t('agentBuilder.loadingSchema')} />
             </Flex>
           ) : oauthFields.length > 0 ? (
             <Flex direction="column" gap="3" mt="1">
@@ -856,8 +858,8 @@ export function AdminManageActionPanel({
           )}
         </>
       ) : credentialsSectionLoading ? (
-        <Flex align="center" justify="center" mt="1" style={{ width: '100%', minHeight: 120 }}>
-          <LottieLoader variant="loader" size={40} showLabel label={t('agentBuilder.loadingSchema')} />
+        <Flex direction="column" mt="1">
+          <CredentialFieldsSkeleton heading label={t('agentBuilder.loadingSchema')} />
         </Flex>
       ) : nonOauthConfigureFields.length > 0 ? (
         <Flex direction="column" gap="3" mt="1">
@@ -1001,7 +1003,7 @@ export function AdminManageActionPanel({
       ) : null}
 
       <Flex justify="end" gap="2" pt="2" style={{ borderTop: '1px solid var(--gray-a4)' }}>
-        <Button type="button" variant="soft" color="gray" onClick={onClose}>
+        <Button type="button" variant="outline" color="gray" onClick={onClose}>
           {t('action.cancel')}
         </Button>
         {oauth ? (
@@ -1041,7 +1043,7 @@ export function AdminManageActionPanel({
             </AlertDialog.Description>
             <Flex gap="3" justify="end" mt="4">
               <AlertDialog.Cancel>
-                <Button variant="soft" color="gray">
+                <Button variant="outline" color="gray">
                   {t('action.cancel')}
                 </Button>
               </AlertDialog.Cancel>

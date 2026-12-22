@@ -658,10 +658,13 @@
     "bulkDeleteTitle_other": "항목 {{count}}개를 삭제할까요?",
     "bulkDeleteBody": "이 작업은 되돌릴 수 없습니다. 선택한 모든 항목이 영구적으로 삭제됩니다.",
     "bulkDeleteConfirm_other": "항목 {{count}}개 삭제",
-    "replaceFileSupports": "지원 형식: {{fileType}}만",
+    "replaceFileLimits": ".{{extension}} 파일만, 최대 {{maxMb}} MB",
+    "currentFile": "현재 파일",
+    "newFile": "새 파일",
     "folderDetails": "폴더 세부 정보"
   },
   "table": {
+    "clearSelection": "선택 해제",
     "fileName": "파일 이름",
     "resizeColumn": "{{column}} 열 크기 조정",
     "name": "이름",
@@ -1063,7 +1066,8 @@
     "askAboutPaste": "붙여넣은 내용에 대해 물어보세요...",
     "hints": {
       "sources": "@를 입력해 컬렉션이나 앱을 검색하세요",
-      "commands": "/를 입력해 명령을 확인하세요"
+      "commands": "/를 입력해 명령을 확인하세요",
+      "sourcesAndCommands": "@를 입력해 컬렉션이나 앱을 검색하거나, /를 입력해 명령을 확인하세요"
     },
     "sendMessage": "메시지 보내기",
     "quick": "빠른 모드",
@@ -5190,7 +5194,7 @@
           "label": "확인 필요 ({{count}})",
           "none": "확인할 항목이 없습니다.",
           "warning": "{{container}}의 항목 {{items}}개가 숨겨져 있습니다. 동기화 계정이 이 컨테이너의 권한을 읽을 수 없습니다.",
-          "fix": "해결: {{vendor}}에서 동기화 계정에 {{permission}} 권한을 부여한 다음 '지금 권한 동기화'를 선택하세요.",
+          "fix": "해결: {{vendor}}에서 동기화 계정에 {{permission}} 권한을 부여한 다음 'Sync now'를 선택하세요.",
           "showAll": "{{count}}개 더 보기",
           "warningNoContainer": "동기화 계정이 권한을 읽을 수 없어 일부 항목이 숨겨져 있습니다.",
           "rebuild": "이 커넥터의 권한 인덱스를 완전히 다시 만들어야 합니다. 그때까지 검색은 각 결과를 확인하므로 이 때문에 숨겨지는 것은 없습니다.",
@@ -5830,6 +5834,7 @@
         "createTitle": "새 스킬",
         "reviewTitle": "후보 검토 및 편집",
         "bodyHint": "에이전트가 이 스킬을 사용할 때 따를 지침을 작성하세요. 마크다운 제목, 목록, 코드 블록을 사용할 수 있습니다.",
+        "metadataHint": "이 탭의 모든 필드는 선택 사항입니다.",
         "bodySourceMode": "마크다운 원본으로 표시됨: 이 텍스트에는 편집기가 바꿀 수 있는 서식(표, 이미지, 작업 목록, HTML 등)이 있습니다. 작성한 그대로 저장됩니다.",
         "uploading": "업로드 중 {{percent}}%",
         "creating": "만드는 중…",
@@ -6596,26 +6601,18 @@
         "connectors": "커넥터",
         "toolsets": "액션"
       },
-      "typeSelector": {
-        "connectorLabel": "커넥터 유형",
-        "toolsetLabel": "액션 유형",
-        "loading": "불러오는 중…"
-      },
       "scope": {
         "team": "팀",
         "personal": "개인"
       },
       "loading": "불러오는 중…",
       "search": {
-        "placeholder": "앱 검색…"
+        "placeholder": "앱 또는 서비스 검색…"
       },
       "empty": {
-        "title": "{{typeLabel}}에 대한 OAuth 앱이 없습니다",
-        "connectorDescription": "이 유형의 커넥터가 사용자의 자격 증명으로 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "connectorDescriptionPersonal": "이 커넥터 유형이 사용자를 대신하여 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "toolsetDescription": "이 유형의 액션이 사용자의 자격 증명으로 인증할 수 있도록 OAuth 앱을 추가하세요.",
-        "noSearchResults": "검색과 일치하는 OAuth 앱이 없습니다.",
-        "addButton": "OAuth 앱 추가"
+        "title": "아직 OAuth 앱이 없습니다",
+        "description": "앱을 추가하면 커넥터와 액션이 사용자의 자격 증명으로 로그인할 수 있습니다.",
+        "noSearchResults": "검색과 일치하는 OAuth 앱이 없습니다."
       },
       "form": {
         "titleCreate": "{{typeName}}용 OAuth 앱 추가",
@@ -6644,8 +6641,8 @@
       "card": {
         "default": "기본",
         "locked": "잠김",
-        "edit": "편집",
-        "delete": "삭제"
+        "inheritedStatus": "읽기 전용",
+        "managedByParent": "플랫폼 관리자가 설정했으며 관리자만 변경할 수 있습니다."
       },
       "delete": {
         "title": "\"{{name}}\"을(를) 삭제하시겠습니까?",
@@ -6658,10 +6655,21 @@
         "successMessage": "OAuth 앱 \"{{name}}\"이(가) 삭제되었습니다."
       },
       "errors": {
+        "load": "OAuth 앱을 불러오지 못했습니다.",
         "loadTypes": "사용 가능한 OAuth 앱 유형을 불러오지 못했습니다.",
-        "loadConnectors": "커넥터 OAuth 앱을 불러오지 못했습니다.",
-        "loadToolsets": "액션 OAuth 앱을 불러오지 못했습니다.",
         "deleteGeneric": "OAuth 앱을 삭제하지 못했습니다."
+      },
+      "usedFor": "용도",
+      "kind": {
+        "connector": "커넥터",
+        "action": "액션"
+      },
+      "appCount_one": "앱 {{count}}개",
+      "appCount_other": "앱 {{count}}개",
+      "picker": {
+        "description": "이 앱이 로그인할 서비스를 선택하세요.",
+        "search": "서비스 검색…",
+        "none": "검색과 일치하는 서비스가 없습니다."
       }
     },
     "serviceAccounts": {
@@ -7163,7 +7171,7 @@
     "remove": "제거",
     "palette": "팔레트",
     "addToCanvas": "캔버스에 추가",
-    "paletteDragHint": "블록을 캔버스로 드래그하세요",
+    "paletteDragHint": "블록을 캔버스로 드래그하거나, 블록에 포인터를 올리고 +를 클릭하세요",
     "paletteTapHint": "+를 탭하여 캔버스에 블록을 추가하세요",
     "loadingAgent": "에이전트 불러오는 중…",
     "agentLoadFailedTitle": "이 에이전트를 불러올 수 없습니다",
@@ -7240,6 +7248,7 @@
     "dropOnlyOneToolGroup": "{{type}} 도구 그룹은 하나만 허용됩니다. 기존 노드를 먼저 제거하세요.",
     "dropDuplicateConnector": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "dropDuplicateKB": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
+    "dropDuplicateModel": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "dropDuplicateSkill": "{{name}}은(는) 이미 이 에이전트에 추가되어 있습니다",
     "coreNodeTitle": "에이전트",
     "coreNodeBadge": "코어",
@@ -9128,7 +9137,6 @@
         "noSyscallFilter": "코딩 엔진이 gVisor 자체의 시스템 호출 필터 없이 실행됩니다 — 방어 계층이 하나 부족합니다.",
         "syscallFilterGuide": "켜는 방법"
       },
-      "orgDescription": "사용자가 다른 엔진을 선택하지 않았을 때 에이전트 모드 채팅이 코드와 파일 작업을 넘기는 엔진입니다.",
       "setup": {
         "title": "엔진 설정",
         "count": "{{total}}개 중 {{ok}}개 준비됨",

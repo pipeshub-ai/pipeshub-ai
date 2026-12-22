@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Flex } from '@radix-ui/themes';
 import { useAuthStore } from '@/config';
-import { LottieLoader } from './lottie-loader';
+import { LoaderMark } from './loader-mark';
 import { getOrgExists } from '@/lib/api/org-exists-public';
 
 export function LoadingScreen() {
@@ -15,7 +15,7 @@ export function LoadingScreen() {
       className="viewport-height"
       style={{ width: '100%', backgroundColor: 'var(--olive-1)' }}
     >
-      <LottieLoader variant="loader" size={64} />
+      <LoaderMark size={64} />
     </Flex>
   );
 }

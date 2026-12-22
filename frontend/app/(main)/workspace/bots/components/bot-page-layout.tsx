@@ -1,9 +1,8 @@
 'use client';
 
 import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
-import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { Flex, Grid, Heading, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { WorkspaceHeaderIconButton } from '../../components';
 import type { SlackBotConfig, AgentOption } from '../types';
@@ -138,36 +137,11 @@ export function BotPageLayout({
 
 function CreateBotButton({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 'var(--space-6)',
-        padding: '0 12px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-10)' : 'var(--accent-9)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
-    >
-      <MaterialIcon name="add" size={16} color="white" />
-      <span style={{ fontSize: 14, fontWeight: 500, color: 'white' }}>
-        {t('workspace.bots.createBot')}
-      </span>
-    </button>
+    <Button type="button" size="2" className="touch-hit" onClick={onClick}>
+      <MaterialIcon name="add" size={16} color="currentColor" />
+      {t('workspace.bots.createBot')}
+    </Button>
   );
 }
 

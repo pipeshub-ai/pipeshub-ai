@@ -14,6 +14,7 @@ import {
   dragPaletteItemToCanvas,
   installBrowserShims,
   knowledgeBase,
+  openPaletteSections,
   model,
   publishEdits,
   renderInTheme,
@@ -121,6 +122,7 @@ function lastSavedPayload(fn: ReturnType<typeof vi.fn>): AgentFormPayload {
 async function renderNewAgent() {
   renderInTheme(<AgentBuilder agentKey={null} />);
   await screen.findByText('Agent', { selector: 'span' });
+  openPaletteSections();
 }
 
 async function renderExistingAgent(overrides: Parameters<typeof agentDetail>[0] = {}) {
@@ -128,6 +130,7 @@ async function renderExistingAgent(overrides: Parameters<typeof agentDetail>[0] 
   agentsApi.getAgent.mockResolvedValue({ agent });
   renderInTheme(<AgentBuilder agentKey={agent._key} />);
   await waitFor(() => expect(nameField()).toHaveProperty('value', agent.name));
+  openPaletteSections();
   return agent;
 }
 
@@ -217,13 +220,6 @@ async function openAgentMenu() {
   return screen.findByRole('menuitem', { name: /delete agent/i });
 }
 
-/** A palette section's header is one button named by its title, saying whether it is open (QAFINAL-FU-AXE). */
-function openSection(title: string) {
-  const header = screen.getByRole('button', { name: title, expanded: false });
-  fireEvent.click(header);
-  expect(header.getAttribute('aria-expanded')).toBe('true');
-}
-
 async function editAgentPrompts(fields: { instructions?: string; systemPrompt?: string }) {
   fireEvent.click(canvas().getByRole('button', { name: 'Edit prompts' }));
   const dialog = await screen.findByRole('dialog', { name: 'Configure agent prompts' });
@@ -262,7 +258,6 @@ describe('building a new agent', () => {
 
     fireEvent.change(nameField(), { target: { value: '  Sales helper  ' } });
     await editAgentPrompts({ instructions: 'Answer from the sales playbook first.' });
-    openSection('AI models');
     dragPaletteItemToCanvas('GPT-4o');
     dragPaletteItemToCanvas('Sales playbook');
     dragPaletteItemToCanvas('Team Jira');
@@ -366,6 +361,7 @@ describe('building a new agent', () => {
     expect(document.querySelectorAll('.react-flow__node')).toHaveLength(0);
 
     await act(async () => finishLoading([model()]));
+    openPaletteSections();
     expect(await screen.findByText('Sales playbook')).toBeTruthy();
     await waitFor(() => expect(canvasNode('Chat input')).toBeTruthy());
   });
@@ -387,11 +383,17 @@ describe('building a new agent', () => {
   });
 });
 
+/** The service-agent action lives in the header's … menu: opens it and returns the item. */
+async function serviceAgentItem(name: RegExp | string) {
+  fireEvent.keyDown(screen.getByRole('button', { name: 'Agent menu' }), { key: 'Enter' });
+  return screen.findByRole('menuitem', { name });
+}
+
 describe('service agents', () => {
   it('asks for a name before creating a service agent', async () => {
     await renderNewAgent();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create as service agent' }));
+    fireEvent.click(await serviceAgentItem('Create as service agent'));
 
     expect(toastMessages()).toContain(
       'Enter a name to continue. — Please enter an agent name before enabling service agent mode.',
@@ -404,7 +406,7 @@ describe('service agents', () => {
     fireEvent.change(nameField(), { target: { value: 'Ops bot' } });
     dragPaletteItemToCanvas('Team Jira');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create as service agent' }));
+    fireEvent.click(await serviceAgentItem('Create as service agent'));
 
     await waitFor(() => expect(toastMessages()[0]).toMatch(/^Remove toolset nodes from the canvas first — /));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -414,7 +416,7 @@ describe('service agents', () => {
     await renderNewAgent();
     fireEvent.change(nameField(), { target: { value: 'Ops bot' } });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Create as service agent' }));
+    fireEvent.click(await serviceAgentItem('Create as service agent'));
     const dialog = await screen.findByRole('dialog', { name: /create service agent/i });
     const confirm = within(dialog).getByRole('button', { name: 'Create service agent' });
     expect(confirm).toHaveProperty('disabled', true);
@@ -440,8 +442,8 @@ describe('service agents', () => {
     permissions.denied.add('accessServiceAgent');
     await renderNewAgent();
 
-    const button = screen.getByRole('button', { name: /create as service agent/i });
-    expect(button).toHaveProperty('disabled', true);
+    const button = await serviceAgentItem(/create as service agent/i);
+    expect(button.getAttribute('aria-disabled')).toBe('true');
     expect(within(button).getByText('Locked')).toBeTruthy();
   });
 
@@ -616,19 +618,35 @@ describe('editing an agent', () => {
 
 
   it('asks before leaving with unsaved changes', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm');
     await renderExistingAgent();
     fireEvent.change(nameField(), { target: { value: 'Half-finished rename' } });
 
-    confirmSpy.mockReturnValueOnce(false);
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
-    expect(confirmSpy).toHaveBeenCalledWith('You have unsaved changes. Are you sure you want to leave?');
+    const ask = await screen.findByRole('alertdialog', { name: 'Discard changes?' });
+    expect(within(ask).getByText('You have unsaved changes. Are you sure you want to leave?')).toBeTruthy();
+    fireEvent.click(within(ask).getByRole('button', { name: 'Continue editing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(router.push).not.toHaveBeenCalled();
 
-    confirmSpy.mockReturnValueOnce(true);
     fireEvent.click(screen.getByRole('button', { name: 'Go back' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard' }));
     expect(router.push).toHaveBeenCalledWith('/agents/');
-    confirmSpy.mockRestore();
+  });
+
+  it('asks on the browser back button too, and steps past its own guard entry only on Discard', async () => {
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    await renderExistingAgent();
+    fireEvent.change(nameField(), { target: { value: 'Half-finished rename' } });
+
+    fireEvent.popState(window);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Continue editing' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(go).not.toHaveBeenCalled();
+
+    fireEvent.popState(window);
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Discard' }));
+    expect(go).toHaveBeenCalledWith(-2);
+    go.mockRestore();
   });
 
   it('blocks saving while deprecated tools remain, and removes them on request', async () => {
@@ -749,6 +767,7 @@ describe('sharing and permissions', () => {
     });
     expect(await screen.findByRole('menuitem', { name: /export configuration/i })).toBeTruthy();
     expect(screen.queryByRole('menuitem', { name: /delete agent/i })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /service agent/i })).toBeNull();
     await act(async () => {
       fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     });

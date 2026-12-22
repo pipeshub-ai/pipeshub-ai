@@ -156,12 +156,7 @@ export default function OtpSignInFlow({
             size="3"
             loading={otpVerifyLoading}
             loadingLabel={t('auth.common.signingIn')}
-            style={{
-              width: '100%',
-              backgroundColor: 'var(--accent-9)',
-              color: 'white',
-              fontWeight: 500,
-            }}
+            style={{ width: '100%', fontWeight: 500 }}
           >
             {t('auth.common.signIn')}
           </LoadingButton>

@@ -1985,7 +1985,7 @@ describe('Knowledge base page — selecting several items', () => {
     await selectSpecAndNotes();
 
     const bar = screen.getByText('2 selected').parentElement!;
-    fireEvent.click(within(bar).getByRole('checkbox'));
+    fireEvent.click(within(bar).getByRole('button', { name: 'Clear selection' }));
 
     await waitFor(() => expect(screen.queryByText('2 selected')).toBeNull());
   });

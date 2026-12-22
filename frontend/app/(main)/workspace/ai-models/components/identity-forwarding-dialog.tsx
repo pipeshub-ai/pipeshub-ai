@@ -260,7 +260,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
               {t('workspace.aiModels.identity.preview')}
             </Button>
             <Flex gap="2">
-              <Button type="button" variant="soft" color="gray" onClick={onClose}>
+              <Button type="button" variant="outline" color="gray" onClick={onClose}>
                 {t('workspace.aiModels.cancel')}
               </Button>
               <Button type="button" disabled={saving} onClick={() => void save()}>

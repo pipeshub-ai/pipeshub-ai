@@ -5,6 +5,7 @@ import { Badge, Box, Button, Flex, Popover, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { useActiveOptionInView } from '@/lib/hooks/use-active-option-in-view';
 import { argumentHint, type RenderResult } from '@/lib/commands/render';
 import type { CommandGroup, CommandOwner, CommandProvenance, ComposerCommandState, MenuEntry } from '@/chat/commands';
@@ -228,8 +229,6 @@ export function SlashCommandMenu({
                 color="gray"
                 style={{
                   padding: 'var(--space-2) var(--space-2) var(--space-1)',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
                   display: 'flex',
                   alignItems: 'center',
                   gap: 'var(--space-1)',
@@ -472,26 +471,28 @@ export function CommandArgsBar({ state }: { state: Extract<ComposerCommandState,
           </Text>
         ) : null}
       </Box>
-      {showPreview && preview?.ok ? (
-        <Box
-          id="slash-command-preview"
-          data-testid="slash-command-preview"
-          style={{
-            padding: 'var(--space-2)',
-            borderRadius: 'var(--radius-2)',
-            backgroundColor: 'var(--slate-2)',
-            border: '1px solid var(--slate-a4)',
-            maxHeight: 200,
-            overflowY: 'auto',
-          }}
-        >
-          <Text size="1" color="gray" as="p" style={{ marginBottom: 'var(--space-1)' }}>
-            {t('slashCommands.previewNote')}
-          </Text>
-          <Text size="2" as="p" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-            {preview.text}
-          </Text>
-        </Box>
+      {preview?.ok ? (
+        <Fold open={showPreview}>
+          <Box
+            id="slash-command-preview"
+            data-testid="slash-command-preview"
+            style={{
+              padding: 'var(--space-2)',
+              borderRadius: 'var(--radius-2)',
+              backgroundColor: 'var(--slate-2)',
+              border: '1px solid var(--slate-a4)',
+              maxHeight: 200,
+              overflowY: 'auto',
+            }}
+          >
+            <Text size="1" color="gray" as="p" style={{ marginBottom: 'var(--space-1)' }}>
+              {t('slashCommands.previewNote')}
+            </Text>
+            <Text size="2" as="p" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+              {preview.text}
+            </Text>
+          </Box>
+        </Fold>
       ) : null}
     </Flex>
   );

@@ -685,10 +685,13 @@
     "bulkDeleteConfirm_few": "Smazat {{count}} položky",
     "bulkDeleteConfirm_many": "Smazat {{count}} položky",
     "bulkDeleteConfirm_other": "Smazat {{count}} položek",
-    "replaceFileSupports": "Podporováno: pouze {{fileType}}",
+    "replaceFileLimits": "Pouze soubory .{{extension}}, max. {{maxMb}} MB",
+    "currentFile": "Aktuální soubor",
+    "newFile": "Nový soubor",
     "folderDetails": "Podrobnosti složky"
   },
   "table": {
+    "clearSelection": "Zrušit výběr",
     "fileName": "Název souboru",
     "resizeColumn": "Změnit šířku sloupce {{column}}",
     "name": "Název",
@@ -1101,7 +1104,8 @@
     "askAboutPaste": "Zeptejte se na vložený obsah...",
     "hints": {
       "sources": "Napište @ a prohledejte kolekci nebo aplikaci",
-      "commands": "Napište / a zobrazte příkazy"
+      "commands": "Napište / a zobrazte příkazy",
+      "sourcesAndCommands": "Napište @ a prohledejte kolekci nebo aplikaci, nebo / a zobrazte příkazy"
     },
     "quick": "Rychlý",
     "listening": "Poslouchám...",
@@ -5362,7 +5366,7 @@
           "label": "Vyžaduje pozornost ({{count}})",
           "none": "Nic nevyžaduje pozornost.",
           "warning": "Položek skrytých v {{container}}: {{items}}. Synchronizační účet nemůže číst oprávnění tohoto kontejneru.",
-          "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Synchronizovat oprávnění nyní.",
+          "fix": "Řešení: udělte synchronizačnímu účtu v {{vendor}} oprávnění {{permission}} a poté zvolte Sync now.",
           "showAll": "Zobrazit dalších {{count}}",
           "warningNoContainer": "Některé položky jsou skryté, protože synchronizační účet nemůže přečíst jejich oprávnění.",
           "rebuild": "Index oprávnění tohoto konektoru je nutné zcela znovu vytvořit. Do té doby vyhledávání kontroluje každý výsledek, takže kvůli tomu nic není skryto.",
@@ -6036,6 +6040,7 @@
         "createTitle": "Nová dovednost",
         "reviewTitle": "Posoudit a upravit kandidáta",
         "bodyHint": "Napište pokyny, kterými se bude agent při používání této dovednosti řídit. Používejte nadpisy, seznamy a bloky kódu v Markdownu.",
+        "metadataHint": "Všechna pole na této kartě jsou nepovinná.",
         "bodySourceMode": "Zobrazeno jako zdrojový Markdown: text obsahuje formátování, které by editor změnil (např. tabulku, obrázek, seznam úkolů nebo HTML). Uloží se přesně tak, jak je napsán.",
         "uploading": "Nahrávání {{percent}} %",
         "creating": "Vytváření…",
@@ -6799,26 +6804,18 @@
         "connectors": "Konektory",
         "toolsets": "Akce"
       },
-      "typeSelector": {
-        "connectorLabel": "Typ konektoru",
-        "toolsetLabel": "Typ akce",
-        "loading": "Načítání…"
-      },
       "scope": {
         "team": "Tým",
         "personal": "Osobní"
       },
       "loading": "Načítání…",
       "search": {
-        "placeholder": "Hledat aplikace…"
+        "placeholder": "Hledat aplikace nebo služby…"
       },
       "empty": {
-        "title": "Žádné OAuth aplikace pro {{typeLabel}}",
-        "connectorDescription": "Přidejte OAuth aplikaci, aby se konektory tohoto typu mohly ověřovat pomocí vašich přihlašovacích údajů.",
-        "connectorDescriptionPersonal": "Přidejte OAuth aplikaci, aby se tento typ konektoru mohl ověřovat vaším jménem.",
-        "toolsetDescription": "Přidejte OAuth aplikaci, aby se akce tohoto typu mohly ověřovat pomocí vašich přihlašovacích údajů.",
-        "noSearchResults": "Vašemu hledání neodpovídají žádné OAuth aplikace.",
-        "addButton": "Přidat OAuth aplikaci"
+        "title": "Zatím žádné OAuth aplikace",
+        "description": "Přidejte ji, aby se konektory a akce mohly přihlašovat vašimi vlastními údaji.",
+        "noSearchResults": "Vašemu hledání neodpovídají žádné OAuth aplikace."
       },
       "form": {
         "titleCreate": "Přidat OAuth aplikaci pro {{typeName}}",
@@ -6847,8 +6844,8 @@
       "card": {
         "default": "Výchozí",
         "locked": "Uzamčeno",
-        "edit": "Upravit",
-        "delete": "Smazat"
+        "inheritedStatus": "Pouze pro čtení",
+        "managedByParent": "Nastavil ji správce platformy. Změnit ji může jen on."
       },
       "delete": {
         "title": "Smazat \"{{name}}\"?",
@@ -6861,10 +6858,23 @@
         "successMessage": "OAuth aplikace \"{{name}}\" byla smazána."
       },
       "errors": {
+        "load": "OAuth aplikace se nepodařilo načíst.",
         "loadTypes": "Dostupné typy OAuth aplikací se nepodařilo načíst.",
-        "loadConnectors": "OAuth aplikace konektorů se nepodařilo načíst.",
-        "loadToolsets": "OAuth aplikace akcí se nepodařilo načíst.",
         "deleteGeneric": "OAuth aplikaci se nepodařilo smazat."
+      },
+      "usedFor": "Použití",
+      "kind": {
+        "connector": "Konektor",
+        "action": "Akce"
+      },
+      "appCount_one": "{{count}} aplikace",
+      "appCount_few": "{{count}} aplikace",
+      "appCount_many": "{{count}} aplikace",
+      "appCount_other": "{{count}} aplikací",
+      "picker": {
+        "description": "Vyberte službu, ke které se tato aplikace přihlašuje.",
+        "search": "Hledat služby…",
+        "none": "Vašemu hledání neodpovídají žádné služby."
       }
     },
     "serviceAccounts": {
@@ -7387,7 +7397,7 @@
     "remove": "Odebrat",
     "palette": "Paleta",
     "addToCanvas": "Přidat na plátno",
-    "paletteDragHint": "Přetáhněte bloky na plátno",
+    "paletteDragHint": "Přetáhněte blok na plátno, nebo na něj najeďte a klikněte na +",
     "paletteTapHint": "Klepnutím na + přidáte blok na plátno",
     "loadingAgent": "Načítání agenta…",
     "agentLoadFailedTitle": "Tohoto agenta se nepodařilo načíst",
@@ -7464,6 +7474,7 @@
     "dropOnlyOneToolGroup": "Je povolena pouze jedna skupina nástrojů {{type}}. Nejprve odeberte stávající uzel.",
     "dropDuplicateConnector": "{{name}} je již k tomuto agentovi přidáno",
     "dropDuplicateKB": "{{name}} je již k tomuto agentovi přidáno",
+    "dropDuplicateModel": "{{name}} je již k tomuto agentovi přidáno",
     "dropDuplicateSkill": "{{name}} je již k tomuto agentovi přidáno",
     "coreNodeTitle": "Agent",
     "coreNodeBadge": "Jádro",
@@ -9398,7 +9409,6 @@
         "noSyscallFilter": "Programovací enginy běží v gVisoru bez jeho vlastního filtru systémových volání — o jednu vrstvu ochrany méně.",
         "syscallFilterGuide": "jak ho zapnout"
       },
-      "orgDescription": "Engine, kterému chaty v režimu Agent předávají práci s kódem a soubory, pokud si člověk nevybral jiný.",
       "setup": {
         "title": "Nastavení enginů",
         "count": "{{ok}} z {{total}} připraveno",

@@ -43,6 +43,7 @@ import {
   redirectUriProblemMessage,
 } from '../redirect-uri-validation';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
+import { AnimatedTabsList } from '@/app/components/ui/animated-tabs-list';
 
 // ========================================
 // Constants
@@ -805,7 +806,7 @@ export function CreateOAuthApplicationPanel({
             setActiveTab(v as CreateTab);
           }}
         >
-          <Tabs.List
+          <AnimatedTabsList
             style={{
               borderBottom: '1px solid var(--olive-3)',
               marginBottom: 'var(--space-3)',
@@ -820,7 +821,7 @@ export function CreateOAuthApplicationPanel({
             <Tabs.Trigger value="granular">
               {t('workspace.oauth2.create.tabGranular')}
             </Tabs.Trigger>
-          </Tabs.List>
+          </AnimatedTabsList>
 
           <Tabs.Content value="general">
             <Flex direction="column" gap="4">

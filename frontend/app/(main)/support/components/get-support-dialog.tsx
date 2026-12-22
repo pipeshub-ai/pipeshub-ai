@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Button, Dialog, Flex, IconButton, Spinner, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, IconButton, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api';
@@ -19,6 +19,7 @@ import { MAIL_DETAILS_SEPARATOR, describeBrowser, newRequestKey } from '../utils
 import { AreaStep } from './area-step';
 import { DetailsStep, MIN_DESCRIPTION } from './details-step';
 import { EmailAppView, needsEmailApp, SavedView, type FinishedRequest, type MailDraft } from './result-step';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
 
 type LoadState = 'loading' | 'ready' | 'error';
 type Step = 'area' | 'details';
@@ -85,7 +86,7 @@ function StepIndicator({ current }: { current: 1 | 2 }) {
                   </Flex>
                   <Text
                     weight={isCurrent ? 'bold' : 'medium'}
-                    style={{ fontSize: 13, lineHeight: '20px', color: isCurrent ? 'var(--slate-12)' : 'var(--slate-11)' }}
+                    style={{ fontSize: 14, lineHeight: '20px', color: isCurrent ? 'var(--slate-12)' : 'var(--slate-11)' }}
                   >
                     {label}
                   </Text>
@@ -264,7 +265,7 @@ function SupportDialog() {
   const header = (title: string, options: { description?: string; step?: 1 | 2 } = {}) => (
     <Flex direction="column" gap="3" px="5">
       <Flex justify="between" align="center" gap="3">
-        <Dialog.Title size="4" weight="bold" mb="0" style={{ minWidth: 0, color: 'var(--slate-12)' }}>
+        <Dialog.Title mb="0" style={{ minWidth: 0, color: 'var(--slate-12)' }}>
           {title}
         </Dialog.Title>
         <IconButton variant="ghost" color="gray" aria-label={t('support.close')} onClick={close} disabled={submitting}>
@@ -323,9 +324,9 @@ function SupportDialog() {
     body = (
       <>
         {header(t('support.title'))}
-        <Flex justify="center" py="6">
-          <Spinner size="3" />
-        </Flex>
+        <Box py="3">
+          <FormFieldsSkeleton fields={3} />
+        </Box>
       </>
     );
     footerEnd = cancelButton;
