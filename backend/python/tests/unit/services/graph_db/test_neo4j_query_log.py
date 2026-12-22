@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from neo4j.exceptions import ClientError, Neo4jError, ServiceUnavailable
+from neo4j.exceptions import ClientError, Neo4jError, NotALeader, ServiceUnavailable
 
 from app.exceptions.graph_db_exceptions import GraphMemoryLimitError
 from app.services.graph_db.neo4j import neo4j_client as nc
@@ -87,16 +87,21 @@ class TestExecuteQuery:
         (_neo4j("Neo.ClientError.Statement.SyntaxError", "Invalid input 'RETRN'"), "internal", logging.ERROR),
         (ClientError._hydrate_neo4j(code="Neo.ClientError.Statement.EntityNotFound", message="Unable to load NODE 4:1"),
          "conflict", logging.WARNING),
-        # A leader election is an outage, not our bug (main: internal, ERROR).
+        # A leader election is an outage, not our bug (main: internal, ERROR). It is retried once (#8165) before it fails.
         (_neo4j("Neo.ClientError.Cluster.NotALeader", "No write operations are allowed on this database"),
          "unavailable", logging.WARNING),
         (_neo4j("Neo.ClientError.General.ForbiddenOnReadOnlyDatabase", "read-only"), "unavailable", logging.WARNING),
     ])
     async def test_classes(self, capture, error: Exception, cls: str, level: int) -> None:
         logger, records = capture
+        autocommit = AsyncMock(side_effect=error)
         with pytest.raises(Neo4jError):
-            await provider_upsert(_client(logger, AsyncMock(side_effect=error)))
-        (record,) = _db(records)
+            await provider_upsert(_client(logger, autocommit))
+        retries = 1 if isinstance(error, NotALeader) else 0
+        assert autocommit.await_count == 1 + retries
+        *retried, record = _db(records)
+        assert [r.getMessage() for r in retried] == ["db.query.retry"] * retries
+        assert record.getMessage() == "db.query.failed"
         assert log_record_fields(record)["error_class"] == cls and record.levelno == level
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:
