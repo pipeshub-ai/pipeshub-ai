@@ -79,7 +79,7 @@ from app.services.messaging.kafka.consumer.watermark_committer import (
 from app.services.messaging.lanes.backlog import LaneBacklog
 from app.services.messaging.lease import LeaseRenewer
 from app.services.messaging.membership import register_group
-from app.services.messaging.message_log import bound_message
+from app.services.messaging.message_log import LoopFailures, bound_message
 from app.services.messaging.precision_check import PrecisionHandBack, counted
 from app.services.messaging.scheduling.drr_scheduler import DRRScheduler
 from app.services.messaging.scheduling.interface import (
@@ -1833,6 +1833,7 @@ class IndexingKafkaConsumer(IMessagingConsumer):
         """Main consumption loop with dual semaphore control"""
         try:
             self.logger.info("Starting Kafka consumer loop")
+            failures = LoopFailures(self.logger)
             while self.running:
                 try:
                     self.__apply_backpressure()
@@ -1905,8 +1906,9 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                                     self.__finish_partition(message, retry_current=True)
                                 else:
                                     self.__redeliver_from(message)
-                                # The type only: a parse error's text can quote the payload's values.
-                                self.logger.error(
+                                # The type only: a parse error's text can quote the payload's values. The
+                                # offset is read again, so it is retried.
+                                self.logger.warning(
                                     f"Error processing message {message.topic}-{message.partition}-{message.offset}",
                                     extra={"error_type": type(e).__name__},
                                 )
@@ -1916,13 +1918,12 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     self.logger.info("Kafka consumer task cancelled")
                     break
                 except Exception as e:
-                    # The type and stack, not only the text: a TimeoutError or a CancelledError has none.
-                    self.logger.error("Error in consume_messages loop: %s: %s", type(e).__name__, e, exc_info=True)
+                    failures.failed(e, retry_in_s=1)
                     if self.running:
                         await asyncio.sleep(1)
 
         except Exception as e:
-            self.logger.error("Fatal error in consume_messages: %s: %s", type(e).__name__, e, exc_info=True)
+            log_failure(self.logger, "consumer.loop_stopped", e, level=logging.ERROR)
         finally:
             active_count = self._get_active_task_count()
             self.logger.info(f"Consume loop exited. Active tasks remaining: {active_count}")
@@ -2063,8 +2064,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                 except Exception as e:
                     # The offset is already tracked, so leaving it unresolved
                     # would pin the watermark; hand it back for redelivery.
-                    # The type only: a ValidationError's text quotes the payload's values.
-                    self.logger.error(
+                    # The type only: a ValidationError's text quotes the payload's values. Redelivered: a WARNING.
+                    self.logger.warning(
                         f"Error enqueuing message {tp}-{message.offset} for fair scheduling",
                         extra={"error_type": type(e).__name__},
                     )

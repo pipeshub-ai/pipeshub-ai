@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4632,
- "claimedTests": 50762,
+ "claimedTests": 50769,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -17480,7 +17480,7 @@
    "name": "Labs, flags and rollout",
    "status": "built",
    "files": 45,
-   "tests": 396,
+   "tests": 397,
    "filesByLevel": {
     "cohesion": 4,
     "e2e-browser": 1,
@@ -17491,7 +17491,7 @@
     "cohesion": 53,
     "e2e-browser": 3,
     "integration": 5,
-    "unit": 335
+    "unit": 336
    },
    "markers": {
     "mcp_hub_default": 2
@@ -17675,7 +17675,7 @@
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_fail_closed.py",
      "level": "unit",
      "markers": [],
-     "tests": 7
+     "tests": 8
     },
     {
      "path": "backend/python/tests/unit/services/featureflag/test_platform_settings_kh_scope.py",
@@ -31393,7 +31393,7 @@
    "name": "Deployment, migrations and upgrade",
    "status": "built",
    "files": 157,
-   "tests": 585,
+   "tests": 591,
    "filesByLevel": {
     "cohesion": 17,
     "deployment": 88,
@@ -31412,7 +31412,7 @@
     "gate-slow": 1,
     "integration": 11,
     "integration-docker": 28,
-    "unit": 390
+    "unit": 396
    },
    "markers": {
     "docker": 2,
@@ -32395,7 +32395,7 @@
      "path": "scripts/test_workflow_lint.py",
      "level": "unit",
      "markers": [],
-     "tests": 35
+     "tests": 41
     }
    ]
   },
