@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from app.web.chain import Cooldowns
+from app.web.container import search_providers
 from app.web.deadline import Deadline
 from app.web.errors import NotConfigured, TimedOut, UpstreamError, WebError
 from app.web.models import CallerContext
@@ -81,10 +82,11 @@ async def search(recipient, configuration=None):
         return await provider.search("public example", Deadline.after(2))
 
 
-async def test_registered_native_tool_uses_highlights_and_bearer(recipient):
+async def test_registered_native_tool_uses_highlights_and_bearer(recipient, monkeypatch):
     async with httpx.AsyncClient(transport=LoopbackTransport(recipient["port"])) as http:
-        provider = spec_for("context").build({"apiKey": KEY}, http)
-        service = WebSearchService([provider], Allow(), cooldowns=Cooldowns())
+        monkeypatch.setattr("app.web.container.shared_http_client", lambda: http)
+        providers = search_providers({"provider": "context", "configuration": {"apiKey": KEY}})
+        service = WebSearchService(providers, Allow(), cooldowns=Cooldowns())
         tool = create_web_search_tool(service, CallerContext("org", "user"))
         output = await tool.ainvoke({"query": "public example"})
     assert "Focused passage" in str(output)
