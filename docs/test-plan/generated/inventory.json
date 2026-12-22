@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4623,
- "claimedTests": 50698,
+ "claimedTests": 50702,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -11623,7 +11623,7 @@
    "name": "Sandbox broker and run_code",
    "status": "built (runc proven; gVisor/Kata not)",
    "files": 197,
-   "tests": 2716,
+   "tests": 2720,
    "filesByLevel": {
     "cohesion": 5,
     "contract": 3,
@@ -11640,7 +11640,7 @@
     "gate-slow": 2,
     "integration": 2,
     "integration-docker": 337,
-    "unit": 2236
+    "unit": 2240
    },
    "markers": {
     "chaos": 1,
@@ -11934,7 +11934,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py",
@@ -18083,7 +18083,7 @@
    "name": "Legacy query path (today's loop)",
    "status": "built (reference and kill-switch target)",
    "files": 985,
-   "tests": 21031,
+   "tests": 21035,
    "filesByLevel": {
     "contract": 7,
     "integration": 3,
@@ -18098,7 +18098,7 @@
     "integration-docker": 25,
     "live": 39,
     "replay": 7,
-    "unit": 20850
+    "unit": 20854
    },
    "markers": {
     "ai_agents": 6,
@@ -18811,7 +18811,7 @@
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_capacity_machine.py",
      "level": "unit",
      "markers": [],
-     "tests": 15
+     "tests": 19
     },
     {
      "path": "backend/python/tests/unit/agent_loop_lib/sandbox/test_confinement_bwrap_order.py",
