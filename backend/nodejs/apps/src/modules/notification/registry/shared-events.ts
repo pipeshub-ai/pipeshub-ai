@@ -6,6 +6,7 @@ import {
 } from './notification-event.registry';
 import { notificationExtensions } from './extensions';
 import { SECURITY_EVENTS } from './security-events';
+import { PROJECT_EVENTS } from './project-events';
 import { ACCOUNT_EVENTS } from './account-events';
 import { ACCESS_EVENTS } from './access-events';
 import { ORG_EVENTS } from './org-events';
@@ -18,6 +19,7 @@ export const SHARED_NOTIFICATION_EVENTS: readonly NotificationEventDefinition<an
     ...GROUP_EVENTS,
     ...CONFIG_EVENTS,
     SERVICE_ACCOUNT_EVENT,
+    ...PROJECT_EVENTS,
     ...ACCOUNT_EVENTS,
     ...ACCESS_EVENTS,
     ...ORG_EVENTS,

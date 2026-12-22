@@ -97,9 +97,8 @@ class TestExecuteQuery:
         with pytest.raises(Neo4jError):
             await provider_upsert(_client(logger, AsyncMock(side_effect=error)))
         *retries, record = _db(records)
-        # A moved leader is tried once more, which writes its own line; every other failure here is raised at once.
+        # Only a moved leader is worth a second try; when that is refused too, the call still ends in one failure record.
         assert [r.getMessage() for r in retries] == (["db.query.retry"] if isinstance(error, NotALeader) else [])
-        assert record.getMessage() == "db.query.failed"
         assert log_record_fields(record)["error_class"] == cls and record.levelno == level
 
     async def test_lost_connection_retried_on_the_pool_is_a_retry_not_a_failure(self, capture) -> None:

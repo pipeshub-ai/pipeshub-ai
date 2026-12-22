@@ -25,7 +25,10 @@ import {
 } from '../services/project.service';
 import { ProjectKnowledgeBaseService } from '../services/project-kb.service';
 import { IProject, ProjectDto, ProjectRole } from '../types/project.interfaces';
-import { resolveCallerTeamIds } from '../utils/team-membership';
+import {
+  resolveCallerTeamIds,
+  resolveTeamUserIds,
+} from '../utils/team-membership';
 import {
   conversationContextOf,
   listScopeOf,
@@ -35,6 +38,16 @@ import {
   conversationExtensions,
   ProjectSettingsExtension,
 } from '../../enterprise_search/services/conversation/conversation-extensions';
+import {
+  PROJECT_ARCHIVED,
+  PROJECT_DELETED,
+  PROJECT_MEMBER_ADDED,
+  PROJECT_MEMBER_REMOVED,
+  PROJECT_UNARCHIVED,
+  notifyProjectUsers,
+  projectTeamIds,
+  projectUserIds,
+} from '../../notification/registry/project-events';
 
 /** A project as the caller sees it (their own pin, their role), for JSON responses. */
 function projectWithRole(
@@ -237,6 +250,16 @@ export const deleteProject =
           project,
         );
         await ProjectService.softDelete(orgId, userId, projectId);
+        void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+          (teamMembers) =>
+            notifyProjectUsers(
+              PROJECT_DELETED,
+              orgId,
+              project,
+              [...projectUserIds(project), ...teamMembers],
+              userId,
+            ),
+        );
       }
       res.status(200).json({ message: 'Project deleted successfully' });
     } catch (error) {
@@ -293,6 +316,16 @@ export const archiveProject =
         orgId,
         callerTeamIds,
       );
+      void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+        (teamMembers) =>
+          notifyProjectUsers(
+            PROJECT_ARCHIVED,
+            orgId,
+            project,
+            [...projectUserIds(project), ...teamMembers],
+            userId,
+          ),
+      );
       res.status(200).json({ project: projectWithRole(project, role, userId) });
     } catch (error) {
       next(error);
@@ -319,6 +352,16 @@ export const unarchiveProject =
         userId,
         orgId,
         callerTeamIds,
+      );
+      void resolveTeamUserIds(req, appConfig, projectTeamIds(project)).then(
+        (teamMembers) =>
+          notifyProjectUsers(
+            PROJECT_UNARCHIVED,
+            orgId,
+            project,
+            [...projectUserIds(project), ...teamMembers],
+            userId,
+          ),
       );
       res.status(200).json({ project: projectWithRole(project, role, userId) });
     } catch (error) {
@@ -547,11 +590,16 @@ export const upsertProjectMembers =
           }),
       );
 
+      const had = new Set<string>();
       const project = await ProjectService.upsertMembers(
         orgId,
         userId,
         projectId,
         members,
+        (previous) => {
+          for (const m of previous)
+            had.add(`${m.principalType ?? 'user'}:${String(m.principalId)}`);
+        },
       );
       if (project.linkedKnowledgeBaseId) {
         await ProjectKnowledgeBaseService.syncMemberPermissions(
@@ -561,6 +609,29 @@ export const upsertProjectMembers =
         );
       }
 
+      const added = members.filter(
+        (m) => !had.has(`${m.principalType ?? 'user'}:${m.principalId}`),
+      );
+      void resolveTeamUserIds(
+        req,
+        appConfig,
+        added
+          .filter((m) => m.principalType === 'team')
+          .map((m) => m.principalId),
+      ).then((teamMembers) =>
+        notifyProjectUsers(
+          PROJECT_MEMBER_ADDED,
+          orgId,
+          project,
+          [
+            ...added
+              .filter((m) => m.principalType !== 'team')
+              .map((m) => m.principalId),
+            ...teamMembers,
+          ],
+          userId,
+        ),
+      );
       res.status(200).json({
         members: await ProjectService.withMemberNames(orgId, project.members),
       });
@@ -605,6 +676,33 @@ export const removeProjectMember =
           ),
       );
 
+      // An org-visible project stays readable by everyone, so nobody lost it.
+      if (removed && project.visibility !== 'org') {
+        let unsure = false;
+        void Promise.all([
+          effectivePrincipalType === 'team'
+            ? resolveTeamUserIds(req, appConfig, [memberUserId])
+            : Promise.resolve([memberUserId]),
+          resolveTeamUserIds(req, appConfig, projectTeamIds(project), () => {
+            unsure = true;
+          }),
+        ]).then(([gone, throughTeams]) => {
+          // Someone may still reach it through a team that could not be listed: better silent than wrong.
+          if (unsure) return undefined;
+          const still = new Set([
+            ...projectUserIds(project),
+            ...throughTeams,
+            project.userId,
+          ]);
+          return notifyProjectUsers(
+            PROJECT_MEMBER_REMOVED,
+            orgId,
+            project,
+            gone.filter((id) => !still.has(id)),
+            userId,
+          );
+        });
+      }
       res.status(200).json({
         members: await ProjectService.withMemberNames(orgId, project.members),
         removed,

@@ -58,12 +58,12 @@ def test_blank_knobs_are_removed_and_others_kept() -> None:
 
 
 def test_a_blank_knob_no_longer_crashes_an_int_read() -> None:
-    """The gateway read ``int(os.getenv(..., "24"))`` at import; a blank value crashed it."""
+    """The gateway read ``int(os.getenv(..., "24"))`` at import; a blank value crashed it. The default is now 4."""
     got = _run(
         {"MAX_CONCURRENT_INDEXING_LLM_CALLS": ""},
         "import app.utils.runtime_threads\nfrom app.utils.concurrency import MAX_CONCURRENT_INDEXING_LLM_CALLS as n\nprint(n)",
     )
-    assert got == "24"
+    assert got == "4"
 
 
 def test_the_plan_is_applied_before_numpy_is_imported(tmp_path: Path) -> None:
