@@ -1,6 +1,4 @@
-import mongoose, { type ClientSession } from 'mongoose';
-import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
-import Citation from '../../../../modules/enterprise_search/schema/citation.schema';
+import { type ClientSession } from 'mongoose';
 import {
   HISTORY_FIELDS,
   type RunHistoryRedactionStore,
@@ -8,6 +6,8 @@ import {
   type StoredRunHistory,
 } from '../../../../modules/agent-harness/ports/run-history-redaction';
 import type { Tx } from '../../uow';
+import type { ConversationRepository } from '../../conversation/types';
+import { MongoConversationRepository } from '../../conversation/mongo';
 import { REDACT_PAGE } from '../../conversation/record-redaction';
 import { asMongoSession } from '../durable-transaction/mongo';
 import {
@@ -45,64 +45,17 @@ const prefixed = <T>(fields: Record<string, T>): Record<string, T> =>
 export class MongoRunHistoryRedactionStore implements RunHistoryRedactionStore<
   Tx | ClientSession
 > {
-  async namingRows(
+  /** The conversation repository of the same store: the reads that find a record's rows go through it. */
+  constructor(
+    private readonly conversations: Pick<ConversationRepository, 'rowsNamingRecords'> = new MongoConversationRepository(),
+  ) {}
+
+  namingRows(
     orgId: string,
     recordIds: readonly string[],
   ): Promise<{ rowIds: string[]; sessionIds: string[] }> {
-    if (!mongoose.isValidObjectId(orgId) || recordIds.length === 0)
-      return { rowIds: [], sessionIds: [] };
-    const org = new mongoose.Types.ObjectId(orgId);
-    // Every citation of the records, redacted ones too, as the redaction finds its rows.
-    const cited = (
-      await Citation.find(
-        {
-          'metadata.orgId': orgId,
-          'metadata.recordId': { $in: [...recordIds] },
-        },
-        { _id: 1 },
-      ).lean()
-    ).map((c) => c._id);
-    const rows = new Set<string>();
-    const citing = new Set<string>();
-    for (const page of pages(cited)) {
-      for (const r of await ChatSessionMessage.find(
-        { orgId: org, 'citations.citationId': { $in: page } },
-        { _id: 1, sessionId: 1 },
-      ).lean()) {
-        rows.add(String(r._id));
-        citing.add(String(r.sessionId));
-      }
-    }
-    const sessions = new Set(citing);
-    for (const r of await ChatSessionMessage.find(
-      { orgId: org, 'sourcesRead.recordIds': { $in: [...recordIds] } },
-      { _id: 1, sessionId: 1 },
-    ).lean()) {
-      rows.add(String(r._id));
-      sessions.add(String(r.sessionId));
-    }
-    // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
-    // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
-    for (const page of pages([...citing])) {
-      for (const r of await ChatSessionMessage.find(
-        {
-          orgId: org,
-          sessionId: {
-            $in: page.map((id) => new mongoose.Types.ObjectId(id)),
-          },
-          sourcesRead: { $exists: false },
-          $or: [
-            { 'parts.0': { $exists: true } },
-            { 'referenceData.0': { $exists: true } },
-            { sourceRemoved: { $exists: true } },
-          ],
-        },
-        { _id: 1 },
-      ).lean()) {
-        rows.add(String(r._id));
-      }
-    }
-    return { rowIds: [...rows], sessionIds: [...sessions] };
+    // Conversations are read through their repository (the write seam), not here.
+    return this.conversations.rowsNamingRecords(orgId, recordIds);
   }
 
   async runsWithHistory(

@@ -143,6 +143,7 @@ import {
   CURRENT_REDACTION_VERSION,
 } from './record-redaction';
 import { kernelTx } from '../pg';
+import { orgOrJobsUnit } from '../agent-harness/pg-documents/org-or-jobs';
 
 const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
 const ACTIVE_RUN_SETTLE_MS = 15_000;
@@ -807,6 +808,16 @@ async function namedCitations(
   );
   return rows.map((r) => r.id);
 }
+
+/** Why `rowsNamingRecords` opens its unit (`orgOrJobsUnit`): it runs inside a record delete, for the org or a job. */
+const ROWS_NAMING_REASON = 'run history redaction';
+
+/** ``list`` in pages of `REDACT_PAGE`, for the `ANY($2)` reads a redaction runs. */
+const redactPages = <T>(list: readonly T[]): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += REDACT_PAGE) out.push(list.slice(i, i + REDACT_PAGE));
+  return out;
+};
 
 export class PgConversationRepository
   implements ConversationRepository, Importable
@@ -4251,6 +4262,76 @@ export class PgConversationRepository
         next: rows.length === limit && last !== undefined ? last.id : null,
       };
     });
+  }
+
+  rowsNamingRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<{ rowIds: string[]; sessionIds: string[] }> {
+    if (recordIds.length === 0)
+      return Promise.resolve({ rowIds: [], sessionIds: [] });
+    return orgOrJobsUnit(
+      undefined,
+      orgId,
+      ROWS_NAMING_REASON,
+      { write: false },
+      async (k) => {
+        // Every citation of the records, redacted ones too, as the redaction finds its rows.
+        const cited = (
+          await k.query<{ id: string }>(
+            `/* pipeshub:conversation.rows_naming_records_cited */ SELECT c.id FROM conversation.citations c
+            WHERE c.org_id = $1 AND c.record_id = ANY($2::text[])`,
+            [orgId, [...recordIds]],
+          )
+        ).rows.map((r) => r.id);
+        const rows = new Set<string>();
+        const citing = new Set<string>();
+        for (const page of redactPages(cited)) {
+          const { rows: found } = await k.query<{
+            id: string;
+            session_id: string;
+          }>(
+            `/* pipeshub:conversation.rows_naming_records_citing */ SELECT DISTINCT m.id, m.session_id
+            FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
+              ON m.org_id = $1 AND m.citations <> '[]'::jsonb
+             AND m.citations @> jsonb_build_array(jsonb_build_object('citationId', x.id))`,
+            [orgId, page],
+          );
+          for (const r of found) {
+            rows.add(r.id);
+            citing.add(r.session_id);
+          }
+        }
+        const sessions = new Set(citing);
+        const { rows: readers } = await k.query<{
+          id: string;
+          session_id: string;
+        }>(
+          `/* pipeshub:conversation.rows_naming_records_reading */ SELECT DISTINCT m.id, m.session_id
+          FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
+            ON m.org_id = $1 AND m.harness ? 'sourcesRead'
+           AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
+          [orgId, [...recordIds]],
+        );
+        for (const r of readers) {
+          rows.add(r.id);
+          sessions.add(r.session_id);
+        }
+        // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+        // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
+        for (const page of redactPages([...citing])) {
+          const { rows: unknown } = await k.query<{ id: string }>(
+            `/* pipeshub:conversation.rows_naming_records_unknown */ SELECT m.id FROM conversation.chat_messages m
+            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[])
+              AND (m.parts <> '[]'::jsonb OR m.reference_data <> '[]'::jsonb OR coalesce(m.harness ? 'sourceRemoved', false))
+              AND (m.harness IS NULL OR NOT m.harness ? 'sourcesRead')`,
+            [orgId, page],
+          );
+          for (const r of unknown) rows.add(r.id);
+        }
+        return { rowIds: [...rows], sessionIds: [...sessions] };
+      },
+    );
   }
 
   async listRedactedRecordIds(

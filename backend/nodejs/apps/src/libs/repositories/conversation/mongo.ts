@@ -224,6 +224,13 @@ const logger = new Logger({ service: 'conversation-repository' });
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 const oids = (ids: string[]): mongoose.Types.ObjectId[] => ids.map(oid);
+
+/** ``list`` in pages of `REDACT_PAGE`, for `$in` filters a redaction runs. */
+const redactPages = <T>(list: readonly T[]): T[][] => {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += REDACT_PAGE) out.push(list.slice(i, i + REDACT_PAGE));
+  return out;
+};
 /** The ambient org, as PostgreSQL's unit of work takes it: throws when none or a system context is bound. */
 const ambientOrg = (): mongoose.Types.ObjectId =>
   oid(currentOrgContext().orgId as string);
@@ -3411,6 +3418,66 @@ export class MongoConversationRepository implements ConversationRepository {
       next:
         rows.length === limit && last !== undefined ? String(last._id) : null,
     };
+  }
+
+  async rowsNamingRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<{ rowIds: string[]; sessionIds: string[] }> {
+    if (!mongoose.isValidObjectId(orgId) || recordIds.length === 0)
+      return { rowIds: [], sessionIds: [] };
+    const org = new mongoose.Types.ObjectId(orgId);
+    // Every citation of the records, redacted ones too, as the redaction finds its rows.
+    const cited = (
+      await Citation.find(
+        {
+          'metadata.orgId': orgId,
+          'metadata.recordId': { $in: [...recordIds] },
+        },
+        { _id: 1 },
+      ).lean()
+    ).map((c) => c._id);
+    const rows = new Set<string>();
+    const citing = new Set<string>();
+    for (const page of redactPages(cited)) {
+      for (const r of await ChatSessionMessage.find(
+        { orgId: org, 'citations.citationId': { $in: page } },
+        { _id: 1, sessionId: 1 },
+      ).lean()) {
+        rows.add(String(r._id));
+        citing.add(String(r.sessionId));
+      }
+    }
+    const sessions = new Set(citing);
+    for (const r of await ChatSessionMessage.find(
+      { orgId: org, 'sourcesRead.recordIds': { $in: [...recordIds] } },
+      { _id: 1, sessionId: 1 },
+    ).lean()) {
+      rows.add(String(r._id));
+      sessions.add(String(r.sessionId));
+    }
+    // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
+    // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
+    for (const page of redactPages([...citing])) {
+      for (const r of await ChatSessionMessage.find(
+        {
+          orgId: org,
+          sessionId: {
+            $in: page.map((id) => new mongoose.Types.ObjectId(id)),
+          },
+          sourcesRead: { $exists: false },
+          $or: [
+            { 'parts.0': { $exists: true } },
+            { 'referenceData.0': { $exists: true } },
+            { sourceRemoved: { $exists: true } },
+          ],
+        },
+        { _id: 1 },
+      ).lean()) {
+        rows.add(String(r._id));
+      }
+    }
+    return { rowIds: [...rows], sessionIds: [...sessions] };
   }
 
   async listRedactedRecordIds(

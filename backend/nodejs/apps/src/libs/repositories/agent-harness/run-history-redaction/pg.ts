@@ -5,6 +5,8 @@ import {
   type StoredRunHistory,
 } from '../../../../modules/agent-harness/ports/run-history-redaction';
 import type { Tx } from '../../uow';
+import type { ConversationRepository } from '../../conversation/types';
+import { PgConversationRepository } from '../../conversation/pg';
 import { REDACT_PAGE } from '../../conversation/record-redaction';
 import { orgOrJobsUnit } from '../pg-documents/org-or-jobs';
 
@@ -26,74 +28,17 @@ const param = (value: unknown): string | null =>
  * `harness.runs` (its document's `input`) and `harness.memories`.
  */
 export class PgRunHistoryRedactionStore implements RunHistoryRedactionStore<Tx> {
+  /** The conversation repository of the same store: the reads that find a record's rows go through it. */
+  constructor(
+    private readonly conversations: Pick<ConversationRepository, 'rowsNamingRecords'> = new PgConversationRepository(),
+  ) {}
+
   namingRows(
     orgId: string,
     recordIds: readonly string[],
   ): Promise<{ rowIds: string[]; sessionIds: string[] }> {
-    if (recordIds.length === 0)
-      return Promise.resolve({ rowIds: [], sessionIds: [] });
-    return orgOrJobsUnit(
-      undefined,
-      orgId,
-      REASON,
-      { write: false },
-      async (k) => {
-        // Every citation of the records, redacted ones too, as the redaction finds its rows.
-        const cited = (
-          await k.query<{ id: string }>(
-            `/* pipeshub:harness.run_history_redaction_cited */ SELECT c.id FROM conversation.citations c
-            WHERE c.org_id = $1 AND c.record_id = ANY($2::text[])`,
-            [orgId, [...recordIds]],
-          )
-        ).rows.map((r) => r.id);
-        const rows = new Set<string>();
-        const citing = new Set<string>();
-        for (const page of pages(cited)) {
-          const { rows: found } = await k.query<{
-            id: string;
-            session_id: string;
-          }>(
-            `/* pipeshub:harness.run_history_redaction_citing */ SELECT DISTINCT m.id, m.session_id
-            FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
-              ON m.org_id = $1 AND m.citations <> '[]'::jsonb
-             AND m.citations @> jsonb_build_array(jsonb_build_object('citationId', x.id))`,
-            [orgId, page],
-          );
-          for (const r of found) {
-            rows.add(r.id);
-            citing.add(r.session_id);
-          }
-        }
-        const sessions = new Set(citing);
-        const { rows: readers } = await k.query<{
-          id: string;
-          session_id: string;
-        }>(
-          `/* pipeshub:harness.run_history_redaction_reading */ SELECT DISTINCT m.id, m.session_id
-          FROM unnest($2::text[]) AS x(id) JOIN conversation.chat_messages m
-            ON m.org_id = $1 AND m.harness ? 'sourcesRead'
-           AND (m.harness->'sourcesRead'->'recordIds') @> jsonb_build_array(x.id)`,
-          [orgId, [...recordIds]],
-        );
-        for (const r of readers) {
-          rows.add(r.id);
-          sessions.add(r.session_id);
-        }
-        // A row from before `sourcesRead` cannot say what its tools read; one beside a row citing the record may hold it.
-        // The conversation pass runs first and may have emptied its references, so a row it marked counts too.
-        for (const page of pages([...citing])) {
-          const { rows: unknown } = await k.query<{ id: string }>(
-            `/* pipeshub:harness.run_history_redaction_unknown */ SELECT m.id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.session_id = ANY($2::text[])
-              AND (m.parts <> '[]'::jsonb OR m.reference_data <> '[]'::jsonb OR coalesce(m.harness ? 'sourceRemoved', false))
-              AND (m.harness IS NULL OR NOT m.harness ? 'sourcesRead')`,
-            [orgId, page],
-          );
-          for (const r of unknown) rows.add(r.id);
-        }
-        return { rowIds: [...rows], sessionIds: [...sessions] };
-      },
-    );
+    // Conversations are read through their repository (the write seam), not here.
+    return this.conversations.rowsNamingRecords(orgId, recordIds);
   }
 
   runsWithHistory(

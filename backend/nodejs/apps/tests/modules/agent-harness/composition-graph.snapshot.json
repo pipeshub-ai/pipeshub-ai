@@ -2719,7 +2719,8 @@
       "keys": "OrgDataKeys"
      },
      "importedHistory": {
-      "class": "MongoRunHistoryRedactionStore"
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
      },
      "index": {
       "class": "MongoJournalRecordIndex"
@@ -2758,7 +2759,8 @@
       "class": "MongoMemoryStore"
      },
      "store": {
-      "class": "MongoRunHistoryRedactionStore"
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
      },
      "transaction": "function"
     }
@@ -12198,7 +12200,8 @@
       "keys": "OrgDataKeys"
      },
      "importedHistory": {
-      "class": "MongoRunHistoryRedactionStore"
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
      },
      "index": {
       "class": "MongoJournalRecordIndex"
@@ -12235,7 +12238,8 @@
       "class": "MongoMemoryStore"
      },
      "store": {
-      "class": "MongoRunHistoryRedactionStore"
+      "class": "MongoRunHistoryRedactionStore",
+      "conversations": "MongoConversationRepository"
      },
      "transaction": "function"
     }

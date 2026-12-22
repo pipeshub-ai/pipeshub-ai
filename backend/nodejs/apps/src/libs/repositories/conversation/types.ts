@@ -1683,6 +1683,16 @@ export interface ConversationRepository {
     },
   ): Promise<RecordRedactionDto>;
   /**
+   * The answer rows of the org that name any of these records, and their sessions, for the stores that kept what a run
+   * read of them (run histories): rows that cite them (redacted citations too), rows whose `sourcesRead` lists them,
+   * and rows from before `sourcesRead` in a session with a row citing them (they cannot say what their tools read).
+   * Read only.
+   */
+  rowsNamingRecords(
+    orgId: string,
+    recordIds: readonly string[],
+  ): Promise<{ rowIds: string[]; sessionIds: string[] }>;
+  /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
    */
