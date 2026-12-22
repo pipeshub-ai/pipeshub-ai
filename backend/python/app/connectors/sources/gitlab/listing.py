@@ -58,6 +58,9 @@ class UpdateOrderedListing:
         async def page(after: datetime | None, before: datetime | None, number: int) -> tuple[GitLabResponse, bool]:
             """One page, and whether GitLab says another follows (``x-next-page``): the
             server may cap a page below the size asked for."""
+            # The first page is what GitLab returns unasked. Naming it beside ``iterator=True``
+            # makes python-gitlab warn on every request, so only a later page is named.
+            offset: dict[str, int] = {"page": number} if number > 1 else {}
             res = await self.runtime.ds_call(
                 method,
                 project_id=project_id,
@@ -68,8 +71,8 @@ class UpdateOrderedListing:
                 order_by="updated_at",
                 sort="asc",
                 per_page=self.page_size,
-                page=number,
                 iterator=True,
+                **offset,
             )
             if not res.success or res.data is None:
                 return res, False

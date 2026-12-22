@@ -44,7 +44,7 @@ def _server(items: list[SimpleNamespace], cap: int, calls: list[dict]) -> AsyncM
         rows = sorted((i for i in items if (after is None or t(i) >= after - 1e-9)
                        and (before is None or t(i) <= before + 1e-9)), key=lambda i: (t(i), i.id))
         size = min(kw["per_page"], cap)
-        page = kw["page"]
+        page = kw.get("page", 1)  # GitLab answers with the first page when none is named
         chunk = rows[(page - 1) * size: page * size]
         more = page * size < len(rows)
         return GitLabResponse(success=True, data=_Page(chunk, size, page + 1 if more else None))
@@ -69,7 +69,11 @@ async def test_reads_every_item_in_update_order() -> None:
     res = await _run(_listing(_server(items, 100, calls)))
     assert res.success
     assert [i.id for i in res.data] == list(range(1, 11))
-    assert all(c["page"] == 1 for c in calls), "a moving list must not be read by offset"
+    assert len(calls) > 1
+    assert all(c["iterator"] is True for c in calls)
+    # No page is named: that is the first page, so a moving list is never read by offset, and
+    # python-gitlab does not warn that `page=1` was given beside `iterator=True`.
+    assert all("page" not in c for c in calls)
 
 
 async def test_a_page_capped_below_the_size_asked_is_not_the_end() -> None:
@@ -94,8 +98,11 @@ async def test_an_item_edited_between_pages_does_not_hide_another() -> None:
 
 async def test_a_whole_page_in_one_millisecond() -> None:
     items = [_item(n, _iso(1_000_000)) for n in range(1, 8)] + [_item(99, _iso(1_000_500))]
-    res = await _run(_listing(_server(items, 100, []), page_size=3))
+    calls: list[dict] = []
+    res = await _run(_listing(_server(items, 100, calls), page_size=3))
     assert {i.id for i in res.data} == {*range(1, 8), 99}
+    # Only that millisecond is read by offset, and its later pages are still asked for by number.
+    assert [c["page"] for c in calls if "page" in c] == [2, 3]
 
 
 async def test_a_failed_page_says_so_and_keeps_what_was_read() -> None:
