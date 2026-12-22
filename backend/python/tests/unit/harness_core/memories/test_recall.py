@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from harness_core.context.notes import MISSING_NOTE_ITEM, note_message
 from harness_core.failpoints import Raise
 from harness_core.kernel.core.messages import UserMessage
 from harness_core.kernel.durable.effects import classify_tool_effect
@@ -18,6 +19,7 @@ from harness_core.memories import (
     MEMORY_SLOT,
     InMemoryMemorySource,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
     RecalledMemory,
     RememberTool,
@@ -25,6 +27,8 @@ from harness_core.memories import (
     render_memories,
     with_memory,
 )
+from harness_core.memories.recall import HEADER_REF, memory_ref, standing_note
+from harness_core.memories.render import HEADER, render_entry
 from harness_core.testing import armed
 from harness_core.testing.contracts.memories import MemorySourceContract, MemoryWorld
 from tests.unit.harness_core.durable.support import Crash, World, reply, scripted
@@ -39,6 +43,7 @@ if TYPE_CHECKING:
 PYTHON_ROOT = Path(__file__).resolve().parents[4]
 LOG = HarnessLog.named("tests.memories")
 PREF = RecalledMemory("mem_pref", "user", "preference", "Prefers answers in German.", {"complete": True, "sources": []})
+TEAM = RecalledMemory("mem_team", "user", "fact", "Works on the Atlas team.", {"complete": True, "sources": []})
 
 
 class _World:
@@ -73,10 +78,12 @@ class _Plain:
     tool_scope = "inner-attribute"
 
 
-async def test_py4_the_step_journals_text_entries_and_labels() -> None:
+async def test_py4_the_step_journals_entries_labels_and_the_standing_note_never_text() -> None:
     slot = await MemoryRecallStep(InMemoryMemorySource([PREF]), log=LOG).run("hi")
     assert isinstance(slot, dict)
-    assert slot["text"] == render_memories([PREF]).text
+    assert "text" not in slot
+    assert slot["note"]["refs"] == [HEADER_REF, memory_ref("mem_pref")]  # type: ignore[index]
+    assert "Prefers answers in German." not in str(slot)
     assert slot["entries"] == [
         {"memoryId": "mem_pref", "scope": "user", "kind": "preference", "label": {"complete": True, "sources": []}}
     ]
@@ -88,10 +95,10 @@ async def test_py4_an_unavailable_store_gives_no_memory_and_the_run_goes_on() ->
     source = InMemoryMemorySource([PREF])
     source.down = True
     slot = await MemoryRecallStep(source, log=LOG).run("hi")
-    assert slot == {"text": "", "entries": [], "chars": 0, "truncated": False, "unavailable": True}
+    assert slot == {"entries": [], "chars": 0, "truncated": False, "unavailable": True}
 
 
-async def test_py4_the_shaper_puts_the_text_right_before_the_input_and_delegates() -> None:
+async def test_py4_the_shaper_puts_an_older_worker_s_journaled_text_right_before_the_input_and_delegates() -> None:
     from harness_core.kernel.durable.ports import ModelCall
 
     text = render_memories([PREF]).text
@@ -119,32 +126,36 @@ async def test_py5_the_model_is_given_the_memory_before_the_input_on_every_turn(
     world.admit(text="what should I wear?")
     source = InMemoryMemorySource([PREF])
     _, port = scripted(reply("", ("lookup", {"q": "weather"})), reply("A coat."))
-    kernel = world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=MemoryContextShaper(_Plain()))
+    shaper = MemoryContextShaper(_Plain(), MemoryNoteResolver(source, log=LOG))
+    kernel = world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=shaper)
     assert (await world.run(kernel)).status == "completed"
-    text = render_memories([PREF]).text
+    text = note_message([HEADER, render_entry(PREF)])
     for call in port.calls:
         contents = [m.content for m in call.messages]
         assert text in contents
         assert contents.index(text) == contents.index("what should I wear?") - 1
     saved = [e for e in world.events("loop.state_saved") if MEMORY_SLOT in e.data.get("slots", {})]  # type: ignore[operator]
     assert len(saved) == 1
-    assert memory_text(saved[0].data["slots"]) == text  # type: ignore[arg-type]
+    assert memory_text(saved[0].data["slots"]) == ""  # type: ignore[arg-type]
+    assert standing_note(saved[0].data["slots"][MEMORY_SLOT]) is not None  # type: ignore[index]
 
 
-async def test_py4_a_resumed_attempt_sends_the_journaled_text_and_asks_nothing() -> None:
+async def test_py4_a_resumed_attempt_keeps_the_journaled_note_and_a_memory_forgotten_since_is_a_marker() -> None:
+    """MEM-V2 V1.5: the pre-run step is not run again, but each request resolves the note as the source stands then."""
     world = World()
     world.admit(text="hello")
-    source = InMemoryMemorySource([PREF])
+    source = InMemoryMemorySource([PREF, TEAM])
     _, port = scripted(reply("hi"))
+
+    def shaper() -> MemoryContextShaper:
+        return MemoryContextShaper(_Plain(), MemoryNoteResolver(source, log=LOG))
+
     with armed({"worker.prerun.after_commit": Raise(Crash)}):
-        await world.crash(
-            world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=MemoryContextShaper(_Plain()))
-        )
+        await world.crash(world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=shaper()))
     source.forget(PREF.memory_id)
-    source.down = True
-    kernel = world.kernel(port, pre_run=[MemoryRecallStep(source, log=LOG)], shaper=MemoryContextShaper(_Plain()))
+    kernel = world.kernel(port, pre_run=[MemoryRecallStep(InMemoryMemorySource([]), log=LOG)], shaper=shaper())
     assert (await world.run(kernel)).status == "completed"
-    assert render_memories([PREF]).text in [m.content for m in port.calls[-1].messages]
+    assert note_message([HEADER, MISSING_NOTE_ITEM, render_entry(TEAM)]) in [m.content for m in port.calls[-1].messages]
 
 
 async def test_py5_without_a_memory_step_the_requests_are_unchanged() -> None:

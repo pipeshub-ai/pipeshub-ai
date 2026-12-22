@@ -48,7 +48,8 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _entry(memory: RecalledMemory) -> str:
+def render_entry(memory: RecalledMemory) -> str:
+    """One memory as the model reads it: its id, scope and kind, and its content quoted as data."""
     return (
         f'<memory id="{_escape(memory.memory_id)}" scope="{memory.scope}" kind="{memory.kind}">'
         f"{_escape(memory.content)}</memory>"
@@ -67,7 +68,7 @@ def render_memories(
     for memory in memories:
         if len(shown) >= bound.max_entries:
             break
-        line = _entry(memory)
+        line = render_entry(memory)
         if used + len(line) + 1 > bound.max_chars:
             break
         shown.append(memory)
@@ -85,5 +86,6 @@ __all__ = [
     "MAX_RENDERED_MEMORIES",
     "MemoryRenderLimits",
     "RenderedMemories",
+    "render_entry",
     "render_memories",
 ]

@@ -4400,6 +4400,11 @@
      "markers": []
     },
     {
+     "path": "backend/python/tests/unit/harness/assembly/test_standing_note_assembly.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
      "path": "backend/python/tests/unit/harness/assembly/test_steering_attachments.py",
      "level": "unit",
      "markers": []
@@ -8301,6 +8306,11 @@
     },
     {
      "path": "backend/python/tests/unit/harness_core/memories/test_render.py",
+     "level": "unit",
+     "markers": []
+    },
+    {
+     "path": "backend/python/tests/unit/harness_core/memories/test_standing_note.py",
      "level": "unit",
      "markers": []
     },
