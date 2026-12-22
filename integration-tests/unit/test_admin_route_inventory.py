@@ -488,6 +488,14 @@ def test_a_route_this_tree_does_not_serve_reads_as_not_served(method: str) -> No
         assert problems and all("can be proven unserved until the generated route inventory" in p for p in problems), problems
 
 
+def test_every_served_row_of_a_provable_method_reads_as_served_on_this_tree() -> None:
+    # The other half of the check above, on the same tree: a reader that answered [] for every path would let any
+    # NOT_SERVED entry of these methods hold, including one for a route that is still served.
+    rows = [row for row in NODE_ADMIN_ROUTES if row.method in PROVABLE_UNSERVED_METHODS]
+    assert rows
+    assert [row.id for row in rows if not routes_serving(row.method, row.path)] == []
+
+
 # Each tree serves PATCH /api/v1/settings/value through a mount or path shape the reader reads, and nothing else.
 _PINNED = {
     "a mount with middleware ahead of the router": {
