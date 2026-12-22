@@ -14,6 +14,9 @@ readable, a record-level row only when listed in ``permitted``, and
 returned. An id that never came back as a row (a record group) is admitted
 unless denied.
 
+A time range (``time_range``) is handed to the build, which must bound its candidates by it before the offset, as
+the stores do; ``time_range_calls`` records what each query was given.
+
 A turn limit is honoured as the query and the check honour it: ``within``
 narrows candidates before the window, and ``check_access(scopes=...)``
 reports the admitted ids inside every scope as ``node_ids_in_scope``. A
@@ -61,6 +64,7 @@ class EntityGraphFake:
         self._connector_of: dict[str, str] = {}
         self.returned: dict[str, set[str]] = {}
         self.within_calls: list[list[dict[str, list[str]]] | None] = []
+        self.time_range_calls: list[dict[str, Any] | None] = []
 
     async def permitted_records(
         self,
@@ -75,13 +79,17 @@ class EntityGraphFake:
         window: int = 200,
         timeout_seconds: float | None = None,
         within: list[dict[str, list[str]]] | None = None,
+        time_range: dict[str, Any] | None = None,
     ) -> dict[tuple[str, str], PermittedEntityRows]:
         self.within_calls.append(within)
+        self.time_range_calls.append(time_range)
         types = {str(ref["id"]): ref.get("type", "") for ref in refs}
         scopes = {(ref.get("type", ""), str(ref["id"])): set(ref.get("connectorIds") or []) for ref in refs}
         passing = set(app_level_connector_ids)
         out: dict[tuple[str, str], PermittedEntityRows] = {}
-        built = self._build(refs, org_id, record_types=record_types, limit_per_entity=window, offset=offset)
+        # A time range bounds the candidates before the offset, as the stores' queries do: the build is given it.
+        dated = {"time_range": time_range} if time_range is not None else {}
+        built = self._build(refs, org_id, record_types=record_types, limit_per_entity=window, offset=offset, **dated)
         if inspect.isawaitable(built):
             built = await built
         for key, rows in built.items():

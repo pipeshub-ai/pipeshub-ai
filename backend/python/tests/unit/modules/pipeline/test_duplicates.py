@@ -1,7 +1,7 @@
 """QueuedCopies: a record's QUEUED md5 copies are released when its enrichment ends."""
 
 import logging
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -26,7 +26,7 @@ async def test_promoted_copies_are_reconciled_and_the_flag_cleared() -> None:
     ) as notify:
         reconciler.return_value.reconcile = AsyncMock(return_value=True)
         await copies.release(["rec-1"])
-    graph.update_queued_duplicates_status.assert_awaited_once_with("rec-1", "COMPLETED", "vr-1", entities_owed=False)
+    graph.update_queued_duplicates_status.assert_awaited_once_with("rec-1", "COMPLETED", "vr-1", entities_owed=False, promoted_ids=ANY)
     graph.update_node_fields_if_match.assert_awaited_once()
     assert graph.update_node_fields_if_match.await_args.args[2] == {"duplicateReconcilePending": False}
     notify.assert_awaited_once()
@@ -181,4 +181,4 @@ async def test_promoted_copies_owe_entities_only_when_the_flag_is_on() -> None:
     ):
         reconciler.return_value.reconcile = AsyncMock(return_value=True)
         await copies.release(["rec-1"])
-    graph.update_queued_duplicates_status.assert_awaited_once_with("rec-1", "COMPLETED", "vr-1", entities_owed=True)
+    graph.update_queued_duplicates_status.assert_awaited_once_with("rec-1", "COMPLETED", "vr-1", entities_owed=True, promoted_ids=ANY)

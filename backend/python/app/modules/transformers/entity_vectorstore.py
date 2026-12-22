@@ -58,6 +58,7 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.ai_models import fallback_embedding_model
 from app.config.constants.arangodb import QdrantCollectionNames
 from app.config.constants.service import config_node_constants
@@ -69,6 +70,7 @@ from app.exceptions.indexing_exceptions import (
 )
 from app.models.entities import ENTITY_FACET_FIELDS
 from app.modules.indexing.embed_resume import POINT_PRECISION
+from app.modules.retrieval import degraded_notice
 from app.services.llm_gateway.embedding_gateway import get_embedding_gateway
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.vector_db.collection_epoch import POINT_EPOCH, Fence
@@ -109,7 +111,6 @@ from app.services.vector_db.sparse_embeddings import (
     get_default_sparse_embedder,
 )
 from app.services.vector_db.storage_layout import new_collection_config
-from app.telemetry.modules import entity_index_metrics
 from app.utils.aimodels import INDEXING_SDK_RETRIES, embedding_config_hash
 from app.utils.embedding_model_name import same_embedding_model
 from app.utils.embedding_server_client import EmbeddingServerEmbeddings
@@ -326,7 +327,7 @@ def _facet_must(request: EntityFacetRequest) -> dict[str, Any]:
 
 class EntityPassHits(list[dict[str, Any]]):
     """One pass's hits. ``full_facet_requests``: the positions in ``facet_requests`` whose request returned as many
-    hits as it asked for, so points of its filter may rank below what came back."""
+    hits as it asked for, or that the store cut short, so points of its filter may rank below what came back."""
 
     def __init__(self, hits: Iterable[dict[str, Any]] = (), *, full_facet_requests: frozenset[int] = frozenset()) -> None:
         super().__init__(hits)
@@ -1664,7 +1665,7 @@ class EntityVectorStore:
 
     def _report(self, outcome: EntityWriteOutcome, failed_keys: list[str]) -> None:
         for name in ("written", "membership_only", "unchanged", "skipped", "failed"):
-            entity_index_metrics.record_writes("upsert", name, getattr(outcome, name))
+            platform_events.emit("entity_index.entities.written", operation="upsert", outcome=name, count=getattr(outcome, name))
         if failed_keys:
             shown = ", ".join(failed_keys[:_LOGGED_FAILED_IDS])
             more = len(failed_keys) - _LOGGED_FAILED_IDS
@@ -2523,9 +2524,10 @@ class EntityVectorStore:
                     with_payload=True,
                 ))
         try:
-            batch = await query_nearest_points_with_retry(
-                self.vector_db_service, collection, requests, logger=self.logger,
-            )
+            with degraded_notice.collect() as cut_reasons:
+                batch = await query_nearest_points_with_retry(
+                    self.vector_db_service, collection, requests, logger=self.logger,
+                )
         except Exception as exc:
             self.logger.error(
                 "Entity search failed org=%s passes=%d query_chars=%d: %s",
@@ -2535,14 +2537,18 @@ class EntityVectorStore:
             raise
         batch = list(batch or [])
         for position, index in enumerate(searchable):
+            replies = batch[position * len(groups):(position + 1) * len(groups)]
             per_group = [
                 [self._search_hit(hit) for hit in hits if hit.score >= score_threshold]
-                for hits in batch[position * len(groups):(position + 1) * len(groups)]
+                for hits in replies
             ]
             # Counted after the score floor: a point below the last one returned scores no higher, so a request cut by
-            # the floor left nothing above it unreturned.
+            # the floor left nothing above it unreturned. A request the store cut short (its time limit) may have left
+            # any point unreturned, like a full one. A cut that left a request with no hits to flag is noted for the
+            # batch only, so then every facet request counts as cut.
             full = frozenset(
-                i - facet_start for i in range(facet_start, len(groups)) if len(per_group[i]) >= limit
+                i - facet_start for i in range(facet_start, len(groups))
+                if len(per_group[i]) >= limit or cut_reasons or any(hit.degraded for hit in replies[i])
             )
             results[index] = EntityPassHits(_interleave(per_group)[:top_k], full_facet_requests=full)
         return results

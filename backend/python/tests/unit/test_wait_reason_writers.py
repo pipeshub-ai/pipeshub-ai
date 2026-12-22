@@ -21,10 +21,11 @@ from app.utils import user_errors
 APP = Path(__file__).resolve().parents[2] / "app"
 FRONTEND = Path(__file__).resolve().parents[4] / "frontend" / "lib" / "utils"
 
-# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry) or that exist
-# in one build only.
+# Trees whose ``reason`` is not a record's field (agent tools, the harness, connector API replies, telemetry, the platform
+# events' field descriptions) or that exist in one build only.
 NOT_RECORDS = (
-    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "connectors/sources/localKB/",
+    "agents/", "agent_loop_lib/", "harness/", "control_plane/", "toolsets/", "telemetry", "plugins/telemetry/",
+    "platform_events/catalog.py", "connectors/sources/localKB/",
     "connectors/api/", "sandbox/", "capacity/", "core/", "utils/query_decompose", "utils/streaming", "utils/chat_helpers",
     "modules/retrieval",
     "ee/",  # a separately licensed tree: its writers sit outside this shared inventory
@@ -56,6 +57,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', 'DOCLING_UNAVAILABLE_REASON'): 1,
     ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
+    ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
     ('api/routes/toolsets.py', 'keyword', "'missing_parameters'"): 1,
@@ -65,6 +67,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/toolsets.py', 'keyword', 'err_param'): 1,
     ('api/routes/toolsets.py', 'keyword', 'type(e).__name__'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'existing_record.reason'): 1,
+    ('connectors/core/sync/resume_claim.py', 'dict', 'self.skew_reason()'): 1,  # the boot_resume component's /health reason (the pod's clock is outside the supported envelope); not a record's
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'attribute', 'reason'): 1,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'FOLDER_CHANGED_DURING_DELETE_MESSAGE'): 2,
     ('connectors/core/base/data_processor/data_source_entities_processor.py', 'dict', 'str(e)'): 1,
@@ -132,6 +135,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', "written_fields['reason']"): 1,
@@ -409,6 +413,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,
     ('sources/external/workday/workday.py', 'subscript', 'reason'): 1,

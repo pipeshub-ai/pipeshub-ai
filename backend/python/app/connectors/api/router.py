@@ -38,7 +38,7 @@ from googleapiclient.http import HttpRequest, MediaIoBaseDownload
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from app import edition_services
+from app import edition_services, platform_events
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.identifiers import _BARE_ISSUE_KEY, _is_url
 from app.agents.actions.knowledge_graph.models import (
@@ -193,7 +193,9 @@ from app.connectors.services.connector_delete_request import request_connector_d
 from app.connectors.services.event_service import evict_cached_connector
 from app.connectors.services.kafka_service import KafkaService
 from app.connectors.services.reindex_events import build_reindex_event
+from app.connectors.services.removal_notice import removal_audience, tell_of_removal
 from app.connectors.services.storage_release import read_pending_storage_release
+from app.connectors.services.toggle_notice import tell_owner_of_toggle
 from app.connectors.services.vector_cleanup_events import (
     build_stored_document_cleanup_events,
 )
@@ -311,9 +313,11 @@ from app.utils.content_tag import (
 from app.utils.credential_refresh_log import token_endpoint_error_class
 from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
+from app.utils.email_domain import domain_from_email
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_once
@@ -339,6 +343,7 @@ from app.utils.oauth_errors import authorization_error_class, authorization_erro
 from app.utils.oauth_redirect import resolve_oauth_base_url
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
 from app.utils.render_budget import FETCH_MAX_CHARS
+from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
@@ -3721,7 +3726,7 @@ async def get_connector_stats_endpoint(
             request, graph_provider, connector_registry, connector_id, org_id
         )
 
-        result = await connector_stats(graph_provider, org_id, connector_id)
+        result = await connector_stats(graph_provider, org_id, connector_id, request.state.user.get("userId"))
         if result["success"]:
              return {"success": True, "data": result["data"]}
         else:
@@ -8795,7 +8800,7 @@ async def _fetch_filter_options_from_api(
             headers["Authorization"] = f"Bearer {token_or_credentials['token']}"
 
     try:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("connector_source")) as session:
             async with session.get(endpoint, headers=headers) as response:
                 if response.status == HttpStatusCode.SUCCESS.value:
                     data = await response.json()
@@ -10142,6 +10147,11 @@ async def toggle_connector_instance(
             if not target_status:
                 await evict_cached_connector(container, connector_id, logger)
 
+        await tell_owner_of_toggle(
+            container, instance, actor_id=user_id, org_id=bound_org_id(),
+            toggle_type=toggle_type, enabled=target_status,
+        )
+
         return {
             "success": True,
             "enabled": target_status,
@@ -10264,6 +10274,7 @@ async def delete_connector_instance(
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
         # check in step 4 read an earlier status; the mark is conditional, so of concurrent requests one starts it.
+        audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
         ):
@@ -10271,6 +10282,17 @@ async def delete_connector_instance(
                 status_code=HttpStatusCode.CONFLICT.value,
                 detail="Connector deletion is already in progress"
             )
+        platform_events.emit(
+            "connector.removed",
+            org_id=org_id,
+            user_id=user_id,
+            email_domain=domain_from_email(request.state.user.get("email")),
+            connector=connector_type,
+            connector_id=connector_id,
+            request_id=current_request_id(),
+        )
+
+        await tell_of_removal(container, instance, audience, org_id=org_id, connector_id=connector_id)
 
         return JSONResponse(
             status_code=202,

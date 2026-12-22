@@ -23,6 +23,7 @@ import { useAppliedSidebarWidth } from "@/lib/store/sidebar-width-store"
 import { AuthGuard } from '@/app/components/ui/auth-guard'
 import { HealthGate } from '@/app/components/ui/health-gate'
 import { LicenseBanners } from '@/app/components/license-notices/license-banners'
+import { UpdateBanner } from '@/app/components/update-notice/update-banner'
 import { AuthHydrator } from '@/lib/store/auth-hydrator'
 import { OrgUrlCleaner } from '@/lib/navigation'
 import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store'
@@ -236,6 +237,7 @@ function AppLayout({
           {/* Mobile hamburger — fixed top-left, only on routes with a mobile sidebar. */}
           <MobileMenuButton key="app-mobile-menu-anchor" />
           <LicenseBanners key="license-banners" />
+          <UpdateBanner key="update-banner" />
           <Box
             key="app-main-scroll"
             data-app-main-scroll

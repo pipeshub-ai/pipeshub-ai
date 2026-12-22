@@ -650,7 +650,8 @@ def _build_finding_information(
 _EXACT_NUMBER_USES = {
     "evaluate_expression": "any calculation with more than one step (durations too)",
     "date_difference": "any age or gap between two dates",
-    "count_text": "any count of letters or words",
+    # A length to write ("a 400-word essay") is a target: counting every draft cost one turn 16 calls.
+    "count_text": "any count of letters or words in a text you are given, or that the person asks for (a length you are asked to write is a target to aim for, never a count to check)",
 }
 
 

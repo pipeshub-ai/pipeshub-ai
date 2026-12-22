@@ -145,6 +145,12 @@ export class ApiDocsService {
     }
   }
 
+  /** Drops an overlay registered earlier, for a part of the build that brings its own in its place. */
+  static unregisterSpecOverlay(filePath: string): void {
+    const at = specOverlays.indexOf(filePath);
+    if (at !== -1) specOverlays.splice(at, 1);
+  }
+
   static clearSpecOverlays(): void {
     specOverlays.length = 0;
   }

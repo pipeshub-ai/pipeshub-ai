@@ -36,6 +36,12 @@ class RunCitationSources:
     def __init__(self, context: Any) -> None:  # noqa: ANN401 - the legacy AgentContext
         self._context = context
 
+    def presented(self, answer: str) -> str:
+        """As the answer's presenter reads it: the same normalization, so the gate checks what the reader sees."""
+        from app.utils.citations import normalize_malformed_citations
+
+        return normalize_malformed_citations(answer)
+
     async def source_text(self, target: str) -> str | None:
         from app.agents.agent_loop.hooks.citations import CitationCollector
         from app.utils.citations import normalize_citations_and_chunks
@@ -53,6 +59,8 @@ class RunCitationSources:
         if not citations:
             return None
         content = citations[0].get("content")
+        if citations[0].get("metadata", {}).get("linkOnly"):
+            return None
         if isinstance(content, str) and content:
             return content
         # A chat citation leaves the answer path without its words; the gate reads them from the block the run read.
@@ -73,7 +81,9 @@ def _read_block_text(collector: Any, metadata: dict[str, Any]) -> str | None:  #
         for position, block in enumerate(blocks):
             if isinstance(block, dict) and block.get("id") == block_id:
                 data = block.get("data")
-                text = data if isinstance(data, str) and data else _resolve_fragment_content(blocks, position)[1]
+                # A code block holds its source in `data["text"]`, as its quote was made from it.
+                own = data.get("text") if isinstance(data, dict) else data
+                text = own if isinstance(own, str) and own else _resolve_fragment_content(blocks, position)[1]
                 return text or None
     return None
 

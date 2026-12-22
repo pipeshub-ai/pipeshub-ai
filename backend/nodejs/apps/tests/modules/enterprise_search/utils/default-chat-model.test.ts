@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { Request, Response } from 'express'
+import { Container } from 'inversify'
 import * as configUtil from '../../../../src/modules/configuration_manager/utils/util'
 import {
   fillDefaultChatModel,
@@ -57,10 +58,14 @@ describe('enterprise_search/utils/default-chat-model', () => {
   })
 
   describe('fillDefaultChatModel', () => {
-    const kv = {} as KeyValueStoreService
-    const run = async (body: Record<string, unknown>) => {
+    const withStore = (): Container => {
+      const container = new Container()
+      container.bind('KeyValueStoreService').toConstantValue({} as KeyValueStoreService)
+      return container
+    }
+    const run = async (body: Record<string, unknown>, container = withStore()) => {
       const next = sinon.spy()
-      await fillDefaultChatModel(kv)({ body } as Request, {} as Response, next)
+      await fillDefaultChatModel(container)({ body } as Request, {} as Response, next)
       expect(next.calledOnceWithExactly()).to.be.true
       return body
     }
@@ -81,6 +86,31 @@ describe('enterprise_search/utils/default-chat-model', () => {
       })
       expect(extractModelInfo(body)).to.deep.equal(explicit)
       expect(explicit.modelKey).to.equal('default-key')
+    })
+
+    // A build that keeps each org's models under its own key binds an AiModelsReader; the unscoped key then holds
+    // none, so a chat without a model recorded none.
+    it('reads the models through the AiModelsReader a build binds, not the unscoped store', async () => {
+      const unscoped = sinon.stub(configUtil, 'readStoredAiModelsConfig').resolves(null)
+      const container = withStore()
+      container.bind('AiModelsReader').toConstantValue(async () => ({
+        llm: [llm({ modelKey: 'org-default', isDefault: true, provider: 'anthropic', configuration: { model: 'claude-sonnet-5-5' } })],
+      }))
+
+      const body = await run({ query: 'hi', chatMode: 'quick' }, container)
+
+      expect(unscoped.called).to.be.false
+      expect(extractModelInfo(body)).to.include({
+        modelKey: 'org-default',
+        modelName: 'claude-sonnet-5-5',
+        modelProvider: 'anthropic',
+      })
+    })
+
+    it('lets the chat through when the build has no models store', async () => {
+      const body = await run({ query: 'hi' }, new Container())
+
+      expect(body).to.deep.equal({ query: 'hi' })
     })
 
     it('leaves a chat that names its model alone', async () => {

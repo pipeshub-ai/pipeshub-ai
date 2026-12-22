@@ -308,6 +308,25 @@ def _assert_text_free(citation: dict[str, Any]) -> None:
         assert words not in dumped, words
 
 
+class TestRebuiltBlocks:
+    """A record rebuilt from its vector points (its stored copy unread) names a block only by the point's own id."""
+
+    def test_a_rebuilt_block_is_the_points_block(self) -> None:
+        from app.utils.chat_helpers import create_block_from_metadata
+
+        meta = {"blockType": "text", "blockNum": [2], "blockText": TEXT, "blockId": "blk-7"}
+        block = create_block_from_metadata(meta, TEXT)
+        assert block["id"] == "blk-7"
+        assert create_block_from_metadata(meta, TEXT)["id"] == "blk-7", "the same block, cited again, is the same block"
+
+    def test_a_point_without_a_block_id_names_no_block(self) -> None:
+        from app.utils.chat_helpers import create_block_from_metadata
+
+        record = _stored_record("rec-1")
+        block = create_block_from_metadata({"blockType": "text", "blockNum": [1], "blockText": TEXT}, TEXT)
+        assert "blockId" not in get_enhanced_metadata(record, block, {})
+
+
 class TestChatCitation:
     """CIT-08: a chat citation on an answer holds recordId, blockId, span and quoteHash, and none of the chat's words."""
 

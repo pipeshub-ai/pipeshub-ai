@@ -4,6 +4,7 @@ import {
   rewriteCitationsForSlack,
   stripFragmentDirective,
 } from '../../../src/integrations/slack-bot/src/utils/citations';
+import { citationSourceBlocks } from '../../../src/integrations/slack-bot/src/utils/finished-answer';
 import { markdownToSlackMrkdwn } from '../../../src/integrations/slack-bot/src/utils/md_to_mrkdwn';
 
 describe('slack-bot citations: stripFragmentDirective', () => {
@@ -99,6 +100,34 @@ describe('slack-bot citations: rewriteCitationsForSlack', () => {
       const out = rewriteCitationsForSlack('Q3 grew [2](/record/chat-1/preview).', [chat], 'https://app.test');
       expect(out).to.equal('Q3 grew .');
       expect(out).to.not.include('/record/');
+    }
+  });
+
+  it('lists no chat citation under Sources, and a chat citation hides no record citation with its recordId', () => {
+    for (const sourceKind of ['chat', ' Chat ']) {
+      const chat = {
+        citationId: 'c1',
+        citationData: { chunkIndex: 1, metadata: { recordId: 'r1', recordType: 'FILE', sourceKind } },
+      };
+      const record = {
+        citationId: 'c2',
+        citationData: { chunkIndex: 2, metadata: { recordId: 'r1', recordName: 'Launch plan', webUrl: 'https://drive.test/plan' } },
+      };
+      expect(citationSourceBlocks([chat] as never)).to.deep.equal([]);
+      const sources = JSON.stringify(citationSourceBlocks([chat, record] as never));
+      expect(sources).to.include('https://drive.test/plan').and.include('Launch plan');
+      expect(sources).to.not.include('/record/r1');
+    }
+  });
+
+  it('reads a stored kind that is no string as an ordinary citation, in the answer and under Sources', () => {
+    for (const sourceKind of [42, null, { kind: 'chat' }, ['chat']]) {
+      const record = {
+        citationId: 'c1',
+        citationData: { chunkIndex: 1, metadata: { recordId: 'r1', recordName: 'Launch plan', webUrl: 'https://drive.test/plan', sourceKind } },
+      };
+      expect(rewriteCitationsForSlack('Q3 grew [1](/record/r1).', [record] as never, 'https://app.test')).to.include('https://drive.test/plan');
+      expect(JSON.stringify(citationSourceBlocks([record] as never))).to.include('https://drive.test/plan');
     }
   });
 });
