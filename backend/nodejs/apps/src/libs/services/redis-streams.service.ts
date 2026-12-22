@@ -437,10 +437,12 @@ export abstract class BaseRedisStreamsConsumerConnection
   private readonly healthOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
     seesRecovery: true,
   });
-  // XPENDING and XACK: a read that succeeds says nothing about them, so their failures add up on their own.
-  private readonly ackOutage = new OutageLevel(OUTAGE_ERROR_AFTER_MS, {
-    seesRecovery: true,
-  });
+  // A read that succeeds says nothing about XPENDING or XACK, and neither says anything about the other: the reclaim of
+  // an entry a failed XACK left pending runs a successful XPENDING.
+  private readonly ackOutages = {
+    XPENDING: new OutageLevel(OUTAGE_ERROR_AFTER_MS, { seesRecovery: true }),
+    XACK: new OutageLevel(OUTAGE_ERROR_AFTER_MS, { seesRecovery: true }),
+  };
   private consumeLoopPromise: Promise<void> | null = null;
 
   constructor(
@@ -600,17 +602,22 @@ export abstract class BaseRedisStreamsConsumerConnection
   }
 
   /** Each failure stays the caller's WARNING; one that has lasted `OUTAGE_ERROR_AFTER_MS` is also one ERROR. */
-  private async ackCommand<R>(command: Promise<R>): Promise<R> {
+  private async ackCommand<R>(
+    name: 'XPENDING' | 'XACK',
+    command: Promise<R>,
+  ): Promise<R> {
+    const outage = this.ackOutages[name];
     try {
       const result = await command;
-      this.ackOutage.recovered();
+      outage.recovered();
       return result;
     } catch (error) {
-      if (this.ackOutage.failed() === 'error') {
+      if (outage.failed() === 'error') {
         this.logger.error('Redis stream acknowledgements keep failing', {
           group: this.groupId,
+          command: name,
           error: (error as Error).message,
-          down_ms: this.ackOutage.downMs(),
+          down_ms: outage.downMs(),
         });
       }
       throw error;
@@ -628,13 +635,17 @@ export abstract class BaseRedisStreamsConsumerConnection
     entryId: string,
   ): Promise<number | null> {
     const pending = (await this.ackCommand(
+      'XPENDING',
       this.ackRedis.xpending(topic, this.groupId, entryId, entryId, 1),
     )) as Array<
       [id: string, consumer: string, idleMs: number, deliveries: number]
     >;
     const deliveries = pending[0]?.[3] ?? 0;
     if (deliveries <= this.maxDeliveries) return deliveries;
-    await this.ackCommand(this.ackRedis.xack(topic, this.groupId, entryId));
+    await this.ackCommand(
+      'XACK',
+      this.ackRedis.xack(topic, this.groupId, entryId),
+    );
     this.logger.error('Set aside a message after its last delivery failed', {
       stream: topic,
       group: this.groupId,
@@ -712,6 +723,7 @@ export abstract class BaseRedisStreamsConsumerConnection
               });
               if (parsedMessage === null) {
                 await this.ackCommand(
+                  'XACK',
                   this.ackRedis.xack(topic, this.groupId, entryId),
                 );
                 continue;
@@ -719,6 +731,7 @@ export abstract class BaseRedisStreamsConsumerConnection
 
               await this.handleMessage(topic, entryId, parsedMessage, handler);
               await this.ackCommand(
+                'XACK',
                 this.ackRedis.xack(topic, this.groupId, entryId),
               );
               this.logger.info('Recovered pending message', {
@@ -882,6 +895,7 @@ export abstract class BaseRedisStreamsConsumerConnection
                   },
                 );
                 await this.ackCommand(
+                  'XACK',
                   this.ackRedis.xack(streamName, this.groupId, entryId),
                 );
                 continue;
@@ -895,6 +909,7 @@ export abstract class BaseRedisStreamsConsumerConnection
               );
 
               await this.ackCommand(
+                'XACK',
                 this.ackRedis.xack(streamName, this.groupId, entryId),
               );
             } catch (error) {

@@ -541,8 +541,8 @@ carries them: the handler's own, and the ack, retry or dead-letter decision. Bef
   subscriber's `Error processing Redis stream message` stays ERROR: it passes the message, and no other process gets that copy.
   A pending entry the stream's retention trimmed before it was handled (XAUTOCLAIM reports it deleted) is lost: one ERROR
   `Pending messages were trimmed before they were handled` per claim, with `stream`, `group` and `count`. XPENDING and XACK
-  failures add up on their own (a read that succeeds says nothing about them): one ERROR
-  `Redis stream acknowledgements keep failing`, with `group` and `down_ms`, once they have failed for 30 seconds.
+  failures each add up on their own (a successful read, or the other command, says nothing about them): one ERROR
+  `Redis stream acknowledgements keep failing`, with `group`, `command` and `down_ms`, once one has failed for 30 seconds.
 - **Kafka.** `Error processing message` is WARNING when the offset is left uncommitted, so the message comes again (a frozen or
   absent store, whatever the commit mode, or a handler failure under manual commit), and ERROR when it is skipped (an
   unreadable or refused message, or any other failure under auto-commit). It has `topic`, `partition` and `offset`. KafkaJS retries a message with no give-up, so a partition

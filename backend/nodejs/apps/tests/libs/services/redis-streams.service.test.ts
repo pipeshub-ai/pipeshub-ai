@@ -1368,38 +1368,41 @@ describe('Redis Streams Service', () => {
         expect(mockLogger.error.called).to.be.false;
       });
 
-      it('XACK failing while reads succeed is a WARNING each time, and one ERROR once it has failed for 30 s', async () => {
-        const xreadResult = [
-          [
-            'test-stream',
-            [['1-0', ['key', 'k', 'value', JSON.stringify('v')]]],
-          ],
-        ];
-        let now = 0;
-        (consumer as unknown as { ackOutage: OutageLevel }).ackOutage =
-          new OutageLevel(30_000, { now: () => now, seesRecovery: true });
-        mockRedis.xack.rejects(new Error('NOPERM'));
-        let callCount = 0;
-        mockRedis.xreadgroup.callsFake(async () => {
-          callCount++;
-          now = (callCount - 1) * 15_000;
-          if (callCount <= 4) return xreadResult;
-          consumer.running = false;
-          return null;
-        });
+      it('XACK failing for 30 s is one ERROR, though the reclaim of its entry runs a successful XPENDING in between', async () => {
+        const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+        try {
+          const fields = ['key', 'k', 'value', JSON.stringify('v')];
+          mockRedis.xack.rejects(new Error('NOPERM'));
+          mockRedis.xpending.resolves([['1-0', 'consumer', 30_000, 2]]);
+          // the start drain finds nothing; the next one, 30 s later, reclaims the entry the failed XACK left pending
+          mockRedis.xautoclaim
+            .onSecondCall()
+            .resolves(['0-0', [['1-0', fields]], []]);
+          let callCount = 0;
+          mockRedis.xreadgroup.callsFake(async () => {
+            callCount++;
+            clock.setSystemTime(1_000_000 + (callCount - 1) * 15_000);
+            if (callCount === 1) return [['test-stream', [['1-0', fields]]]];
+            if (callCount === 4) consumer.running = false;
+            return null;
+          });
 
-        await consumer.consume(sinon.stub().resolves());
-        await consumer.consumeLoopPromise;
+          await consumer.consume(sinon.stub().resolves());
+          await consumer.consumeLoopPromise;
 
-        expect(
-          mockLogger.warn.withArgs('Error processing Redis stream message')
-            .callCount,
-        ).to.equal(4);
-        const alerts = mockLogger.error.withArgs(
-          'Redis stream acknowledgements keep failing',
-        );
-        expect(alerts.callCount).to.equal(1);
-        expect(alerts.firstCall.args[1]).to.include({ down_ms: 30_000 });
+          expect(mockRedis.xpending.called, 'the entry was reclaimed').to.be
+            .true;
+          const alerts = mockLogger.error.withArgs(
+            'Redis stream acknowledgements keep failing',
+          );
+          expect(alerts.callCount).to.equal(1);
+          expect(alerts.firstCall.args[1]).to.include({
+            command: 'XACK',
+            down_ms: 30_000,
+          });
+        } finally {
+          clock.restore();
+        }
       });
 
       it('should warn and continue on unexpected xreadgroup result shape', async () => {
