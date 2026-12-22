@@ -65,6 +65,10 @@ from app.agent_loop_lib.hooks.middleware.builtin.skill_preloading import (
 )
 from app.agent_loop_lib.modules.providers.skills.bundle import StagingSkillMaterializer
 from app.agent_loop_lib.modules.providers.skills.manager import SkillManager
+from app.agent_loop_lib.sandbox.coding.settings import (
+    SandboxUnavailableError,
+    resolve_sandbox_mode,
+)
 from app.agent_loop_lib.tools.builtin.data.skills import (
     LoadSkillResourceTool,
     LoadSkillTool,
@@ -251,10 +255,13 @@ def register_skill_tools(
         tool_registry.register_tool(SkillsListTool(manager))
         # `run_skill_files`: the run's map of loaded skill files, which each `run_code` call stages into its sandbox.
         # `code_execution`: whether this conversation can run code, which the skill tools say when it can't.
+        # On the host (`SANDBOX_MODE=local`) code runs with this service's own access, so only the caller's own
+        # skills' files are staged there, never those of a skill shared with them.
+        owns = manager.owns if code_execution and _code_runs_on_host() else None
         tool_registry.register_tool(LoadSkillTool(
-            manager, materializer=StagingSkillMaterializer(run_skill_files), code_execution=code_execution,
+            manager, materializer=StagingSkillMaterializer(run_skill_files, owns=owns), code_execution=code_execution,
         ))
-        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution))
+        tool_registry.register_tool(LoadSkillResourceTool(manager, code_execution=code_execution, owns=owns))
         tool_registry.register_tool(SkillSearchTool(manager))
         tool_registry.register_tool(SkillManageTool(manager))
     except (DuplicateToolNameError, DuplicateToolPathError):
@@ -267,6 +274,13 @@ def register_skill_tools(
         "skill_authoring", "Create, edit, or delete a skill in the skill library.",
         list(_SKILL_WRITE_TOOL_NAMES),
     )
+
+
+def _code_runs_on_host() -> bool:
+    try:
+        return resolve_sandbox_mode() == "local"
+    except SandboxUnavailableError:
+        return False
 
 
 def register_skill_preloading(hooks: "HookRegistry", manager: SkillManager) -> None:
