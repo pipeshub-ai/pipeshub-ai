@@ -22,7 +22,7 @@ flowchart LR
 | Path | What it holds |
 | --- | --- |
 | `helpers/mock-ioredis-global.ts`, `mock-kafkajs-global.ts`, `mock-mcp-global.ts` | Loaded by `.mocharc.yaml`: fake ioredis and kafkajs so nothing opens a socket; stand-ins for the ESM-only MCP packages |
-| `helpers/logger-isolation-global.ts` | Root hook: fails the run when a test left a level method assigned on the shared `Logger` instance |
+| `helpers/logger-isolation-global.ts` | Root hook: fails the run when a test left a level method assigned on the shared `Logger` instance; puts the first root back after a test that replaced it |
 | `helpers/telemetry-env-global.ts`, `keep-worker-coverage.ts` | Telemetry on for the suite; lets a c8 worker finish writing coverage before it exits |
 | `helpers/conversation-write-guard-global.ts` | Loaded by `.mocharc.yaml`, `test:itest` and the MongoDB store job: fails a test run in which a module other than `ConversationRepository` or a listed writer (`libs/repositories/support/conversation-stores.ts`) writes a conversation collection |
 | `helpers/conversation-change-rows-global.ts` | Loaded by `.mocharc.yaml`: with no database connected, the change rows conversation writes append (`OutboxEvent.insertMany`) go to `unitChangeRows` instead of waiting for a connection |
@@ -45,7 +45,7 @@ flowchart LR
 
 **Check personal data with `assertNotLogged`, not a string search.** It renders every argument whole (Error messages, nested meta, long lists), ignores case, and fails when the logger got no calls, so a silenced logger cannot pass. Pass the email whole and first and last names separately, and seed the email into id fields too ([docs/logging.md, "Personal data"](../../../../docs/logging.md#personal-data)). Use `createSnakeCaseLogKeyGuard` to check field names across a `describe`. Pinned by `helpers/mock-logger.test.ts`.
 
-**Stub `Logger.prototype`, never assign to a logger instance.** The logger is one root per process, and modules keep the instance they got at load. `instance.warn = ...` shadows the class method for every later file in that worker, so a later `sinon.stub(Logger.prototype, 'warn')` sees nothing. `logger-isolation-global.ts` names the test, puts the logger back, and fails the run once at the end.
+**Stub `Logger.prototype`, never assign to a logger instance.** The logger is one root per process, and modules keep the instance they got at load. `instance.warn = ...` shadows the class method for every later file in that worker, so a later `sinon.stub(Logger.prototype, 'warn')` sees nothing. `logger-isolation-global.ts` names the test, puts the logger back, and fails the run once at the end. A test that resets the root (`Logger.instance = null`) gets the first root back after it from the same hook, because modules loaded earlier, such as `ErrorMiddleware`, keep their loggers on that root.
 
 **Keep `afterEach(() => sinon.restore())` inside a `describe`.** At file top level Mocha makes it a root hook, which in a serial run also undoes stubs other files made once in `before()`. The parallel run hides this; the redis-cluster job in `unit-test.yml` runs the whole suite with `--no-parallel` and `root-hooks.guard.test.ts` fails there.
 

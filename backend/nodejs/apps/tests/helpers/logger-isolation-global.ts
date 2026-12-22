@@ -6,6 +6,11 @@
  * assigns `instance.warn = ...` (rather than stubbing `Logger.prototype`) leaves an own property that shadows the class
  * method for every later file in the same mocha worker, so a later `sinon.stub(Logger.prototype, 'warn')` never sees a
  * call. Such a test is named, the shared logger is put back so that the tests after it are spared, and the run fails once, when the tests are done.
+ *
+ * A test may give itself a fresh root (`Logger.instance = null`, then `getInstance()`) to check formats on a clean one.
+ * The modules loaded before it keep their named loggers on the first root, so the first root is put back after the
+ * test: left replaced, a later test that sets the level on `getInstance()` sets it on the new root only, and the lines
+ * of those modules (the error middleware's `http.request.error`) stay at whatever level the first root was left at.
  */
 import path from 'node:path';
 
@@ -20,12 +25,18 @@ const loggerModule = (): { Logger?: { instance?: object } } | undefined => {
 
 type LoggerLike = Record<string, unknown> & { children?: Map<string, LoggerLike> };
 
+/** The root the modules of this worker took their loggers from: the one in place before its first test. */
+let firstRoot: object | undefined;
+
 export const mochaHooks = {
+  beforeEach(): void {
+    firstRoot ??= loggerModule()?.Logger?.instance ?? undefined;
+  },
   afterEach(this: Mocha.Context): void {
-    const root = loggerModule()?.Logger?.instance as LoggerLike | undefined;
-    if (!root) return;
+    const logger = loggerModule()?.Logger;
+    const roots = new Set([logger?.instance, firstRoot].filter(Boolean) as LoggerLike[]);
     // Every named logger inherits from the root, so a plain assignment on any of them shadows the class method too.
-    for (const instance of [root, ...(root.children?.values() ?? [])]) {
+    for (const instance of [...roots].flatMap((root) => [root, ...(root.children?.values() ?? [])])) {
       // A sinon stub is restored by whoever made it (often in an `after` hook); a plain assignment never is.
       const replaced = LEVELS.filter(
         (level) =>
@@ -40,6 +51,7 @@ export const mochaHooks = {
           "stub Logger.prototype (sinon restores it) instead of assigning to the instance",
       );
     }
+    if (logger && firstRoot) logger.instance = firstRoot;
   },
   afterAll(): void {
     if (offenders.length === 0) return;

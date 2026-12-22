@@ -20,7 +20,11 @@ function fakeProvider(overrides: Partial<seam.StructuredLoggingProvider> = {}): 
 }
 
 describe('libs/services/structured-logging', () => {
-  beforeEach(() => resetProviderForTests());
+  beforeEach(() => {
+    resetProviderForTests();
+    // A fresh root built with this test's provider; the isolation hook puts the shared one back afterwards.
+    (Logger as any).instance = null;
+  });
   afterEach(() => {
     sinon.restore();
     resetProviderForTests();
