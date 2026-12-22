@@ -103,6 +103,24 @@ describe('an answer whose cited source was deleted', () => {
     expect(shown.referenceData).to.deep.equal([{ recordId: OPEN, name: 'trains.md' }])
   })
 
+  it("leaves a readable answer's tool results alone when the answer beside it is still hidden", async () => {
+    const messages = [
+      ...rows([DELETED, CLOSED]),
+      {
+        _id: 'a3', sessionId: ROOM, seq: 3, messageType: 'bot_response', content: 'Trains are 2nd class.', requestedBy: ASKER,
+        parts: [{ type: 'tool', resultPreview: 'Trains: 2nd class.' }],
+      },
+    ] as unknown as ViewerMessage[]
+    const out = (await redactMessagesFor(appConfig, viewerOf(ASKER, ORG), messages, ownerOf, {
+      known: known(),
+      askerKeepsDeleted: true,
+    })) as unknown as Array<{ answerHidden?: unknown; parts?: unknown }>
+
+    expect(out[1].answerHidden).to.deep.equal(LOST)
+    expect(out[2].answerHidden).to.equal(undefined)
+    expect(out[2].parts).to.deep.equal([{ type: 'tool', resultPreview: 'Trains: 2nd class.' }])
+  })
+
   it('stays when the deleted file was attached to the question', async () => {
     const shown = await read(rows([], { attachments: [{ recordId: DELETED, recordName: 'policy.md' }] }))
 

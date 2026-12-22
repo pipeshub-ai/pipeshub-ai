@@ -725,7 +725,11 @@ _WORD_RE = re.compile(r'\w+')
 _IDENTIFIER_TEXT_RE = re.compile(r'\S*\d\S*|\S(?:.*\S)?\.[A-Za-z][A-Za-z0-9]{0,4}')
 _TRAILING_BADGES_RE = re.compile(rf'(?:\s*{_CITATION_BADGE})+\s*$', re.IGNORECASE)
 _LIST_MARKER_RE = re.compile(r'[\s#>*+-]*\w{1,3}[.)]')
-_ABBREVIATION_END_RE = re.compile(r'\b(?:e\.g|i\.e|etc|vs|cf|no|nos|sec|art|fig|dr|mr|mrs|ms|st)\.$', re.IGNORECASE)
+_ABBREVIATION_END_RE = re.compile(
+    r'\b(?:e\.g|i\.e|etc|vs|cf|no|nos|sec|art|fig|dr|mr|mrs|ms|st|inc|ltd|corp|co|llc|plc|u\.s|u\.k|approx|est'
+    r'|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$',
+    re.IGNORECASE,
+)
 _SENTENCE_END = ('.', '!', '。')
 # What follows a link that closes its sentence, line or table cell, or that another link follows.
 _AFTER_LABEL_RE = re.compile(r'[ \t]*(?:$|[\n.,;)|\[])')
@@ -763,7 +767,20 @@ def _names_only_source(kept: str, source_words: Collection[str]) -> bool:
     return bool(words) and set(source_words) >= words - _DOCUMENT_WORDS
 
 
-def _source_label_as_shown(kept: str, written: str, following: str, source_words: Collection[str]) -> str:
+def _is_file_name(kept: str, name: str) -> bool:
+    """Whether ``kept`` names a file rather than labelling where a fact came from: an id or ``name.ext``, or one token
+    written as code (``[`Dockerfile`](ref1)``), a dotfile (``.gitignore``) or the record's own name."""
+    bare = kept.strip('`*_')
+    if _IDENTIFIER_TEXT_RE.fullmatch(bare):
+        return True
+    if not bare or any(ch.isspace() for ch in bare):
+        return False
+    return kept.startswith('`') or bare.startswith('.') or bare == name.strip()
+
+
+def _source_label_as_shown(
+    kept: str, written: str, following: str, source_words: Collection[str], name: str = ''
+) -> str:
     """``kept`` as the sentence can carry it when it only names the cited source.
 
     Models write the source's name where the prompt asks for "source". Beside its badge that name is a loose
@@ -776,8 +793,7 @@ def _source_label_as_shown(kept: str, written: str, following: str, source_words
         not words
         or words[0] not in source_words
         or not _names_only_source(kept, source_words)
-        # A file name in code or emphasis is one too: "[`main.c`](ref1)".
-        or _IDENTIFIER_TEXT_RE.fullmatch(kept.strip('`*_'))
+        or _is_file_name(kept, name)
     ):
         return kept
     before_badges = _TRAILING_BADGES_RE.sub('', written)
@@ -849,6 +865,7 @@ def _renumber_citation_links(
     Left as a link, a reader draws it as a badge with some other citation's number.
     """
     source_words = {c.get("chunkIndex"): _source_words(c) for c in citations}
+    source_names = {c.get("chunkIndex"): str((c.get("metadata") or {}).get("recordName") or "") for c in citations}
     out = ''
     pos = 0
     for match in md_matches:
@@ -879,7 +896,9 @@ def _renumber_citation_links(
             written = _strip_unresolved_ref_citations(out[-(len(match.group(1)) + _LINK_TEXT_ECHO_WINDOW):])
             kept = kept_citation_link_text(match.group(1), written)
             if kept:
-                kept = _source_label_as_shown(kept, written, text[pos:], source_words.get(new_num, ()))
+                kept = _source_label_as_shown(
+                    kept, written, text[pos:], source_words.get(new_num, ()), source_names.get(new_num, '')
+                )
             out += f"{_spaced(kept, out)} [{new_num}]({full_url})" if kept else f"[{new_num}]({full_url})"
     out += text[pos:]
     return _strip_unresolved_ref_citations(out)

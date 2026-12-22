@@ -1354,8 +1354,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     }
     turnOf.push(turn);
   }
-  // Turns whose asker keeps an answer only because what it lost was deleted (`askerKeepsDeleted`).
-  const keptDeleted = new Set<number>();
+  // Answers their asker keeps only because what they lost was deleted, after every other check, and their turns
+  // (`askerKeepsDeleted`).
+  const keptDeleted = new Set<M>();
+  const keptDeletedTurns = new Set<number>();
   const verdictOf = (m: M, t: number): HiddenMarker | null => {
     // A service agent's run searches as the agent, and its users read what it found: the viewer's own answer of one is
     // judged without what its label says the run read as the agent. In an agent's chat (`agentChat`), or on a service
@@ -1377,8 +1379,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const deleted = (id: string): boolean => readable.deleted?.has(id) === true;
     const lost = (id: string): boolean =>
       unreadable(id) && !(keepsDeleted && deleted(id));
-    if (keepsDeleted && ids.some((id) => unreadable(id) && deleted(id)))
-      keptDeleted.add(t);
     // A settled denial hides the answer whatever else could not be checked.
     if (
       own.denied ||
@@ -1387,6 +1387,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       urls.some((u) => readable.asked.has(`u:${u}`) && !okUrl(u))
     )
       return ANSWER_LOST;
+    if (keepsDeleted && ids.some((id) => unreadable(id) && deleted(id))) {
+      keptDeleted.add(m);
+      keptDeletedTurns.add(t);
+    }
     const unverified =
       own.unknown ||
       ids.some((id) => !readable.asked.has(`i:${id}`)) ||
@@ -1469,7 +1473,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       if (v !== undefined) return hiddenFor(m, v);
     }
     if (!isOthers(m)) {
-      const own = keptDeleted.has(turnOf[i] ?? 0) ? withoutDeletedText(m) : m;
+      // Only an answer kept that way and its turn's tool steps: a readable answer beside one still hidden keeps its own.
+      const kept = isAnswer(m)
+        ? keptDeleted.has(m)
+        : m.messageType === 'tool_call' && keptDeletedTurns.has(turnOf[i] ?? 0);
+      const own = kept ? withoutDeletedText(m) : m;
       if (!own.citations) return own;
       return Object.assign({}, own, {
         citations: addProvenance(own.citations),

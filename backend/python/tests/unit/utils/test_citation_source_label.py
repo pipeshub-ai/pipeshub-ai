@@ -106,6 +106,17 @@ def test_before_a_next_sentence_the_name_goes_in_brackets() -> None:
          "One file matches. main.c [1]"),
         ("One file matches. [`main.c`](ref1)", ({"title": "main.c", "url": "https://app.test/record/r4/preview", "internal": True},),
          "One file matches. `main.c` [1]"),
+        # File names with no extension, and dotfiles.
+        ("One file matches. [`Dockerfile`](ref1)", ({"title": "Dockerfile", "url": "https://app.test/record/r5/preview", "internal": True},),
+         "One file matches. `Dockerfile` [1]"),
+        ("One file matches. [Dockerfile](ref1)", ({"title": "Dockerfile", "url": "https://app.test/record/r5/preview", "internal": True},),
+         "One file matches. Dockerfile [1]"),
+        ("One file matches. [.gitignore](ref1)", ({"title": ".gitignore", "url": "https://app.test/record/r6/preview", "internal": True},),
+         "One file matches. .gitignore [1]"),
+        # A period that ends an abbreviation, not the sentence.
+        ("Figures came from Acme Inc. [Acme annual report](ref1).",
+         ({"title": "Acme annual report 2025", "url": "https://app.test/record/r7/preview", "internal": True},),
+         "Figures came from Acme Inc. Acme annual report [1]."),
     ],
 )
 def test_text_the_answer_needs_stays_as_written(text: str, sources: tuple[dict[str, Any], ...], shown: str) -> None:
