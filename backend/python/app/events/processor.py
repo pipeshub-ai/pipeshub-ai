@@ -104,6 +104,7 @@ from app.modules.parsers.plain_table_layout import (
     row_cap_note,
     table_row_cap,
 )
+from app.modules.parsers.pptx.pptx_parser import mark_slides
 from app.modules.parsers.push_origin import (
     assert_images_inline,
     content_is_push_origin,
@@ -741,7 +742,6 @@ class Processor:
                     handler = OCRHandler(self.logger, OCRProvider.VLM_OCR.value, config=self.config_service)
                     provider = OCRProvider.VLM_OCR.value
                 else:
-                    self.logger.warning("Scanned PDF detected but no OCR provider (Azure DI or multimodal LLM) is configured")
                     # Final on the first try: retrying cannot add a model.
                     raise MultimodalModelNotConfiguredError(SCANNED_PDF_NO_OCR_MESSAGE, doc_id=recordId)
 
@@ -2736,7 +2736,7 @@ class Processor:
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 
             # Phase 2: Create blocks (involves LLM calls for tables)
-            block_containers = await processor.create_blocks(conv_res)
+            block_containers = mark_slides(await processor.create_blocks(conv_res))
             conv_res = None
 
             record = await self.graph_provider.get_document(

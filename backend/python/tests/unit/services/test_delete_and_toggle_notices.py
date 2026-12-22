@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.services.toggle_notice import tell_owner_of_toggle
+from app.services.artifact_registry.sharing import ArtifactSharingService
 
 ACTOR = SimpleNamespace(org_id="org-1", user_id="owner")
 
@@ -54,3 +55,22 @@ async def test_a_broker_that_never_answers_does_not_hold_the_toggle(monkeypatch:
     publish.side_effect = lambda **_: asyncio.sleep(5)
     await _toggle(container, "admin")
     publish.assert_called_once()
+
+
+
+@pytest.mark.asyncio
+async def test_artifact_audience_is_read_unless_switched_off_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = ArtifactSharingService(MagicMock(), MagicMock())
+    service._authorize = AsyncMock(return_value=("report", 1))
+    service.list_members = AsyncMock(return_value=[{"userId": "owner"}, {"userId": "reader"}])
+
+    monkeypatch.delenv("NOTIFICATION_EVENTS_LIVE", raising=False)
+    monkeypatch.setenv("NOTIFICATION_EVENTS_DISABLED", "ARTIFACT_DELETED")
+    assert await service.audience_before_delete(ACTOR, "a1") == ("", [])
+    service.list_members.assert_not_awaited()
+
+    monkeypatch.delenv("NOTIFICATION_EVENTS_DISABLED")
+    assert await service.audience_before_delete(ACTOR, "a1") == ("report", ["reader"])
+
+    service.list_members.side_effect = RuntimeError("down")
+    assert await service.audience_before_delete(ACTOR, "a1") == ("", [])

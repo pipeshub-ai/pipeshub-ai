@@ -24,7 +24,10 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from app import platform_events
-from app.config.configuration_service import ConfigurationService
+from app.config.configuration_service import (
+    ConfigStoreUnavailable,
+    ConfigurationService,
+)
 from app.config.constants.ai_models import (
     LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS,
     QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS,
@@ -185,6 +188,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.embedding_retry import await_with_retry, is_quota_exhausted
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.error_class import log_failure
 from app.utils.image_utils import get_extension_from_mimetype
 from app.utils.llm import (
@@ -203,6 +207,9 @@ from harness_core.knowledge.publications import (
     ScopeInputs,
     effective_scope,
 )
+
+# A settings store that cannot be reached or read is a 503 for the caller, never "no results".
+_STORE_FAILURES = (SecretUnavailable, ConfigStoreUnavailable)
 
 # OPTIMIZATION: User data cache with TTL
 _user_cache: dict[tuple[str, str], tuple] = {}  # {(user_id, org_id): (user_data, timestamp)}
@@ -573,6 +580,13 @@ EMBEDDING_RATE_LIMITED_MESSAGE = (
     "Search is busy right now because the embedding model's provider is limiting requests, so no results are shown. "
     "Please try again in a minute."
 )
+# The embedding provider refused the query: a rejected key, an unknown model, or input it does not take (a query over
+# the model's length limit is one). Allowlisted by the Node gateway like the messages above.
+EMBEDDING_REFUSED_MESSAGE = (
+    "Search can't run because the embedding model's provider refused the request. "
+    "If your search is very long, try a shorter one; otherwise, an admin can check the embedding model in "
+    "Workspace > AI Models."
+)
 # Some collections answered and some failed (timed out, or any other error):
 # the results stand, with this said.
 SEARCH_INCOMPLETE_MESSAGE = (
@@ -789,15 +803,27 @@ class QueryEmbeddingRateLimitedError(Exception):
         super().__init__("the embedding provider is rate limiting queries")
 
 
+class QueryEmbeddingRefusedError(Exception):
+    """The embedding provider refused the query (a 4xx that is neither a rate limit nor an empty balance)."""
+
+    def __init__(self) -> None:
+        super().__init__("the embedding provider refused the query")
+
+
 @contextmanager
-def _naming_rate_limits() -> Iterator[None]:
-    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError``, anything else as it is."""
+def _naming_provider_failures() -> Iterator[None]:
+    """Raise a provider's rate limit inside the block as ``QueryEmbeddingRateLimitedError`` and its refusal as
+    ``QueryEmbeddingRefusedError``, anything else as it is."""
     try:
         yield
     except Exception as exc:
-        if EmbeddingGateway.retry_kind(exc) is not RetryKind.THROTTLE:
-            raise
-        raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.retry_kind(exc) is RetryKind.THROTTLE:
+            raise QueryEmbeddingRateLimitedError from exc
+        if EmbeddingGateway.is_refusal(exc):
+            raise QueryEmbeddingRefusedError from exc
+        raise
+
+
 def _result_count(result: object) -> int:
     """How many results a search returned: the list of a semantic search, the hits of every query of a lexical one."""
     if isinstance(result, dict):
@@ -1031,7 +1057,8 @@ class RetrievalService:
             self.logger.debug("Getting LLM")
             ai_models = await self.config_service.get_config(
                 config_node_constants.AI_MODELS.value,
-                use_cache=use_cache
+                use_cache=use_cache,
+                raise_on_error=True,
             )
             llm_configs = (ai_models or {}).get("llm") or []
             if not llm_configs:
@@ -1041,6 +1068,8 @@ class RetrievalService:
             self.llm, _ = await get_llm(self.config_service, llm_configs)
             self.logger.info("LLM created successfully")
             return self.llm
+        except _STORE_FAILURES:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting LLM: {str(e)}")
             return None
@@ -1055,7 +1084,7 @@ class RetrievalService:
         """
         try:
             ai_models = await self.config_service.get_config(
-                config_node_constants.AI_MODELS.value, use_cache=use_cache
+                config_node_constants.AI_MODELS.value, use_cache=use_cache, raise_on_error=True
             )
             embedding_configs = (ai_models or {}).get("embedding")
             config_hash = embedding_client_key(embedding_configs)
@@ -1123,6 +1152,8 @@ class RetrievalService:
                 self._cached_embedding_limited = limited
                 self._cached_rate_secret_bound = secret_bound
                 return dense_embeddings
+        except _STORE_FAILURES:
+            raise
         except (ModelNotAllowedError, LLMUnavailableError):
             # Says why nothing was embedded; folded into ``None`` it would read as "no embedding model".
             raise
@@ -1136,10 +1167,13 @@ class RetrievalService:
             # First try to get from AI_MODELS config
             ai_models = await self.config_service.get_config(
                 config_node_constants.AI_MODELS.value,
-                use_cache=use_cache
+                use_cache=use_cache,
+                raise_on_error=True,
             )
             # The default entry, else the first, as get_embedding_model_instance picks it; none saved: the default model.
             return embedder_in_use(ai_models)[1]
+        except _STORE_FAILURES:
+            raise
         except Exception as e:
             self.logger.error(f"Error getting current embedding model name: {str(e)}")
             return fallback_embedding_model()
@@ -2184,11 +2218,12 @@ class RetrievalService:
             self.logger.debug(f"Fetching {len(record_ids_to_fetch)} records by permission-verified record IDs")
             with span("records"):
                 fetched_records = await self.graph_provider.get_records_by_record_ids(
-                    record_ids_to_fetch, org_id
+                    record_ids_to_fetch, org_id, raise_on_error=True,
                 )
 
             if not fetched_records:
-                self.logger.error("Failed to fetch records by record IDs")
+                # Their records were deleted after the vector store matched them: nothing failed.
+                log_event(self.logger, "search.records_gone", level=logging.WARNING, records=len(record_ids_to_fetch))
                 return empty(ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE, Status.ACCESSIBLE_RECORDS_NOT_FOUND)
 
             # Resolve the viewer's email here, before the maps below start sharing
@@ -2211,15 +2246,7 @@ class RetrievalService:
                 if r:
                     record_id_to_record_map[r["_key"]] = r
 
-            virtual_to_record_map = {}
-            try:
-                self.logger.debug("Creating virtual_to_record_mapping from fetched records")
-                virtual_to_record_map = self._create_virtual_to_record_mapping(
-                    fetched_records, returned_virtual_record_ids
-                )
-            except Exception as e:
-                self.logger.error("Error in _create_virtual_to_record_mapping: %s", e, exc_info=True)
-                raise
+            virtual_to_record_map = self._create_virtual_to_record_mapping(fetched_records, returned_virtual_record_ids)
 
             record_rank: dict[str, int] | None = None
             if plain_points:
@@ -2653,6 +2680,8 @@ class RetrievalService:
                 return response_data
             else:
                 return empty("No relevant documents found for your search query. Try using different keywords or broader search terms.", Status.EMPTY_RESPONSE)
+        except _STORE_FAILURES:
+            raise
         except VectorSearchUnavailableError as exc:
             self.logger.error("Filtered search could not reach the vector store: %s", exc)
             return self._create_empty_response(
@@ -2676,7 +2705,8 @@ class RetrievalService:
             self.logger.error("search.embedder_mismatch", extra={"org_id": org_id})
             return self._create_empty_response(EMBEDDER_MISMATCH_MESSAGE, Status.SEARCH_INDEX_UNAVAILABLE)
         except VectorDBEmptyError:
-            self.logger.error("VectorDBEmptyError")
+            # A new org with nothing indexed yet; the answer tells the user.
+            self.logger.info("search.vector_db_empty")
             return self._create_empty_response(
                     "No records indexed yet. Please upload documents or enable connectors to index content",
                     Status.VECTOR_DB_EMPTY,
@@ -2687,8 +2717,12 @@ class RetrievalService:
         except QueryEmbeddingRateLimitedError as e:
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             return self._create_empty_response(EMBEDDING_RATE_LIMITED_MESSAGE, Status.EMBEDDING_RATE_LIMITED)
+        except QueryEmbeddingRefusedError as e:
+            # The provider's own error is logged, so the line keeps its type; its text is the provider's body.
+            log_failure(self.logger, "search.failed", e.__cause__ or e, include_error_text=False)
+            return self._create_empty_response(EMBEDDING_REFUSED_MESSAGE, Status.EMBEDDING_REFUSED)
         except Exception as e:
-            # A refused query embedding lands here too, its text the provider's body.
+            # A query embedding that failed another way lands here too, its text the provider's body.
             log_failure(self.logger, "search.failed", e, include_error_text=False)
             if is_quota_exhausted(e):
                 return self._create_empty_response(EMBEDDING_OUT_OF_CREDIT_MESSAGE, Status.EMBEDDING_OUT_OF_CREDIT)
@@ -3991,6 +4025,8 @@ class RetrievalService:
             return await excluded_demo_connector_ids(
                 self.graph_provider, self.config_service, org_id, user_id
             )
+        except ConfigStoreUnavailable:
+            raise  # the store is down: every later read would wait out its timeout too
         except Exception as exc:
             # Unreadable setting: search as before rather than fail the search.
             log_failure(self.logger, "search.demo_setting_failed", exc, include_error_text=False)
@@ -4157,7 +4193,7 @@ class RetrievalService:
 
         # The tasks gather() starts copy the context when they are created, so the
         # scope has to be open across the awaits, not just where the coroutines are built.
-        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_rate_limits():
+        with narrow_workload(Workload.QUERY_EMBEDDING), span("embed"), _naming_provider_failures():
             if sparse_embedder is not None and supports_sparse:
                 # Parallelise dense and sparse embedding generation
                 sparse_tasks = [sparse_embedder.embed_query(query) for query in queries]
@@ -4402,6 +4438,7 @@ class RetrievalService:
             # passes the message through.
             Status.EMBEDDING_OUT_OF_CREDIT: 503,
             Status.EMBEDDING_RATE_LIMITED: 503,
+            Status.EMBEDDING_REFUSED: 503,
             Status.SELECTION_TOO_LARGE: 422,
             Status.SELECTION_NOT_READY: 422,
             Status.SELECTION_EMPTY: 404,

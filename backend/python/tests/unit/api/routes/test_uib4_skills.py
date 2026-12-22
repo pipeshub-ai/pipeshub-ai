@@ -374,9 +374,9 @@ async def test_the_history_lists_the_current_version_first_and_names_each_author
     assert [(v["updatedByName"], v["updatedByFormer"]) for v in gone] == [(None, True)] * 2
 
 
-async def test_the_history_of_an_unseen_skill_is_empty() -> None:
+async def test_the_history_of_an_unseen_skill_is_not_found() -> None:
     client = _client(_UsersGraph(), OWNER)
-    assert client.get("/api/v1/skills/no-such-skill/versions").json() == {"versions": []}
+    assert client.get("/api/v1/skills/no-such-skill/versions").status_code == 404
 
 
 async def test_a_save_without_a_note_does_not_inherit_the_last_ones() -> None:

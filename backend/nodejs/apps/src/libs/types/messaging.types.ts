@@ -22,6 +22,7 @@ export enum BrokerTopic {
   MAIL_EVENTS = 'mail-events',
   CONTROL_PLANE_EVENTS = 'control-plane-events',
   MEMORY_INDEX_EVENTS = 'memory-index-events',
+  CONVERSATION_CHANGES = 'conversation-changes',
 }
 
 /**
@@ -57,6 +58,7 @@ export interface BrokerTopicPayloadMap {
   [BrokerTopic.MAIL_EVENTS]: Record<string, unknown>;
   [BrokerTopic.CONTROL_PLANE_EVENTS]: string;
   [BrokerTopic.MEMORY_INDEX_EVENTS]: string;
+  [BrokerTopic.CONVERSATION_CHANGES]: string;
 }
 
 export interface MessageBrokerConfig {

@@ -84,7 +84,7 @@ passes only when everything did.
   ```
 
 - **Tests must not depend on the order files run in.** A worker runs any
-  subset of a shard's files, in any order, in one process. Three ways this has
+  subset of a shard's files, in any order, in one process. Four ways this has
   broken:
   - Parametrizing over a `set`: its order changes per process, the workers
     collect different test IDs, and xdist refuses to run. Use `sorted(...)`.
@@ -96,6 +96,10 @@ passes only when everything did.
     `conftest.py`'s autouse fixtures), so it is undone last and puts the
     fixture's stub back on the module. Patch a shared attribute with
     `monkeypatch` in both places.
+  - A test folder whose parent has no `__init__.py`: pytest imports it under
+    its bare name (`engines`), and a later `import engines` of another module
+    gets the test folder. Give every folder up to `tests/unit` an
+    `__init__.py`.
 - **Time limits**: CI passes `--timeout=60`, not `pytest.ini`'s 30s, because
   4 workers share 2 physical cores. For a performance check (a linear-time
   guard, say), compare against a control input timed in the same test rather

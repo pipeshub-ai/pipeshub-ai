@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, IconButton, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, IconButton, Switch, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsRow } from '../../../components';
 import {
@@ -14,7 +14,7 @@ import {
 } from '@/lib/commands/render';
 import { useCommandCatalog, useComposerPrefill } from '@/chat/commands';
 import { commandProblemText } from '@/chat/components/chat-panel/slash-command-menu';
-import type { CommandShare, CommandShareTargets, Skill } from '../types';
+import type { Skill } from '../types';
 
 /**
  * What keeps a command from being saved, or null (SLASH1): the server refuses the same. A saved command
@@ -105,64 +105,6 @@ function ArgumentRow({
   );
 }
 
-const shareValue = (share: CommandShare): string =>
-  share.scope === 'team' ? `team:${share.teamId ?? ''}` : share.scope;
-
-const shareFromValue = (value: string): CommandShare =>
-  value.startsWith('team:') ? { scope: 'team', teamId: value.slice(5) } : { scope: value as 'personal' | 'org', teamId: null };
-
-/**
- * "Who can use it" (SLASH1 S4): only the author, one of the teams the caller owns, or the org for its admin.
- * Shown only when there is somewhere to share to, or the command is already shared.
- */
-export function CommandShareChoice({
-  share,
-  onChange,
-  targets,
-  currentTeam,
-  disabled,
-}: {
-  share: CommandShare;
-  onChange: (next: CommandShare) => void;
-  targets: CommandShareTargets | null;
-  /** The name of the team it is shared with now, which the caller may not own (an org admin's edit). */
-  currentTeam: string | null;
-  disabled: boolean;
-}) {
-  const { t } = useTranslation();
-  const teams = [...(targets?.teams ?? [])];
-  if (share.scope === 'team' && share.teamId && !teams.some((team) => team.id === share.teamId)) {
-    teams.push({ id: share.teamId, name: currentTeam ?? share.teamId });
-  }
-  const orgOption = targets?.org === true || share.scope === 'org';
-  if (teams.length === 0 && !orgOption) return null;
-  const option = (value: string, label: string) => (
-    <Text as="label" size="2" key={value}>
-      <Flex align="center" gap="2" style={{ cursor: disabled ? 'default' : 'pointer' }}>
-        <RadioGroup.Item value={value} />
-        {label}
-      </Flex>
-    </Text>
-  );
-  return (
-    <SettingsRow label={t('workspace.skills.command.share')} description={t('workspace.skills.command.shareDescription')}>
-      <RadioGroup.Root
-        value={shareValue(share)}
-        onValueChange={(value) => onChange(shareFromValue(value))}
-        disabled={disabled}
-        aria-label={t('workspace.skills.command.share')}
-        data-testid="skill-command-share"
-      >
-        <Flex direction="column" gap="2">
-          {option('personal', t('workspace.skills.command.sharePersonal'))}
-          {teams.map((team) => option(`team:${team.id}`, t('workspace.skills.command.shareTeam', { team: team.name })))}
-          {orgOption ? option('org', t('workspace.skills.command.shareOrg')) : null}
-        </Flex>
-      </RadioGroup.Root>
-    </SettingsRow>
-  );
-}
-
 /**
  * The skills editor's "/command" tab (SLASH1 D6): whether people can run the
  * skill from the chat composer, its arguments, a preview with sample
@@ -176,9 +118,6 @@ export function SkillCommandTab({
   isCreate,
   saved,
   onTry,
-  share,
-  onShareChange,
-  shareTargets = null,
 }: {
   skill: Skill;
   name: string;
@@ -188,10 +127,6 @@ export function SkillCommandTab({
   /** The command exists on the server as shown: "Try it" sends what was saved. */
   saved: boolean;
   onTry: () => void;
-  /** Who it is shared with, as the editor will save it; absent where sharing is not offered. */
-  share?: CommandShare;
-  onShareChange?: (next: CommandShare) => void;
-  shareTargets?: CommandShareTargets | null;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
@@ -243,16 +178,6 @@ export function SkillCommandTab({
               onCheckedChange={(model) => setSkill((s) => ({ ...s, invocation: { ...s.invocation, model } }))}
             />
           </SettingsRow>
-
-          {share && onShareChange ? (
-            <CommandShareChoice
-              share={share}
-              onChange={onShareChange}
-              targets={shareTargets}
-              currentTeam={skill.team ?? null}
-              disabled={readOnly}
-            />
-          ) : null}
 
           <Flex direction="column" gap="2">
             <Text size="2" weight="medium">{t('workspace.skills.command.arguments')}</Text>

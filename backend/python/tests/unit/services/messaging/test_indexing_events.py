@@ -40,12 +40,12 @@ def _fresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestStages:
     def _timeline(self, **begin: object) -> tuple[timing.RecordTimeline, object]:
-        return timing.begin_record("rec-1", "newRecord", "light", started=time.perf_counter() - 10, **begin)
+        return timing.begin_record("rec-1", "newRecord", "light", **{"started": time.perf_counter() - 10, **begin})
 
     def test_each_stage_a_record_spent_time_in_is_announced_when_it_ends(self) -> None:
         with captured_events("indexing.stage.completed") as events, org_context.for_org("org_a", job="test"):
-            timeline, token = self._timeline(connector="DRIVE")
-            now = time.perf_counter()
+            now = time.perf_counter()  # one clock reading for the start and the marks: the durations below are exact
+            timeline, token = self._timeline(started=now - 10, connector="DRIVE")
             timeline.mark(timing.ADMITTED, now - 8)
             timeline.mark(timing.PARSE_REQUESTED, now - 7)
             timeline.mark(timing.PARSE_ADMITTED, now - 6)

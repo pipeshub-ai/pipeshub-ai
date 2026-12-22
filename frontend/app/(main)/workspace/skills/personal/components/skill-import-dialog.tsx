@@ -88,7 +88,12 @@ export function SkillImportDialog() {
     setFinalizing(true);
     try {
       // Saving repeats the preview request: the server fetches the source again and refuses it if it changed since.
-      const save = { digest: preview.digest, name: importName };
+      // Refused files are left out only because the button said so ("Import without these files").
+      const save = {
+        digest: preview.digest,
+        name: importName,
+        ...((preview.refused ?? []).length > 0 ? { acceptRefusals: true } : {}),
+      };
       if (tab === 'npm') await SkillsApi.saveNpmImport(npmCommand.trim(), save);
       else if (tab === 'url') await SkillsApi.saveUrlImport(url.trim(), save);
       else if (file) await SkillsApi.saveUploadImport(file, save);
@@ -235,7 +240,9 @@ export function SkillImportDialog() {
               loading={finalizing}
               disabled={!isValidSkillName(importName)}
             >
-              {t('workspace.skills.import.confirmImport')}
+              {(preview.refused ?? []).length > 0
+                ? t('workspace.skills.import.confirmWithoutRefused')
+                : t('workspace.skills.import.confirmImport')}
             </LoadingButton>
           )}
         </Flex>
@@ -257,8 +264,9 @@ function ImportPreviewCard({
 }) {
   const { t } = useTranslation();
   // Every file with its size; a server that lists no `files` names only the text ones.
-  const files: { path: string; size: number | null }[] =
+  const files: { path: string; size: number | null; warning?: string | null }[] =
     preview.files ?? Object.keys(asRecord(preview.resources)).map((path) => ({ path, size: null }));
+  const refused = preview.refused ?? [];
   const nameError = importName.length > 0 && !isValidSkillName(importName)
     ? t('workspace.skills.import.nameInvalid')
     : undefined;
@@ -309,22 +317,33 @@ function ImportPreviewCard({
           style={{ maxHeight: 160, overflowY: 'auto' }}
         >
           {files.map((f) => (
-            <Flex key={f.path} role="listitem" align="center" justify="between" gap="2">
-              <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{f.path}</Text>
-              {f.size !== null && (
-                <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
-                  {f.size === 0 ? '0 B' : formatSize(f.size)}
-                </Text>
+            <Flex key={f.path} role="listitem" direction="column">
+              <Flex align="center" justify="between" gap="2">
+                <Text size="1" style={{ color: 'var(--slate-12)', fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{f.path}</Text>
+                {f.size !== null && (
+                  <Text size="1" style={{ color: 'var(--gray-11)', flexShrink: 0 }}>
+                    {f.size === 0 ? '0 B' : formatSize(f.size)}
+                  </Text>
+                )}
+              </Flex>
+              {f.warning && (
+                <Text size="1" style={{ color: 'var(--amber-a11)' }}>⚠ {f.warning}</Text>
               )}
             </Flex>
           ))}
         </Flex>
       )}
 
-      {preview.skippedBinaryResources.length > 0 && (
-        <Text size="1" style={{ color: 'var(--amber-a11)' }}>
-          {t('workspace.skills.import.skippedBinary', { count: preview.skippedBinaryResources.length })}
-        </Text>
+      {refused.length > 0 && (
+        <Flex direction="column" gap="1" role="list" aria-label={t('workspace.skills.import.refusedTitle')}>
+          <Text size="1" weight="medium" style={{ color: 'var(--red-a11)' }}>{t('workspace.skills.import.refusedTitle')}</Text>
+          {refused.map((r) => (
+            <Text key={r.path} role="listitem" size="1" style={{ color: 'var(--red-a11)', overflowWrap: 'anywhere' }}>
+              {r.reason}
+            </Text>
+          ))}
+          <Text size="1" style={{ color: 'var(--gray-11)' }}>{t('workspace.skills.import.refusedNote')}</Text>
+        </Flex>
       )}
 
       {preview.warnings.length > 0 && (
