@@ -5589,7 +5589,7 @@ qdrant_container_served() {
   # From inside the container, on the port its own environment sets: the image has bash but no curl, and /readyz needs
   # no API key.
   docker exec "$1" bash -c 'port="$(printenv QDRANT__SERVICE__HTTP_PORT || echo 6333)" && exec 3<>"/dev/tcp/127.0.0.1/$port" &&
-    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep -q ' 200'
+    printf "GET /readyz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3 && head -n 1 <&3' 2>/dev/null | grep ' 200' >/dev/null
 }
 
 # One upgrade of a project's Qdrant volume at a time. Docker refuses a second container with the same name, so creating

@@ -3403,7 +3403,7 @@ echo "== In-tree installer: probe requests are bounded by the step's deadline (s
   # second of slack: the two readings of SECONDS can fall either side of a second boundary).
   requests="$(grep -c . "$ARGS")"
   bad="$(awk '{ t = ""; for (i = 1; i < NF; i++) if ($i == "timeout") t = $(i + 1); left = $NF; sub(/^left=/, "", left)
-                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | head -1)"
+                if (t == "" || t + 0 <= 0 || t + 0 > left + 1) print }' "$ARGS" | sed -n 1p)"
   (( requests > 1 )) && [[ -z "$bad" ]] && pass "each request is cut off at what is left of the step" \
     || fail "each request is cut off at what is left of the step (${requests} requests; ${bad:-none bad})"
   QDRANT_STEP_DEADLINE=""
