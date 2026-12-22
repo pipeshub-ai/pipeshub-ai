@@ -20,7 +20,7 @@ import os
 import re
 from collections.abc import AsyncGenerator, Sequence
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import HTTPException
 
@@ -71,6 +71,9 @@ _GITHUB_ATTACHMENT_HOST = "github.com"
 _GITHUB_ATTACHMENT_PATH_PREFIX = "/user-attachments/"
 _STORED_PAGE = 500
 _GITHUB_ATTACHMENT_ASSET_PREFIX = "/user-attachments/assets/"
+# The two shapes GitHub gives uploads. Anything longer could reach another github.com
+# path once dot segments are resolved.
+_GITHUB_ATTACHMENT_PATH = re.compile(r"/user-attachments/(?:assets/[^/]+|files/[^/]+/[^/]+)")
 
 _EXTENSION_TO_MIME: dict[str, str] = {
     "png": "png", "jpg": "jpeg", "jpeg": "jpeg",
@@ -217,10 +220,23 @@ def _is_github_attachment_url(url: str, *, image_only: bool = False) -> bool:
         parsed = urlparse(url)
         if parsed.scheme != "https" or (parsed.hostname or "").lower() != _GITHUB_ATTACHMENT_HOST:
             return False
+        decoded = unquote(parsed.path)
+        if "\\" in decoded or any(seg in (".", "..") for seg in decoded.split("/")):
+            return False
+        if not _GITHUB_ATTACHMENT_PATH.fullmatch(parsed.path):
+            return False
         prefix = _GITHUB_ATTACHMENT_ASSET_PREFIX if image_only else _GITHUB_ATTACHMENT_PATH_PREFIX
         return parsed.path.startswith(prefix)
     except Exception:
         return False
+
+
+def _is_public_repo(repo: object) -> bool:
+    visibility = (getattr(repo, "visibility", None) or "").lower()
+    if not visibility:
+        # Older payloads expose only the `private` boolean.
+        return getattr(repo, "private", True) is False
+    return visibility == "public"
 
 
 def _reuse_trashed_id(update: RecordUpdate, trashed: Record | None) -> None:
@@ -332,7 +348,7 @@ class CommentsHelper:
     # Image embedding
     # ------------------------------------------------------------------
 
-    async def embed_images_as_base64(self, body_content: str) -> str:
+    async def embed_images_as_base64(self, body_content: str, record: Record | None = None) -> str:
         """Substitute each image back into the body as an inline base64 data URI.
 
         Substituted **in place**, at the position the author put it: appending
@@ -340,11 +356,13 @@ class CommentsHelper:
         screenshot from the sentence describing it.
 
         Fetching here rather than leaving the URL for the indexing pipeline keeps
-        the image in place in the text the pipeline receives.
+        the image in place in the text the pipeline receives. ``record`` is the
+        issue or PR the text belongs to: see ``_with_token``.
         """
         if not body_content:
             return ""
         cleaned_text, attachments = await self.clean_github_content(body_content)
+        with_token = await self._with_token(record) if attachments else False
         # Every issue/PR body and comment passes here; images are still tokens,
         # so the scan neither sees base64 nor breaks attachment URLs.
         cleaned_text = redact_secrets(cleaned_text).text
@@ -359,7 +377,9 @@ class CommentsHelper:
             replacement = alt  # every path must consume the token, or it leaks into the index
             if url and _is_github_attachment_url(url, image_only=True):
                 try:
-                    res = await c.runtime.ds_call(c.data_source.get_img_bytes, url, max_bytes=_MAX_IMAGE_BYTES)
+                    res = await c.runtime.ds_call(
+                        c.data_source.get_img_bytes, url, max_bytes=_MAX_IMAGE_BYTES, with_token=with_token,
+                    )
                     if not res.success or not res.data:
                         self.logger.debug(
                             "Failed to fetch image %s: %s", url, getattr(res, "error", "unknown")
@@ -380,6 +400,31 @@ class CommentsHelper:
             cleaned_text = cleaned_text.replace(token, replacement)
         return cleaned_text
 
+    async def _with_token(self, record: Record | None) -> bool:
+        """Whether an upload linked from ``record`` may be fetched with the token.
+
+        Only for a repository that is not public: its own uploads need the token,
+        while a public one's are readable without it. A failed lookup raises the
+        source error: fetching without the token would read a private upload as
+        deleted, and fetching with it could show it to the wrong people.
+        """
+        group = str(getattr(record, "external_record_group_id", None) or "")
+        try:
+            repo_id = int(group.split("-")[0])
+        except ValueError:
+            return False
+        res = await self.c.runtime.get_repo_by_id(repo_id)
+        if not res.success or res.data is None:
+            raise_for_stream_fetch(
+                success=res.success,
+                has_payload=res.data is not None,
+                connector=self.c.display_name,
+                status=res.status_code,
+                retry_after=res.retry_after_seconds,
+                message=res.error,
+            )
+        return not _is_public_repo(res.data)
+
     # ------------------------------------------------------------------
     # Attachment content streaming
     # ------------------------------------------------------------------
@@ -399,7 +444,7 @@ class CommentsHelper:
         """
         c = self.c
         source_url = attachment_url(record.external_record_id or "")
-        if not source_url:
+        if not source_url or not _is_github_attachment_url(source_url):
             raise not_downloadable(
                 "This attachment has no stored source URL.", connector=c.display_name
             )
@@ -407,13 +452,13 @@ class CommentsHelper:
             # Anything else (notably httpx.HTTPStatusError) propagates as-is:
             # its status is what the router maps to a real response code.
             async for chunk in c.data_source.get_attachment_files_content(
-                source_url, max_bytes=ATTACHMENT_MAX_SIZE_BYTES,
+                source_url, max_bytes=ATTACHMENT_MAX_SIZE_BYTES, with_token=await self._with_token(record),
             ):
                 yield chunk
         except ValueError as e:
-            # The data source raises ValueError only for the size ceiling. 413
-            # classifies TERMINAL at the indexing consumer, so the record fails
-            # once with a clear reason instead of a transient retry storm.
+            # The data source raises ValueError only for the size ceiling. A 413
+            # from the stream ends the record AUTO_INDEX_OFF at indexing (no
+            # retry, not failed), with indexing's own reason: no refusal header.
             raise HTTPException(
                 status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
                 detail=f"Attachment for record {record.id} is over the size limit: {e}",
@@ -721,7 +766,7 @@ class CommentsHelper:
             raw_body: str = getattr(comment, "body", "") or ""
             child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record, seen_keys)
             remaining.extend(new_remaining)
-            body_with_images = await self.embed_images_as_base64(raw_body)
+            body_with_images = await self.embed_images_as_base64(raw_body, record)
             author = getattr(comment, "user", None)
             author_login = getattr(author, "login", None) if author else None
             name = f"Comment by {author_login} on issue #{issue_number}" if author_login else f"Comment on issue #{issue_number}"
@@ -827,7 +872,7 @@ class CommentsHelper:
             raw_body: str = getattr(item, "body", "") or ""
             child_records, new_remaining = await self.make_child_records_of_attachments(raw_body, record, seen_keys)
             remaining.extend(new_remaining)
-            body_with_images = await self.embed_images_as_base64(raw_body)
+            body_with_images = await self.embed_images_as_base64(raw_body, record)
             author = getattr(item, "user", None)
             author_login = getattr(author, "login", None) if author else None
             name = (
@@ -881,7 +926,7 @@ class CommentsHelper:
                     raw_body, record, seen_keys,
                 )
                 remaining.extend(new_remaining)
-                body_with_images = await self.embed_images_as_base64(raw_body)
+                body_with_images = await self.embed_images_as_base64(raw_body, record)
                 author = getattr(rc, "user", None)
                 thread_root = getattr(rc, "in_reply_to_id", None) or getattr(rc, "id", None)
                 block_comment = BlockComment(

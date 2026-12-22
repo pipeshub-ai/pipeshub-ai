@@ -156,11 +156,11 @@ class TestInitSession:
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:

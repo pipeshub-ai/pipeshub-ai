@@ -238,7 +238,8 @@ export interface StoredMessage {
   feedback: unknown[];
   metadata: Record<string, unknown> | null;
   modelInfo: Record<string, unknown>;
-  appliedFilters: Record<string, unknown>;
+  /** Null when the message carried no scope: the document store keeps the field absent then. */
+  appliedFilters: Record<string, unknown> | null;
   attachments: unknown[];
   referenceData: unknown[];
   tools: unknown[];
@@ -275,7 +276,10 @@ export function storedMessage(m: NewMessage): StoredMessage {
       m.modelInfo as unknown as Record<string, unknown> | undefined,
       MESSAGE_MODEL_FIELDS,
     ),
-    appliedFilters: clean(shapeAppliedFilters(m.appliedFilters)),
+    appliedFilters:
+      m.appliedFilters == null
+        ? null
+        : clean(shapeAppliedFilters(m.appliedFilters)),
     attachments: each(m.attachments, shapeAttachment),
     referenceData,
     tools,
@@ -308,11 +312,11 @@ export function messageDto(
     followUpQuestions: r.follow_up_questions,
     feedback: r.feedback,
     modelInfo: r.model_info,
-    appliedFilters: r.applied_filters,
     attachments: r.attachments,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+  put(o, 'appliedFilters', r.applied_filters);
   put(o, 'contentFormat', r.content_format);
   put(o, 'status', r.status);
   put(o, 'confidence', r.confidence);

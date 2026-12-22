@@ -236,6 +236,7 @@ export function McpFlowNode({
                     sideOffset={4}
                     collisionPadding={12}
                     onClick={(e) => e.stopPropagation()}
+                    className="keep-scrollbar"
                     style={{
                       padding: 4,
                       width: 248,
@@ -316,6 +317,7 @@ export function McpFlowNode({
                 border: FLOW_NODE_WELL.border,
                 background: FLOW_NODE_WELL.background,
               }}
+              className="nowheel nodrag keep-scrollbar"
               onWheel={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
             >

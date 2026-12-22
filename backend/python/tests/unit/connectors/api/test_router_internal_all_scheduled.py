@@ -17,6 +17,7 @@ Covered:
 """
 
 import asyncio
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,11 +26,13 @@ import pytest
 from fastapi import HTTPException
 
 from app.connectors.api.router import (
+    _connector_schedule_state,
     _fetch_connector_sync_block,
     get_all_scheduled_connector_instances_internal,
 )
 from app.core import org_context
 from app.core.org_context import OrgContext, bind, current_or_system
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +104,16 @@ def _scheduled_sync(interval_minutes: int = 30) -> dict:
 
 def _manual_sync() -> dict:
     return {"sync": {"selectedStrategy": "MANUAL"}}
+
+
+@pytest.fixture(autouse=True)
+def _one_store_for_every_org() -> Iterator[None]:
+    """Most tests here give every org the caller's store; the per-org tests at the end replace this."""
+    with patch(
+        "app.connectors.api.router.resolve_job_config_service",
+        side_effect=lambda container, org_id, job: container.config_service(),
+    ):
+        yield
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +192,26 @@ class TestFetchConnectorSyncBlock:
         assert sync is None
         assert read_failed is True
         logger.warning.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_config_is_a_failed_read_not_a_failed_listing(self) -> None:
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(side_effect=SecretUnavailable("/services/connectors/conn-1/config", "tag_failure"))
+
+        sync, read_failed = await _fetch_connector_sync_block("conn-1", config_service, MagicMock())
+
+        assert (sync, read_failed) == (None, True)
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_config_keeps_the_schedule(self) -> None:
+        graph = MagicMock()
+        graph.get_document = AsyncMock(return_value={"type": "Drive", "orgId": "o1", "isActive": True})
+        config_service = AsyncMock()
+        config_service.get_config = AsyncMock(side_effect=SecretUnavailable("/services/connectors/conn-1/config", "tag_failure"))
+
+        state = await _connector_schedule_state("conn-1", graph, config_service, None, MagicMock())
+
+        assert state["unreadable"] is True and state["sync"] is None
 
     @pytest.mark.asyncio
     async def test_asks_the_store_to_raise_instead_of_answering_none(self) -> None:
@@ -533,6 +566,29 @@ class TestListedConnectors:
         assert item["deleting"] is True
         assert "missing" not in item and "unreadable" not in item
 
+    @pytest.mark.asyncio
+    async def test_a_legacy_connector_is_listed_under_the_org_its_edge_names(self) -> None:
+        legacy = {k: v for k, v in _active_doc("c-old", "Web").items() if k != "orgId"}
+        request = self._request(docs={"c-old": legacy, "c-lost": legacy, "c-err": legacy}, configs={})
+        gp = request.app.state.graph_provider
+        gp.get_all_orgs = AsyncMock(return_value=[{"_key": "org-first"}])
+
+        async def edges_to(node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+            if node_id.endswith("/c-err"):
+                raise RuntimeError("graph down")
+            return [{"_from": "organizations/org-b"}] if node_id.endswith("/c-old") else []
+
+        gp.get_edges_to_node = AsyncMock(side_effect=edges_to)
+
+        result = await get_all_scheduled_connector_instances_internal(
+            request, page=1, limit=50, connector_ids="c-old,c-lost,c-err",
+        )
+
+        items = {i["connectorId"]: i for i in result["items"]}
+        assert items["c-old"]["orgId"] == "org-b"
+        assert items["c-lost"]["orgId"] == "org-first", "no edge: the first org, as before"
+        assert items["c-err"] == {"connectorId": "c-err", "unreadable": True}
+
 
 # ---------------------------------------------------------------------------
 # Per-org reads, under the org-less service token the schedule sweep sends
@@ -556,6 +612,7 @@ class _Graph:
         self.broken: set[str] = set()
         self.inactive: set[str] = set()
         self.holder: dict[str, str] = {}      # scoped only: the org an app without orgId is stored in, which a lookup by id gives
+        self.edges: dict[str, str | Exception] = {}  # the org an app's org-app edge names, or the error reading it raises
         self.reads: list[str] = []
 
     async def get_all_orgs(self, *, active: bool = True, **_kw: object) -> list[dict]:
@@ -575,6 +632,12 @@ class _Graph:
         assert current_or_system().kind == "system", "a lookup by id names no org"
         doc = next((dict(a) for a in self.apps if a["_key"] == key), None)
         return {**doc, "orgId": self.holder[key]} if doc and self.scoped and key in self.holder else doc
+
+    async def get_edges_to_node(self, node_id: str, edge_collection: str, *, raise_on_error: bool = False) -> list[dict]:
+        edge = self.edges.get(node_id.rsplit("/", 1)[-1])
+        if isinstance(edge, Exception):
+            raise edge
+        return [{"_from": f"organizations/{edge}"}] if edge else []  # no edge: the first org on both paths
 
 
 def _graph_request(graph: _Graph) -> MagicMock:
@@ -620,6 +683,41 @@ class TestAllScheduledPerOrg:
             result = await get_all_scheduled_connector_instances_internal(_graph_request(graph), page=1, limit=50)
 
         assert [(i["connectorId"], i["orgId"]) for i in result["items"]] == [("legacy", ORG_A)]
+
+    @pytest.mark.asyncio
+    async def test_an_app_without_an_org_goes_to_the_org_its_edge_names_on_both_paths(self) -> None:
+        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph.edges["legacy"] = ORG_B
+        request = _graph_request(graph)
+
+        with bind(SWEEP_TOKEN):
+            listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
+            by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
+
+        assert [(i["connectorId"], i["orgId"]) for i in listed["items"]] == [("legacy", ORG_B)]
+        assert [i["orgId"] for i in by_id["items"]] == [ORG_B]
+
+    @pytest.mark.asyncio
+    async def test_an_app_whose_edge_names_a_deleted_org_is_not_scheduled(self) -> None:
+        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph.edges["legacy"] = ORG_B
+        graph.inactive.add(ORG_B)
+
+        with bind(SWEEP_TOKEN):
+            result = await get_all_scheduled_connector_instances_internal(_graph_request(graph), page=1, limit=50)
+
+        assert result["items"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_failed_edge_read_holds_the_app_back_and_marks_the_listing_partial(self) -> None:
+        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph.edges["legacy"] = RuntimeError("graph did not answer")
+
+        with bind(SWEEP_TOKEN):
+            result = await get_all_scheduled_connector_instances_internal(_graph_request(graph), page=1, limit=50)
+
+        assert result["items"] == []
+        assert result["partial"] is True and result["failedOrgs"] == [ORG_A]
 
     @pytest.mark.asyncio
     async def test_listed_ids_are_read_across_orgs(self) -> None:
@@ -669,3 +767,97 @@ class TestAllScheduledPerOrg:
 
         assert [(i["connectorId"], i["orgId"]) for i in result["items"]] == [("legacy", ORG_B)]
         assert result["partial"] is True and result["failedOrgs"] == [ORG_A]
+
+
+# ---------------------------------------------------------------------------
+# Each connector's settings are read in its own org, not the org the sweep's token names
+# ---------------------------------------------------------------------------
+
+
+class _SettingsByOrg:
+    """A settings store that keeps each org's values apart, as a store holding several orgs does."""
+
+    def __init__(self, values: dict[tuple[str, str], dict]) -> None:
+        self.values = values      # (org, connector id) -> stored settings
+        self.asked: list[str | None] = []
+
+    def for_org(self, container: object, org_id: str | None) -> "_SettingsByOrg._View":
+        self.asked.append(org_id)
+        return self._View(self, org_id)
+
+    class _View:
+        def __init__(self, store: "_SettingsByOrg", org_id: str | None) -> None:
+            self.store, self.org_id = store, org_id
+
+        async def get_config(self, path: str, **_kw: object) -> dict | None:
+            connector_id = path.split("/")[3]        # /services/connectors/<id>/config
+            return self.store.values.get((self.org_id, connector_id))
+
+
+def _caller_store_must_not_be_read(request: MagicMock) -> None:
+    request.app.container.config_service().get_config = AsyncMock(
+        side_effect=AssertionError("read with the caller's org, which the sweep token does not have"),
+    )
+
+
+class TestSettingsAreReadInTheConnectorsOrg:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scoped", [True, False], ids=["one-org-reads", "every-org-reads"])
+    async def test_listing_reads_each_connector_in_its_org(self, scoped: bool) -> None:
+        store = _SettingsByOrg({(ORG_A, "conn-a"): _scheduled_sync(5), (ORG_B, "conn-b"): _scheduled_sync(60)})
+        request = _graph_request(_Graph(scoped=scoped))
+        _caller_store_must_not_be_read(request)
+
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
+            result = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
+
+        every = {i["connectorId"]: i["sync"]["scheduledConfig"]["intervalMinutes"] for i in result["items"]}
+        assert every == {"conn-a": 5, "conn-b": 60}
+        assert sorted(store.asked) == [ORG_A, ORG_B]
+        assert result["partial"] is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("scoped", [True, False], ids=["one-org-reads", "every-org-reads"])
+    async def test_a_listed_id_is_read_in_its_org(self, scoped: bool) -> None:
+        store = _SettingsByOrg({(ORG_A, "conn-a"): _scheduled_sync(5), (ORG_B, "conn-b"): _manual_sync()})
+        request = _graph_request(_Graph(scoped=scoped))
+        _caller_store_must_not_be_read(request)
+
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
+            result = await get_all_scheduled_connector_instances_internal(
+                request, page=1, limit=50, connector_ids="conn-a,conn-b",
+            )
+
+        items = {i["connectorId"]: i for i in result["items"]}
+        assert items["conn-a"]["sync"]["scheduledConfig"]["intervalMinutes"] == 5
+        assert items["conn-b"]["sync"] == {"selectedStrategy": "MANUAL"}
+        assert sorted(store.asked) == [ORG_A, ORG_B]
+
+    @pytest.mark.asyncio
+    async def test_settings_of_the_same_id_in_another_org_are_not_used(self) -> None:
+        # Only conn-a's own org holds its settings; a value for that id stored under another org stays unread.
+        store = _SettingsByOrg({(ORG_B, "conn-a"): _scheduled_sync(5)})
+        request = _graph_request(_Graph(scoped=True))
+        _caller_store_must_not_be_read(request)
+
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
+            result = await get_all_scheduled_connector_instances_internal(
+                request, page=1, limit=50, connector_ids="conn-a",
+            )
+
+        assert result["items"][0]["sync"] == {}
+
+    @pytest.mark.asyncio
+    async def test_a_legacy_connector_is_read_in_the_org_its_edge_names(self) -> None:
+        graph = _Graph(scoped=False, apps=[_active_doc("legacy", "Jira")])
+        graph.edges["legacy"] = ORG_B
+        store = _SettingsByOrg({(ORG_B, "legacy"): _scheduled_sync(15)})
+        request = _graph_request(graph)
+        _caller_store_must_not_be_read(request)
+
+        with patch("app.connectors.api.router.resolve_job_config_service", side_effect=lambda c, org, job: store.for_org(c, org)), bind(SWEEP_TOKEN):
+            listed = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50)
+            by_id = await get_all_scheduled_connector_instances_internal(request, page=1, limit=50, connector_ids="legacy")
+
+        assert [i["sync"]["scheduledConfig"]["intervalMinutes"] for i in listed["items"]] == [15]
+        assert by_id["items"][0]["sync"]["scheduledConfig"]["intervalMinutes"] == 15

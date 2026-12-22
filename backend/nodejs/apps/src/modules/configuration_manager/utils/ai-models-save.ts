@@ -47,12 +47,13 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * What an audit entry may be a digest of: per model type each entry's key,
- * provider and default mark. Never an entry's `configuration`, where the
- * keys and endpoints are.
+ * provider and default mark, and the AI mode (its mode, overrides and contract
+ * version, so a mode-only save moves the digest). Never an entry's
+ * `configuration`, where the keys and endpoints are.
  */
 export function aiModelsOutline(models: unknown): Record<string, unknown> {
   if (!isRecord(models)) return {};
-  return Object.fromEntries(
+  const outline: Record<string, unknown> = Object.fromEntries(
     Object.entries(models)
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry[1]))
       .map(([type, entries]) => [
@@ -64,6 +65,15 @@ export function aiModelsOutline(models: unknown): Record<string, unknown> {
         })),
       ]),
   );
+  const aiMode = models['aiMode'];
+  if (isRecord(aiMode)) {
+    outline.aiMode = {
+      mode: aiMode['mode'] ?? null,
+      overrides: isRecord(aiMode['overrides']) ? aiMode['overrides'] : {},
+      contractVersion: aiMode['contractVersion'] ?? null,
+    };
+  }
+  return outline;
 }
 
 /** The store alone: no audit entry, no head moved (callers that own no control plane). */

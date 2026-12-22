@@ -819,6 +819,13 @@ def test_fake_provider_returns_429_over_quota() -> None:
     assert all("Retry-After" in h for s, h in results if s == 429)
 
 
+def test_the_bench_requires_only_scopes_the_test_client_asks_for() -> None:
+    """A required scope the client never asks for is never refused, so the run would not stop on it at credentials."""
+    import local_auth
+
+    assert bc.REQUIRED_SCOPES - set(local_auth.TEST_CLIENT_SCOPES) == set()
+
+
 def test_refused_oauth_scopes_are_dropped_and_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stack from an older checkout refuses a scope the suite asks for: drop it, report it, carry on."""
     import local_auth
@@ -1199,6 +1206,27 @@ def test_workflow_smoke_enforces_budgets_and_weekly_runs_the_fake_embedding_cont
     assert "BENCH_FAKE_AI_ARGS=\"--fake-embeddings\"" in weekly
     assert "extra=(--fake-embeddings --fake-ai-container" in weekly and '"${extra[@]}"' in weekly
     assert _weekly_legs()[0]["fake_embeddings"] is True  # the control is the first leg
+
+
+def test_workflow_makes_its_own_stack_secrets_and_needs_no_repository_secret_for_them() -> None:
+    """The stack's key and the admin login were repository secrets that were never set, so every night failed at the
+    stack start (SECRET_KEY empty). They are made fresh in the job and masked, as the e2e smoke does."""
+    text = (_ROOT / ".github/workflows/perf-costclass.yml").read_text()
+    for name in ("SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"):
+        assert f"secrets.{name}" not in text, name
+    wf = yaml.safe_load(text)
+    job = wf["jobs"]["costclass"]
+    assert not {"SECRET_KEY", "PIPESHUB_TEST_USER_EMAIL", "PIPESHUB_TEST_USER_PASSWORD"} & set(job["env"])
+    steps = job["steps"]
+    make = next(i for i, st in enumerate(steps) if st.get("name") == "Make the stack's secrets")
+    run = steps[make]["run"]
+    assert "openssl rand" in run and '::add-mask::$key' in run and '::add-mask::$password' in run
+    assert '} >> "$GITHUB_ENV"' in run and 'echo "$key"' not in run and 'echo "$password"' not in run  # never to the log
+    first_use = next(i for i, st in enumerate(steps) if st.get("name") == "Start the stack (smoke and weekly)")
+    assert make < first_use
+    # Docker Hub is only for pull limits: the login is skipped when its secret is not set.
+    login = next(st for st in steps if st.get("name", "").startswith("Log in to Docker Hub"))
+    assert login["if"] == "env.DOCKERHUB_PULL_LOGIN == 'true'"
 
 
 # -- the fake provider and the product's log ---------------------------------------------------------

@@ -19,6 +19,7 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.containers.docling import DoclingAppContainer, initialize_container
 from app.edition import check_runtime_settings
 from app.modules.parsers.pdf.docling_processor import (
+    models_state,
     shutdown_docling_pool,
     set_resource_governor as set_docling_processor_governor,
 )
@@ -37,13 +38,15 @@ from app.services.messaging.config import messaging_env
 from app.services.resource_governor import ResourceGovernor
 from app.services.resource_governor.controller import run_for_health
 from app.services.resource_governor.policy import docling_working_set_gb
-from app.telemetry.setup import setup_telemetry
-from app.utils.env_utils import bind_host, bind_port, uvicorn_worker_healthcheck_timeout
+from app.plugins import load_plugins
+from app.utils.env_utils import bind_host, bind_port, hf_hub_offline, uvicorn_worker_healthcheck_timeout
 from app.utils.error_class import log_failure
+from app.utils.gc_startup import freeze_startup_heap
 from app.utils.logger import install_log_redaction
 from app.utils.memory_release import limit_malloc_arenas
 from app.utils.process_hardening import mark_process_non_dumpable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from harness_core.logs import HarnessLog
 
 # Stop at load on a store setting this edition does not run.
 check_runtime_settings()
@@ -76,6 +79,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Lifespan context manager for FastAPI"""
     mark_process_non_dumpable()
     install_log_redaction()
+    # What the imports built lives as long as the process: frozen out of the cyclic collector, so no generation-2 collection
+    # walks it again (up to 700 ms each on the imported app). Frozen before anything starts, so no work in flight is kept for good.
+    _ = freeze_startup_heap(HarnessLog(logging.getLogger(__name__)))
     # Before the first conversion starts the threads that would take arenas.
     limit_malloc_arenas(2)
 
@@ -84,6 +90,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         app_container = await get_initialized_container()
         app.container = app_container
+        # The routes live on the mounted sub-app, where the auth dependency looks for the container.
+        docling_app.container = app_container
 
         # Initialize Docling service with proper dependencies
         config_service = app_container.config_service()
@@ -97,15 +105,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await app.state.docling_service.initialize()
         # Wire the initialized instance into the mounted routes
         set_docling_service(app.state.docling_service)
+        if hf_hub_offline():
+            # Docling loads its models at the first parse; name the fix now, not in a parse failure later.
+            from app.ai_mode.prefetch import DOCLING_REPOS, PREFETCH_COMMAND, missing
+
+            for repo in (r for r in missing() if r in DOCLING_REPOS):
+                logger.error("ai_mode.model_missing", extra={"model": repo, "fetch_command": PREFETCH_COMMAND})
     except Exception as e:
         if logger is not None:
             log_failure(logger, "docling.start_failed", e)
         raise
 
-    try:
-        await telemetry.bind(config_service, logger).start()
-    except Exception as e:
-        logger.warning(f"❌ Failed to start telemetry pusher: {e}")
+    await plugin_host.start(config_service=config_service, logger=logger)
 
     # One governor per process, sharing the HEAVY_PARSE ceiling/adaptation
     # concept with the Parsing Service but sized from *this* container's own
@@ -152,8 +163,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception:
         logger.exception("Error during resource governor shutdown")
     governor.close()
-    if telemetry.pusher is not None:
-        await telemetry.pusher.stop()
+    await plugin_host.stop()
 
     # Close configuration service (stops Redis Pub/Sub subscription)
     try:
@@ -164,9 +174,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 from app.api.middlewares.request_context import RequestContextMiddleware
-from app.utils.request_context import set_service_suffix
-
-set_service_suffix("-ds")
 
 app = FastAPI(
     lifespan=lifespan,
@@ -184,8 +191,9 @@ docling_app.add_exception_handler(RequestValidationError, input_free_422)
 # Mount the Docling service routes
 app.mount("/", docling_app)
 
-# Telemetry: metrics middleware + pusher (started/stopped in lifespan).
-telemetry = setup_telemetry(app, service_name="docling_service")
+# Plug-ins (app.plugins_manifest) add their request middleware here; started and stopped in lifespan.
+plugin_host = load_plugins("docling_service")
+plugin_host.install(app)
 
 @app.get("/health")
 async def health_check() -> JSONResponse:
@@ -223,6 +231,7 @@ async def health_check() -> JSONResponse:
             content: dict = {
                 "status": "healthy",
                 "service": "docling",
+                **models_state(),
                 "timestamp": get_epoch_timestamp_in_ms(),
             }
             governor: ResourceGovernor | None = getattr(app.state, "governor", None)
@@ -260,7 +269,8 @@ async def health_check() -> JSONResponse:
 
 def run(host: str | None = None, port: int | None = None, *, reload: bool = False) -> None:
     """Run the Docling service"""
-    host = host or bind_host()
+    # Only processes in this container call Docling, and its parse route is costly work for whoever reaches it.
+    host = host or bind_host("127.0.0.1")
     port = port if port is not None else bind_port(8081)
     workers = max(1, int(os.getenv("DOCLING_UVICORN_WORKERS", "1")))
     if reload and workers > 1:

@@ -7,6 +7,8 @@ from app.config.constants.arangodb import DeleteSource
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.utils.user_messages import DATABASE_UNREACHABLE, action_failed
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 # Fixtures live in conftest.py
 

@@ -639,7 +639,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # The harness's skill erasure (FOLLOWUPS1-1, SLASH1 D4, CLEANUP-G1): skills, their versions and candidates, and a
     # departed author's skill permission edges; skills are agent resources, never records or groups
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes"): "skill candidates and skill versions, not records",
-    ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes_and_edges"): "a skill and its edges, not a record",
+    ("app/agents/agent_loop/skills/graph_store.py", "delete_node_if_match"): "a skill and its edges, bound to the erased creation; not a record",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_delete_edges"): "user-to-skill permission edges",
     # the janitor's purge of deleted agents and templates, and its sweep of skill versions and candidates: agent resources
     ("app/agents/agent_purge.py", "delete_nodes_and_edges"): "an agent's own tools and children, not records or groups",
@@ -676,9 +676,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/modules/code_graph/block_projection.py", "delete_nodes"): "stale code blocks",
     ("app/modules/code_graph/edge_builder.py", "batch_upsert_node_relations"): "code-block relations, never PARENT_CHILD or ATTACHMENT",
     # the mapping rows of virtual records to stored documents: not records or groups
-    ("app/modules/indexing/run.py", "delete_nodes"): "virtual-record mapping rows",
     ("app/modules/indexing/stored_content_cleanup.py", "delete_nodes"): "virtual-record mapping rows",
-    ("app/services/vector_db/membership.py", "delete_nodes"): "virtual-record mapping rows",
     # a user's belongsTo edge to the organisation (user to org), not a record or a record group
     ("app/services/messaging/kafka/handlers/entity.py", "batch_create_edges"): "a user's belongsTo edge to the organisation",
     # example scripts of a connector family, never run by the service

@@ -6,6 +6,7 @@ so the cleanup resets it with its pin, and what a precision switch leaves of it 
 """
 
 import logging
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -130,7 +131,8 @@ def world(monkeypatch):  # noqa: ANN201
 
     served = {"precision": FP32}
     store = object.__new__(EntityVectorStore)
-    store._index_ensures, store._drops = {}, 0
+    store._index_ensures, store._drops, store._pending_placement = {}, 0, {}
+    store._deleting, store._delete_turns = Counter(), 0
     store.config_service = config
     store.logger = log
     store.vector_db_service = vdb
@@ -193,7 +195,7 @@ def _handler(w, monkeypatch, *, entity_store=True):  # noqa: ANN202
     handler.logger = log
     handler.event_processor = SimpleNamespace(
         sink_orchestrator=SimpleNamespace(
-            vector_store=SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4),
+            vector_store=SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4, model_name="m"),
             entity_vector_store=w.store if entity_store else None,
         ),
         processor=SimpleNamespace(indexing_pipeline=SimpleNamespace(collection_registry=w.registry)),

@@ -3,17 +3,25 @@ import contextlib
 import contextvars
 import functools
 import uuid
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import PurePosixPath
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Literal, NamedTuple, Optional, overload
 
+from app import platform_events
 from app.config import file_types
-from app.connectors.core.base.content_cache.types import StoredRow
 from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
     AccessLimit,
     AccessRule,
     AppStatus,
@@ -21,7 +29,6 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     EntityRelations,
-    FOLDER_MIME_TYPES,
     EventTypes,
     MimeTypes,
     OriginTypes,
@@ -29,37 +36,58 @@ from app.config.constants.arangodb import (
     ProgressStatus,
     RecordRelations,
 )
-from app.modules.indexing import refresh_intent
-from app.connectors.services.reindex_force import user_forced_intent_id, user_forced_reindex
-from app.connectors.core.base.data_processor.record_organizations import (
-    link_record_organization,
-)
 from app.connectors.core.base.connector.listed_authenticators import (
     add_listed_authenticator,
     read_listed_authenticators,
 )
-from app.connectors.core.base.connector.source_user_listing import Presence, SourceUserListing
-from app.connectors.core.base.data_processor.record_people import link_record_people
-from app.connectors.core.base.data_processor.permission_sync_gate import AccessLimitOwed
+from app.connectors.core.base.connector.source_user_listing import (
+    Presence,
+    SourceUserListing,
+)
+from app.connectors.core.base.content_cache.types import StoredRow
+from app.connectors.core.base.data_processor.indexing_off_deindex import (
+    DeindexScope,
+    load_deindex_scope,
+)
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    AccessLimitOwed,
+    note_limited,
+    permission_sync_licensed,
+)
 from app.connectors.core.base.data_processor.permission_sync_gate import gated as _gated
-from app.connectors.core.base.data_processor.permission_sync_gate import note_limited
-from app.connectors.core.base.data_processor.permission_sync_gate import permission_sync_licensed
 from app.connectors.core.base.data_processor.pr_links import Linked, write_modifies
-from app.connectors.core.base.data_processor.indexing_off_deindex import DeindexScope, load_deindex_scope
+from app.connectors.core.base.data_processor.record_links import (
+    addresses_linking_to,
+    link_target,
+)
+from app.connectors.core.base.data_processor.record_organizations import (
+    link_record_organization,
+)
+from app.connectors.core.base.data_processor.record_people import link_record_people
+from app.connectors.core.base.data_processor.source_accounts import (
+    ACCOUNTS,
+    NOT_SOURCE_ACCOUNTS,
+    SourceAccountGraph,
+    SourceAccounts,
+    grant_fence,
+    graph_mode_key,
+)
 from app.connectors.core.base.data_processor.storage_cleanup import StorageCleanupHelper
-from app.connectors.core.base.data_processor.system_files import is_office_lock_file, is_system_file_name
+from app.connectors.core.base.data_processor.system_files import (
+    is_office_lock_file,
+    is_system_file_name,
+)
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
 )
-from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.base.data_store.graph_data_store import (
     ends_explicit_transaction,
     ensure_written,
     in_store_transaction,
-    is_transient_conflict,
     is_retryable,
     is_timeout,
+    is_transient_conflict,
     is_write_conflict,
     retried_transaction_timeout,
     retries_timeouts,
@@ -68,6 +96,10 @@ from app.connectors.core.base.data_store.graph_data_store import (
     wait_out_timeout,
     will_retry,
 )
+from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.interfaces.connector.apps import App, AppGroup
+from app.connectors.core.sql.graph_links import move_incoming_relations
+from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
@@ -75,16 +107,23 @@ from app.connectors.core.sync.full_sync_coverage import (
     PERMISSIONS_REWRITTEN,
     FullSyncSeen,
 )
+from app.connectors.core.sync.record_changes import RecordChange
 from app.connectors.core.sync.run_context import (
     RecordOutcome,
     SkipReason,
     SyncRunStats,
     current_run_stats,
     get_run_sync_id,
+    held_permission_skips,
 )
-from app.connectors.core.sql.graph_links import move_incoming_relations
-from app.connectors.core.interfaces.connector.apps import App, AppGroup
-from app.exceptions.graph_db_exceptions import GraphMemoryLimitError, RecordSchemaNarrowError
+from app.connectors.services.reindex_force import (
+    user_forced_intent_id,
+    user_forced_reindex,
+)
+from app.exceptions.graph_db_exceptions import (
+    GraphMemoryLimitError,
+    RecordSchemaNarrowError,
+)
 from app.models.entities import (
     AppMetadata,
     AppRole,
@@ -109,15 +148,18 @@ from app.models.entities import (
     User,
     WebpageRecord,
 )
-from app.connectors.core.base.data_processor.record_links import (
-    addresses_linking_to,
-    link_target,
-)
 from app.models.permission import EntityType, Permission, PermissionType, read_role
 from app.modules.code_graph import deleted_files
+from app.modules.indexing import refresh_intent
 from app.modules.indexing.parse_now_marker import PARSE_NOW_STATUS
-from app.modules.indexing.record_diagnostics import FIRST_QUEUED_AT, INDEXING_ATTEMPTS, WriteKind
+from app.modules.indexing.record_diagnostics import (
+    FIRST_QUEUED_AT,
+    INDEXING_ATTEMPTS,
+    WriteKind,
+)
 from app.modules.indexing.record_diagnostics import reference as run_reference
+from app.modules.record_metadata.projection import clear_projection
+from app.schema.node_validator import SchemaValidationError
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_connector_slice_committed,
@@ -125,30 +167,45 @@ from app.services.cache.invalidation_hooks import (
     notify_kb_records_changed,
     notify_principals_changed,
 )
-from app.connectors.services.vector_cleanup_events import build_soft_delete_events
 from app.services.featureflag.platform_settings import is_soft_delete_enabled
-from app.services.graph_db.push_claim import KB_DELETING_STATUS, PushClaim, PushExpect, PushSet
-from app.services.graph_db.common.record_visibility import HAS_INDEXED_COPY, RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import positive_min, record_created_at_insert_only
+from app.services.graph_db.common.record_visibility import (
+    HAS_INDEXED_COPY,
+    RecordVisibility,
+    is_live_record,
+)
+from app.services.graph_db.common.utils import (
+    positive_min,
+    record_created_at_insert_only,
+)
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
     IGraphDBProvider,
 )
+from app.services.graph_db.push_claim import (
+    KB_DELETING_STATUS,
+    PushClaim,
+    PushExpect,
+    PushSet,
+)
 from app.services.messaging.config import Topic
 from app.services.messaging.messaging_factory import MessagingFactory
 from app.services.messaging.record_titles import (
     DELETE as TITLE_DELETE,
+)
+from app.services.messaging.record_titles import (
     UPSERT as TITLE_UPSERT,
+)
+from app.services.messaging.record_titles import (
     build_record_title_message,
     clean_record_title,
 )
-from app.schema.node_validator import SchemaValidationError
-from app.telemetry.modules.schema_metrics import record_schema_rejection
-from app.telemetry.modules.soft_delete_metrics import record_restored, record_soft_deleted
-from app.telemetry.modules.sync_cleanup_metrics import record_deindex
 from app.services.messaging.utils import MessagingUtils
-from app.services.vector_db.membership import record_group_id_from_edge, remaining_record_keys
+from app.services.vector_db.membership import (
+    record_group_id_from_edge,
+    remaining_record_keys,
+)
+from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -178,6 +235,22 @@ _PENDING_FULL_SYNC_SEEN: contextvars.ContextVar[set[tuple[str, str, str]] | None
 _PENDING_RUN_STATS: contextvars.ContextVar[SyncRunStats | None] = contextvars.ContextVar(
     "pending_run_stats", default=None
 )
+
+# The records the writes inside one _sync_transaction created or changed, as (record, outcome), while a record change
+# listener wants the write (None otherwise). Folded into the enclosing transaction, and handed to the listeners only when
+# the outermost one commits.
+_PENDING_RECORD_CHANGES: contextvars.ContextVar[list[tuple[Record, RecordOutcome]] | None] = contextvars.ContextVar(
+    "pending_record_changes", default=None
+)
+_REPORTED_OUTCOMES = (RecordOutcome.NEW, RecordOutcome.UPDATED)
+
+
+def _collect_record_change(record: Record, outcome: RecordOutcome | None) -> None:
+    """Note a record write for the record change listeners, when one wants the transaction's writes."""
+    # Flagged again only by the listeners' answer to this write, after its commit; with no listener, never.
+    record._record_events = False
+    if outcome in _REPORTED_OUTCOMES and (changes := _PENDING_RECORD_CHANGES.get()) is not None:
+        changes.append((record, outcome))
 
 
 class AuthenticatorLink(str, Enum):
@@ -232,6 +305,26 @@ class SyncStamp:
 USER_LINK_MARK_TTL_MS = 120_000
 
 _REINDEX_STAMP: contextvars.ContextVar[SyncStamp | None] = contextvars.ContextVar("reindex_sync_stamp", default=None)
+
+#: Most records a user's reindex may name and still go on the priority topic, ahead of the connectors' backlog.
+PRIORITY_REINDEX_MAX_RECORDS = 100
+_PRIORITY_REINDEX: contextvars.ContextVar[bool] = contextvars.ContextVar("priority_reindex", default=False)
+
+
+@contextlib.contextmanager
+def priority_reindex() -> Iterator[None]:
+    """Reindex events published inside go to the priority topic when a batch is small: a user asked for these records."""
+    token = _PRIORITY_REINDEX.set(True)
+    try:
+        yield
+    finally:
+        _PRIORITY_REINDEX.reset(token)
+
+
+def _record_events_topic(count: int) -> str:
+    """The topic of ``count`` record events: the priority one inside :func:`priority_reindex` for a small batch, else the normal one."""
+    small = _PRIORITY_REINDEX.get() and count <= PRIORITY_REINDEX_MAX_RECORDS
+    return Topic.RECORD_EVENTS_PRIORITY.value if small else Topic.RECORD_EVENTS.value
 
 
 @contextlib.asynccontextmanager
@@ -416,6 +509,18 @@ def _edge_group(edge: dict, end: str) -> str | None:
         return ref.split("/", 1)[1]
     side = end.lstrip("_")
     return str(edge[f"{side}_id"]) if edge.get(f"{side}_collection") == groups and edge.get(f"{side}_id") else None
+
+
+class SavedRecords(NamedTuple):
+    """What ``on_new_records(..., report=True)`` did with the records it was given.
+
+    ``saved``: written, or found already up to date. ``quarantined``: ids of the records the schema
+    refused, which a re-run refuses again. A record in neither was skipped (in the trash, owned
+    elsewhere, not content).
+    """
+
+    saved: list[Record]
+    quarantined: list[str]
 
 
 class ParentPlacement(NamedTuple):
@@ -703,6 +808,70 @@ class DataSourceEntitiesProcessor:
         self._storage_cleanup: StorageCleanupHelper | None = None
         # Per connector, the nodes its running full sync has written so far.
         self._full_sync_runs: dict[str, FullSyncSeen] = {}
+        self._source_accounts: dict[str, SourceAccounts] = {}
+        self._account_graphs: dict[str, SourceAccountGraph | None] = {}
+
+    def source_accounts(self, connector_id: str, *, deleted_users: Callable[[], Awaitable[dict[str, str]]] | None = None) -> SourceAccounts:
+        """Which source account holds each address this connector's users were linked by (see SourceAccounts). A
+        connector whose source lists deleted accounts passes ``deleted_users`` (read once per connector)."""
+        accounts = self._source_accounts.get(connector_id)
+        if accounts is None:
+            accounts = self._source_accounts[connector_id] = SourceAccounts(
+                self, connector_id, self.config_service, self.logger
+            )
+        if deleted_users is not None:
+            accounts.deleted_users = deleted_users
+        return accounts
+
+    async def _account_graph(self, connector_id: str | None) -> SourceAccountGraph | None:
+        """The connector's accounts as SourceAccount nodes when its setting (``graph_mode_key``) turns that on; None (off,
+        the default) leaves every write as it was. Read once per process; an unreadable setting reads as off and is read
+        again on the next call, so a write is never made in a mode nobody chose."""
+        if not connector_id:
+            return None
+        if connector_id not in self._account_graphs:
+            try:
+                value = await self.config_service.get_config(graph_mode_key(connector_id), use_cache=False, raise_on_error=True)
+            except Exception as e:
+                self.logger.warning(f"Could not read the source-account mode of connector {connector_id}; writing as before: {e}")
+                return None
+            enabled = isinstance(value, dict) and value.get("enabled") is True
+            self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
+        return self._account_graphs[connector_id]
+
+    async def holds_source_account(self, connector_id: str, source_user_id: str) -> bool:
+        """Whether the connector keeps its accounts in the graph and has stored this one: a grant naming it by id is then written on it,
+        with or without a PipesHub user linked to it. A failed read raises."""
+        graph = await self._account_graph(connector_id)
+        if graph is None:
+            return False
+        async with self.data_store_provider.transaction() as tx_store:
+            return await graph.principal(tx_store, source_user_id) is not None
+
+    async def _account_principal(
+        self, tx_store: TransactionStore, connector_id: str | None, source_id: str | None
+    ) -> tuple[str, str] | None:
+        """The SourceAccount a grant naming the account ``source_id`` is written on; None to resolve it as before."""
+        graph = await self._account_graph(connector_id) if source_id else None
+        return await graph.principal(tx_store, source_id) if graph else None
+
+    async def _holds_address(self, connector_id: str | None, email: str, source_id: str | None, user_id: str) -> bool:
+        """Whether a grant naming ``email`` (and the source account ``source_id``, when the source named one) may be
+        written for the PipesHub user ``user_id``. A re-used address takes only grants naming the account that holds
+        it now; one naming only the address cannot be told apart from the earlier account's. An unreadable saved
+        state raises, so nothing is written unchecked."""
+        if not connector_id:
+            return True
+        accounts = self.source_accounts(connector_id)
+        await accounts.ensure_loaded([email])
+        if accounts.admits(email, source_id):
+            return True
+        self.logger.info(
+            "Skipped a grant on connector %s to user %s: its address belonged to another account (re-used, or a "
+            "deleted account still listed with it), and the grant does not name the account that holds it now",
+            connector_id, user_id,
+        )
+        return False
 
     # ==================== Full sync: what the sync saw ====================
     #
@@ -727,6 +896,19 @@ class DataSourceEntitiesProcessor:
     def full_sync_running(self, connector_id: str) -> bool:
         """Whether a full sync of this connector is in progress, so what it does not write is unlinked after it."""
         return self._full_sync_run(connector_id) is not None
+
+    def full_sync_memo(self, connector_id: str) -> dict[str, object] | None:
+        """A dict a connector may keep reads in for the rest of the full sync in progress; None when none runs."""
+        run = self._full_sync_run(connector_id)
+        return run.memo if run is not None else None
+
+    def note_full_sync_gap(self, connector_id: str) -> None:
+        """The full sync in progress, if any, could not note stored nodes it means to keep, so nothing it did not
+        write may be unlinked after it. The runner reads this beside the connector's own coverage, so a connector
+        that carries on past the failure cannot let the unlink run."""
+        run = self._full_sync_run(connector_id)
+        if run is not None:
+            run.has_gap = True
 
     def _full_sync_run(self, connector_id: str | None) -> FullSyncSeen | None:
         runs = getattr(self, "_full_sync_runs", None)
@@ -754,27 +936,44 @@ class DataSourceEntitiesProcessor:
     @contextlib.asynccontextmanager
     async def _sync_transaction(self, *, explicit: bool | None = None) -> AsyncIterator[TransactionStore]:
         """``data_store_provider.transaction()``, noting what it wrote for a running
-        full sync only once it has committed."""
+        full sync only once it has committed, and telling the record change listeners
+        what it created or changed once the outermost transaction has committed."""
         pending: set[tuple[str, str, str]] = set()
         token = _PENDING_FULL_SYNC_SEEN.set(pending)
         pending_stats = SyncRunStats()
+        nested = _PENDING_RUN_STATS.get() is not None
         stats_token = _PENDING_RUN_STATS.set(pending_stats)
+        # Nested: collects when the enclosing transaction does. Outermost: when a listener wants the write.
+        collects = _PENDING_RECORD_CHANGES.get() is not None if nested else record_changes.collecting()
+        changes: list[tuple[Record, RecordOutcome]] | None = [] if collects else None
+        changes_token = _PENDING_RECORD_CHANGES.set(changes) if collects else None
         stamp = _REINDEX_STAMP.get()
         try:
             # A reindex's block must be able to roll back whole when its stamp check fails.
             options = {"explicit": True} if stamp is not None else {} if explicit is None else {"explicit": explicit}
-            async with self.data_store_provider.transaction(**options) as tx_store:
+            # Grants are judged and written inside: an address's change of hands waits for it (GrantFence).
+            async with grant_fence().shared(), self.data_store_provider.transaction(**options) as tx_store:
                 yield tx_store
                 if stamp is not None:
                     await stamp.check(tx_store)
         finally:
             _PENDING_FULL_SYNC_SEEN.reset(token)
             _PENDING_RUN_STATS.reset(stats_token)
+            if changes_token is not None:
+                _PENDING_RECORD_CHANGES.reset(changes_token)
         _stats_sink().add(pending_stats)
         for connector_id, collection, node_id in pending:
             run = self._full_sync_run(connector_id)
             if run is not None:
                 run.add(collection, node_id)
+        if changes:
+            if nested:
+                _PENDING_RECORD_CHANGES.get().extend(changes)
+            else:
+                # Before the caller publishes the indexing requests of these records, which carry the listeners' answer.
+                reported = record_changes.dispatch([RecordChange.written(record, outcome) for record, outcome in changes])
+                for record, _ in changes:
+                    record._record_events = record.id in reported
 
     @contextlib.asynccontextmanager
     async def _delete_transaction(self, **options: object) -> AsyncIterator[TransactionStore]:
@@ -812,7 +1011,7 @@ class DataSourceEntitiesProcessor:
             "Graph write rejected by schema validation (collection=%s)", error.collection,
             extra={"schema_path": getattr(rule, "json_path", None), "validator": getattr(rule, "validator", None)},
         )
-        record_schema_rejection(error.collection)
+        platform_events.emit("graph.write.rejected", collection=error.collection)
 
     def _must_propagate(self, error: Exception, tx_store: TransactionStore | None) -> bool:
         """Whether a handler that logs a failure and goes on has to let this one
@@ -984,17 +1183,25 @@ class DataSourceEntitiesProcessor:
         correlated with the sync that produced the record."""
         payload = record.to_kafka_record()
         payload["runSyncId"] = get_run_sync_id()
+        if getattr(record, "_record_events", False) is True:
+            # A record change listener asked that the indexing outcome of this request be reported.
+            payload["recordEvents"] = True
         return payload
 
     def _record_event(self, record: Record, event_type: str) -> dict[str, Any]:
         return {"eventType": event_type, "timestamp": get_epoch_timestamp_in_ms(), "payload": self._record_event_payload(record)}
 
-    async def _publish_with_commit(self, tx_store: TransactionStore, messages: list[tuple[str, dict]]) -> bool:
+    async def _publish_with_commit(
+        self, tx_store: TransactionStore, messages: list[tuple[str, dict]], topic: str = "record-events",
+    ) -> bool:
         """``record-events`` inside the write's own transaction where the stores allow it (see
         ``GraphTransactionStore.publish_with_commit``); False when the caller must publish after the commit."""
         if not messages:
             return False
-        return await tx_store.publish_with_commit(self.messaging_producer, "record-events", messages) is True
+        if _PENDING_RECORD_CHANGES.get():
+            # The listeners answer only after the commit, and their answer goes into these requests.
+            return False
+        return await tx_store.publish_with_commit(self.messaging_producer, topic, messages) is True
 
     # A deployment where several orgs share the graph turns this off, so a
     # caller that forgets the org fails instead of writing into another org.
@@ -1874,15 +2081,19 @@ class DataSourceEntitiesProcessor:
             await notify_connector_permissions_changed(connector_id, org_id or self.org_id or None)
 
     @contextlib.asynccontextmanager
-    async def _drop_access_after(self, connector_ids: set[str]) -> AsyncIterator[None]:
+    async def _drop_access_after(self, connector_ids: set[str], org_id: str | None = None) -> AsyncIterator[None]:
         """Drop ``connector_ids`` once the transaction inside this has ended,
         even when it raised. On Neo4j without explicit transactions an edge
         delete commits on its own, so a write that failed after it has already
-        taken the access away, and the retry finds no edge left to report."""
+        taken the access away, and the retry finds no edge left to report.
+        ``org_id``: as for ``_access_changed``."""
         try:
             yield
         finally:
-            await self._access_changed(connector_ids)
+            if org_id is None:
+                await self._access_changed(connector_ids)
+            else:
+                await self._access_changed(connector_ids, org_id)
 
     async def set_access_limit(self, connector_id: str, limit: AccessLimit) -> None:
         """Limit who reaches this connector to ``limit``, whatever links exist.
@@ -2030,11 +2241,23 @@ class DataSourceEntitiesProcessor:
         run sets it (``limit_after_skipped_writes``); the failure raises, so the write and the run fail rather than go
         on writing content under access that is no longer kept up to date. Inside a store transaction the limit is
         not written (that would hold a second connection): ``AccessLimitOwed`` is raised instead, and the writers
-        that open one call ``limit_if_licence_lapsed`` before it."""
+        that open one call ``limit_if_licence_lapsed`` before it.
+
+        Inside a sync run or a reindex batch (``held_permission_skips``), once it has skipped it skips to its end,
+        even if the licence comes back: a connector that skipped a source read earlier in it would otherwise have that
+        empty answer written as the source's access. Any other write, such as a webhook's, reads the licence every
+        time."""
         read: dict[str, Any] = {}
-        if not await self._unlicensed(connector_id, read):
-            return False
-        self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
+        held = held_permission_skips()
+        if held is None or connector_id not in held:
+            if not await self._unlicensed(connector_id, read):
+                return False
+            if held is not None:
+                held.add(connector_id)
+        if get_run_sync_id() is not None:
+            # Noted for the sync run only: a reindex or webhook skip beside a licensed run must not stop that run
+            # from lifting the limit or from replacing memberships (``lift_access_limit``, ``keep_skipped_groups``).
+            self.__dict__.setdefault("_permissions_skipped", set()).add(connector_id)
         known_limited = self.__dict__.setdefault("_known_limited", set())
         if connector_id not in known_limited:
             if in_store_transaction():
@@ -2779,7 +3002,7 @@ class DataSourceEntitiesProcessor:
     def _reindexes_on_restore(record: Record, existing_record: Record) -> bool:
         """Whether a record a sync brings back from the trash is indexed again.
 
-        It is even when unchanged, since the delete took its vectors. A
+        It is even when unchanged: an item trashed before the trash kept vectors has none. A
         manual-only item that was never indexed stays so. Decided before the
         restore's write from the status the upsert would otherwise store. A
         stub is never indexed, so it is not queued even when the trashed copy
@@ -2816,7 +3039,8 @@ class DataSourceEntitiesProcessor:
         """What a save does with a stored record that is in the trash: None leaves it there, else whether the restore re-indexes it.
 
         A user's delete holds until the purge even though the source still has the item. An item the connector deleted and
-        the source has again comes back, but only on a path that publishes an index event: its vectors went with the delete.
+        the source has again comes back, but only on a path that publishes an index event: an item trashed before the trash
+        kept vectors has none.
         """
         if not publishes_event or existing_record.delete_source != DeleteSource.CONNECTOR:
             return None
@@ -3046,8 +3270,13 @@ class DataSourceEntitiesProcessor:
             from_collection = None
 
             if permission.entity_type == EntityType.USER.value:
-                if permission.email:
-                    resolved = await self._resolve_principal(permission.email, tx_store)
+                account = await self._account_principal(tx_store, record.connector_id, permission.external_id)
+                if account:
+                    from_id, from_collection = account
+                elif permission.email:
+                    resolved = await self._resolve_principal(
+                        permission.email, tx_store, account=(record.connector_id, permission.external_id)
+                    )
                     if resolved:
                         from_id, from_collection = resolved
                 elif permission.external_id:
@@ -3128,7 +3357,8 @@ class DataSourceEntitiesProcessor:
             await tx_store.batch_create_edges(edges, collection=CollectionNames.PERMISSION.value)
 
     async def _resolve_principal(
-        self, email: str, tx_store: TransactionStore, create_if_missing: bool = True
+        self, email: str, tx_store: TransactionStore, create_if_missing: bool = True,
+        *, account: tuple[str | None, str | None] | None = None,
     ) -> tuple[str, str] | None:
         """
         Resolve an email to the graph principal a permission edge can originate from,
@@ -3156,6 +3386,10 @@ class DataSourceEntitiesProcessor:
         than before for members, and at most two extra queries for an external
         collaborator — which is the only case that reaches past the first branch.
 
+        ``account`` is ``(connector_id, source id the grant names)`` for a grant from a connector: a user whose
+        address that connector saw pass to another account is resolved only when the grant names the current one
+        (``_holds_address``); otherwise None, and no Person stands in.
+
         None means the email has no principal. A lookup that fails raises instead:
         every caller writes the principals it is given, several by replacing what was
         there, so "could not be read" answered as None took a grant or a membership
@@ -3163,6 +3397,8 @@ class DataSourceEntitiesProcessor:
         """
         user = await tx_store.get_user_by_email(email, raise_on_error=True, org_id=self.org_id)
         if user:
+            if account and not await self._holds_address(account[0], email, account[1], user.id):
+                return None
             return (user.id, CollectionNames.USERS.value)
 
         person = await tx_store.get_person_by_email(email, self.org_id, raise_on_error=True)
@@ -3187,6 +3423,72 @@ class DataSourceEntitiesProcessor:
             return (person_id, CollectionNames.PEOPLE.value)
 
         return None
+
+    @retry_on_deadlock()
+    async def add_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
+        """Add direct grants to a stored record and keep every grant it has. Its group, inherit edge and access rule
+        are left as they are: for a caller that knows some grants are missing but cannot name every stored one, so a
+        rewrite (``on_updated_record_permissions``) would drop those. Principals resolve as in every grant write.
+        Raises on failure, so the caller can try again. The access cache is dropped even when the write fails after
+        a grant (see ``_drop_access_after``): the next run finds that grant stored and adds nothing."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
+        if not permissions or await self.skips_permission_writes(record.connector_id):
+            return
+        widened_connectors: set[str] = set()
+        try:
+            async with self._drop_access_after(widened_connectors, record.org_id), self._sync_transaction() as tx_store:
+                if _owned_elsewhere(
+                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
+                ):
+                    self.logger.error(
+                        "Not adding permissions to record %s: it is a record of another connector or org", record.id,
+                    )
+                    return
+                widened_connectors.add(record.connector_id)
+                await self._handle_record_permissions(record, permissions, tx_store, replace=False)
+        except Exception as e:
+            # The class only: a driver's error text can quote the stored values.
+            self._log_failure(f"Failed to add permissions to record {record.id}: {type(e).__name__}", e)
+            raise
+
+    @retry_on_deadlock()
+    async def remove_record_permissions(self, record: Record, principals: list[str]) -> None:
+        """Delete the direct grants into a stored record from the given principals (``<collection>/<key>`` of a user,
+        group or person) and keep every other grant: for a caller that may remove some grants but cannot name every
+        stored one. The access cache is dropped even when the write fails after a delete (see ``_drop_access_after``),
+        and a deadlock runs it again. Raises on failure, so the caller can try again."""
+        if not record.connector_id:
+            # Without it the ownership check cannot compare connectors and no access cache would be told.
+            raise ValueError("record has no connector_id")
+        if not principals or await self.skips_permission_writes(record.connector_id):
+            return
+        named = {CollectionNames.USERS.value, CollectionNames.GROUPS.value, CollectionNames.PEOPLE.value}
+        edges = [
+            {"from_id": key, "from_collection": collection, "to_id": record.id,
+             "to_collection": CollectionNames.RECORDS.value}
+            for collection, _, key in (principal.partition("/") for principal in principals)
+            if collection in named and key
+        ]
+        if not edges:
+            return
+        narrowed_connectors: set[str] = set()
+        try:
+            async with self._drop_access_after(narrowed_connectors, record.org_id), self._sync_transaction() as tx_store:
+                if _owned_elsewhere(
+                    await tx_store.get_record_by_key(record.id, raise_on_error=True), self.org_id, record.connector_id
+                ):
+                    self.logger.error(
+                        "Not removing permissions from record %s: it is a record of another connector or org", record.id,
+                    )
+                    return
+                narrowed_connectors.add(record.connector_id)
+                await tx_store.batch_delete_edges(edges, collection=CollectionNames.PERMISSION.value)
+        except Exception as e:
+            # The class only: a driver's error text can quote the stored values.
+            self._log_failure(f"Failed to remove permissions from record {record.id}: {type(e).__name__}", e)
+            raise
 
     @retry_on_deadlock()
     async def on_updated_record_permissions(self, record: Record, permissions: list[Permission]) -> None:
@@ -3661,7 +3963,7 @@ class DataSourceEntitiesProcessor:
             # A user's delete holds until the purge even though the source still
             # has the item. An item the connector deleted and the source has
             # again comes back, but only on a path that publishes an index event:
-            # its vectors went with the delete.
+            # an item trashed before the trash kept vectors has none.
             reindex_restored = self._trash_outcome(record, existing_record, publishes_event=publishes_event)
             if reindex_restored is None:
                 self.logger.info(
@@ -3693,7 +3995,7 @@ class DataSourceEntitiesProcessor:
                 # leaves is what the sweep sees if the index event is then lost.
                 record.md5_hash = None
             restored_from_trash = True
-            record_restored(DeleteSource.CONNECTOR.value, 1)
+            platform_events.emit("record.restored", source=DeleteSource.CONNECTOR.value, count=1)
             self.logger.info(
                 "Restoring %s (%s) from the trash: the source has it again", record.record_name, existing_record.id
             )
@@ -3740,6 +4042,7 @@ class DataSourceEntitiesProcessor:
             record, existing_record, restored=restored_from_trash, renamed=stored_under_its_id,
         ):
             _stats_sink().records[outcome] += 1
+        _collect_record_change(record, outcome)
         if existing_record is None:
             # A brand-new record must be stored NOT_STARTED, not the model's
             # QUEUED default. `_mark_queued_after_publish` is a CAS from
@@ -4010,9 +4313,10 @@ class DataSourceEntitiesProcessor:
             if current_status == ProgressStatus.QUEUED.value:
                 self.logger.debug(f"Record {record_id} already has status {current_status}, skipping reset")
                 return
-            # Only the status: re-upserting the whole stored document would make strict validation see every legacy key.
+            # Only the status and the clock the stranded sweep ages it from: re-upserting the whole stored document would make strict validation see every legacy key.
             await tx_store.batch_update_nodes(
-                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value}], CollectionNames.RECORDS.value
+                [{"_key": record_id, "indexingStatus": ProgressStatus.QUEUED.value, "queuedAtTimestamp": get_epoch_timestamp_in_ms()}],
+                CollectionNames.RECORDS.value,
             )
             self.logger.debug(f"Reset record {record_id} status from {current_status} to QUEUED")
         except Exception as e:
@@ -4116,19 +4420,20 @@ class DataSourceEntitiesProcessor:
             await self._mark_queued_after_publish([r.id for r in publishable])
         elif publishable:
             acked = await self.messaging_producer.send_messages(
-                "record-events", [(record.id, self._record_event(record, "newRecord")) for record in publishable],
+                _record_events_topic(len(publishable) + len(deindex_events or ())),
+                [(record.id, self._record_event(record, "newRecord")) for record in publishable],
             )
             await self._mark_queued_after_publish(
                 [r.id for r, ok in zip(publishable, acked) if ok]
             )
 
         if deindex_events and not published:
-            acked = await self.messaging_producer.send_messages("record-events", deindex_events)
+            acked = await self.messaging_producer.send_messages(_record_events_topic(len(publishable) + len(deindex_events or ())), deindex_events)
             lost = sum(1 for ok in acked if not ok)
             if lost:
                 # Each such record stays AUTO_INDEX_OFF with its virtual record id set, which the next sync re-sends.
                 self.logger.warning("deindex: %d of %d event(s) not published; the next sync retries them", lost, len(deindex_events))
-                record_deindex("publish_failed", lost)
+                platform_events.emit("indexing_filter.records.deindexed", outcome="publish_failed", count=lost)
 
         await self._publish_membership_sync(moved_virtual_record_ids)
 
@@ -4181,14 +4486,16 @@ class DataSourceEntitiesProcessor:
             # shortcut: a slice that moves stored files publishes after the commit and the moves, as before, so indexing finds them
             # moved (lost to a crash in between, until the stranded-record sweep); upgrade if the moves become part of the transaction.
             deindex_events = deindex.events if deindex is not None else []
-            published = not pending_moves and await self._publish_with_commit(store, [
+            slice_events = [
                 (r.id, self._record_event(r, "newRecord")) for r in records_to_publish if _requests_index_event(r)
-            ] + deindex_events)
+            ] + deindex_events
+            # a user's reindex that found changed content lands here: a small one keeps its priority
+            published = not pending_moves and await self._publish_with_commit(store, slice_events, _record_events_topic(len(slice_events)))
         if deindex is not None and (deindex.events or deindex.would):
             outcome = "deindexed" if deindex.events else "dry_run"
             count = len(deindex.events) or deindex.would
             self.logger.info("deindex records=%d dry_run=%s", count, outcome == "dry_run")
-            record_deindex(outcome, count)
+            platform_events.emit("indexing_filter.records.deindexed", outcome=outcome, count=count)
         # Committed: the slice may have rewritten its records' grants, and a saved verdict on them must not wait for
         # the end of the sync to stop being used.
         await notify_connector_slice_committed((record.connector_id for record, _ in batch_slice), self.org_id or None)
@@ -4203,6 +4510,24 @@ class DataSourceEntitiesProcessor:
             record.id, error.collection,
         )
 
+    @overload
+    async def on_new_records(
+        self,
+        records_with_permissions: list[tuple[Record, list[Permission]]],
+        *,
+        replace_permissions: bool = ...,
+        report: Literal[False] = ...,
+    ) -> list[Record]: ...
+
+    @overload
+    async def on_new_records(
+        self,
+        records_with_permissions: list[tuple[Record, list[Permission]]],
+        *,
+        replace_permissions: bool = ...,
+        report: Literal[True],
+    ) -> SavedRecords: ...
+
     # Its timeouts are retried slice by slice below, so the decorator does not run the whole call again on one.
     @retry_on_deadlock(timeout_attempts=1)
     async def on_new_records(
@@ -4210,17 +4535,27 @@ class DataSourceEntitiesProcessor:
         records_with_permissions: list[tuple[Record, list[Permission]]],
         *,
         replace_permissions: bool = False,
-    ) -> list[Record]:
+        report: bool = False,
+    ) -> list[Record] | SavedRecords:
         """Returns the records it saved: written, or found already up to date. A record it
         quarantined (schema rejection) or skipped (in the trash, owned elsewhere, not content)
-        is left out, so a caller that removes what a record replaces keeps it for those."""
+        is left out, so a caller that removes what a record replaces keeps it for those.
+
+        With ``report``, returns ``SavedRecords``, which also names the quarantined records: a
+        caller that must not keep serving what such a record would have replaced can tell it from
+        one skipped on purpose."""
         # Records this attempt committed or quarantined: the rest count failed if it fails for good.
         settled = 0
         saved: list[Record] = []
+        quarantined: list[str] = []
+
+        def answer() -> list[Record] | SavedRecords:
+            return SavedRecords(saved, quarantined) if report else saved
+
         try:
             if not records_with_permissions:
                 self.logger.warning("on_new_records received an empty list; skipping processing.")
-                return saved
+                return answer()
 
             narrowed_connectors: set[str] = set()
             # After a timeout the rest of the call goes in the halved slices: smaller transactions hold fewer
@@ -4246,6 +4581,7 @@ class DataSourceEntitiesProcessor:
                 except SchemaValidationError as e:
                     if len(batch_slice) == 1:
                         self._quarantine_record(batch_slice[0][0], e)
+                        quarantined.append(batch_slice[0][0].id)
                         settled += 1
                         start += 1
                         retried = False
@@ -4277,7 +4613,7 @@ class DataSourceEntitiesProcessor:
                 *written_slice, published = written
                 saved.extend(written_slice[0])
                 await self._after_slice_committed(*written_slice, published=published)
-            return saved
+            return answer()
         except Exception as e:
             if not will_retry(self, e):
                 # A retry re-runs the whole call, so after a partial commit this also counts
@@ -4329,7 +4665,7 @@ class DataSourceEntitiesProcessor:
                 should_publish = content_changed or _requests_index_event(processed_record)
             # moved files first (see _write_records_slice)
             published = should_publish and not pending_moves and await self._publish_with_commit(
-                tx_store, [(record.id, self._record_event(processed_record, "updateRecord"))])
+                tx_store, [(record.id, self._record_event(processed_record, "updateRecord"))], _record_events_topic(1))
 
         await self._publish_record_titles(title_changes.values())
         await self._publish_membership_sync(moved_virtual_record_ids)
@@ -4338,7 +4674,7 @@ class DataSourceEntitiesProcessor:
         if should_publish:
             if not published:
                 await self.messaging_producer.send_message(
-                    "record-events", self._record_event(processed_record, "updateRecord"), key=record.id,
+                    _record_events_topic(1), self._record_event(processed_record, "updateRecord"), key=record.id,
                 )
             await self._mark_queued_after_publish([record.id])
 
@@ -4835,10 +5171,12 @@ class DataSourceEntitiesProcessor:
                         await tx_store.upsert_record_under_parent(
                             new_record, new_record.parent_external_record_id or None
                         )
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
                     else:
                         # The release shares this write: on Neo4j each statement commits on
                         # its own, so a release written first outlived a refused move.
                         await tx_store.batch_upsert_records([new_record], release_trashed_external_ids=True)
+                        _collect_record_change(new_record, RecordOutcome.UPDATED if needs_reindex else None)
 
                         # existing_record=None forces _handle_parent_record to build a
                         # fresh parent edge (the stale one was deleted above). It runs
@@ -5036,7 +5374,7 @@ class DataSourceEntitiesProcessor:
             if set(restored) != set(ids):
                 # Raising rolls the whole batch back, so it is never half restored.
                 raise await self._restore_refusal(tx_store, connector_id, items, reclaim, ids, restored)
-        record_restored(DeleteSource(restore_source).value, len(restored))
+        platform_events.emit("record.restored", source=DeleteSource(restore_source).value, count=len(restored))
         await notify_kb_records_changed(connector_id, getattr(self, "org_id", None) or None)
         # The trash dropped the title points; write them back (after the commit).
         await self._publish_record_titles((await self.get_typed_records_by_ids(restored)).values())
@@ -5220,6 +5558,27 @@ class DataSourceEntitiesProcessor:
         # A record that was never indexed has no deleteRecord event, but has a title point.
         await self._publish_record_titles(deletes=[(record_id, existing.get("connectorId") or None)])
         return False
+
+    async def clear_projected_properties(self, record_ids: list[str]) -> int:
+        """Drop the projected property values of records a connector rewrote while their source time stayed put.
+
+        Their projection still reads as current, so neither indexing nor the sweep would replace what an older
+        connector version projected; once cleared the sweep projects them again from the stored record
+        (``projection.clear_projection``). Returns how many held a projection. Raises on a failed read or write.
+        """
+        graph_provider = getattr(self.data_store_provider, "graph_provider", None)
+        if graph_provider is None or not record_ids:
+            return 0
+        docs = await graph_provider.get_nodes_by_field_in(
+            CollectionNames.RECORDS.value, "_key", list(dict.fromkeys(record_ids)), raise_on_error=True,
+        )
+        cleared = 0
+        for doc in docs or []:
+            if await clear_projection(graph_provider, doc):
+                cleared += 1
+        if cleared:
+            log_event(self.logger, "record_projection.cleared", cleared_count=cleared, record_count=len(record_ids))
+        return cleared
 
     async def _remember_deleted_code_files(self, records: list[dict] | list[str]) -> None:
         """Keep what each code file about to be deleted defined, so the edge build
@@ -5678,8 +6037,8 @@ class DataSourceEntitiesProcessor:
 
         Every record the action reaches shares one ``deleteBatchId``, so a
         restore brings back exactly that set. Nodes, edges, permissions and
-        files stay. After the transaction commits, ``softDeleteRecords`` events
-        (chunked) ask indexing to remove the vectors, and only the vectors.
+        files stay, and so do the vectors: search drops trashed records through
+        the access check, and the purge removes the vectors with the rest.
         """
         batch_id = str(uuid.uuid4())
         async with self._delete_transaction() as tx_store:
@@ -5697,23 +6056,13 @@ class DataSourceEntitiesProcessor:
         result["deleted_records"] = result.get("soft_deleted_records", [])
         result["softDeleted"] = True
         _count_deleted(result)
-        unpublished = await self._finish_soft_delete(
+        await self._finish_soft_delete(
             connector_id=connector_id,
             org_id=result.get("org_id"),
             marked=len(result["deleted_records"]),
             record_ids=[r["record_id"] for r in result["deleted_records"] if r.get("record_id")],
-            virtual_record_ids=result.get("virtual_record_ids", []),
-            batch_id=batch_id,
             delete_source=delete_source,
         )
-        if unpublished:
-            # The hard path's key, so callers read one shape whichever path ran.
-            failed = set(unpublished)
-            result["vectorCleanupPending"] = True
-            result["vectorCleanupFailedRecordIds"] = [
-                r["record_id"] for r in result["deleted_records"] if r.get("virtual_record_id") in failed
-            ]
-            result["vectorCleanupFailedVirtualRecordIds"] = unpublished
         return result
 
     async def _finish_soft_delete(
@@ -5723,68 +6072,14 @@ class DataSourceEntitiesProcessor:
         org_id: str | None,
         marked: int,
         record_ids: list[str],
-        virtual_record_ids: list[str],
-        batch_id: str,
         delete_source: DeleteSource,
-    ) -> list[str]:
-        """After the trash transaction commits: count it, refresh the search caches, publish the vector cleanup."""
-        source = DeleteSource(delete_source).value
-        record_soft_deleted(source, marked)
+    ) -> None:
+        """After the trash transaction commits: count it and refresh the search caches."""
+        platform_events.emit("record.soft_deleted", source=DeleteSource(delete_source).value, count=marked)
         if marked:
             await notify_kb_records_changed(connector_id, org_id)
             await self._access_changed([connector_id], org_id)
         await self._publish_record_titles(deletes=[(rid, connector_id) for rid in record_ids])
-        return await self._publish_soft_delete_events(
-            org_id=org_id or self.org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=source,
-        )
-
-    async def _publish_soft_delete_events(
-        self,
-        *,
-        org_id: str | None,
-        connector_id: str | None,
-        virtual_record_ids: list[str],
-        batch_id: str,
-        delete_source: str,
-    ) -> list[str]:
-        """Publish the vectors-only cleanup; return the ids whose event did not go out.
-
-        The records are already in the trash, so a failure here cannot be undone
-        by raising: their points stay until the purge's own vector pass.
-        """
-        unpublished: list[str] = []
-        for event in build_soft_delete_events(
-            org_id=org_id,
-            connector_id=connector_id,
-            virtual_record_ids=virtual_record_ids,
-            batch_id=batch_id,
-            delete_source=delete_source,
-        ):
-            ids = event["payload"]["virtualRecordIds"]
-            async def publish(event: dict = event) -> None:
-                if await self.messaging_producer.send_message("record-events", event, key=batch_id) is False:
-                    raise RuntimeError("the message broker did not accept the event")
-
-            try:
-                await retry_async(
-                    publish,
-                    logger=self.logger,
-                    description=f"publish softDeleteRecords for batch {batch_id}",
-                )
-            except Exception as e:
-                self.logger.error(
-                    "Giving up publishing softDeleteRecords for batch %s (%d virtual record(s)); "
-                    "their vectors stay until the purge: %s",
-                    batch_id,
-                    len(ids),
-                    e,
-                )
-                unpublished.extend(ids)
-        return unpublished
 
     @staticmethod
     def _reindex_event_payload(
@@ -5875,7 +6170,7 @@ class DataSourceEntitiesProcessor:
                 return []
 
             acked = await self.messaging_producer.send_messages(
-                "record-events",
+                _record_events_topic(len(to_publish)),
                 [
                     (
                         record.id,
@@ -6118,6 +6413,9 @@ class DataSourceEntitiesProcessor:
                         record_group.access_only = bool(existing_record_group.access_only or record_group.access_only)
                         if id(record_group) in gated_groups:
                             record_group.access_rule = existing_record_group.access_rule
+                            # The kept grants were written for the kept model: a group granted to fewer people
+                            # than its subtree must not start opening that subtree.
+                            record_group.permission_model = existing_record_group.permission_model
                         self.logger.debug(f"Updating existing record group with id: {record_group.id}")
                         # Ensure update timestamp is fresh for the edge
                         record_group.updated_at = get_epoch_timestamp_in_ms()
@@ -6331,9 +6629,14 @@ class DataSourceEntitiesProcessor:
                         from_collection = None
 
                         if permission.entity_type == EntityType.USER:
-                            resolved = None
-                            if permission.email:
-                                resolved = await self._resolve_principal(permission.email, tx_store)
+                            resolved = await self._account_principal(
+                                tx_store, record_group.connector_id, permission.external_id
+                            )
+                            if not resolved and permission.email:
+                                resolved = await self._resolve_principal(
+                                    permission.email, tx_store,
+                                    account=(record_group.connector_id, permission.external_id),
+                                )
 
                             if resolved:
                                 from_id, from_collection = resolved
@@ -6533,13 +6836,41 @@ class DataSourceEntitiesProcessor:
             users = [u for u in users if not await self.skips_permission_writes(u.connector_id)]
             if not users:
                 return
+            directory = users[0].app_name not in NOT_SOURCE_ACCOUNTS
+            graph = await self._account_graph(users[0].connector_id) if directory else None
 
-            async with self.data_store_provider.transaction() as tx_store:
-                await tx_store.batch_upsert_app_users(users, self.org_id)
+            async def link() -> None:
+                async with self.data_store_provider.transaction() as tx_store:
+                    await tx_store.batch_upsert_app_users(users, self.org_id)
+                    if graph:
+                        await graph.upsert(tx_store, users)
+
+            if not directory:
+                await link()
+            elif not await self.source_accounts(users[0].connector_id).before_link(users, write=link):
+                # Raised, not returned: a caller taking the call as done would move its checkpoint past these users.
+                raise RuntimeError(
+                    f"the stored users of connector {users[0].connector_id} could not be read; nobody is linked")
+            if graph:
+                await self._access_changed([users[0].connector_id])
 
         except Exception as e:
             self._log_failure(f"Transaction on_new_users failed: {str(e)}", e)
             raise e
+
+    async def withdraw_reported_unusable(self, connector_id: str, source_ids: set[str]) -> None:
+        """Withdraw the stored links of the accounts the source reported unusable (disabled, suspended, invited) on the
+        rows it returned. That is stated, not inferred from absence, so it holds when the listing was cut short too. A
+        failure is logged and tried again next sync, as it must not stop the rewrites that follow."""
+        if not source_ids:
+            return
+        try:
+            gone = [u for u in await self.get_app_user_links(connector_id) if u.source_user_id in source_ids]
+            if gone:
+                await self.withdraw_app_user_access(connector_id, gone)
+        except Exception as e:
+            self.logger.error(f"Withdrawing accounts connector {connector_id} reported unusable failed; tried again "
+                              f"next sync: {e}", exc_info=True)
 
     @retry_on_deadlock()
     async def withdraw_app_user_access(
@@ -6552,7 +6883,12 @@ class DataSourceEntitiesProcessor:
         The connector then writes them again for a user it lists again."""
         if await self.skips_permission_writes(connector_id):
             return
-        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+        if users and getattr(users[0], "app_name", None) not in NOT_SOURCE_ACCOUNTS:
+            await self.source_accounts(connector_id).note_withdrawn(users)
+        graph = await self._account_graph(connector_id)
+        # the SourceAccount writer reads and writes the connector's accounts under the lock the user listing holds
+        lock = self.source_accounts(connector_id).lock if graph else contextlib.nullcontext()
+        async with lock, self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             for user_id in {u.id for u in users if u.id}:
                 # Grants first: where each statement commits alone (Neo4j without explicit transactions), a
                 # failure in between leaves a linked user short of grants until the retry, never grants
@@ -6564,6 +6900,8 @@ class DataSourceEntitiesProcessor:
                     connector_id, CollectionNames.APPS.value,
                     CollectionNames.USER_APP_RELATION.value,
                 )
+            if graph:
+                await graph.withdraw(tx_store, users)
         self.logger.info(f"Withdrew connector {connector_id} from {len(users)} user(s) no longer eligible at the source")
 
     @retry_on_deadlock()
@@ -6592,7 +6930,9 @@ class DataSourceEntitiesProcessor:
         read blocks making a link, never removing one. A link for this connector held by someone other
         than the current authenticator (it was authenticated again by another user, or by one who no
         longer exists) is removed on any Presence; a failed read of that user changes nothing.
-        Instances written before ``authenticatedBy`` existed fall back to the creator."""
+        An account the connector's source-account graph holds is linked as that account, whatever the
+        address says: signing the connector in as it shows the user holds it, also where two accounts
+        share the address. Instances written before ``authenticatedBy`` existed fall back to the creator."""
         if await self.skips_permission_writes(connector_id):
             return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
         marker: list[str] = []
@@ -6611,11 +6951,16 @@ class DataSourceEntitiesProcessor:
             # overwriting what another writer recorded meanwhile.
             await add_listed_authenticator(self.config_service, self.logger, connector_id, authenticator_key)
 
-        async with self.data_store_provider.transaction() as tx_store:
+        graph = (
+            await self._account_graph(connector_id)
+            if app_name is not None and app_name not in NOT_SOURCE_ACCOUNTS else None
+        )
+        lock = self.source_accounts(connector_id).lock if graph else contextlib.nullcontext()
+        async with lock, self.data_store_provider.transaction() as tx_store:
             result = await self._decide_authenticator_link(
                 tx_store, connector_id, created_by, email, source_user_id, app_name,
                 presence=presence, listing=listing, marker=marker, may_create=marker_read,
-                record_listed=record_listed,
+                record_listed=record_listed, graph=graph,
             )
 
         if result.linked_key and await self._listed_since(connector_id, result.linked_key):
@@ -6661,10 +7006,11 @@ class DataSourceEntitiesProcessor:
         marker: list[str],
         may_create: bool,
         record_listed: "Callable[[str], Awaitable[None]] | None",
+        graph: SourceAccountGraph | None = None,
     ) -> AuthenticatorLinkResult:
         """Apply the link decision inside the open transaction."""
         unchanged = AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED)
-        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+        authenticated_by, authenticator = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
         authenticator_key = authenticator.get("_key") or authenticator.get("id")
         if not authenticator_key:
             self.logger.warning(f"User {authenticated_by} not found; connector {connector_id} has nobody to link")
@@ -6698,6 +7044,27 @@ class DataSourceEntitiesProcessor:
                 await record_listed(authenticator_key)
             removed = await tx_store.remove_authenticated_as(connector_id)
             return AuthenticatorLinkResult(AuthenticatorLink.UNLINKED if removed else AuthenticatorLink.UNCHANGED)
+
+        source_account = graph.node_id(source_user_id) if graph else None
+        if source_account and email and may_create:
+            # Signing the connector in as the account shows the user holds it, whatever the address says: linked even
+            # where two accounts share the address and the directory links neither.
+            if not await graph.stored(tx_store, [source_account]):
+                await graph.upsert(tx_store, [AppUser(
+                    app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
+                    email=email, full_name=email, org_id=self.org_id,
+                )], state="unlisted")
+            already = any(
+                link.get("connectorId") == connector_id and link.get("_to") == f"{ACCOUNTS}/{source_account}"
+                for link in await authenticator_links()
+            )
+            await tx_store.upsert_authenticated_as(
+                authenticator_key, source_account, connector_id, self.org_id, target_collection=ACCOUNTS,
+            )
+            if already:
+                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+            self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as source account {source_account}")
+            return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
 
         authenticator_email = (authenticator.get("email") or "").strip().lower()
         if email and authenticator_email == email.strip().lower():
@@ -6750,20 +7117,47 @@ class DataSourceEntitiesProcessor:
 
     @staticmethod
     async def _authenticator(
-        tx_store: TransactionStore, connector_id: str, created_by: str | None
+        tx_store: TransactionStore, connector_id: str, created_by: str | None, *, org_id: str | None
     ) -> tuple[str | None, dict]:
         """The id and user document of whoever authenticated this connector: the app's
-        ``authenticatedBy``, else (instances written before it existed) the creator."""
+        ``authenticatedBy``, else (instances written before it existed) the creator, read in ``org_id``."""
+        from app.edition_config import user_lookup_scope
+
         # A failed read raises: read as "nobody", it would let a grant or a link stand unchecked.
         app = await tx_store.get_app_by_id(connector_id, raise_on_error=True)
         authenticated_by = (app.authenticated_by if app else None) or created_by
-        user = await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True) if authenticated_by else None
+        user = (
+            await tx_store.get_user_by_user_id(authenticated_by, raise_on_error=True, **user_lookup_scope(org_id))
+            if authenticated_by else None
+        )
         return authenticated_by, user or {}
+
+    async def get_linked_source_user_id(self, connector_id: str, created_by: str | None) -> str | None:
+        """The source account id (``sourceUserId`` of its user-app relation) of the account this connector's
+        ``authenticatedAs`` link points at; None when there is no link or the account carries no id. A failed read
+        raises: a caller decides from it whether the credentials moved."""
+        async with self.data_store_provider.transaction() as tx_store:
+            _, authenticator = await self._authenticator(tx_store, connector_id, created_by)
+            key = authenticator.get("_key") or authenticator.get("id")
+            if not key:
+                return None
+            links = [e for e in await tx_store.get_edges_from_node(
+                f"{CollectionNames.USERS.value}/{key}", CollectionNames.AUTHENTICATED_AS.value, raise_on_error=True,
+            ) if e.get("connectorId") == connector_id]
+            if not links:
+                return None
+            target = str(links[0].get("_to") or "").split("/", 1)[-1]
+            relation = await tx_store.get_edge(
+                target, CollectionNames.USERS.value, connector_id, CollectionNames.APPS.value,
+                CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
+            ) if target else None
+        source_user_id = (relation or {}).get("sourceUserId")
+        return str(source_user_id) if source_user_id not in (None, "") else None
 
     async def get_app_authenticator_user(self, connector_id: str, created_by: str | None) -> dict:
         """The user document of whoever authenticated this connector; empty when there is none."""
         async with self.data_store_provider.transaction() as tx_store:
-            _, user = await self._authenticator(tx_store, connector_id, created_by)
+            _, user = await self._authenticator(tx_store, connector_id, created_by, org_id=self.org_id)
         return user
 
     @retry_on_deadlock()
@@ -6988,9 +7382,11 @@ class DataSourceEntitiesProcessor:
         to_collection = CollectionNames.GROUPS.value
 
         for member in members:
-            resolved = None
-            if member.email:
-                resolved = await self._resolve_principal(member.email, tx_store)
+            resolved = await self._account_principal(tx_store, user_group.connector_id, member.source_user_id)
+            if not resolved and member.email:
+                resolved = await self._resolve_principal(
+                    member.email, tx_store, account=(user_group.connector_id, member.source_user_id)
+                )
 
             if not resolved:
                 self.logger.warning(f"Could not resolve principal for email {member.email} for UserGroup permission.")
@@ -7068,11 +7464,21 @@ class DataSourceEntitiesProcessor:
                     to_collection = CollectionNames.ROLES.value
 
                     for member in members:
+                        account = await self._account_principal(tx_store, role.connector_id, member.source_user_id)
+                        if account:
+                            role_permissions.append(Permission(
+                                external_id=member.id, email=member.email, type=PermissionType.READ, entity_type=EntityType.USER,
+                            ).to_arango_permission(*account, to_id, to_collection))
+                            continue
                         user = None
                         if member.email:
                             # Find the user's internal DB ID. A read that fails is raised:
                             # answered as "no such user", the rewrite below dropped the member.
                             user = await tx_store.get_user_by_email(member.email, raise_on_error=True, org_id=self.org_id)
+                            if user and not await self._holds_address(
+                                role.connector_id, member.email, member.source_user_id, user.id
+                            ):
+                                continue
 
                         if not user:
                             self.logger.warning(f"Could not find user with email {member.email} for AppRole permission.")
@@ -7126,9 +7532,12 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             return await tx_store.get_users(self.org_id, active=False, raise_on_error=raise_on_error)
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> User | None:
+    async def get_user_by_user_id(
+        self, user_id: str, *, raise_on_error: bool = False, org_id: str | None = None
+    ) -> User | None:
+        scope = {} if org_id is None else {"org_id": org_id}
         async with self.data_store_provider.transaction() as tx_store:
-            raw = await tx_store.get_user_by_user_id(user_id, raise_on_error=raise_on_error)
+            raw = await tx_store.get_user_by_user_id(user_id, raise_on_error=raise_on_error, **scope)
         if not raw:
             return None
         return User.from_arango_user(raw) if isinstance(raw, dict) else raw
@@ -7290,7 +7699,7 @@ class DataSourceEntitiesProcessor:
         failed read raises."""
         async with self.data_store_provider.transaction() as tx_store:
             links = await tx_store.get_app_user_links(self.org_id, connector_id)
-        return [SimpleNamespace(id=link["id"], source_user_id=link["sourceUserId"]) for link in links]
+        return [SimpleNamespace(id=link["id"], source_user_id=link["sourceUserId"], email=link.get("email")) for link in links]
 
     async def get_all_user_groups(self, connector_id: str, *, raise_on_error: bool = False) -> list[AppUserGroup]:
         async with self.data_store_provider.transaction() as tx_store:
@@ -7425,15 +7834,26 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id, external_id=external_record_id, raise_on_error=raise_on_error,
             )
 
-    async def get_typed_record_by_external_id(self, connector_id: str, external_record_id: str) -> Record | None:
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """``get_record_by_external_id`` for many ids in one read: ``{external id: Record}`` for those that exist."""
+        async with self.data_store_provider.transaction() as tx_store:
+            return await tx_store.get_records_by_external_ids(connector_id, list(external_record_ids))
+
+    async def get_typed_record_by_external_id(
+        self, connector_id: str, external_record_id: str, *, raise_on_error: bool = False,
+    ) -> Record | None:
         """Like ``get_record_by_external_id``, but as its subclass (WebpageRecord, FileRecord, ...).
 
         The external-id lookup returns a base Record, which cannot be queued for indexing.
+        ``raise_on_error`` propagates a failed read instead of answering None, for a caller
+        that would otherwise take None for "nothing stored".
         """
-        record = await self.get_record_by_external_id(connector_id, external_record_id)
+        record = await self.get_record_by_external_id(connector_id, external_record_id, raise_on_error=raise_on_error)
         graph = getattr(self.data_store_provider, "graph_provider", None)
         if record is None or graph is None:
             return record
+        if raise_on_error:
+            return await graph.get_record_by_id(record.id, raise_on_error=True)
         return await graph.get_record_by_id(record.id)
 
     async def get_slack_message_records_in_span(
@@ -7519,7 +7939,6 @@ class DataSourceEntitiesProcessor:
         connector_id: str,
         status_filters: list[str] | None,
         limit: int | None = None,
-        offset: int = 0,
         record_group_id: str | None = None,
         is_placeholder: bool | None = None,
         after_key: str | None = None,
@@ -7537,7 +7956,6 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id,
                 status_filters=status_filters,
                 limit=limit,
-                offset=offset,
                 record_group_id=record_group_id,
                 is_placeholder=is_placeholder,
                 after_key=after_key,
@@ -7600,7 +8018,11 @@ class DataSourceEntitiesProcessor:
             # A user or group that could not be read is not one that is not there:
             # returning False on a failed read would leave the user in the group.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
+            # With the connector's accounts in the graph, the membership may sit on the account that holds the address.
+            graph = await self._account_graph(connector_id)
+            members = [(user.id, CollectionNames.USERS.value)] if user else []
+            members += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
+            if not members:
                 self.logger.warning(
                     f"Cannot remove member from group {external_group_id}: "
                     f"User with email {user_email} not found in database"
@@ -7622,12 +8044,8 @@ class DataSourceEntitiesProcessor:
             # Not delete_edge: ArangoDB's answers False when the delete fails, the
             # same answer as "was not a member".
             deleted = await tx_store.batch_delete_edges(
-                [{
-                    "from_id": user.id,
-                    "from_collection": CollectionNames.USERS.value,
-                    "to_id": user_group.id,
-                    "to_collection": CollectionNames.GROUPS.value,
-                }],
+                [{"from_id": key, "from_collection": coll, "to_id": user_group.id, "to_collection": CollectionNames.GROUPS.value}
+                 for key, coll in members],
                 collection=CollectionNames.PERMISSION.value,
             )
 
@@ -7660,7 +8078,8 @@ class DataSourceEntitiesProcessor:
         people: list[str] = []
         try:
             # a webhook event outside any sync: nothing else moves the viewer-scope version for this grant
-            async with self._drop_access_after({connector_id}), self._people_changed_after(people), self.data_store_provider.transaction() as tx_store:
+            async with self._drop_access_after({connector_id}), self._people_changed_after(people), grant_fence().shared(), \
+                    self.data_store_provider.transaction() as tx_store:
                 # 1. Look up the user by email
                 user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
                 if not user:
@@ -7668,6 +8087,8 @@ class DataSourceEntitiesProcessor:
                         f"Cannot add member to group {external_group_id}: "
                         f"User with email {user_email} not found in database"
                     )
+                    return False
+                if not await self._holds_address(connector_id, user_email, None, user.id):
                     return False
 
                 # 2. Look up the user group by external ID
@@ -7827,6 +8248,12 @@ class DataSourceEntitiesProcessor:
                 if external_id in run.groups_members_unsure:
                     await self._give_every_copy_all_stored_members(tx_store, group_ids, pending)
                     pending = []
+                # Recorded earlier in the sync: an address that changed hands since keeps no membership of its earlier
+                # account (the change of hands already removed it), so each member is judged again now.
+                accounts = self.source_accounts(connector_id)
+                await accounts.ensure_loaded([email for _, email in members.values() if email])
+                members = {user_id: (sid, email) for user_id, (sid, email) in members.items()
+                           if not email or accounts.admits(email, sid)}
                 changed: set[str] = set()
                 for group_id in pending:
                     # Whoever joins or leaves: what they may open changes with the group.
@@ -7843,7 +8270,8 @@ class DataSourceEntitiesProcessor:
                     await tx_store.replace_edges_to(group_id, groups, edges, CollectionNames.PERMISSION.value)
                 return group_ids, await self._member_user_ids(tx_store, changed)
 
-            group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
+            async with grant_fence().shared():      # judged and written with no change of hands in between
+                group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
             for group_id in group_ids:
                 run.add(groups, group_id)
             if people:
@@ -8564,7 +8992,7 @@ class DataSourceEntitiesProcessor:
         """Add permissions to a record."""
 
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with self.data_store_provider.transaction() as tx_store:
+        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store)
 
     @retry_on_deadlock()
@@ -8666,22 +9094,21 @@ class DataSourceEntitiesProcessor:
             # A user who could not be read is not a user who is not there: returning
             # here on a failed read would leave the permission in place unreported.
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
-                self.logger.warning(f"User with email {user_email} not found in database")
-                return
-
             if await self.skips_permission_writes(connector_id):
+                return
+            # With the connector's accounts in the graph, the grant may sit on the account that holds the address.
+            graph = await self._account_graph(connector_id)
+            holders = [(user.id, CollectionNames.USERS.value)] if user else []
+            holders += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
+            if not holders:
+                self.logger.warning(f"User with email {user_email} not found in database")
                 return
 
             # Not delete_edge: ArangoDB's answers False when the delete fails, which
             # read here as "nothing to delete" and left the user with the permission.
             deleted = await tx_store.batch_delete_edges(
-                [{
-                    "from_id": user.id,
-                    "from_collection": CollectionNames.USERS.value,
-                    "to_id": record_id,
-                    "to_collection": CollectionNames.RECORDS.value,
-                }],
+                [{"from_id": key, "from_collection": coll, "to_id": record_id, "to_collection": CollectionNames.RECORDS.value}
+                 for key, coll in holders],
                 collection=CollectionNames.PERMISSION.value,
             )
 
@@ -8899,31 +9326,8 @@ class DataSourceEntitiesProcessor:
         async with self.data_store_provider.transaction() as tx_store:
             await tx_store.ensure_team_app_edge(connector_id, self.org_id)
 
-    @retry_on_deadlock()
-    async def open_app_to_org_team(self, connector_id: str) -> bool:
-        """Let the org's All team through the connector gate, for content the source opens to everyone, and say whether
-        the edge is there afterwards (an org without its All team gets none). Until then the gate alone kept every
-        user the connector does not link away from grants still naming them (left from before withdrawals took them),
-        so those grants go first, in one statement that checks the link (``remove_unlinked_user_access_to_connector``):
-        deactivated users and guests are included, and a user linked meanwhile keeps theirs. Every call removes them
-        again, gate open or not, so a pass that missed some is made good."""
-        if await self.skips_permission_writes(connector_id):
-            return False
-        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
-            await tx_store.remove_unlinked_user_access_to_connector(connector_id)
-            await tx_store.ensure_team_app_edge(connector_id, self.org_id)
-        return await self.org_team_app_edge_exists(connector_id)
-
-    async def org_team_app_edge_exists(self, connector_id: str) -> bool:
-        """Whether the org's All team passes the connector gate now. A failed read raises."""
-        async with self.data_store_provider.transaction() as tx_store:
-            return bool(await tx_store.get_edge(
-                f"all_{self.org_id}", CollectionNames.TEAMS.value, connector_id, CollectionNames.APPS.value,
-                CollectionNames.USER_APP_RELATION.value, raise_on_error=True,
-            ))
-
     async def withdraw_team_app_edge(self, connector_id: str) -> None:
-        """Undo ``open_app_to_org_team``: the org's members pass the gate again only through their own links."""
+        """Take the org's All team off the connector gate: its members pass it again only through their own links."""
         if await self.skips_permission_writes(connector_id):
             return
         async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
@@ -8998,18 +9402,22 @@ class DataSourceEntitiesProcessor:
             )
 
     @retry_on_deadlock()
-    async def remove_user_access_to_connector(self, connector_id: str, user_email: str) -> int:
+    async def remove_user_access_to_connector(
+        self, connector_id: str, user_email: str, *, also: Iterable[str] = (),
+    ) -> int:
         """Take away everything the user was granted directly on this connector's content and groups, for a
-        person the source no longer lets in. Returns how many grants were removed (0 for an unknown user)."""
+        person the source no longer lets in, and from the users ``also`` names (graph node ids): other PipesHub
+        users with the address, which a grant naming it may have reached. Returns how many grants were removed."""
         if await self.skips_permission_writes(connector_id):
             return 0
-        async with self.data_store_provider.transaction() as tx_store:
+        removed = 0
+        # Dropped even when a later removal fails: one that committed on its own (Neo4j without explicit
+        # transactions) has already taken access away.
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
             user = await tx_store.get_user_by_email(user_email, raise_on_error=True, org_id=self.org_id)
-            if not user:
-                return 0
-            removed = await tx_store.remove_user_access_to_connector(connector_id, user.id)
-        if removed:
-            await self._access_changed([connector_id])
+            targets = [user.id] if user else []
+            for user_id in [*targets, *sorted(set(also) - set(targets))]:
+                removed += await tx_store.remove_user_access_to_connector(connector_id, user_id)
         return removed
 
     async def get_user_granted_records(self, connector_id: str, user_node_id: str) -> list[dict[str, Any]]:
@@ -9124,7 +9532,6 @@ class DataSourceEntitiesProcessor:
         connector_id: str,
         status_filters: list[str] | None,
         limit: int | None = None,
-        offset: int = 0,
         record_group_id: str | None = None,
         is_placeholder: bool | None = None,
         after_key: str | None = None,
@@ -9137,7 +9544,6 @@ class DataSourceEntitiesProcessor:
                 connector_id=connector_id,
                 status_filters=status_filters,
                 limit=limit,
-                offset=offset,
                 record_group_id=record_group_id,
                 is_placeholder=is_placeholder,
                 after_key=after_key,

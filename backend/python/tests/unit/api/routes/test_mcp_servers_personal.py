@@ -79,7 +79,7 @@ class _RecordingStore(FakeConfigService):
         self.listed: list[str] = []
         self.read: list[str] = []
 
-    async def get_config(self, key: str, default: object = None, use_cache: bool = False) -> object:
+    async def get_config(self, key: str, default: object = None, use_cache: bool = False, **_: object) -> object:
         self.read.append(key)
         return await super().get_config(key, default, use_cache)
 
@@ -382,7 +382,7 @@ class TestOwnerOnlyAccess:
 
     async def test_the_owner_authenticates_against_it(self) -> None:
         store = _store()
-        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="t"))
+        await authenticate_instance(_as(store, "u-alice"), "alice-own", AuthenticateRequest(apiToken="tok-1"))
         assert "/services/mcp/credentials/alice-own/u-alice" in store.data
 
     @pytest.mark.usefixtures("_no_refresh_service")
@@ -469,7 +469,7 @@ class TestConsumption:
         graph = AsyncMock()
         graph.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
         graph.list_user_knowledge_bases = AsyncMock(return_value=([], 0, None))
-        graph.get_user_apps = AsyncMock(return_value=[])
+        graph.get_gated_apps = AsyncMock(return_value=[])
 
         agent, _ = await get_assistant_agent(
             "u-alice", "org-1", store, graph, None, MagicMock(), actions_enabled=False, mcp_enabled=True,

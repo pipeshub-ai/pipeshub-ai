@@ -114,7 +114,7 @@ class TestIndexingErrorReraise:
     async def test_process_pdf_with_pdf_plumber_indexing_error(self):
         proc = _make_processor()
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(
+        mock_processor.parse_document_with_page_ocr = AsyncMock(
             side_effect=IndexingError("plumber fail", record_id="r1")
         )
 

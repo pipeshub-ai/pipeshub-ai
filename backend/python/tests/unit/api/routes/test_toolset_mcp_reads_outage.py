@@ -252,7 +252,7 @@ async def test_resolving_a_legacy_shared_credential_without_adopting_it_raises_a
     await config.set_config(get_mcp_credentials_path("m1", USER), SIGNED_IN)
     _down(config, get_mcp_credentials_path("m1", USER))
     with pytest.raises(ConnectionError):
-        await mcp_service.resolve_effective_user_auth(SHARED_MCP, USER, config, adopt=False, raise_on_error=True)
+        await mcp_service.resolve_effective_user_auth(SHARED_MCP, USER, config, raise_on_error=True)
 
 
 async def test_mcp_tools_with_an_undecodable_credential_is_500_not_not_authenticated(config: ConfigurationService) -> None:
@@ -480,7 +480,6 @@ SOFT_CALLERS = {
     "is_mcp_enabled": (lambda c: is_mcp_enabled(c), False),
     "is_api_toolsets_enabled": (lambda c: is_api_toolsets_enabled(c), False),
     "get_instance": (lambda c: mcp_service.get_instance("m1", c, ORG, USER), None),
-    "load_user_instances": (lambda c: toolset_store.load_user_instances(c, ORG, USER), []),
     "find_personal_instance": (lambda c: toolset_store.find_personal_instance(c, ORG, "p1"), None),
     "remember_for_personal_toolset": (
         lambda c: tool_approvals._remember_for_personal_toolset(

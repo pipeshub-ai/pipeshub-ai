@@ -134,7 +134,7 @@ test.describe('Developer OAuth apps', () => {
     // with a good one beside it.
     await panel.getByRole('button', { name: 'Add redirect URI' }).click();
     await uris.nth(1).fill(REDIRECT_URI);
-    await expect(panel.getByText('Each redirect URI must be a valid http(s) URL.')).toBeVisible();
+    await expect(panel.getByText('Redirect URIs must use https, except on localhost or 127.0.0.1.')).toBeVisible();
     await expect(next).toBeDisabled();
 
     await panel.getByRole('button', { name: 'Remove redirect URI' }).first().click();

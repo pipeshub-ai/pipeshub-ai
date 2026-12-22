@@ -744,8 +744,8 @@
    "6abe323f0000000000000013"
   ],
   "closures": {
-   "verdict": "hidden",
-   "reason": "parent"
+   "verdict": "visible",
+   "basis": "asker"
   },
   "walk": {
    "verdict": "unchecked",

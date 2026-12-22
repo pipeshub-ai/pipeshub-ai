@@ -26,8 +26,8 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillSource,
     SkillStatus,
 )
-from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SharedSkillRights
-from tests.support.skill_stores import skill_store
+from app.agents.agent_loop.skills.graph_store import GraphSkillStore, SkillShare
+from tests.support.skill_stores import delete_keeping_history, skill_store
 from tests.unit.agents.adapter.test_skills_graph_store import FakeGraphProvider
 
 _SEED = "system:builtin-seeder"
@@ -169,8 +169,10 @@ class _RacingGraph(FakeGraphProvider):
         self.arrived = 0
         self.both_read = asyncio.Event()
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if collection == "agentSkills" and doc is None:
             self.arrived += 1
             if self.arrived >= 2:
@@ -247,15 +249,17 @@ class TestOwnershipRule:
             await _NON_OWNER_MODERATION[action](_other(graph, scoped=False))
         assert _snapshot(graph) == before
 
-    async def test_an_admin_the_route_vetted_can_disable_and_delete_any_skill(self) -> None:
+    async def test_an_org_admin_cannot_disable_or_delete_someone_elses_skill(self) -> None:
         graph = FakeGraphProvider()
         await _seed_owner_skill(graph)
         admin = _other(graph, scoped=False, admin=True)
+        before = _snapshot(graph)
 
-        assert await admin.set_skill_status(_NAME, SkillStatus.DISABLED) is True
-        assert graph._col("agentSkills")[_KEY]["status"] == "disabled"
-        assert await admin.delete_skill(_NAME) is True
-        assert _KEY not in graph._col("agentSkills")
+        with pytest.raises(SkillPermissionError):
+            await admin.set_skill_status(_NAME, SkillStatus.DISABLED)
+        with pytest.raises(SkillPermissionError):
+            await admin.delete_skill(_NAME)
+        assert _snapshot(graph) == before
 
     async def test_the_owner_can_update_roll_back_and_delete(self) -> None:
         graph = FakeGraphProvider()
@@ -397,6 +401,12 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
     return fake
 
 
+def _files_write_in_place() -> bool:
+    """Whether the store `skill_store` opens writes a file into the live version (the shared store) or makes each
+    file change a new version."""
+    return type(skill_store(FakeGraphProvider(), "o", "u")).write_resource is GraphSkillStore.write_resource
+
+
 def _strip_generations(graph: FakeGraphProvider) -> None:
     """Make the stored skills and revisions look as they did before generations existed."""
     for collection in ("agentSkills", "agentSkillVersions"):
@@ -413,7 +423,7 @@ class TestANameCreatedAgainStartsANewHistory:
         clock.now += 5
         await old.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Old private text."))
         clock.now += 5
-        assert await old.delete_skill(_NAME) is True
+        assert await delete_keeping_history(old, _NAME) is True  # history left as by deletes before they took it
         archived = copy.deepcopy(graph._col("agentSkillVersions"))
         assert archived
 
@@ -513,8 +523,10 @@ class _ReplacedAfterTheRead(FakeGraphProvider):
         super().__init__()
         self.armed = False
 
-    async def get_document(self, document_key: str, collection: str, transaction: str | None = None) -> dict | None:
-        doc = await super().get_document(document_key, collection, transaction)
+    async def get_document(
+        self, document_key: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
+        doc = await super().get_document(document_key, collection, transaction, raise_on_error=raise_on_error)
         if self.armed and collection == "agentSkills" and doc is not None:
             self.armed = False
             fresh = dict(doc, createdBy="user-b", content="---\nname: deploy-service\ndescription: Use when new\n---\n\nNew owner body.\n",
@@ -590,10 +602,10 @@ class TestEveryWriteIsBoundToTheDocItRead:
             pytest.param("owner", lambda s: s.write_resource(_NAME, "notes.md", "from a"), SkillConflictError, id="write-resource"),
             pytest.param("owner", lambda s: s.remove_resource(_NAME, "a.md"), SkillConflictError, id="remove-resource"),
             pytest.param("owner", lambda s: s.delete_skill(_NAME), SkillConflictError, id="delete"),
-            pytest.param("admin", _detach_then_delete, SkillConflictError, id="admin-detach-and-delete"),
-            pytest.param("admin", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED), SkillConflictError, id="status"),
+            pytest.param("owner", _detach_then_delete, SkillConflictError, id="detach-and-delete"),
+            pytest.param("owner", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED), SkillConflictError, id="status"),
             pytest.param(
-                "admin", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), False,
+                "owner", lambda s: s.set_skill_status(_NAME, SkillStatus.DISABLED, from_status=SkillStatus.ACTIVE), False,
                 id="disable-compare-and-swap",
             ),
             pytest.param("owner", lambda s: s.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it later.")),
@@ -607,7 +619,7 @@ class TestEveryWriteIsBoundToTheDocItRead:
         await owner.create_skill("base-skill", _BASE_MD)
         await owner.create_skill(_NAME, _OWNER_MD, resources={"a.md": "from a"})
         await owner.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it now."))
-        store = owner if actor == "owner" else skill_store(graph, "org-1", "user-c", is_admin=True)
+        store = owner
         graph.armed = True
 
         if outcome is False:
@@ -634,7 +646,7 @@ class TestEveryWriteIsBoundToTheDocItRead:
         graph._col("agentSkills")[_KEY].update(updatedAtTimestamp=read["updatedAtTimestamp"] + 7, version="1.0.9")
 
         with pytest.raises(SkillConflictError) as exc:
-            await owner._write_resources(_NAME, read, {"x.md": "x"})
+            await owner._commit_files(_NAME, read, {}, {}, "Added file x.md", owner._next_file_version(read))
         assert exc.value.current_updated_at == read["updatedAtTimestamp"] + 7
         assert exc.value.current_version == "1.0.9"
 
@@ -743,6 +755,43 @@ class TestWhatAContentEditKeeps:
         doc = graph._col("agentSkills")[_KEY]
         assert {k: doc[k] for k in kept} == kept
 
+    async def test_an_editor_s_rollback_or_edit_keeps_the_owner_s_availability(self) -> None:
+        graph = FakeGraphProvider()
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+        await owner.create_skill(_NAME, _OTHER_MD)
+        await owner.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+        await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+        assert await owner.set_skill_status(_NAME, SkillStatus.DISABLED) is True
+        editor = skill_store(graph, "org-1", "user-b")
+        await editor.rollback(_NAME, "1.0.0")  # an active revision
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.DISABLED.value
+        await editor.update_skill(_NAME, _OTHER_MD.replace("entirely", "fully"))
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.DISABLED.value
+        await owner.rollback(_NAME, "1.0.0")  # the owner's own restore may bring it back
+        assert graph._col("agentSkills")[_KEY]["status"] == SkillStatus.ACTIVE.value
+
+    async def test_an_editor_s_rollback_answers_and_links_what_it_saved(self) -> None:
+        """The answer (cached and indexed by the manager) and the replacement edge follow the saved lifecycle, not
+        the restored revision's."""
+        graph = FakeGraphProvider()
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+        await owner.create_skill("base-skill", _BASE_MD)
+        await owner.create_skill(_NAME, _OTHER_MD)
+        await owner.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+        assert await owner.deprecate_skill(_NAME, "use base-skill", replaced_by="base-skill") is True
+        await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+        editor = skill_store(graph, "org-1", "user-b")
+
+        fully = _OTHER_MD.replace("entirely", "fully")
+        # The same content sent twice: the second keeps the content and still links what is saved.
+        for saved in (await editor.rollback(_NAME, "1.0.0"),
+                      await editor.update_skill(_NAME, fully),
+                      await editor.update_skill(_NAME, fully)):
+            assert (saved.status, saved.replaced_by) == (SkillStatus.DEPRECATED, "base-skill")
+            replaced = [e for e in graph._edges.get("agentSkillRelation", []) if e.get("type") == "replaced_by"]
+            assert [e["to_id"] for e in replaced] == ["org-1_base-skill"]
+
+
 
 class TestPinnedContentFollowsOneCreation:
     async def test_a_name_created_again_serves_no_content_of_the_deleted_skill(self) -> None:
@@ -750,8 +799,8 @@ class TestPinnedContentFollowsOneCreation:
         old = skill_store(graph, "org-1", "user-a")
         await old.create_skill(_NAME, _OWNER_MD.replace("Push it.", "Old private text."))
         await old.update_skill(_NAME, _OWNER_MD)
-        await old.delete_skill(_NAME)
-        # Deleted: what a running pin holds still resolves.
+        await delete_keeping_history(old, _NAME)
+        # Deleted as before deletes took the history along: its versions are still there.
         assert set(await old.content_versions(_NAME)) == {"1.0.0", "1.0.1"}
         await skill_store(graph, "org-1", "user-b").create_skill(_NAME, _OTHER_MD)
         reader = skill_store(graph, "org-1", "reader")
@@ -763,28 +812,26 @@ class TestPinnedContentFollowsOneCreation:
 
 class TestSharingIsBoundToTheDocItRead:
     @pytest.mark.parametrize("write", [
-        pytest.param(lambda s: s.share(_NAME, "org", None), id="share"),
+        pytest.param(lambda s: s.share(_NAME, [SkillShare("org", None, "viewer")]), id="share"),
         pytest.param(lambda s: s.rename(_NAME, "Deploy"), id="rename"),
     ])
     async def test_it_never_lands_on_a_skill_created_again(self, write) -> None:
         graph = _ReCreatedBeforeTheWrite()
-        owner = skill_store(
-            graph, "org-1", "user-a", visibility_scope="user-a", rights=SharedSkillRights(org_admin=True),
-        )
+        owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
         await owner.create_skill(_NAME, _OTHER_MD)
         graph.armed = True
         with pytest.raises(SkillConflictError):
             await write(owner)
         doc = graph._col("agentSkills")[_KEY]
-        assert doc["generation"] == "b-generation" and "scope" not in doc and "displayName" not in doc
+        assert doc["generation"] == "b-generation" and "shares" not in doc and "displayName" not in doc
 
 
-async def test_a_team_skill_keeps_the_history_its_other_editors_wrote_before_generations() -> None:
+async def test_a_shared_skill_keeps_the_history_its_other_editors_wrote_before_generations() -> None:
     graph = FakeGraphProvider()
-    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a", rights=SharedSkillRights(org_admin=True))
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
     await owner.create_skill(_NAME, _OWNER_MD)
-    await owner.share(_NAME, "org", None)
-    manager = skill_store(graph, "org-1", "user-b", rights=SharedSkillRights(org_admin=True))
+    await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+    manager = skill_store(graph, "org-1", "user-b")
     await manager.update_skill(_NAME, _OTHER_MD)
     await manager.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
     _strip_generations(graph)
@@ -838,7 +885,7 @@ class _UndoFails(_RelationEdgesFailOnce):
 
 class TestACreateWhoseUndoFailsIsReported:
     @pytest.mark.parametrize("raises", [True, False])
-    async def test_the_create_error_stands_the_leftover_is_logged_and_an_admin_delete_frees_the_name(
+    async def test_the_create_error_stands_the_leftover_is_logged_and_its_owner_delete_frees_the_name(
         self, raises: bool, caplog: pytest.LogCaptureFixture,
     ) -> None:
         graph = _UndoFails(raises=raises)
@@ -848,7 +895,7 @@ class TestACreateWhoseUndoFailsIsReported:
         assert any(_NAME in r.getMessage() and "without its edges" in r.getMessage() for r in caplog.records)
         with pytest.raises(SkillAlreadyExistsError):
             await owner.create_skill(_NAME, _OWNER_MD)
-        assert await skill_store(graph, "org-1", "user-c", is_admin=True).delete_skill(_NAME)
+        assert await owner.delete_skill(_NAME)
         await owner.create_skill(_NAME, _OWNER_MD)
         assert graph._col("agentSkills")[_KEY]["createdBy"] == "user-a"
 
@@ -876,15 +923,23 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         winner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
 
         async def resource_write_then_an_edit() -> None:
-            await winner.write_resource(_NAME, "notes.md", "Y")  # same version 1.0.0, new state
+            await winner.write_resource(_NAME, "notes.md", "Y")  # a new version, 1.0.1
             await winner.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the winner"))
 
         graph.interleave = resource_write_then_an_edit
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
-        assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+        if _files_write_in_place():
+            # The loser archived the 1.0.0 it read, the same row the winner's file write archived: nothing over it.
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+            assert sorted(v.version for v in await loser.list_versions(_NAME)) == ["1.0.0", "1.0.1"]
+        else:
+            # Each file change is a version of its own: 1.0.0 keeps X, the winner's file write is 1.0.1.
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+            assert {v.version for v in await loser.list_versions(_NAME)} == {"1.0.0", "1.0.1"}
 
     async def test_a_resource_write_alone_wins_and_the_loser_archives_nothing(self) -> None:
         graph = _OthersWriteBeforeTheCommit()
@@ -893,19 +948,26 @@ class TestAWriteThatLosesItsCommitArchivesNothingOverTheWinner:
         winner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
 
         async def resource_write() -> None:
-            await winner.write_resource(_NAME, "notes.md", "Y")  # same version 1.0.0, new state; no edit lands
+            await winner.write_resource(_NAME, "notes.md", "Y")  # a new version, 1.0.1; no edit lands
 
         graph.interleave = resource_write
         with pytest.raises(SkillConflictError):
             await loser.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the loser"))
 
-        # The loser archived the state it read before its commit failed; that version is still live, so it is not served.
-        assert await loser.list_versions(_NAME) == []
-        assert await loser.content_versions(_NAME) == ["1.0.0"]
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
+        if not _files_write_in_place():
+            # The winner's file write is version 1.0.1; 1.0.0 is history and keeps the X it held.
+            assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+            assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+            assert (await loser.content_files(_NAME))["notes.md"] == "Y"
+            return
+        # The loser archived the 1.0.0 it read before its commit failed: the row the winner's write archived too.
+        assert [v.version for v in await loser.list_versions(_NAME)] == ["1.0.0"]
+        assert await loser.content_versions(_NAME) == ["1.0.1", "1.0.0"]
+        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "X"
+        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
         await winner.update_skill(_NAME, _OTHER_MD.replace("entirely", "by the winner"))
-        assert (await loser.content_files(_NAME, "1.0.0"))["notes.md"] == "Y"
-        await winner.rollback(_NAME, "1.0.0")
+        assert (await loser.content_files(_NAME, "1.0.1"))["notes.md"] == "Y"
+        await winner.rollback(_NAME, "1.0.1")
         assert (await loser.content_files(_NAME))["notes.md"] == "Y"
 
 
@@ -958,7 +1020,7 @@ class TestAFailedArchiveCommitsNothing:
         with pytest.raises(RuntimeError, match="archive write failed"):
             await owner.delete_skill(_NAME)
         assert _KEY in graph._col("agentSkills")
-        assert await owner.delete_skill(_NAME)
+        assert await delete_keeping_history(owner, _NAME)
         assert "entirely" in (await owner.content_files(_NAME, "1.0.0"))["SKILL.md"]
 
 
@@ -972,3 +1034,76 @@ class TestARequiresEdgeToALegacySkillOutlivesAClockBehindIt:
         base["createdAtTimestamp"] += 3_600_000  # its creator's clock ran an hour ahead of this writer's
         await owner.create_skill(_NAME, _OWNER_MD)
         assert (await owner.get_referential_usage("base-skill")).required_by_skills == [_NAME]
+
+
+async def test_withdrawing_a_share_keeps_the_history_its_editors_wrote_before_generations() -> None:
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+    await owner.share(_NAME, [SkillShare("user", "user-b", "editor")])
+    manager = skill_store(graph, "org-1", "user-b")
+    await manager.update_skill(_NAME, _OTHER_MD)
+    await manager.update_skill(_NAME, _OTHER_MD.replace("entirely", "completely"))
+    _strip_generations(graph)
+    await owner.share(_NAME, [])
+    assert graph._col("agentSkills")[_KEY].get("generation")
+    assert {v.version for v in await owner.list_versions(_NAME)} == {"1.0.0", "1.0.1"}
+
+
+async def test_a_required_skill_that_cannot_be_read_keeps_its_requires_edge() -> None:
+    """A failed read of the required skill is not "nobody holds it": the edit fails and the edge stays."""
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill("base-skill", _BASE_MD)
+    await owner.create_skill(_NAME, _OWNER_MD)
+    read = graph.get_document
+
+    async def base_unreadable(key: str, *args: object, raise_on_error: bool = False, **kwargs: object) -> object:
+        if key == "org-1_base-skill":
+            raise ConnectionError("graph unreachable")
+        return await read(key, *args, raise_on_error=raise_on_error, **kwargs)
+
+    graph.get_document = base_unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.update_skill(_NAME, _OWNER_MD.replace("Push it.", "Push it hard."))
+    assert {e["type"] for e in graph._edges["agentSkillRelation"] if e["to_id"] == "org-1_base-skill"} == {"requires"}
+
+
+async def test_a_skill_whose_files_cannot_be_read_is_an_error_not_a_missing_skill() -> None:
+    """A failed read under a file download, a run's staging or a pinned run's content raises, never reads as absent."""
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+
+    async def unreadable(*_args: object, **_kwargs: object) -> object:
+        raise ConnectionError("graph unreachable")
+
+    graph.get_document = unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.get_resource(_NAME, "SKILL.md")
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.get_resources(_NAME)
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.content_document(_NAME)
+
+
+async def test_a_version_history_that_cannot_be_read_is_an_error_not_an_empty_one() -> None:
+    from app.agents.agent_loop.skills.graph_store import SkillGraphUnreadable
+
+    graph = FakeGraphProvider()
+    owner = skill_store(graph, "org-1", "user-a", visibility_scope="user-a")
+    await owner.create_skill(_NAME, _OWNER_MD)
+    listed = graph.get_nodes_by_filters
+
+    async def versions_unreadable(collection: str, *args: object, **kwargs: object) -> object:
+        if collection == "agentSkillVersions":
+            raise ConnectionError("graph unreachable")
+        return await listed(collection, *args, **kwargs)
+
+    graph.get_nodes_by_filters = versions_unreadable  # type: ignore[method-assign]
+    with pytest.raises(SkillGraphUnreadable):
+        await owner.content_document(_NAME, "0.9.0")

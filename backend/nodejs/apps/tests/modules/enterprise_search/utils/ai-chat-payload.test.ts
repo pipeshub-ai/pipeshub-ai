@@ -48,10 +48,15 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       })
     })
 
-    it('adds recordIds only when the turn creates the conversation', () => {
-      const body = { query: 'q', recordIds: ['r1'] }
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context({ isNewConversation: true })).payload.recordIds).to.deep.equal(['r1'])
-      expect(buildAiChatRequest({ kind: 'assistant' }, body, context()).payload).not.to.have.property('recordIds')
+    it('limits every turn to recordIds through filters.records', () => {
+      const body = { query: 'q', recordIds: ['r1', 'r2'], filters: { apps: ['a1'], records: ['r2', 'r0'] } }
+      for (const isNewConversation of [true, false]) {
+        for (const target of [{ kind: 'assistant' as const }, { kind: 'agent' as const, agentKey: 'k' }]) {
+          const { payload } = buildAiChatRequest(target, body, context({ isNewConversation }))
+          expect(payload.filters).to.deep.equal({ apps: ['a1'], records: ['r2', 'r0', 'r1'] })
+          expect(payload).not.to.have.property('recordIds')
+        }
+      }
     })
 
     it('runs an assistant agent turn on the universal agent with tools and capabilities', () => {
@@ -150,6 +155,12 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(search.payload).not.to.have.property('toolApproval')
     })
 
+    it('forwards the row of the card the turn guard bound the answer to', () => {
+      const toolApproval = { approvalId: 'ap-1', decision: 'allow', cardRowId: '650000000000000000000a01' }
+      const { payload } = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'Tool approval: allow', toolApproval }, context())
+      expect(payload.toolApproval).to.deep.equal(toolApproval)
+    })
+
     it('omits quickMode on an agent follow-up and tools when none were sent', () => {
       const { payload } = buildAiChatRequest({ kind: 'agent', agentKey: 'a1' }, { query: 'q' }, context())
       expect(payload).not.to.have.property('quickMode')
@@ -174,6 +185,22 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload.projectInstructions).to.equal('Answer as the release team.')
       expect(payload.projectId).to.equal('p1')
       expect(payload.tools).to.deep.equal(['jira.search'])
+    })
+
+    it('a project turn with every source turned off searches only the project\'s own files', () => {
+      sinon.stub(ProjectService, 'buildContext').returns({
+        projectId: 'p1',
+        knowledgeScope: { apps: ['app-1'], kb: ['kb-1'] },
+        tools: [],
+        linkedKnowledgeBaseId: 'linked-kb',
+      } as never)
+      const turn = (body: Record<string, unknown>) =>
+        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never }))
+          .payload.filters
+
+      expect(turn({ noSources: true })).to.deep.include({ apps: [], kb: ['linked-kb'] })
+      // Nothing sent and nothing turned off is the whole project.
+      expect(turn({})).to.deep.include({ apps: ['app-1'], kb: ['kb-1', 'linked-kb'] })
     })
   })
 })

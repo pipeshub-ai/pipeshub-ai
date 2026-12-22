@@ -34,6 +34,7 @@ from app.agents.mcp.errors import (
 from app.agents.mcp.models import OAuthTokens
 from app.agents.mcp.token_refresh import MCPTokenRefreshError
 from app.utils.logger import log_record_fields
+from tests.support.config_double import bridge_cas_class
 from tests.unit.agents.adapter.conftest import make_context
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
@@ -212,6 +213,31 @@ class TestCall:
             await manager.call(server, "search", {})
 
         assert len(client_manager_factory.built) == 1
+
+    async def test_an_api_token_the_server_refused_is_marked_for_the_listing(
+        self, client_manager_factory: _FakeClientManagerFactory,
+    ) -> None:
+        path = "/services/mcp/credentials/inst-1/user-1"
+        record = {"isAuthenticated": True, "credentials": {"apiToken": "revoked"}, "connectedAt": 5}
+        config = FakeConfigService({path: dict(record)})
+        manager = MCPSessionManager(make_context(config_service=config))
+        server = _server(auth_mode="api_token", auth=record)
+        (await manager._get_or_open(server)).responses = [MCPHttpStatusError(401)]
+
+        with pytest.raises(MCPHttpStatusError):
+            await manager.call(server, "search", {})
+
+        assert config.data["/services/mcp/tool-catalogs/refused/inst-1/user-1/5"] == {"refused": True}
+        assert config.data[path] == record
+
+    async def test_an_api_token_the_pooled_listing_got_refused_is_marked_and_not_refreshed(self) -> None:
+        record = {"isAuthenticated": True, "credentials": {"apiToken": "revoked"}, "connectedAt": 5}
+        config = FakeConfigService({})
+        manager = MCPSessionManager(make_context(config_service=config))
+
+        assert not await manager.refresh_rejected(_server(auth_mode="api_token", auth=record), MCPHttpStatusError(401))
+
+        assert config.data["/services/mcp/tool-catalogs/refused/inst-1/user-1/5"] == {"refused": True}
 
     async def test_another_error_propagates_without_a_refresh(
         self, client_manager_factory: _FakeClientManagerFactory, tokens: _TokenStore,
@@ -801,10 +827,16 @@ class _Store:
         self.values: dict[str, Any] = {}
         self.writes: list[str] = []
 
-    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
+    async def get_config(
+        self, key: str, default: Any = None, use_cache: bool = False, *, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> Any:  # noqa: ANN401
         return copy.deepcopy(self.values.get(key, default))
 
-    async def set_config(self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True) -> bool:  # noqa: ANN401
+    async def set_config(
+        self, key: str, value: Any, *, ttl_seconds: int | None = None, keep_in_cache: bool = True,  # noqa: ANN401
+        raise_on_error: bool = False,
+    ) -> bool:
         self.values[key] = copy.deepcopy(value)
         self.writes.append(key)
         return True
@@ -814,6 +846,10 @@ class _Store:
 
     def pointers(self) -> list[str]:
         return sorted(k for k in self.values if "/pointers/" in k)
+
+bridge_cas_class(_Store)
+
+bridge_cas_class(_Store)
 
 
 _TOOLS = [{"name": "search", "inputSchema": {}}, {"name": "create_issue", "inputSchema": {}}]

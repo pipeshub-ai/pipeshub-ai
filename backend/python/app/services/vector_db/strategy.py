@@ -113,6 +113,8 @@ class QueryContext:
     collection_type: CollectionType = CollectionType.RECORDS
     accessible_connector_ids: list[str] | None = None
     accessible_connector_names: list[str] | None = None  # enum values
+    # The model the query is embedded with; a collection of another model's vectors refuses the search.
+    embedding_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -248,7 +250,7 @@ def resolve_write_collection_name(
 class CollectionStrategyFactory:
     """String-keyed strategy registry.
 
-    OSS ships only ``single``. Enterprise Edition (or future OSS) code
+    OSS ships only ``single``. Other code (or a future built-in)
     registers additional strategies at import time, so the strategy
     resolver can select one by name without this module knowing it exists.
     """

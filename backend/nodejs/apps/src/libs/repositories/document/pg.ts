@@ -171,6 +171,7 @@ function treeOf(r: Partial<Row>): DocumentTreeRow {
   if (r.version_history !== undefined) o.versionHistory = r.version_history;
   if (r.custom_metadata !== undefined) o.customMetadata = r.custom_metadata;
   if (r.is_deleted !== undefined) o.isDeleted = r.is_deleted;
+  if (r.local !== undefined && r.local !== null) o.local = r.local;
   return o as unknown as DocumentTreeRow;
 }
 
@@ -1037,7 +1038,7 @@ export class PgDocumentRepository implements DocumentRepository, Importable {
       const org = p.add(k.orgId);
       const { rows } = await k.query<Row>(
         fill(
-          `/* pipeshub:content.document_subtree */ SELECT @{TREE_COLS}, is_deleted FROM content.documents WHERE org_id = @{B} AND @{C}`,
+          `/* pipeshub:content.document_subtree */ SELECT @{TREE_COLS}, is_deleted, local FROM content.documents WHERE org_id = @{B} AND @{C}`,
           { TREE_COLS, B: org, C: underPrefix(p, path) },
         ),
         p.values,

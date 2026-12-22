@@ -39,6 +39,10 @@ from msgraph.generated.models.group import Group  # type: ignore
 from msgraph.generated.models.item_body import ItemBody  # type: ignore
 from msgraph.generated.models.location import Location  # type: ignore
 from msgraph.generated.models.mail_folder import MailFolder  # type: ignore
+from msgraph.generated.models.exchange_id_format import ExchangeIdFormat  # type: ignore
+from msgraph.generated.users.item.translate_exchange_ids.translate_exchange_ids_post_request_body import (  # type: ignore
+    TranslateExchangeIdsPostRequestBody,
+)
 from msgraph.generated.models.message import Message  # type: ignore
 from msgraph.generated.models.patterned_recurrence import PatternedRecurrence
 from msgraph.generated.models.post import Post  # type: ignore
@@ -9861,6 +9865,19 @@ class OutlookCalendarContactsDataSource:
                 error=f"Outlook API call failed: {str(e)}",
             )
 
+    async def users_translate_exchange_ids(self, user_id: str, input_ids: list[str]) -> OutlookCalendarContactsResponse:
+        """The MAPI entry ids of up to 1000 Graph (REST) item or folder ids of one mailbox.
+        Outlook operation: POST /users/{user-id}/translateExchangeIds
+        """
+        try:
+            body = TranslateExchangeIdsPostRequestBody(
+                input_ids=input_ids, source_id_type=ExchangeIdFormat.RestId, target_id_type=ExchangeIdFormat.EntryId,
+            )
+            response = await self.client.users.by_user_id(user_id).translate_exchange_ids.post(body)
+            return self._handle_outlook_response(response)
+        except Exception as e:
+            return OutlookCalendarContactsResponse(success=False, error=f"Outlook API call failed: {str(e)}")
+
     async def users_update_mail_folders(
         self,
         user_id: str,
@@ -15714,6 +15731,7 @@ class OutlookCalendarContactsDataSource:
         top: Optional[int] = None,
         skip: Optional[int] = None,
         headers: Optional[Dict[str, str]] = None,
+        next_url: str | None = None,
         **kwargs
     ) -> OutlookCalendarContactsResponse:
         """Get messages from users.
@@ -15728,6 +15746,7 @@ class OutlookCalendarContactsDataSource:
             select (optional): Select specific properties to return
             expand (optional): Expand related entities (e.g., attachments, calendar)
             filter (optional): Filter the results using OData syntax
+            next_url (str, optional): Full URL from @odata.nextLink for pagination
             orderby (optional): Order the results by specified properties
             search (optional): Search for messages, events, or contacts by content
             top (optional): Limit number of results returned
@@ -15739,6 +15758,17 @@ class OutlookCalendarContactsDataSource:
         """
         # Build query parameters including OData for Outlook
         try:
+            if next_url:
+                # next_url carries the query; only the headers (e.g. Prefer) are passed again.
+                next_config = MessagesRequestBuilder.MessagesRequestBuilderGetRequestConfiguration()
+                if headers:
+                    next_config.headers = HeadersCollection()  # a fresh one: the default is shared
+                    for key, value in headers.items():
+                        next_config.headers.add(key, value)
+                response = await self.client.users.by_user_id(user_id).messages.with_url(next_url).get(
+                    request_configuration=next_config
+                )
+                return self._handle_outlook_response(response)
             # Use typed query parameters
             query_params = MessagesRequestBuilder.MessagesRequestBuilderGetQueryParameters()
 

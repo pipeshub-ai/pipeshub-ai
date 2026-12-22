@@ -26,6 +26,9 @@ export { AuthServiceContainer } from './modules/auth/container/authService.conta
 export { createUserAccountRouter } from './modules/auth/routes/userAccount.routes';
 export { createOrgAuthConfigRouter } from './modules/auth/routes/orgAuthConfig.routes';
 
+// The token of a password reset link, for the tool that prints one (scripts/set-password-link.ts).
+export { resetLinkToken } from './libs/utils/createJwt';
+
 // --- Mail ---
 export { MailServiceContainer } from './modules/mail/container/mailService.container';
 export { createMailServiceRouter } from './modules/mail/routes/mail.routes';
@@ -108,7 +111,7 @@ export { userAdminCheck as platformAdminCheck } from './modules/user_management/
 export { defaultConversationEdition as conversationEdition } from './modules/enterprise_search/services/conversation/conversation-edition';
 
 // --- Edition boot hooks ---
-export { noopEditionBoot as editionBoot } from './libs/edition/edition-boot';
+export { licenseEditionBoot as editionBoot } from './ee/modules/license/license-boot';
 
 // --- Agent harness extension point: binders, admin and internal routes, index migrations (this build: none) ---
 export { noopHarnessEdition as harnessEdition } from './modules/agent-harness/edition';

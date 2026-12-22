@@ -18,6 +18,7 @@ type ThreadMessage = {
   id: string;
   role: 'user' | 'assistant';
   content: { type: 'text'; text: string }[];
+  metadata?: { custom?: Record<string, unknown> };
 };
 
 const thread = vi.hoisted(() => ({ messages: [] as ThreadMessage[], append: vi.fn() }));
@@ -247,6 +248,20 @@ describe('FU-6: suggested next steps', () => {
     expect(getFollowups).not.toHaveBeenCalled();
   });
 
+  it('none under a hidden answer: its suggestions would say what it said, and they are not asked for', async () => {
+    thread.messages[3] = {
+      ...thread.messages[3]!,
+      metadata: { custom: { answerHidden: { redacted: true, reason: 'no_longer_accessible' } } },
+    };
+    openConversation();
+    renderChat();
+    await screen.findAllByRole('article');
+    await Promise.resolve();
+    expect(screen.queryByTestId('followup-chips')).toBeNull();
+    expect(getTimeline).not.toHaveBeenCalled();
+    expect(getFollowups).not.toHaveBeenCalled();
+  });
+
   it('CTL-5: shown whatever an older Labs page stored for the retired switch', async () => {
     useFeatureFlagsStore.setState({ flags: { ENABLE_FOLLOWUP_SUGGESTIONS: false, ENABLE_AGENT_ACTIVITY_PANEL: false } });
     openConversation();
@@ -311,6 +326,8 @@ describe('FU: follow-ups that arrive after the run ended', () => {
     openConversation({
       lastDurableRun: null,
       isOwner: true,
+      // The conversation GET says the chat is on the harness, so the saved run id is a harness run.
+      durable: true,
       messages: [
         { id: 'u2', role: 'user', content: [{ type: 'text', text: 'Which regions?' }] },
         { id: 'a2', role: 'assistant', content: [{ type: 'text', text: 'Mostly EMEA.' }], metadata: { custom: { durableRunId: RUN.runId } } },

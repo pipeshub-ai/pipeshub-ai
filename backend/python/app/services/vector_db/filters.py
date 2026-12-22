@@ -78,7 +78,7 @@ def org_for_filter(org_id: str | None = None, *, match_bound: bool = False) -> s
     never falls back to "every org". With ``match_bound`` an explicit org that differs from a bound
     one raises ``OrgMismatch``.
     """
-    from app.core import org_context  # deferred: the context module pulls in telemetry
+    from app.core import org_context  # deferred import
 
     if org_id is not None:
         if is_missing(org_id):
@@ -139,6 +139,20 @@ def forbid_fence_in_payload(payload: dict) -> None:
     """The fence is set by the fenced write alone; a payload that names it could set it to anything (a later duplicate field wins on Redis)."""
     if SCOPE_FENCE_FIELD in payload:
         raise ValueError(f"a payload may not name {SCOPE_FENCE_FIELD}: the fenced write sets it")
+
+
+def split_metadata_keys(payload: dict) -> tuple[dict, dict]:
+    """``payload`` as (top-level keys, ``metadata.<key>`` keys without the
+    prefix): a dotted key of ``update_payload_by_ids`` merges into the nested
+    metadata, for stores that would otherwise take it literally."""
+    top: dict = {}
+    nested: dict = {}
+    for key, value in payload.items():
+        if isinstance(key, str) and key.startswith("metadata.") and "." not in key[len("metadata."):]:
+            nested[key[len("metadata."):]] = value
+        else:
+            top[key] = value
+    return top, nested
 
 
 def keep_org_in_overwrite(payload: dict, expr: FilterExpression) -> None:
@@ -328,6 +342,17 @@ class ScopeFilterTooLarge(ValueError):
     """A viewer's scope list is longer than a store can take in one query."""
 
 
+class FilterTooLarge(ValueError):
+    """A filter's list of values is longer than the store will take in one search; refused rather than cut short, as a
+    shorter list would leave out records the caller may read."""
+
+    def __init__(self, store: str, count: int, cap: int) -> None:
+        super().__init__(f"{store}: a filter lists {count} values; at most {cap} are sent in one search")
+        self.store = store
+        self.count = count
+        self.cap = cap
+
+
 class ScopeFilterUnsupported(ValueError):
     """A store cannot evaluate this filter exactly (Redis tags compare without case, so an id with capitals could meet another id)."""
 
@@ -400,3 +425,13 @@ class ScopeFilter:
         if any(len(x) > MAX_SCOPE_IDS for x in sets):                                                     # refuse before paying for the sort
             raise ScopeFilterTooLarge(f"a scope list holds more than {MAX_SCOPE_IDS} ids")
         return tuple(sorted(x) for x in sets)  # type: ignore[return-value]
+
+
+def nested_payload_parts(payload: dict) -> list[tuple[str | None, dict]]:
+    """``payload`` as (path of the object to merge into, what to merge): a dotted key ``a.b.c`` is the key ``c`` of the object at
+    ``a.b``; a plain key is merged at the top (path None). Parts keep the order of the first key of each path."""
+    parts: dict[str | None, dict] = {}
+    for key, value in payload.items():
+        parent, _, leaf = key.rpartition(".")
+        parts.setdefault(parent or None, {})[leaf] = value
+    return list(parts.items())

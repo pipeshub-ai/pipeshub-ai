@@ -86,7 +86,14 @@ from app.agents.actions.knowledge_graph.ops.timeline import TIMELINE_TOOL_NAME
 from app.agents.agent_loop import parked_turn
 from app.agents.agent_loop.artifact_store import build_artifact_store
 from app.agents.agent_loop.cancellation_transport import with_cancellation
-from app.agents.agent_loop.direct_transport import build_direct_transport
+from app.agents.agent_loop.compact_prompt import (
+    CompactPromptBuilder,
+    grant_profile_tools,
+)
+from app.agents.agent_loop.direct_transport import (
+    build_direct_transport,
+    meters_spend_through_callbacks,
+)
 from app.agents.agent_loop.domain_agents import (
     plan_domain_agents,
     register_domain_agents,
@@ -138,6 +145,7 @@ from app.agents.agent_loop.hooks.progressive_tools import (
     RECORD_QUERY_TOOL_NAME,
     progressive_tool_name,
 )
+from app.agents.agent_loop.hooks.provider_failures import provider_failures
 from app.agents.agent_loop.hooks.unnamed_sources import keep_unnamed_sources_out
 from app.agents.agent_loop.image_guard import with_image_cap
 from app.agents.agent_loop.knowledge_graph_policy import (
@@ -182,6 +190,13 @@ from app.agents.agent_loop.output_cap_transport import (
     with_output_cap,
 )
 from app.agents.agent_loop.period_summary import period_summary_hint
+from app.agents.agent_loop.private_turn import (
+    MESSAGE_BUDGET_STATE_KEY,
+    private_stream_text,
+    seed_private_history,
+    shown_record_ids,
+    turn_profile,
+)
 from app.agents.agent_loop.prompt_builder import PipesHubPromptBuilder
 from app.agents.agent_loop.prompt_cache import cache_strategy_for
 from app.agents.agent_loop.protocol.agui_emitter import AGUIEventEmitter
@@ -218,6 +233,7 @@ from app.agents.agent_loop.skills_wiring import (
     skills_enabled,
 )
 from app.agents.agent_loop.sse_emitter import SSEEventEmitter
+from app.agents.agent_loop.text_tool_calls import with_text_tool_calls
 from app.agents.agent_loop.tool_approvals import (
     WAITING_PREFIX,
     approval_gate,
@@ -249,6 +265,7 @@ from app.services.featureflag.platform_settings import (
     is_skills_enabled,
 )
 from app.utils.citations import rewrite_request_refs
+from app.utils.env_utils import env_positive_int
 from app.utils.image_policy import resolve_image_policy
 from app.utils.logging_fields import log_event, log_once
 from app.utils.render_budget import fetch_result_cap
@@ -266,6 +283,7 @@ def _register_final_answer_if_enabled(tool_registry: "ToolRegistry") -> None:
 from app.modules.agents.qna.tool_system import code_execution_enabled  # noqa: E402
 from app.modules.agents.qna.turn_outcome import (  # noqa: E402
     FAILED,
+    SOURCE_REMOVED,
     STOPPED,
     UNANSWERED_ANSWER,
     replayed_answer,
@@ -281,6 +299,7 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.transport.base import LLMTransport
     from app.agents.actions.internal_tools.intrim_tools import AskUserQuestionItemInput
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.chat_modes.private_mode import ChatProfile
 
 logger = logging.getLogger(__name__)
 
@@ -337,6 +356,20 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 _MAX_TURNS = 15
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
+MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
+DEEP_RESEARCH_MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS_DEEP_RESEARCH"
+# Long tasks (a coding benchmark, a large migration) need more turns than a chat; the ceiling keeps a stray extra
+# digit from letting one request run, and bill, for thousands of model calls.
+_MAX_TURNS_CEILING = 200
+
+
+def _max_turns(deep_research: bool) -> int:  # noqa: FBT001
+    """The root agent's turn cap, read per request so an operator's change applies without a restart.
+    A value below 1 or not a number falls back to the default (logged once per process); one above the ceiling
+    is clamped. Classic chat only: a harness run keeps its policy's `budgets.maxTurns`."""
+    if deep_research:
+        return min(env_positive_int(DEEP_RESEARCH_MAX_TURNS_ENV_VAR, _DEEP_RESEARCH_MAX_TURNS, once=True), _MAX_TURNS_CEILING)
+    return min(env_positive_int(MAX_TURNS_ENV_VAR, _MAX_TURNS, once=True), _MAX_TURNS_CEILING)
 
 #: Traversal results L3 keeps past its turn window. A walk spans more turns
 #: than the window holds, and each hop is the address the next one needs —
@@ -385,6 +418,19 @@ def _transport_provider() -> str:
         log_event(logger, "agent_transport.unknown", level=logging.WARNING, using=LANGCHAIN_TRANSPORT)
     return LANGCHAIN_TRANSPORT
 
+def _direct_skipped_for_metering(llm: Any) -> bool:  # noqa: ANN401
+    """True when `llm` has a callback that must see every call (`meters_spend_through_callbacks`),
+    which the direct transport would skip: the call then goes through LangChain, and the log says why once."""
+    if not meters_spend_through_callbacks(llm):
+        return False
+    if log_once("agent_wiring.direct_transport_metered"):
+        log_event(
+            logger, "agent_transport.direct_skipped", level=logging.WARNING,
+            reason="model_usage_metered_by_langchain_callbacks", using=LANGCHAIN_TRANSPORT,
+        )
+    return True
+
+
 # Phase-1 auto-compact (gentle): protects up to 70% of budget in the tail,
 # summarizes only the oldest portion. Phase-2 (aggressive): if still over
 # budget, shrinks tail to 40%, forcing more into the summary.
@@ -419,7 +465,7 @@ def _chat_context_profile(
         clearing_kept_tools=_CODE_TRAVERSAL_TOOLS,
         summarizer=(
             make_llm_summarizer(transport_registry, "langchain", model_name)
-            if transport_registry is not None else None
+            if transport_registry is not None and turn_profile(context).side_call("compaction") else None
         ),
         image_injectors=(shape_image_injection(context),),
         # Measures what L4-L9 take off the request and tells the person (QAFIX4).
@@ -496,6 +542,13 @@ def session_tool_grant(tool_names: list[str], context: "AgentContext", registry:
     return [*names, _FETCH_FULL_RECORD_TOOL_NAME]
 
 
+def _turn_window(profile: "ChatProfile", configured: int | None, model_window: int | None) -> int | None:
+    if not profile.private:
+        return configured
+    window = configured or model_window
+    return profile.window(window) if window else configured
+
+
 class PipesHubAgentFactory:
     """Creates an agent-loop `Agent` (+ its `AgentRuntime`) from PipesHub's
     per-request context. One instance is stateless and reusable across
@@ -552,9 +605,19 @@ class PipesHubAgentFactory:
         ).max_images_per_request
 
         output_cap = max_turn_output_chars()
-        configured_window = context.configured_context_window
         cache_settings = PromptCacheSettings.from_env()
         cache_scope = CacheScope(context.org_id, context.conversation_id)
+
+        chat_profile = turn_profile(context)
+        # A Private turn is shaped for its profile's window whatever the caller passed (a saved agent passes the
+        # model's stored context length, uncapped).
+        configured_window = _turn_window(chat_profile, context.configured_context_window, context.context_length)
+
+        def _private(transport: "LLMTransport") -> "LLMTransport":
+            # Only the fixed-tool profiles (cpu, gpu_small) take a call written as text; gpu_large's standard profile
+            # runs as before.
+            fixed_tools = chat_profile.private and chat_profile.tools is not None
+            return with_text_tool_calls(transport, lambda: shown_record_ids(context)) if fixed_tools else transport
 
         def _langchain_transport() -> LangChainTransport:
             return LangChainTransport(
@@ -581,7 +644,7 @@ class PipesHubAgentFactory:
         transport_registry.register(
             "langchain",
             with_ledger(with_model_call_interceptor(with_usage_reporting(traced_transport_factory(
-                lambda: with_output_cap(_langchain_transport(), output_cap, context_window=configured_window),
+                lambda: _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)),
                 opik_active=opik_active,
                 project_name=opik_project_name,
             ), usage_sink), model_fingerprint(llm, arm="langchain", model_name=model_name, output_cap=output_cap), usage_sink), label_ledger),
@@ -604,7 +667,7 @@ class PipesHubAgentFactory:
         # any LLMTransport, only build_langchain_opik_callbacks is LangChain-
         # specific, so leaving this bare simply lost the spans.
         def _direct_or_langchain() -> "LLMTransport":
-            direct = build_direct_transport(
+            direct = None if _direct_skipped_for_metering(llm) else build_direct_transport(
                 llm, model_name=model_name, model_key=model_key,
                 cache_settings=cache_settings, cache_scope=cache_scope,
             )
@@ -618,11 +681,11 @@ class PipesHubAgentFactory:
                 # them here instead. `with_cancellation` is a no-op when
                 # `context.cancellation_token` is `None` (no `runId`
                 # registered for this request).
-                return with_cancellation(
+                return _private(with_cancellation(
                     with_output_cap(with_image_cap(direct, image_cap), output_cap, context_window=configured_window),
                     context.cancellation_token,
-                )
-            return with_output_cap(_langchain_transport(), output_cap, context_window=configured_window)
+                ))
+            return _private(with_output_cap(_langchain_transport(), output_cap, context_window=configured_window))
 
         transport_registry.register(
             DIRECT_TRANSPORT,
@@ -713,10 +776,11 @@ class PipesHubAgentFactory:
             _mark("f:pre_sandbox")
             try:
                 sandbox_manager = await build_coding_sandbox_manager(
-                    allow_network=network_enabled, ctx=context,
+                    allow_network=network_enabled, ctx=context, require_healthy=True,
                 )
             except SandboxUnavailableError as exc:
-                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo)
+                # Fail closed but keep the chat: no SANDBOX_MODE (or a typo),
+                # or a backend that fails its health probe (Docker unreachable),
                 # means no code execution this turn, not an in-process
                 # fallback and not a 500.
                 code_exec_enabled = False
@@ -743,7 +807,10 @@ class PipesHubAgentFactory:
             _mark("f:sandbox")
             skill_manager = await build_skill_manager(context, transport_registry)
             if skill_manager is not None:
-                register_skill_tools(tool_registry, skill_manager)
+                register_skill_tools(
+                    tool_registry, skill_manager, run_skill_files=context.skill_sandbox_files,
+                    code_execution=sandbox_manager is not None,
+                )
                 log_event(logger, "skills.enabled", level=logging.DEBUG, skills=catalog_size(skill_manager))
 
         _mark("f:sandbox+skills")
@@ -1089,6 +1156,21 @@ class PipesHubAgentFactory:
         from app import edition_services
 
         tool_names = edition_services.extend_tool_grant(tool_names, context, tool_registry)
+        if chat_profile.tools is not None:
+            # The fixed profiles' tools are the knowledge tools: with internal search off they grant none, whatever
+            # else registered a fetch (an attachment's session grant).
+            profile_tools = chat_profile.tools if context.has_knowledge else ()
+            tool_names = grant_profile_tools(tool_registry, profile_tools, compact_schemas=chat_profile.compact)
+            tool_disclosure, pinned_toolsets = "eager", []
+            if not tool_names:
+                # None of the profile's tools is on this request (internal search off): no tools at all. The kernel
+                # reads an empty grant as "every registered tool", so what was loaded is withdrawn.
+                for name in tool_registry.names():
+                    tool_registry.withdraw(name)
+        if chat_profile.compact:
+            prompt_builder = CompactPromptBuilder(
+                context.custom_instructions, context.project_instructions, context.response_language,
+            )
 
         spec = AgentSpec(
             name="pipeshub-agent",
@@ -1096,9 +1178,14 @@ class PipesHubAgentFactory:
             tool_names=tool_names,
             tool_disclosure=tool_disclosure,
             pinned_toolsets=pinned_toolsets,
-            model=ModelSpec(provider=_transport_provider(), model=model_name, context_window=configured_window),
+            model=ModelSpec(
+                provider=_transport_provider(), model=model_name, context_window=configured_window,
+                # A Private mode's window is its prompt cap plus its answer (`ChatProfile.window`): keep exactly the
+                # answer's share, so the messages get the prompt cap less the system prompt and tools.
+                reserved_output_tokens=chat_profile.budget.max_output_tokens if chat_profile.private else None,
+            ),
             loop=loop,
-            max_turns=_DEEP_RESEARCH_MAX_TURNS if context.deep_research else _MAX_TURNS,
+            max_turns=_max_turns(context.deep_research),
         )
         # Let `hooks/citations.py` grant `dynamic_fetch_full_record` to this
         # spec too once any nested search populates it — see
@@ -1128,11 +1215,19 @@ class PipesHubAgentFactory:
 
         _mark("f:runtime+compose")
         message_budget = _message_budget_tokens(spec, runtime, goal)
+        if chat_profile.private:
+            context.tool_state[MESSAGE_BUDGET_STATE_KEY] = message_budget
         if not clarifying_questions:
             await _attach_current_files(goal, context, runtime, message_budget)
             _mark("f:current_attachments")
 
-        if context.previous_conversations:
+        # The fixed-tool profiles replay questions and answers only; gpu_large's standard profile keeps the replay of
+        # prior tool calls and results.
+        if context.previous_conversations and chat_profile.private and chat_profile.tools is not None:
+            await seed_private_history(agent, context, chat_profile)
+            _mark("f:seed_history")
+            hold_history(context, agent)
+        elif context.previous_conversations:
             await self._seed_conversation_history(
                 agent, context.previous_conversations, context, message_budget_tokens=message_budget,
             )
@@ -1173,7 +1268,10 @@ class PipesHubAgentFactory:
         if context.event_sink is None:
             return None
         if context.protocol == "agui":
-            emitter = AGUIEventEmitter(context.event_sink, thread_id=context.conversation_id or "")
+            emitter = AGUIEventEmitter(
+                context.event_sink, thread_id=context.conversation_id or "",
+                text_filter=lambda text, final: private_stream_text(context, text, final=final),
+            )
             collector = TranscriptCollector(ref_to_url=context.citation_ref_to_url)
             context.transcript_collector = collector
             return CompositeEmitter([emitter, collector])
@@ -1245,6 +1343,11 @@ class PipesHubAgentFactory:
         )
         for layer in build_context_pipeline(profile):
             hooks.on(HookEvent.PRE_MODEL).use(layer)
+
+        # Registered first, so outside the retry: it counts a call only once every retry failed.
+        hooks.wrapper(HookEvent.PRE_MODEL_CALL).use(provider_failures(
+            getattr(context, "org_id", ""), getattr(context, "llm_provider", ""), getattr(context, "config_service", None),
+        ))
 
         # LLM transport retry (429/5xx/network) with SSE "retrying..." status
         # feedback — see retry_with_status.py's docstring for why this lives
@@ -1360,6 +1463,7 @@ def _message_budget_tokens(spec: AgentSpec, runtime: AgentRuntime, goal: Any) ->
     prompt_tokens = count_text_tokens(build_system_prompt(spec, runtime, goal)) + count_schema_tokens(schemas)
     return ContextBudget.for_model(
         spec.model.model, context_window=spec.model.context_window, reserved_prompt_tokens=prompt_tokens,
+        reserved_output_tokens=spec.model.reserved_output_tokens,
     ).effective_max_tokens
 
 
@@ -1596,11 +1700,11 @@ async def history_messages(
     statuses = [turn.get("status") for turn in previous_conversations if turn.get("role") == "bot_response"]
     logger.info(
         "history_seeded run_id=%s conversation_id=%s turns=%d exchanges=%d whole=%d reduced=%d omitted=%d "
-        "messages=%d tokens=%d share=%d failed=%d stopped=%d unanswered=%d "
+        "messages=%d tokens=%d share=%d failed=%d stopped=%d source_removed=%d unanswered=%d "
         "attachment_chars=%d attachments_truncated=%d attachments_named=%d",
         context.run_id, context.conversation_id, len(previous_conversations), len(exchanges),
         len(plan.whole), plan.reduced, plan.omitted, len(history), count_tokens(history), history_tokens,
-        statuses.count(FAILED), statuses.count(STOPPED), unanswered,
+        statuses.count(FAILED), statuses.count(STOPPED), statuses.count(SOURCE_REMOVED), unanswered,
         attachments.chars_rendered(plan.whole), attachments.truncated(plan.whole),
         attachments.named,
     )

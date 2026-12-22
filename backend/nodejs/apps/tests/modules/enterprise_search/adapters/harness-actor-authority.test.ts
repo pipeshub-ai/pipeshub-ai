@@ -88,7 +88,7 @@ describe('HarnessActorAuthority', () => {
       .stub(orgUtils, 'findActiveOrgById')
       .resolves({ accountType: 'business' } as never);
     const result = await authority().authorize(ORG, ACTOR);
-    expect(find.firstCall.args[0]).to.deep.equal({ _id: ACTOR });
+    expect(find.firstCall.args[0]).to.deep.equal({ _id: ACTOR, orgId: ORG });
     expect(result).to.have.property('authorization');
     const header = (result as { authorization: string }).authorization;
     expect(header.startsWith('Bearer ')).to.equal(true);

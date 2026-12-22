@@ -9,7 +9,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.service import (
     CeleryConfig,
 )
-from app.services.redis.config import RedisConnectionConfig
+from app.services.redis.config import RedisConnectionConfig, key_namespace_from_env
 from app.services.redis.connection_provider_factory import get_redis_provider
 from app.utils.request_context import (
     RequestContext,
@@ -102,7 +102,7 @@ class CeleryApp:
                 # separate broker outside this provider's config, so its
                 # namespace does not apply -- use REDIS_KEY_NAMESPACE
                 # directly if the operator still wants one on that broker.
-                key_namespace = os.getenv("REDIS_KEY_NAMESPACE", "")
+                key_namespace = key_namespace_from_env()
 
             celery_config = {
                 "broker_url": broker_url,

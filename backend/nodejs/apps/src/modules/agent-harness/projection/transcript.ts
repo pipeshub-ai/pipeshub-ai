@@ -410,6 +410,7 @@ export function buildParts(timeline: Timeline): MessagePart[] {
     // WP-89: on the final part too, so a shared viewer's copy words the outcome as well.
     if (answer.settled !== undefined)
       final['runOutcome'] = { ...answer.settled };
+    if (answer.sourceRemoved === true) final['sourceRemoved'] = true;
   }
   // Sent while the run ran but never taken (it stopped or ran out of turns): after the answer.
   inputsAfter(null);
@@ -480,6 +481,7 @@ export function buildCompletion(
       citations: answer.citations,
       ...reasoning,
       ...names,
+      ...sourceRemovedField(answer),
     };
   }
   if (
@@ -511,6 +513,7 @@ export function buildCompletion(
       ...(answer.settled !== undefined
         ? { runOutcome: { ...answer.settled } }
         : {}),
+      ...sourceRemovedField(answer),
     };
   }
   return {
@@ -522,9 +525,17 @@ export function buildCompletion(
       : {}),
     ...(answer.errorCode !== undefined ? { errorCode: answer.errorCode } : {}),
     ...cutShortField(answer),
+    ...sourceRemovedField(answer),
     ...names,
     parts,
   };
+}
+
+/** The answer used a deleted record and was removed whole; the web chat words it, as on a stored answer. */
+function sourceRemovedField(
+  answer: AnswerRecord,
+): Pick<AnswerRecord, 'sourceRemoved'> {
+  return answer.sourceRemoved === true ? { sourceRemoved: true } : {};
 }
 
 /**
@@ -629,6 +640,9 @@ const FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   // WP-79: the worker's words name the server (USER_FACING_FAILURES); these stand in when a run carries none.
   mcp_tool_withdrawn:
     'A connected app no longer offers a tool this task was using, so the task stopped. Send your message again to continue without it.',
+  // The worker's words name the toolset (USER_FACING_FAILURES); these stand in when a run carries none.
+  toolset_misconfigured:
+    "An action this agent uses isn't set up, so this task did not start. Ask your admin to check it in Workspace → Actions.",
   // A pinned run whose model the org no longer configures (CPD-6): never continued on another model.
   model_no_longer_configured:
     'The AI model this conversation was using is no longer configured. Send your message again to continue on a current model.',
@@ -693,10 +707,13 @@ const USER_FACING_FAILURES: ReadonlySet<string> = new Set([
   // do (pick fewer items, wait for the source, ask the agent's owner) and differ for an agent's own limit.
   'selection_too_large',
   'selection_not_ready',
+  'code_vector_scope_not_ready',
   'selection_empty',
   'accessible_records_not_found',
   // WP-79: a tool its MCP server stopped offering mid-run; the worker's words name the server by its label.
   'mcp_tool_withdrawn',
+  // A granted toolset whose saved settings cannot build its client: the worker's words name it and who fixes what.
+  'toolset_misconfigured',
 ]);
 
 const markerText = (value: string): string => value.replace(/[[\](){}|]/g, '_');
@@ -725,7 +742,8 @@ function withEngineArtifacts(
   timeline: Timeline,
   answer: AnswerRecord,
 ): AnswerRecord {
-  if (timeline.engine === null) return answer;
+  // An answer a record's redaction removed names nothing of what the run made from it, its files included.
+  if (timeline.engine === null || answer.sourceRemoved === true) return answer;
   const markers = timeline.artifacts
     .filter(
       (artifact) =>

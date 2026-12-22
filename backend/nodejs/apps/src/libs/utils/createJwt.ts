@@ -1,15 +1,52 @@
+import { randomBytes } from 'crypto';
 import jwt from 'jsonwebtoken';
 import { TokenScopes } from '../enums/token-scopes.enum';
 import { deriveUserActionSecret } from './jwtKeys';
 import { TOKEN_CLASS, TOKEN_CLASS_CLAIM } from '../services/token-class';
 import { sessionNow } from './session-clock';
 
-const signUserActionToken = (
+export const signUserActionToken = (
   payload: object,
   scopedJwtSecret: string,
   options: jwt.SignOptions,
 ): string =>
   jwt.sign(payload, deriveUserActionSecret(scopedJwtSecret), options);
+
+const DEFAULT_REFRESH_TOKEN_EXPIRY = '720h';
+
+type Lifetime = NonNullable<jwt.SignOptions['expiresIn']>;
+
+/** Whether text is written like a lifetime the token library reads ("720h", "30d", "2 hours", "3600000"). */
+const isLifetime = (text: string): text is Lifetime & string =>
+  /^(?:\d+(?:\.\d+)?|\.\d+)\s*[a-z]*$/i.test(text.trim());
+
+/**
+ * How long a refresh token lives, in milliseconds: `REFRESH_TOKEN_EXPIRY` read the way token signing reads it (a probe token is
+ * signed with it and its lifetime read back), 720 hours when it is unset or cannot be read.
+ */
+export const refreshTokenLifetimeMs = (): number => {
+  const read = (expiresIn: string): number | undefined => {
+    if (!isLifetime(expiresIn)) return undefined;
+    try {
+      const token = jwt.sign({}, randomBytes(16).toString('hex'), {
+        expiresIn,
+      });
+      const claims = jwt.decode(token);
+      if (claims === null || typeof claims === 'string') return undefined;
+      const { exp, iat } = claims;
+      return typeof exp === 'number' && typeof iat === 'number' && exp > iat
+        ? (exp - iat) * 1000
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return (
+    read(process.env.REFRESH_TOKEN_EXPIRY || DEFAULT_REFRESH_TOKEN_EXPIRY) ??
+    read(DEFAULT_REFRESH_TOKEN_EXPIRY) ??
+    720 * 3_600_000
+  );
+};
 
 export const mailJwtGenerator = (email: string, scopedJwtSecret: string) => {
   return jwt.sign(
@@ -106,6 +143,8 @@ export const jwtGeneratorForForgotPasswordLink = (
       userId,
       orgId,
       scopes: [TokenScopes.PASSWORD_RESET],
+      // The page words itself by this: the lifetime is configurable, so it cannot tell a reset from an invite.
+      linkPurpose: 'reset',
     },
     scopedJwtSecret,
     { expiresIn: passwordResetLinkLifetime().seconds },
@@ -123,6 +162,16 @@ export const jwtGeneratorForForgotPasswordLink = (
 
   return { passwordResetToken, mailAuthToken };
 };
+
+/** The token a password reset link carries. */
+export const resetLinkToken = (
+  userEmail: string,
+  userId: string,
+  orgId: string,
+  scopedJwtSecret: string,
+): string =>
+  jwtGeneratorForForgotPasswordLink(userEmail, userId, orgId, scopedJwtSecret)
+    .passwordResetToken;
 
 export const jwtGeneratorForNewAccountPassword = (
   userEmail: string,

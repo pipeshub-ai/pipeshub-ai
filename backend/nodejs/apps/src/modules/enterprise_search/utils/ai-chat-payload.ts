@@ -1,4 +1,5 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
+import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope } from './project-context';
 
@@ -66,7 +67,7 @@ export const assignAgentCapabilitiesToPayload = (
 };
 
 /**
- * Forward the opt-in telemetry flag. Deliberately NOT folded into
+ * Forward the opt-in retrieval-context flag. Deliberately NOT folded into
  * `assignAgentCapabilitiesToPayload`: that one is only called in agent mode,
  * and this flag has to reach Python on every stream mode — `internal_search`
  * most of all, since that is the mode evaluations measure. Omitted when
@@ -97,6 +98,18 @@ export const assignKeywordSearchBudgetToPayload = (
 };
 
 /**
+ * Forward the turn's date bounds (`createdAfter`, `createdBefore`, `modifiedAfter`, `modifiedBefore`) to every
+ * chat mode, as the AI service's request filters; the turn's search and `find_records` stay inside them.
+ * Omitted when absent, so a turn without them sends the payload it always did.
+ */
+export const assignTurnDatesToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  Object.assign(payload, turnDatesOf(body));
+};
+
+/**
  * Forward `codeVectorScope` (`units` | `summary`) to every chat mode: `summary`
  * searches a code file by its record summary alone. Omitted when absent or
  * unknown, so Python searches every point as before.
@@ -120,7 +133,7 @@ export interface AiChatTurnContext {
   previousConversations: unknown[];
   /** What `previousConversations` read (FG2): today's loop decides its flow guard from it; absent is unknown. */
   historyLabel?: TurnLabel;
-  /** Set on the turn that creates the conversation; follow-ups drop `recordIds`. */
+  /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
   /** Fields the turn extension adds to the payload. */
@@ -136,6 +149,21 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
+
+/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
+export const filtersWithRecordIds = (
+  body: Record<string, unknown>,
+): Record<string, unknown> => {
+  const filters = (body.filters as Record<string, unknown> | undefined) || {};
+  const recordIds: unknown[] = Array.isArray(body.recordIds)
+    ? body.recordIds
+    : [];
+  if (recordIds.length === 0) return filters;
+  const records: unknown[] = Array.isArray(filters.records)
+    ? filters.records
+    : [];
+  return { ...filters, records: [...new Set([...records, ...recordIds])] };
+};
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (
@@ -158,7 +186,11 @@ const resumeOf = (
  * `/chat`. The project's tool scope is applied after the request's own
  * `tools`, so a project always narrows what the caller asked for.
  */
-/** The answer to a tool approval card, for the agent paths (where MCP and toolset tools run). */
+/**
+ * The answer to a tool approval card, for the agent paths (where MCP and toolset tools run), with the row of
+ * the card it answers (`cardRowId`) that the turn guard bound it to: the AI backend runs the call only while
+ * the history it is sent still gives the model that row.
+ */
 const assignToolApprovalToPayload = (
   payload: Record<string, unknown>,
   body: Record<string, unknown>,
@@ -179,8 +211,7 @@ export const buildAiChatRequest = (
     ...(context.historyLabel !== undefined
       ? { historyLabel: context.historyLabel }
       : {}),
-    ...(context.isNewConversation ? { recordIds: body.recordIds || [] } : {}),
-    filters: body.filters || {},
+    filters: filtersWithRecordIds(body),
     attachments: body.attachments || [],
     modelKey: nullable(body.modelKey),
     modelName: nullable(body.modelName),
@@ -195,6 +226,7 @@ export const buildAiChatRequest = (
   };
   assignRetrievalContextToPayload(payload, body);
   assignKeywordSearchBudgetToPayload(payload, body);
+  assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
 
   let path: string;
@@ -222,6 +254,6 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project);
+  applyProjectScope(payload, context.project, body.noSources === true);
   return { path, payload };
 };

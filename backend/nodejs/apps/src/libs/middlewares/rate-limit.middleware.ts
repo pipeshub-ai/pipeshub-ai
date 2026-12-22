@@ -12,6 +12,7 @@ import { Logger } from '../services/logger.service';
 import { TooManyRequestsError } from '../errors/http.errors';
 import { isMcpRelay } from './mcp-relay';
 import { pathForLog } from './access-log.middleware';
+import { isInternalRoutePath } from './internal-route-guard.middleware';
 import { AuthenticatedUserRequest, AuthenticatedServiceRequest } from './types';
 import { SharedRateLimitStore } from './shared-rate-limit-store';
 
@@ -66,10 +67,6 @@ function isVerifiedCallerRoleLookup(
   }
 }
 
-/** A path one of whose segments is exactly `internal`: where the service-to-service routes are mounted. */
-const hasInternalSegment = (path: string): boolean =>
-  path.split('/').includes('internal');
-
 /**
  * SEC-C-16: a service-to-service call to an internal route, proven by a scoped token that verifies here. The
  * route's own `scopedTokenValidator` runs after this limiter, so the token is verified now rather than trusted
@@ -80,7 +77,7 @@ function isVerifiedServiceCall(
   key: KeyObject | null,
   algorithms: jwt.Algorithm[],
 ): boolean {
-  if (!key || !hasInternalSegment(req.path)) return false;
+  if (!key || !isInternalRoutePath(req.path)) return false;
   const header = req.headers.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   try {
@@ -345,6 +342,37 @@ export function createSkillsImportRateLimiter(
     maxRequestsPerMinute,
     message: 'Too many skill import requests. Please try again later.',
     shared: true,
+  });
+}
+
+/**
+ * Files added to a skill one at a time. Its own bucket: adding the files of a
+ * skill is a burst of uploads, and must not use up the import allowance.
+ */
+export function createSkillFileUploadRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 60,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-file-upload',
+    maxRequestsPerMinute,
+    message: 'Too many skill file uploads. Please try again later.',
+  });
+}
+
+/**
+ * Skills created with their files in one request (`POST /skills/with-files`).
+ * Its own bucket: one create carries up to 500 files, so it must not use up
+ * the per-file upload allowance, nor the other way round.
+ */
+export function createSkillCreateWithFilesRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 10,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-create-files',
+    maxRequestsPerMinute,
+    message: 'Too many skills created with files. Please try again later.',
   });
 }
 

@@ -289,6 +289,18 @@ class TestSecSc08LockAgreesWithPyproject(SupplyChainCase):
         findings = self.assertOnly("PY-LOCK-AGREE")
         self.assertIn("pytest is required but not locked", findings[0].message)
 
+    def test_sec_sc_08_the_project_naming_its_own_extra_needs_what_the_extra_requires(self) -> None:
+        own = PYPROJECT.replace('    "requests==2.34.2",\n', '    "fixture[http]",\n').replace(
+            'dev = ["pytest"]', 'dev = ["pytest"]\nhttp = ["requests==2.34.2"]')
+        self.fx.write("backend/python/pyproject.toml", own)
+        self.fx.write_locks()
+        self.assertEqual(self.fx.rules(), [])
+        self.fx.locks["runtime"] = _pin("litellm", "1.106.2", H2)
+        self.fx.locks["dev"] = self.fx.locks["runtime"] + _pin("pytest", "9.1.1", H3)
+        self.fx.write_locks()
+        findings = self.assertOnly("PY-LOCK-AGREE")
+        self.assertIn("requests is required but not locked", findings[0].message)
+
     def test_sec_sc_08_an_excluded_dependency_in_a_lock_fails(self) -> None:
         self.fx.locks["runtime"] += _pin("cchardet", "2.4.0", H1)
         self.fx.locks["dev"] += _pin("cchardet", "2.4.0", H1)
@@ -377,6 +389,29 @@ class TestSecSc10NodeInstalls(SupplyChainCase):
     def test_sec_sc_10_npm_ci_and_npm_uninstall_pass(self) -> None:
         self.fx.write("web/Dockerfile", "FROM scratch\nRUN npm ci --omit=dev --ignore-scripts && npm uninstall x && npm run build\n")
         self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_an_install_that_only_writes_the_lock_passes(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            'cd web && npm install --package-lock-only --ignore-scripts "file:x.tgz"\n'
+            "npm install --package-lock-only --ignore-scripts=false --ignore-scripts\n"
+            "npm install --no-ignore-scripts --package-lock-only --ignore-scripts\n"
+        ))
+        self.assertEqual(self.fx.rules(), [])
+
+    def test_sec_sc_10_a_lock_only_install_that_may_run_scripts_or_installs_fails(self) -> None:
+        self.fx.write("scripts/vendor.sh", (
+            "npm install --package-lock-only\n"
+            "npm install --package-lock-only=false --ignore-scripts\n"
+            "npm install --package-lock-only-ish --ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --ignore-scripts=false\n"
+            "npm install --package-lock-only --ignore-scripts --package-lock-only=false\n"
+            "npm install --package-lock-only --ignore-scripts --no-ignore-scripts\n"
+            "npm install --package-lock-only --ignore-scripts --no-package-lock-only\n"
+            "yarn install --package-lock-only --ignore-scripts\n"
+        ))
+        findings = self.assertOnly("NODE-CI")
+        self.assertEqual(sorted(f.path for f in findings), [f"scripts/vendor.sh:{n}" for n in range(1, 10)])
 
     def test_sec_sc_10_a_lock_entry_without_integrity_fails(self) -> None:
         del self.fx.lock_json["packages"]["node_modules/left-pad"]["integrity"]
@@ -662,6 +697,22 @@ class TestSecSc08NoInstallScripts(SupplyChainCase):
         self.contract({}, [{"file": "web/Dockerfile", "command": "npm ci", "why": "test"}])
         findings = self.assertOnly("NODE-SCRIPTS")
         self.assertEqual([f.path for f in findings], ["web/Dockerfile:3"])
+
+    def test_sec_sc_08_a_builds_extra_file_classifies_its_own_scripts_and_installs(self) -> None:
+        self.scripted()
+        self.fx.write("web/Dockerfile", f"FROM {BASE}\nRUN npm ci\n")
+        self.assertEqual({f.path.split(":")[0] for f in self.assertOnly("NODE-SCRIPTS")},
+                         {"frontend/package-lock.json", "web/Dockerfile"})
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"esbuild": {"run": "skip", "why": "prebuilt"}}},
+            "scriptedInstalls": [{"file": "web/Dockerfile", "command": "npm ci", "why": "test"}]}))
+        self.assertEqual(sc.run_checks(self.fx.root), [])
+        # An extra entry for a script that is gone leaves the list like a shared one.
+        self.fx.write("contracts/supply-chain/extra/install-scripts.json", json.dumps({
+            "packages": {"frontend/package-lock.json": {"gone": {"run": "skip", "why": "x"}}}}))
+        stale = [f for f in sc.run_checks(self.fx.root) if "gone has no install script now" in f.message]
+        # The stale entry is reported against the file that holds it, not the shared contract.
+        self.assertEqual([f.path for f in stale], ["contracts/supply-chain/extra/install-scripts.json"])
 
     def test_sec_sc_08_a_new_package_with_an_install_script_must_be_classified(self) -> None:
         self.scripted()
@@ -1017,6 +1068,63 @@ class TestInstalledMatchesTheLock(SupplyChainCase):
         self.fx.locks["runtime"] += "pywin32==311 ; sys_platform == 'win32' \\\n    --hash=sha256:" + H1 + "\n"
         self.fx.write_locks()
         self.assertEqual(sc.check_installed(self.fx.root, self.site(requests="2.34.2", litellm="1.106.2")), [])
+
+
+class TestVendoredWheels(unittest.TestCase):
+    """A wheel committed in the repository ([tool.uv.sources] path) is locked by its file's sha256 like any package."""
+
+    def test_only_path_sources_that_name_a_wheel_count(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+            root = Path(d)
+            (root / sc.PY_DIR).mkdir(parents=True)
+            (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent("""\
+                [tool.uv.sources]
+                Vendored_Pkg = { path = "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl" }
+                per-platform = [
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" },
+                    { path = "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" },
+                ]
+                local-dir = { path = "../other" }
+                from-git = { git = "https://example.invalid/x.git" }
+                """), encoding="utf-8")
+            py = root / sc.PY_DIR
+            self.assertEqual(sc.vendored_wheels(root),
+                             {"vendored-pkg": [py / "vendor/pkg/vendored_pkg-1.0-py3-none-any.whl"],
+                              "per-platform": [py / "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl",
+                                               py / "vendor/pp/per_platform-1.0-cp312-cp312-mac.whl"]})
+
+    def test_this_repository_locks_each_vendored_wheel_at_the_committed_file(self) -> None:
+        # Offline guard: a wheel swapped without regenerating the locks fails here, not only at install time.
+        locks, _ = sc.load_locks(REAL_REPO)
+        for name, wheels in sc.vendored_wheels(REAL_REPO).items():
+            digests = sorted(hashlib.sha256(w.read_bytes()).hexdigest() for w in wheels)
+            pinned = False
+            for lock_name in sc.HASHED_LOCKS:
+                # A dev-only package is in dev.lock alone; each lock that pins it must pin every committed file.
+                entries = [e for e in locks[lock_name].entries if e.key == name]
+                if entries:
+                    pinned = True
+                    self.assertEqual(sorted({h for e in entries for h in e.hashes}), digests,
+                                     f"{lock_name}.lock pins {name} by other hashes")
+            self.assertTrue(pinned, f"{name} is in no lock")
+
+    def test_one_package_s_wheels_must_be_one_version(self) -> None:
+        for mac_version, refused in (("2.0", True), ("1.0.0", False)):  # 1.0.0 is the same release as 1.0 (PEP 440)
+            with self.subTest(mac_version=mac_version), tempfile.TemporaryDirectory(prefix="pxh-sc-") as d:
+                root = Path(d)
+                (root / sc.PY_DIR).mkdir(parents=True)
+                (root / sc.PY_DIR / "pyproject.toml").write_text(textwrap.dedent(f"""\
+                    [tool.uv.sources]
+                    per-platform = [
+                        {{ path = "vendor/pp/per_platform-1.0-cp312-cp312-linux.whl", marker = "sys_platform == 'linux'" }},
+                        {{ path = "vendor/pp/per_platform-{mac_version}-cp312-cp312-mac.whl", marker = "sys_platform == 'darwin'" }},
+                    ]
+                    """), encoding="utf-8")
+                if refused:
+                    with self.assertRaisesRegex(SystemExit, "one version"):
+                        sc.vendored_wheels(root)
+                else:
+                    self.assertEqual(len(sc.vendored_wheels(root)["per-platform"]), 2)
 
 
 class TestThisRepository(unittest.TestCase):

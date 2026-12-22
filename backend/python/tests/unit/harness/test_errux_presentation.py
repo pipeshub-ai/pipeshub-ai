@@ -39,3 +39,32 @@ async def test_eu_4_a_completed_result_keeps_its_preview() -> None:
 
     shown = next(e for e in events if e.type == "x.pipeshub.tool.result_presented")
     assert (shown.data["status"], shown.data["content"]) == ("completed", "3 results")
+
+
+async def test_a_call_a_hook_refused_is_presented_blocked_with_its_reason() -> None:
+    """Legacy's TOOL_BLOCKED: the step reads blocked with the hook's reason (ask_user_question's "look first" gate),
+    never "Ask user question failed."."""
+    reason = "Not asked yet: look the answer up first."
+    call = ToolCall(id="t1.0", name="ask_user_question", arguments={"questions": []})
+    refused = ToolResult(tool_call_id="t1.0", name="ask_user_question", content=reason, is_error=True, denied=True)
+
+    events = await _presenter().result(call, refused)
+
+    shown = next(e for e in events if e.type == "x.pipeshub.tool.result_presented")
+    assert (shown.data["status"], shown.data["content"]) == ("blocked", reason)
+    assert "resultSummary" not in shown.data
+
+
+async def test_a_failure_the_tool_worded_for_the_caller_is_presented_with_those_words() -> None:
+    reason = "lines must look like '40-80' (or [40, 80]), got 'top'"
+    call = ToolCall(id="t1.0", name="web_search", arguments={"query": "status"})
+    failed = ToolResult(
+        tool_call_id="t1.0", name="web_search", content=f"{reason} {DETAIL}", is_error=True,
+        error_code="invalid_call", public_reason=reason,
+    )
+
+    events = await _presenter().result(call, failed)
+
+    shown = next(e for e in events if e.type == "x.pipeshub.tool.result_presented")
+    assert (shown.data["status"], shown.data["content"]) == ("failed", reason)
+    assert DETAIL not in repr(shown.data)

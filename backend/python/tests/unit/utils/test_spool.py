@@ -87,6 +87,48 @@ def test_live_file_never_trimmed(root) -> None:
     spool.close()
 
 
+def test_replaced_content_keeps_the_file_its_handle_and_the_accounting(root) -> None:
+    spool = sp.RecordSpool(root)
+    handle = spool.open_handle(10)
+    handle.write(b"0123456789")
+    handle.close_writer()
+    handle.replace_content(b"abc")
+    assert (Path(handle.path).read_bytes(), handle.size) == (b"abc", 3)
+    with pytest.raises(ValueError, match="larger"):
+        handle.replace_content(b"longer than it was")
+    handle.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
+    with pytest.raises(sp.SpoolUnavailable):
+        handle.replace_content(b"")
+    assert not os.path.exists(handle.path)  # a released file is not made again
+    spool.close()
+
+
+def test_a_release_during_a_replacement_gives_the_accounting_back_once(root, monkeypatch) -> None:
+    """A cancelled record's handler releases the handle while the replacing thread still runs."""
+    spool = sp.RecordSpool(root)
+    held, other = spool.open_handle(10), spool.open_handle(10)
+    for handle in (held, other):
+        handle.write(b"0123456789")
+    real_open = open
+
+    def opened_then_released(*args: object, **kwargs: object):  # noqa: ANN202
+        """The release lands once the file is open and before the handle's size is the new one: the moment a
+        release that did not wait would give back the old size, and the replacement would take the shrink off again."""
+        monkeypatch.setattr(sp, "open", real_open, raising=False)
+        opened = real_open(*args, **kwargs)
+        held.release()
+        return opened
+
+    monkeypatch.setattr(sp, "open", opened_then_released, raising=False)
+    held.replace_content(b"abc")
+    assert (spool.reserved_bytes, spool._written) == (10, 10)  # what `other` still holds, no more and no less
+    assert not os.path.exists(held.path)
+    other.release()
+    assert (spool.reserved_bytes, spool._written) == (0, 0)
+    spool.close()
+
+
 def test_no_lockless_run(root, monkeypatch) -> None:
     import fcntl
 
@@ -709,6 +751,61 @@ def test_a_grant_that_cannot_be_published_is_not_granted(root, monkeypatch, code
     spool.reserve(1024)              # published again, granted again
     assert spool.reserved_bytes == 1024
     spool.close()
+
+
+def _grant_writes_fail(monkeypatch) -> None:
+    real_replace = os.replace
+
+    def failing_replace(src: str, dst: str) -> None:
+        if dst.endswith(sp.GRANT):
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(sp.os, "replace", failing_replace)
+
+
+def test_a_shrink_that_could_not_be_written_is_written_again_once_the_volume_recovers(root, monkeypatch) -> None:
+    """The file keeps overstating after a failed shrink (safe), and the retry puts the true figure back.
+    Kills: a shrink failure that is only logged, so an idle owner keeps the other runs' admissions waiting."""
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    assert grant.read_text() == "768"
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"        # overstates: never lets another run grant the same room
+    assert spool.retry_stale_grant() is True  # still failing: still stale
+    monkeypatch.undo()
+    assert spool.retry_stale_grant() is False
+    assert grant.read_text() == "0"
+    assert spool.retry_stale_grant() is False  # nothing to do
+    spool.close()
+
+
+async def test_the_sweep_task_rewrites_a_stale_grant_while_the_owner_is_idle(root, monkeypatch) -> None:
+    """Nothing else publishes for an owner with no reservations: the sweep task does, within GRANT_RETRY_S, without
+    waiting for the next sweep. Kills: retrying only on the owner's next reserve or release."""
+    from tests.support.eventually import until
+
+    monkeypatch.setattr(sp, "GRANT_RETRY_S", 0.01)
+    real_replace = os.replace
+    spool = sp.RecordSpool(root, budget_bytes=10 * GIB)
+    grant = Path(spool.dir, sp.GRANT)
+    handle = spool.open_handle(768)
+    sweeps: list[int] = []
+    monkeypatch.setattr(spool, "sweep", lambda: sweeps.append(1) or 0)
+    _grant_writes_fail(monkeypatch)
+    handle.release()
+    assert grant.read_text() == "768"
+    spool.ensure_sweeper(interval_s=3600.0)
+    try:
+        assert await until(lambda: len(sweeps) == 1)
+        monkeypatch.setattr(sp.os, "replace", real_replace)
+        assert await until(lambda: grant.read_text() == "0")
+        assert len(sweeps) == 1, "the retry does not sweep again before the interval"
+    finally:
+        spool.stop_sweeper()
+        spool.close()
 
 
 @pytest.mark.parametrize(("error", "waits"), [(PermissionError(13, "Permission denied"), True),

@@ -278,7 +278,7 @@ def _graph() -> AsyncMock:
             if vrid != "unlisted" and (not apps or _APP[_CONNECTOR[vrid]] in apps)
         }
 
-    async def records(record_ids: list[str], org_id: str) -> list[dict[str, Any]]:
+    async def records(record_ids: list[str], org_id: str, **_: object) -> list[dict[str, Any]]:
         out = []
         for rid in record_ids:
             vrid = rid.removeprefix("rec-")
