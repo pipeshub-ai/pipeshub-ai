@@ -11,6 +11,7 @@ import {
   healthAudience,
   publicHealth,
   publicServicesHealth,
+  watchServiceOutages,
 } from '../../../../src/modules/tokens_manager/routes/health.routes'
 import {
   addServiceHealthCheck,
@@ -1559,6 +1560,114 @@ describe('tokens_manager/routes/health.routes', () => {
     afterEach(() => {
       clearServiceHealthChecks()
     })
+
+    it('the process watches the alerting services itself: one ERROR at five minutes down, none before, one per outage', async () => {
+      const clock = sinon.useFakeTimers({
+        now: 1_000_000,
+        toFake: ['Date', 'setInterval', 'clearInterval'],
+      });
+      const probed: string[] = [];
+      let indexingUp = false;
+      sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) => {
+        const url = String(args[0]);
+        probed.push(url);
+        return url.startsWith('http://indexing') && !indexingUp
+          ? Promise.reject(new Error('connect ECONNREFUSED'))
+          : Promise.resolve({ status: 200, data: { status: 'healthy' } });
+      });
+      const LoggerModule = require('../../../../src/libs/services/logger.service');
+      const errorStub = sinon.stub(LoggerModule.Logger.prototype, 'error');
+      const timer = watchServiceOutages(
+        {
+          aiBackend: 'http://query',
+          connectorBackend: 'http://connector',
+          indexingBackend: 'http://indexing',
+        } as never,
+        15_000,
+      );
+      try {
+        const alerts = async (): Promise<string[]> => {
+          await clock.tickAsync(15_000);
+          return errorStub
+            .getCalls()
+            .filter((c: any) => c.args[0] === 'health.service.down')
+            .map((c: any) => c.args[1].service);
+        };
+        // The first failed probe starts the outage; the probe 300 s after it alerts, and no other probe does.
+        for (let probe = 1; probe <= 20; probe += 1)
+          expect(await alerts(), `probe ${probe}`).to.deep.equal([]);
+        expect(await alerts()).to.deep.equal(['indexing']);
+        for (let probe = 22; probe <= 60; probe += 1)
+          expect(await alerts(), `probe ${probe}`).to.deep.equal(['indexing']);
+        indexingUp = true;
+        await alerts();
+        indexingUp = false;
+        for (let probe = 1; probe <= 20; probe += 1)
+          expect(await alerts()).to.deep.equal(['indexing']);
+        expect(await alerts()).to.deep.equal(['indexing', 'indexing']); // a new outage alerts again
+        expect(
+          probed.some((url) => url.includes(':8002')),
+          'the optional embedding service is not watched',
+        ).to.equal(false);
+        // readiness's probe: a proxy the pod sets, a redirect or a retried blip never decides it
+        expect(axiosModule.get.firstCall.args[1]).to.deep.include({
+          proxy: false,
+          maxRedirects: 0,
+          'axios-retry': { retries: 0 },
+        });
+      } finally {
+        clearInterval(timer);
+        clock.restore();
+      }
+    });
+
+    it('a service answering 200 degraded is serving: five minutes of it alert nothing, and it ends an outage', async () => {
+      const clock = sinon.useFakeTimers({
+        now: 1_000_000,
+        toFake: ['Date', 'setInterval', 'clearInterval'],
+      });
+      let connector: 'down' | 'degraded' = 'degraded';
+      sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) => {
+        const url = String(args[0]);
+        if (!url.startsWith('http://connector'))
+          return Promise.resolve({ status: 200, data: { status: 'healthy' } });
+        return connector === 'down'
+          ? Promise.reject(new Error('connect ECONNREFUSED'))
+          : Promise.resolve({ status: 200, data: { status: 'degraded' } });
+      });
+      const LoggerModule = require('../../../../src/libs/services/logger.service');
+      const errorStub = sinon.stub(LoggerModule.Logger.prototype, 'error');
+      const timer = watchServiceOutages(
+        {
+          aiBackend: 'http://query',
+          connectorBackend: 'http://connector',
+          indexingBackend: 'http://indexing',
+        } as never,
+        15_000,
+      );
+      try {
+        const alerts = async (): Promise<number> => {
+          await clock.tickAsync(15_000);
+          return errorStub
+            .getCalls()
+            .filter((c: any) => c.args[0] === 'health.service.down').length;
+        };
+        for (let probe = 1; probe <= 30; probe += 1)
+          expect(await alerts(), `degraded probe ${probe}`).to.equal(0);
+        // Down for 285 s, then degraded: the outage ends, so the next one starts its five minutes again.
+        connector = 'down';
+        for (let probe = 1; probe <= 20; probe += 1) await alerts();
+        connector = 'degraded';
+        await alerts();
+        connector = 'down';
+        for (let probe = 1; probe <= 20; probe += 1)
+          expect(await alerts(), `down again, probe ${probe}`).to.equal(0);
+        expect(await alerts()).to.equal(1);
+      } finally {
+        clearInterval(timer);
+        clock.restore();
+      }
+    });
 
     it('reports no added check by default, and the answer carries no details', async () => {
       sinon.stub(axiosModule, 'get').callsFake(() => Promise.resolve({ status: 200, data: { status: 'healthy' } }))

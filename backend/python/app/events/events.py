@@ -990,9 +990,10 @@ class EventProcessor:
         try:
             await pipeline.release_abandoned_virtual_record(org_id, virtual_record_id)
         except Exception as e:
-            # Logged once, without the error's text (a storage error can echo a path or a name).
+            # Logged once, without the error's text (a storage error can echo a path or a name), at its class's level: the
+            # orphan sweep retries it, so an outage is a WARNING and only our own bug an ERROR.
             log_failure(
-                self.logger, "index.abandoned_release_failed", e, level=logging.ERROR,
+                self.logger, "index.abandoned_release_failed", e,
                 virtual_record_id=virtual_record_id, include_error_text=False,
             )
 
