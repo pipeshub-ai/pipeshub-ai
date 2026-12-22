@@ -33,6 +33,7 @@ from app.agents.agent_loop.converters import (
     convert_messages_to_langchain,
     convert_tool_schemas_to_langchain,
 )
+from app.utils.error_class import log_failure
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -100,6 +101,11 @@ def _result(text: str, usage: TokenUsage | None = None) -> LLMResult:
     return LLMResult(generations=[[ChatGeneration(message=message)]])
 
 
+def _log_failed(callback: object, step: str, exc: Exception) -> None:
+    # Without its text: a callback's error can quote the messages it was handed.
+    log_failure(logger, "spend_callback.failed", exc, include_error_text=False, callback=type(callback).__name__, step=step)
+
+
 class SpendCallbacksTransport(LLMTransport):
     """Decorates a direct ``LLMTransport``, firing ``callbacks`` (a model's spend callbacks) around each call."""
 
@@ -156,10 +162,10 @@ class SpendCallbacksTransport(LLMTransport):
         for callback in self._callbacks:
             try:
                 await callback.on_chat_model_start({}, prompt, run_id=run_id, invocation_params=params)
-            except Exception:
+            except Exception as e:
                 if getattr(callback, "raise_error", False):
                     raise
-                logger.warning("spend callback %s failed on call start", type(callback).__name__, exc_info=True)
+                _log_failed(callback, "call_start", e)
         return run_id
 
     async def _end(self, run_id: UUID, response: ModelResponse) -> None:
@@ -167,8 +173,8 @@ class SpendCallbacksTransport(LLMTransport):
         for callback in self._callbacks:
             try:
                 await callback.on_llm_end(result, run_id=run_id)
-            except Exception:
-                logger.warning("spend callback %s failed on call end", type(callback).__name__, exc_info=True)
+            except Exception as e:
+                _log_failed(callback, "call_end", e)
 
     async def _error(self, run_id: UUID, error: BaseException, generated: str) -> None:
         stopped = isinstance(error, (asyncio.CancelledError, GeneratorExit))
@@ -177,8 +183,8 @@ class SpendCallbacksTransport(LLMTransport):
         for callback in self._callbacks:
             try:
                 await callback.on_llm_error(reported, run_id=run_id, response=response)
-            except Exception:
-                logger.warning("spend callback %s failed on call error", type(callback).__name__, exc_info=True)
+            except Exception as e:
+                _log_failed(callback, "call_error", e)
 
     async def complete(
         self, messages: list[Message], tools: list[ToolSchema] | None = None, system: str | None = None,
@@ -207,8 +213,8 @@ class SpendCallbacksTransport(LLMTransport):
         for callback in self._callbacks:
             try:
                 await callback.on_llm_end(result, run_id=run_id)
-            except Exception:
-                logger.warning("spend callback %s failed on call end", type(callback).__name__, exc_info=True)
+            except Exception as e:
+                _log_failed(callback, "call_end", e)
         return response
 
     async def stream(

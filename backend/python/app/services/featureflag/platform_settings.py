@@ -294,8 +294,9 @@ async def _platform_flag(
     if pinned is not None:
         return pinned
     if config_service is not None:
-        cached = partial(read_platform_feature_flag, use_cache=True)
-        return await cached(
+        # An admin page's gate ("raise") asks the store itself: it answers 503 when the store cannot, never from the cache.
+        read = partial(read_platform_feature_flag, use_cache=on_unreadable != "raise")
+        return await read(
             flag, config_service, fail_closed=fail_closed, on_unreadable=on_unreadable
         )
 

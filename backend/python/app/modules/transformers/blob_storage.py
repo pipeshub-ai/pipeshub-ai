@@ -3549,7 +3549,7 @@ class BlobStorage(Transformer):
                     # Only inline JSON: its body length is what decoding cost.
                     body = body_bytes[-1]
                     # A head is charged what it holds, not the body it was cut from.
-                    sizing["bytes"] = len(body) if keep_raw else len(msgspec.json.encode(record)) if head_only else body
+                    sizing["bytes"] = len(body) if keep_raw else len(_json_utf8_bytes(record)) if head_only else body
                     if keep_raw:
                         sizing["raw"] = body
                 self.logger.debug(

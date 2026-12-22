@@ -13,7 +13,10 @@ import asyncio
 import os
 from typing import TYPE_CHECKING
 
+from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from app.api.middlewares.request_log import mark_request_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -22,7 +25,7 @@ if TYPE_CHECKING:
 
 TURNS_ENV = "QUERY_MAX_TURNS_PER_WORKER"      # 0: no limit
 DEFAULT_TURNS = 40
-MAX_WAIT_SECONDS = 60.0
+MAX_WAIT_SECONDS = 50.0      # under the 60 s a signed turn header lives (RESOLVED_TURN_TTL_S): a turn let in later would be refused as expired
 BUSY = "PipesHub is answering a lot of questions right now. Please try again in a minute."
 
 
@@ -50,6 +53,7 @@ class TurnGate:
             async with asyncio.timeout(self.max_wait):
                 await self._slots.acquire()
         except TimeoutError:
+            mark_request_failure(Request(scope), error_class="unavailable", reason="turn_gate_full")
             await JSONResponse(status_code=503, content={"detail": BUSY}, headers={"Retry-After": "30"})(scope, receive, send)
             return
 

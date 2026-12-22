@@ -9,6 +9,7 @@
 """
 
 import asyncio
+import inspect
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -57,6 +58,7 @@ class TestListedRestrictions:
         {"totalSize": 5},                      # more than the page holds
         {"limit": 1},                          # a full page may hide more
         {"_links": {"next": "/next"}},         # says so outright
+        {"size": 2},                           # counts one the list does not hold
     ])
     def test_a_list_that_may_be_cut_short_is_read_instead(self, page: dict[str, Any]) -> None:
         item = _restrictions(_principals([{"accountId": "a-1"}], [], **page), _principals([], []))
@@ -191,8 +193,10 @@ class TestPageWrites:
         await writes.submit(fail())
         with pytest.raises(RuntimeError, match="write failed"):
             await writes.drain()
+        unsaved = later()
         with pytest.raises(RuntimeError, match="write failed"):
-            await writes.submit(later())
+            await writes.submit(unsaved)
+        assert inspect.getcoroutinestate(unsaved) == inspect.CORO_CLOSED
         with pytest.raises(RuntimeError, match="write failed"):
             await writes.drain()
 
@@ -204,8 +208,21 @@ class TestPageWrites:
             raise RuntimeError("write failed")
 
         await writes.submit(fail())
-        await writes.settle()
+        await writes.settle(ValueError("another error"))
         logger.warning.assert_called_once()
+
+    async def test_settle_does_not_log_the_error_already_on_its_way_out(self) -> None:
+        logger = MagicMock()
+        writes = PageWrites(logger)
+
+        async def fail() -> None:
+            raise RuntimeError("write failed")
+
+        await writes.submit(fail())
+        with pytest.raises(RuntimeError) as raised:
+            await writes.drain()
+        await writes.settle(raised.value)
+        logger.warning.assert_not_called()
 
     async def test_cancel_cancels_the_save_in_flight(self) -> None:
         writes = PageWrites(MagicMock())

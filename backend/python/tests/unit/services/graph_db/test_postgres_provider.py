@@ -440,3 +440,22 @@ async def test_a_group_listing_reads_the_groups_pages_until_it_has_kept_the_limi
         got = await provider.get_records_by_status("o", "c", None, limit=80, record_group_id="g1", after_key="a")
     assert len(got) == 80
     assert [c[:3] for c in calls] == [("g1", "a", 100), ("g1", "a099", 100)]      # the next page starts after the last row read, kept or not
+
+
+@pytest.mark.asyncio
+async def test_a_group_page_ending_at_an_id_too_long_for_a_cursor_is_read_by_the_plain_statement() -> None:
+    from app.core.org_context import OrgContext, bind
+
+    provider = PostgresGraphProvider.__new__(PostgresGraphProvider)
+    group_page = [{"id": f"a{i:03}", "rec": {}, "typ": None, "keep": False} for i in range(99)] + [{"id": "b" * 201, "rec": {}, "typ": None, "keep": False}]
+    calls: list[tuple] = []
+
+    async def lrows(sql: str, *args: object, transaction: str | None = None) -> list:
+        calls.append((sql.split("pipeshub:graph.")[1].split(" ")[0], args))
+        return group_page if len(calls) == 1 else [{"rec": {"id": "c"}, "typ": None}]
+
+    provider._lrows = lrows
+    with bind(OrgContext("o", None, "job", "job:test", "t")), patch("app.services.graph_db.postgres.lookups._typed", side_effect=lambda rec, typ: rec):
+        assert await provider.get_records_by_status("o", "c", None, limit=5, record_group_id="g1", after_key="a") == [{"id": "c"}]
+    assert [name for name, _ in calls] == ["get_records_by_status_in_group", "get_records_by_status"]
+    assert "a" in calls[1][1]      # from the caller's own cursor, so nothing read so far is lost

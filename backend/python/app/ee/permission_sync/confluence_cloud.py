@@ -1045,9 +1045,9 @@ class ConfluenceCloudPermissionsMixin:
                 entries = page.get("results") if isinstance(page, dict) else None
                 if not isinstance(entries, list):
                     return None
-                total, limit = page.get("totalSize"), page.get("limit")
-                # A full page, a larger total or a next link may hide more principals: read them in full instead.
-                if (isinstance(total, int) and total > len(entries)) or (isinstance(limit, int) and 0 < limit <= len(entries)) \
+                total, limit, size = page.get("totalSize"), page.get("limit"), page.get("size")
+                # A full page, a larger total, a next link or a size that is not the list's may hide principals: read them in full instead.
+                if (isinstance(size, int) and size != len(entries)) or (isinstance(total, int) and total > len(entries)) or (isinstance(limit, int) and 0 < limit <= len(entries)) \
                         or (page.get("_links") or {}).get("next"):
                     return None
                 merged[kind] = {"results": entries}

@@ -510,7 +510,8 @@ class ConfigurationService:
                 self.logger.debug("📦 Config cache miss")
                 # Remembered like a value, so a key no one set (an org's own copy of a setting it inherits) is not a
                 # store read on every cached lookup; a write's invalidation drops it the same way.
-                if keep_in_cache:
+                # Only after a read that would have raised: an encrypted store answers None for a failed plain read.
+                if keep_in_cache and (raise_on_error or use_cache):
                     with self._cache_lock:
                         self._remember_unless_changed(key, None, read_from, read_started)
                 return default

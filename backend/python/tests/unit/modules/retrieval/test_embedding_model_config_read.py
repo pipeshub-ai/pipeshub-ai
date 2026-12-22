@@ -16,3 +16,4 @@ async def test_the_config_read_honours_use_cache(kwargs: dict, use_cache: bool) 
 
     assert await service.get_embedding_model_instance(**kwargs) is None
     assert service.config_service.get_config.await_args.kwargs["use_cache"] is use_cache
+    assert service.config_service.get_config.await_args.kwargs["max_age_seconds"] == 60      # a lost change notification

@@ -322,8 +322,10 @@ class LookupsMixin(PgBase):
         org = current_org_id()
         if record_group_id and len(record_group_id) <= 200 and len(after_key or "") <= 200 and (limit is None or limit > 0):
             try:
-                return await self._records_of_group(org, org_id, connector_id, status_filters, limit, record_group_id, is_placeholder, after_key,
-                                                    exclude_statuses, attr, _vis_code(visibility), transaction)
+                found = await self._records_of_group(org, org_id, connector_id, status_filters, limit, record_group_id, is_placeholder, after_key,
+                                                     exclude_statuses, attr, _vis_code(visibility), transaction)
+                if found is not None:
+                    return found
             except Exception as e:
                 raise GraphQueryError(f"Could not list records for connector {connector_id}") from e
         try:
@@ -348,9 +350,10 @@ class LookupsMixin(PgBase):
 
     async def _records_of_group(self, org: str, org_id: str, connector_id: str, status_filters: list[str] | None, limit: int | None, group_id: str,
                                 is_placeholder: bool | None, after_key: str | None, exclude_statuses: list[str] | None, attr: str, vis: int,
-                                transaction: str | None) -> list[Record]:
+                                transaction: str | None) -> list[Record] | None:
         """``get_records_by_status`` of one record group: the group's records in id order, a page at a time (graph.records_page_by_group of
-        graph_0044), each kept or not by the same rules, until ``limit`` are kept or the group ends."""
+        graph_0044), each kept or not by the same rules, until ``limit`` are kept or the group ends. None when a page ends at an id
+        the function refuses as a cursor (over 200 characters): the caller then runs its plain statement."""
         out: list[Record] = []
         after, page = after_key or "", 1000 if limit is None else min(1000, max(limit, 100))
         while True:
@@ -372,6 +375,8 @@ class LookupsMixin(PgBase):
             if len(rows) < page:
                 return out
             after = rows[-1]["id"]
+            if len(after) > 200:
+                return None
 
     async def get_records_by_weburls(self, weburls: list[str], org_id: str, per_address: int = 2, transaction: str | None = None, *, include_deleted: bool = False) -> list[dict[str, Any]]:
         if not weburls or not org_id:
@@ -1242,10 +1247,10 @@ class LookupsMixin(PgBase):
             if ids is not None and not ids:
                 return None
             d = await self._one("""/* pipeshub:graph.find_next_queued_duplicate */ SELECT n.doc FROM graph.nodes r JOIN graph.nodes n ON n.org_id = r.org_id AND n.coll = 'records'
-                AND n.doc->>'md5Checksum' = r.doc->>'md5Checksum' AND n.doc->>'orgId' = r.doc->>'orgId' AND n.id <> r.id AND n.doc->>'indexingStatus' = 'QUEUED'
+                AND n.doc->>'md5Checksum' = $3 AND n.doc->>'orgId' = r.doc->>'orgId' AND n.id <> r.id AND n.doc->>'indexingStatus' = 'QUEUED'
                 AND coalesce((n.doc->>'isDeleted')::boolean, false) = false AND n.doc->>'refreshIntentId' IS NULL AND (r.doc->>'sizeInBytes' IS NULL OR n.doc->>'sizeInBytes' = r.doc->>'sizeInBytes')
                 __NARROW__
-                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2 ORDER BY n.id LIMIT 1""".replace("__NARROW__", "AND n.id = ANY($3::text[])" if ids is not None else ""), org, record_id, *([ids] if ids is not None else []),
+                WHERE r.org_id = $1 AND r.coll = 'records' AND r.id = $2 ORDER BY n.id LIMIT 1""".replace("__NARROW__", "AND n.id = ANY($4::text[])" if ids is not None else ""), org, record_id, md5, *([ids] if ids is not None else []),
                                 transaction=transaction)
             return _arango(d, "records") if d else None
         except Exception as e:
