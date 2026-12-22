@@ -37,6 +37,8 @@ def test_the_three_store_fragments_carry_the_same_guard_and_statuses() -> None:
 
 def test_the_flag_is_off_by_default(monkeypatch) -> None:
     monkeypatch.delenv(keep_old_copy.ENV_ENABLED, raising=False)
+    assert keep_old_copy.enabled()  # on by default
+    monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "off")
     assert not keep_old_copy.enabled()
     monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "on")
     assert keep_old_copy.enabled()
@@ -78,10 +80,9 @@ async def test_the_postgres_broker_needs_the_operators_statement_and_no_older_cl
     monkeypatch.setenv(keep_old_copy.ENV_ENABLED, "on")
     monkeypatch.setattr("app.services.messaging.config.get_message_broker_type", lambda: MessageBrokerType.POSTGRES)
     monkeypatch.setattr("app.services.messaging.membership.groups_to_check", lambda: {"records_consumer_group": ["record-events"]})
-    monkeypatch.delenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED, raising=False)
-    assert not await keep_old_copy.swap_allowed(None)
-    assert reasons == ["pg_broker_unconfirmed"]  # no statement: refused, before any claim is read
-    monkeypatch.setenv(keep_old_copy.ENV_PG_BROKER_CONFIRMED, "on")
+    monkeypatch.setattr(keep_old_copy, "_pg_quiet_since", None)
+    clock = [1000.0]
+    monkeypatch.setattr(keep_old_copy.time, "monotonic", lambda: clock[0])
     with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=["old-pod"])) as claimants:
         assert not await keep_old_copy.swap_allowed(None)
     claimants.assert_awaited_once()
@@ -91,7 +92,14 @@ async def test_the_postgres_broker_needs_the_operators_statement_and_no_older_cl
         assert not await keep_old_copy.swap_allowed(None)
     assert reasons[-1] == "pg_broker_unreadable"
     with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=[])):
+        assert not await keep_old_copy.swap_allowed(None)  # the first quiet read starts the wait
+        assert reasons[-1] == "pg_broker_settling"
+        clock[0] += keep_old_copy.PG_QUIET_SECONDS
         assert await keep_old_copy.swap_allowed(None)
+    with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=["old-pod"])):
+        assert not await keep_old_copy.swap_allowed(None)  # an older pod back at work starts the wait again
+    with patch("app.services.messaging.postgres.fleet_claims.untagged_claimants", AsyncMock(return_value=[])):
+        assert not await keep_old_copy.swap_allowed(None)
     monkeypatch.setattr("app.services.messaging.membership.groups_to_check", lambda: {})
     assert not await keep_old_copy.swap_allowed(None)
     assert reasons[-1] == "indexing_groups_unknown"

@@ -3736,6 +3736,13 @@ async def start_kafka_consumers(
         from app.modules.transformers.vectorstore import VectorStore
 
         VectorStore.vrid_leases = pipeline_runtime.record_leases
+        # Bound here and not with the stage publisher below, which waits for the stage topics: a membership resync that a store
+        # outage stopped goes back on record-events.
+        from app.modules.pipeline.publisher import DeferredPublisher
+
+        membership_sync_publisher = DeferredPublisher()
+        membership_sync_publisher.bind(retry_producer, asyncio.get_running_loop())
+        VectorStore.membership_sync_publisher = membership_sync_publisher
 
         await record_kafka_consumer.start(record_message_handler)  # type: ignore[arg-type]
         logger.info("✅ Record message consumer started")
