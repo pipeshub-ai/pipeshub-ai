@@ -5699,6 +5699,7 @@
         "other": "{{name}} è stato aggiunto, ma non funziona ancora. Vedi sotto il motivo.",
         "dismiss": "Fatto"
       },
+      "unavailable": "I server MCP non sono momentaneamente disponibili perché non è possibile raggiungere l'archivio delle impostazioni. Non è stato modificato nulla. Riprova tra poco.",
       "searchYourServers": "Cerca nei tuoi server",
       "categories": {
         "communication": "Comunicazione",
@@ -8222,6 +8223,7 @@
     "somethingWentWrong": "Si è verificato un problema",
     "serverBusy": "Il server è occupato",
     "connectedServiceProblem": "Problema con un servizio collegato",
+    "settingsUnreadable": "Impossibile leggere le impostazioni salvate",
     "accessDeniedDescription": "Non hai il permesso per farlo. Chiedi l'accesso all'amministratore dell'area di lavoro.",
     "invalidRequestDescription": "Alcuni dati non sono validi. Controllali e riprova.",
     "notFoundDescription": "Potrebbe essere stato spostato o eliminato. Aggiorna la pagina e riprova.",
@@ -9187,6 +9189,30 @@
     "fileTooLarge": "Ogni file deve essere di 5 MB o meno.",
     "tooManyFiles": "Puoi allegare fino a 5 file.",
     "filesTotalTooLarge": "I file possono arrivare a 8 MB in totale."
+  },
+  "storedSettings": {
+    "unreadable": "Queste impostazioni sono salvate ma non si possono leggere, quindi non è stato modificato nulla. Probabilmente la SECRET_KEY del server non è quella con cui sono state salvate: ripristina quella chiave per recuperarle.",
+    "unreadableMember": "Queste impostazioni sono salvate ma non si possono leggere, quindi non è stato modificato nulla. Chiedi all'amministratore di controllare la SECRET_KEY del server.",
+    "conflict": "Qualcun altro ha modificato questo elemento. Ricarica e riprova.",
+    "badge": "Non leggibile",
+    "replace": "Sostituisci le impostazioni salvate",
+    "replaceHint": "Non puoi ripristinare la chiave? Sostituisci invece le impostazioni: inserisci di nuovo ogni segreto, i vecchi valori vengono sovrascritti definitivamente e il registro di controllo lo registra.",
+    "replacing": "Stai sostituendo le impostazioni salvate. Inserisci di nuovo ogni segreto richiesto, perché i vecchi valori non si possono leggere.",
+    "replaceHintNoSecrets": "Non puoi ripristinare la chiave? Sostituisci invece le impostazioni: scegli di nuovo ogni impostazione, i vecchi valori vengono sovrascritti definitivamente e il registro di controllo lo registra.",
+    "replacingNoSecrets": "Stai sostituendo le impostazioni salvate. Controlla ogni impostazione prima di salvare, perché i vecchi valori non si possono leggere.",
+    "replaceRequired": "Obbligatorio per sostituire le impostazioni salvate",
+    "replacePickType": "Scegli l'azione da configurare di nuovo.",
+    "replacePickTypePlaceholder": "Scegli un'azione",
+    "deleteUnreadable": "Elimina i server non leggibili",
+    "deleteUnreadableHint": "Non puoi ripristinare la chiave? Elimina i server che non si possono leggere, poi aggiungili di nuovo. Vengono eliminate anche le loro credenziali e il registro di controllo registra ogni eliminazione.",
+    "deleteUnreadableConfirm": "Eliminare tutti i server MCP le cui impostazioni salvate non si possono leggere? I server leggibili non vengono toccati. Gli agenti che usano un server eliminato lo perdono.",
+    "deletedUnreadable_one": "Eliminato {{count}} server che non si poteva leggere. Aggiungilo di nuovo per usarlo.",
+    "deletedUnreadable_other": "Eliminati {{count}} server che non si potevano leggere. Aggiungili di nuovo per usarli.",
+    "deletedUnreadable_many": "Eliminati {{count}} server che non si potevano leggere. Aggiungili di nuovo per usarli.",
+    "deletedUnreadableAgents_one": "{{count}} agente ha perso un server eliminato. Aggiungi di nuovo il server, poi collegalo a questo agente:",
+    "deletedUnreadableAgents_other": "{{count}} agenti hanno perso un server eliminato. Aggiungi di nuovo il server, poi collegalo a questi agenti:",
+    "deletedUnreadableAgents_many": "{{count}} agenti hanno perso un server eliminato. Aggiungi di nuovo il server, poi collegalo a questi agenti:",
+    "dismiss": "Ignora"
   },
   "aiAccounts": {
     "common": {

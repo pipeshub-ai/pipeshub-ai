@@ -1,3 +1,4 @@
+import { setMigrationFlag } from '../../../../libs/secrets/migrationFlag';
 import { Model, Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
@@ -552,7 +553,8 @@ export class ChatSessionsMigration {
 
   private async writeFlag(flag: ChatSessionsMigrationFlag): Promise<void> {
     try {
-      await this.kvStore.set(
+      await setMigrationFlag(
+        this.kvStore,
         configPaths.chatSessionsMigration,
         JSON.stringify(flag),
       );

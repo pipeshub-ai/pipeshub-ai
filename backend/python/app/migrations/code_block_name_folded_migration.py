@@ -29,8 +29,10 @@ async def run_code_block_name_folded_backfill(
     """Backfill every block, then set the flag. Returns how many blocks were updated."""
     try:
         flag = await config_service.get_config(MIGRATION_FLAG_KEY, use_cache=False)
-    except Exception:
-        flag = None
+    except Exception as e:
+        # An unreadable flag is not "not done": skipping is safe, a full re-run is not.
+        logger.error("Code block nameFolded backfill skipped: its flag could not be read (%s)", type(e).__name__)
+        return 0
     if isinstance(flag, dict) and flag.get("done") is True:
         return 0
     total = 0
@@ -39,7 +41,7 @@ async def run_code_block_name_folded_backfill(
         while updated := await graph_provider.backfill_block_name_folded(_BATCH):
             total += updated
     try:
-        await config_service.set_config(MIGRATION_FLAG_KEY, {"done": True, "blocks": total})
+        await config_service.update_config(MIGRATION_FLAG_KEY, lambda _current: {"done": True, "blocks": total})
     except Exception:
         logger.warning("Code block nameFolded backfill finished but its flag was not saved; "
                        "it will check again on the next start", exc_info=True)
