@@ -10508,6 +10508,7 @@ components:
         - "JIRA DATA CENTER"
         - "JIRA DATA CENTER PERSONAL"
         - "BOX"
+        - "BOX PERSONAL"
         - "NEXTCLOUD"
         - "DROPBOX"
         - "DROPBOX PERSONAL"
