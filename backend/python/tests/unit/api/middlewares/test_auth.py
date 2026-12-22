@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+import warnings
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -28,6 +29,7 @@ from app.api.middlewares.auth import (
 )
 from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
 from app.config.constants.service import TokenScopes
+from tests.support.fresh_module import fresh_copy
 
 
 @pytest.fixture(autouse=True)
@@ -417,6 +419,16 @@ def _node_records_complete() -> MagicMock:
 # ---------------------------------------------------------------------------
 # isJwtTokenValid
 # ---------------------------------------------------------------------------
+
+
+def test_importing_the_auth_module_raises_no_wiring_warning():
+    """Every Python service imports this module at start; a redundant ``@inject`` put one WARN line in each one's log."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        fresh_copy(auth_module)
+
+    wiring = [str(w.message) for w in caught if "@inject" in str(w.message)]
+    assert wiring == []
 
 
 class TestIsJwtTokenValid:
