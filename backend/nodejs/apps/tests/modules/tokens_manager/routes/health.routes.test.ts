@@ -1564,8 +1564,8 @@ describe('tokens_manager/routes/health.routes', () => {
       const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
       try {
         let indexingUp = false
-        sinon.stub(axiosModule, 'get').callsFake((url: string) =>
-          (url.includes(':8091') && !indexingUp) || url.includes(':8002')
+        sinon.stub(axiosModule, 'get').callsFake((...args: unknown[]) =>
+          (String(args[0]).includes(':8091') && !indexingUp) || String(args[0]).includes(':8002')
             ? Promise.reject(new Error('connect ECONNREFUSED'))
             : Promise.resolve({ status: 200, data: { status: 'healthy' } }),
         )

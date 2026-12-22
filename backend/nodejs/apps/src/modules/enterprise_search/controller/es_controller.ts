@@ -2072,7 +2072,6 @@ const deleteConversation = async (
 
     res.status(200).json(response);
   } catch (error: any) {
-
     next(error);
   }
 };
