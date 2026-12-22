@@ -19,6 +19,7 @@ import { workspacePagesElsewhere } from '@/config';
 import { workspacePagesElsewhere as noPagesElsewhere } from '../workspace-pages-elsewhere';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));
