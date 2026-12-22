@@ -1,6 +1,8 @@
 """A request's deadline, set by a route and read by the steps under it."""
 
 import asyncio
+import re
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +11,10 @@ from app.utils.request_deadline import (
     knowledge_hub_deadline_seconds,
     search_deadline_seconds,
     seconds_left,
+)
+
+GATEWAY_KB_CONTROLLERS = (
+    Path(__file__).resolve().parents[4] / "nodejs/apps/src/modules/knowledge_base/controllers/kb_controllers.ts"
 )
 
 
@@ -72,9 +78,13 @@ def test_the_knowledge_hub_deadline_setting(monkeypatch: pytest.MonkeyPatch, raw
 
 
 def test_the_default_knowledge_hub_deadline_ends_before_the_gateway_stops_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The gateway gives a listing 60 s (``KNOWLEDGE_HUB_NODES_TIMEOUT_MS``) and then answers 504. A deadline at or past
-    that sends the "busy, try again" 503 to a caller that has already left."""
-    gateway_wait_seconds = 60.0
+    """The gateway gives a listing ``KNOWLEDGE_HUB_NODES_TIMEOUT_MS`` and then answers 504. A deadline at or past that
+    sends the "busy, try again" 503 to a caller that has already left. The wait is read from the gateway's own source,
+    so a change on either side is seen here."""
+    source = GATEWAY_KB_CONTROLLERS.read_text(encoding="utf-8")
+    declared = re.search(r"^export const KNOWLEDGE_HUB_NODES_TIMEOUT_MS = ([\d_]+);", source, re.MULTILINE)
+    assert declared, f"KNOWLEDGE_HUB_NODES_TIMEOUT_MS is not declared as a plain number in {GATEWAY_KB_CONTROLLERS}"
+    gateway_wait_seconds = int(declared.group(1)) / 1000
     monkeypatch.delenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", raising=False)
     default = knowledge_hub_deadline_seconds()
     assert default is not None
