@@ -4566,6 +4566,8 @@ class IGraphDBProvider(ABC):
         self,
         org_id: str,
         connector_id: str,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector.
@@ -4573,6 +4575,9 @@ class IGraphDBProvider(ABC):
         Args:
             org_id: Organization ID
             connector_id: Connector (app) ID
+            include_entities: False when the caller does not read ``entitiesStatus``: a store
+                may then skip its lookup per record and leave those counts at zero. Every
+                other count is the same.
 
         Returns:
             Dict: success, message, data (stats and byRecordType)
@@ -7063,18 +7068,6 @@ class IGraphDBProvider(ABC):
         teams or the organization are left alone. Returns how many edges were deleted."""
         raise NotImplementedError
 
-    async def remove_unlinked_user_access_to_connector(
-        self,
-        connector_id: str,
-        transaction: str | None = None,
-    ) -> int:
-        """Delete every user's own PERMISSION edges to the connector's records, record groups, user groups and roles
-        when that user has no USER_APP_RELATION edge to the connector, the link checked in the same statement (a user
-        linked meanwhile, say by a verified email taking over a stub, keeps them). Before the org's All team passes
-        the connector gate, no grant may wait there for a person the connector does not link. Returns how many
-        edges were deleted."""
-        raise NotImplementedError
-
     async def remove_grants_on_records_owned_by(
         self,
         connector_id: str,
@@ -8126,6 +8119,19 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def get_agents_using_mcp_instance(
+        self,
+        instance_id: str,
+        org_id: str,
+        transaction: str | None = None
+    ) -> list[dict[str, str]]:
+        """
+        The non-deleted agents of ``org_id`` that have the MCP server instance attached, as
+        ``{"id": agent key, "name": agent name}``, one per agent. An agent of another org is never listed.
+        """
+        pass
+
+    @abstractmethod
     async def check_connector_in_use(
         self,
         connector_id: str,
@@ -9052,6 +9058,11 @@ class IGraphDBProvider(ABC):
         backend has no use for it. The caller drops a sample whose App the user has
         switched off (demo data), which only it can read."""
         return []
+
+    async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
+        """Run once, off the request path, the read of a user's grants in one App that a flat listing or search starts
+        with, so that its plan is made before a person asks: no browse runs it, and the listing itself walks the whole
+        connector, too much to run as a warm-up. Nothing for a backend with no plan cache to keep. Raises what the read raises."""
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;

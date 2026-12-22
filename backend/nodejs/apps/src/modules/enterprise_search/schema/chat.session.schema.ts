@@ -106,6 +106,12 @@ const chatSessionSchema = new Schema<IChatSessionDocument>(
     // Same sparse shape as isPinned: only temporary chats store `true`.
     // A default `false` would appear on every list DTO and break strict response schemas.
     isTemporary: { type: Boolean },
+    // The person's memory switch for this conversation: false when turned off; absent means on. Read through the
+    // repository (`currentPartVersions`, `findHarnessSession`) only.
+    memoryOn: { type: Boolean, select: false },
+    // Bumped by a copy in the transaction that reads this conversation's memory switch, so a switch written meanwhile
+    // conflicts with the copy and one of them retries. Nothing reads it.
+    copyFence: { type: Number, select: false },
     expiresAt: { type: Date },
     /** Identifies the run that currently owns the thread, so only it can release or keep it alive. Internal: never selected. */
     activeRunId: { type: String, select: false },

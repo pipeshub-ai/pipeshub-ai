@@ -1093,6 +1093,11 @@ async def test_connector_stats_count_the_entities_stage_on_the_current_revision(
         assert entities[ProgressStatus.FAILED.value] == 1, entities
         assert sum(entities.values()) == 1, entities
         assert stats["data"]["stats"]["total"] == 2, stats
+
+        without = await g.get_connector_stats(world.org_id, world.kb_id, include_entities=False)
+        assert without["success"] is True, without
+        for kept in ("total", "indexingStatus", "extractionStatus"):
+            assert without["data"]["stats"][kept] == stats["data"]["stats"][kept], (kept, without)
     finally:
         await g.stage_states_delete_for_virtual_records([world.vrids[name] for name in states])
 

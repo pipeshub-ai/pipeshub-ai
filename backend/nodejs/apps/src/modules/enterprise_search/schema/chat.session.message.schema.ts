@@ -195,6 +195,9 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // per row, so a reader holding a `rev` can ask for exactly the rows changed after it. Absent on
     // rows written before stamping existed.
     changeRev: { type: Number },
+    // Moves on every write that changes the row's text (`content`, `parts`); absent on a row never rewritten (0).
+    // Read only by `currentPartVersions`, never returned in a response.
+    contentRev: { type: Number, select: false },
     // A removed row stays, emptied, as a marker that it changed; every read skips it (NOT_REMOVED).
     removedAt: { type: Date },
     removedBy: { type: Schema.Types.ObjectId },
