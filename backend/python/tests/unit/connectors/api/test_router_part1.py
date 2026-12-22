@@ -7,6 +7,7 @@ update_connector_instance_name.
 import asyncio
 import base64
 import json
+import logging
 import os
 import tempfile
 from types import SimpleNamespace
@@ -3231,7 +3232,9 @@ class TestDownloadFile:
         with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException) as exc_info:
             await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
         assert exc_info.value.status_code == status
-        assert logger.error.call_args_list == []
+        assert logger.error.call_args_list == logger.exception.call_args_list == logger.critical.call_args_list == []
+        levels = [c.args[0] for c in logger.log.call_args_list]
+        assert levels == [logging.WARNING], "the refusal keeps its reason at WARNING, never ERROR"
 
     async def test_our_own_failure_still_logs_an_error(self) -> None:
         from app.connectors.api import router as router_module
@@ -3242,7 +3245,7 @@ class TestDownloadFile:
 
         with patch.object(router_module, "logger") as logger, pytest.raises(HTTPException):
             await download_file(_mock_request(), "org-1", "rec-1", "drive", "tok", handler, AsyncMock())
-        logger.error.assert_called_once()
+        assert [c.args[0] for c in logger.log.call_args_list] == [logging.ERROR]
 
     async def test_token_mismatch_raises_401(self):
         from app.connectors.api.router import download_file

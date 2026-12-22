@@ -2455,9 +2455,10 @@ async def download_file(
         )
 
     except HTTPException as e:
-        # A 4xx is the link holder's to fix and the request line records it; only our own failure alerts.
-        if e.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value:
-            logger.error("HTTPException: %s", str(e))
+        # A 4xx is the link holder's to fix: keep its reason (the request line has only the status), but only our own
+        # failure alerts.
+        level = logging.ERROR if e.status_code >= HttpStatusCode.INTERNAL_SERVER_ERROR.value else logging.WARNING
+        logger.log(level, "HTTPException: %s", str(e))
         raise e
     except Exception as e:
         logger.error("Error downloading file: %s", str(e), exc_info=True)
