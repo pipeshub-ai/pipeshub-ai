@@ -53,6 +53,7 @@ import type {
 import type { AgentFormPayload } from './agent-builder/types';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { CatalogPage } from './agent-builder/hooks/paged-catalog';
+import { recordStep } from '@/app/(main)/components/getting-started/store';
 
 const AGENTS_BASE_URL = '/api/v1/agents';
 
@@ -894,6 +895,7 @@ export const AgentsApi = {
     // The request succeeded, so the agent may exist even if the body lacks it.
     revalidateSwrNamespace(SWR_NS.agentLists);
     if (!data?.agent) throw new Error('Create agent failed');
+    recordStep('createAgent');
     return data.agent;
   },
 

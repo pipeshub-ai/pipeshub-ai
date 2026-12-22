@@ -6,6 +6,7 @@ import { Theme } from '@radix-ui/themes';
 import en from '@/lib/i18n/locales/en-US.json';
 
 let pathname = '/workspace/general';
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
 vi.mock('next/navigation', () => ({
   usePathname: () => pathname,
 }));

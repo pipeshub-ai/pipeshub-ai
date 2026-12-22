@@ -12046,6 +12046,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "Getting started",
+    "complete": "All done",
+    "progress": "{{done}} of {{total}} done",
+    "hide": "Hide Getting started",
+    "startTour": "Start tour",
+    "doneSuffix": "Done",
+    "dismiss": "Dismiss the guide",
+    "steps": {
+      "ask": {
+        "label": "Ask your first question",
+        "description": "Ask about your work in plain words. Every answer shows the sources it used."
+      },
+      "connector": {
+        "label": "Add your first connector",
+        "description": "Connect an app your team works in, so answers come from your own work."
+      },
+      "askConnector": {
+        "label": "Ask a connector directly",
+        "description": "Name a connector with @ and the answer reads only that app."
+      },
+      "skill": {
+        "label": "Use your first skill",
+        "description": "A skill is a saved way of working. Add one with / and the answer follows it."
+      },
+      "createProject": {
+        "label": "Create a project",
+        "description": "A home for one piece of work, with its chats, files and instructions kept together."
+      },
+      "instructions": {
+        "label": "Add files and instructions",
+        "description": "Every chat in the project starts with them, so you never paste the same context twice."
+      },
+      "askProject": {
+        "label": "Ask inside a project",
+        "description": "Answers use the project’s files and instructions first."
+      },
+      "upload": {
+        "label": "Upload your first file",
+        "description": "Add the PDFs, decks and notes that live outside your apps, so answers can draw on them too."
+      },
+      "collection": {
+        "label": "Create your first collection",
+        "description": "Gather the files on one topic in one place you can keep current."
+      },
+      "askCollection": {
+        "label": "Ask within a collection",
+        "description": "Point a question at one collection and the answer uses only those files."
+      },
+      "createAgent": {
+        "label": "Create your first agent",
+        "description": "Describe a task you repeat, and set up an agent that does it."
+      },
+      "callAgent": {
+        "label": "Ask your agent",
+        "description": "Give your agent a task in a chat with it."
+      },
+      "approveAction": {
+        "label": "Approve its first action",
+        "description": "It asks before it acts, so you see exactly what it is about to do."
+      },
+      "createSchedule": {
+        "label": "Create your first schedule",
+        "description": "Pick a task to run on its own, every day or at a time you choose."
+      },
+      "runSchedule": {
+        "label": "Run it once",
+        "description": "Try your schedule now instead of waiting for its time."
+      }
+    },
+    "guides": {
+      "ask": "Ask anything about your work.\nThe answer shows the sources it used.",
+      "connector": "Pick an app your team works in to connect it.",
+      "askConnector": "Type @ and pick a connector to ask it directly.",
+      "skill": "Type / and pick a skill to add it to your question.",
+      "createProject": "Click New project to start one.",
+      "instructions": "Add files and write instructions here. Collections and connectors you add are used too.",
+      "askProject": "Ask here. Answers start from this project's files and instructions.",
+      "upload": "Use New to upload a file to this collection.",
+      "collection": "Use + to make a collection for one topic.",
+      "askCollection": "Type @ and pick a collection. The answer uses only its files.",
+      "createAgent": "Click New agent to set one up.",
+      "callAgent": "Open one of your agents and ask it something.",
+      "createProjectName": "Name your project and say what it is for.",
+      "openProject": "Open a project to add its files and instructions.",
+      "createFirst": "Start with New project.",
+      "createAgentFirst": "Create an agent first, with New agent.",
+      "openProjectAsk": "Open your project to ask in it.",
+      "openCollection": "Open a collection first, then use New to upload a file.",
+      "createCollectionFirst": "Make a collection with + first, then upload files into it.",
+      "createSchedule": "Click New schedule to set one up.",
+      "runSchedule": "Click Run now to try this schedule.",
+      "createScheduleFirst": "Create a schedule first, with New schedule."
+    },
+    "back": "Back",
+    "goals": {
+      "answers": "Get answers from your work",
+      "projects": "Work in projects",
+      "knowledge": "Set up your knowledge base",
+      "agents": "Build an agent",
+      "automate": "Automate a routine task"
+    },
+    "completeHint": "You know your way around.",
+    "open": "Open: {{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} is available. You're on {{current}}.",
     "whatsNew": "What's new",

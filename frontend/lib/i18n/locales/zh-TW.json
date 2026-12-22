@@ -11931,6 +11931,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "快速上手",
+    "complete": "全部完成",
+    "progress": "已完成 {{done}} / {{total}}",
+    "hide": "隱藏快速上手",
+    "startTour": "開始導覽",
+    "doneSuffix": "已完成",
+    "dismiss": "關閉提示",
+    "steps": {
+      "ask": {
+        "label": "提出第一個問題",
+        "description": "用日常語言詢問您的工作。每個回答都會顯示來源。"
+      },
+      "connector": {
+        "label": "加入第一個連接器",
+        "description": "連接團隊使用的應用程式，讓回答來自你們自己的工作。"
+      },
+      "askConnector": {
+        "label": "直接詢問某個連接器",
+        "description": "用 @ 指定連接器，回答只讀取該應用程式。"
+      },
+      "skill": {
+        "label": "使用第一個技能",
+        "description": "技能是儲存下來的工作方式。用 / 加入。"
+      },
+      "createProject": {
+        "label": "建立專案",
+        "description": "為一項工作建立專屬空間，聊天、檔案和指示放在一起。"
+      },
+      "instructions": {
+        "label": "加入檔案和指示",
+        "description": "專案中的每個對話都從這些指示開始，不必重複貼上背景。"
+      },
+      "askProject": {
+        "label": "在專案內提問",
+        "description": "回答會優先使用專案的檔案和指示。"
+      },
+      "upload": {
+        "label": "上傳第一個檔案",
+        "description": "加入應用程式以外的 PDF、簡報和筆記，讓回答也能引用。"
+      },
+      "collection": {
+        "label": "建立第一個集合",
+        "description": "把同一主題的檔案集中一處並持續更新。"
+      },
+      "askCollection": {
+        "label": "在集合內提問",
+        "description": "把問題指向一個集合，回答只使用其中的檔案。"
+      },
+      "createAgent": {
+        "label": "建立第一個代理程式",
+        "description": "描述一項重複的工作，設定代理程式來完成。"
+      },
+      "callAgent": {
+        "label": "向代理程式提問",
+        "description": "在與代理程式的對話中交給它一項任務。"
+      },
+      "approveAction": {
+        "label": "核准它的第一個動作",
+        "description": "它會先詢問再行動，你能清楚看到它要做什麼。"
+      },
+      "createSchedule": {
+        "label": "建立第一個排程",
+        "description": "選擇一項工作，讓它每天或在你選定的時間自動執行。"
+      },
+      "runSchedule": {
+        "label": "執行一次",
+        "description": "不必等到設定的時間，現在就試試你的排程。"
+      }
+    },
+    "guides": {
+      "ask": "詢問任何與工作有關的問題。\n回答會顯示所用來源。",
+      "connector": "選擇團隊使用的應用程式進行連接。",
+      "askConnector": "輸入 @ 並選擇一個連接器直接提問。",
+      "skill": "輸入 / 並為問題選擇一個技能。",
+      "createProject": "點選「新增專案」開始。",
+      "instructions": "在這裡加入檔案並撰寫指示，你加入的集合和連接器也會被使用。",
+      "askProject": "在這裡提問，回答以本專案的檔案和指示為基礎。",
+      "upload": "用「新增」把檔案上傳到這個集合。",
+      "collection": "用「+」為一個主題建立集合。",
+      "askCollection": "輸入 @ 並選擇集合，回答只使用其中的檔案。",
+      "createAgent": "點選「新增代理程式」進行設定。",
+      "callAgent": "開啟一個代理程式並向它提問。",
+      "createProjectName": "為專案命名，並說明它的用途。",
+      "openProject": "開啟專案，加入檔案和指示。",
+      "createFirst": "從「新增專案」開始。",
+      "createAgentFirst": "請先用「新增代理程式」建立一個。",
+      "openProjectAsk": "開啟你的專案，在其中提問。",
+      "openCollection": "先開啟一個集合，再用「新增」上傳檔案。",
+      "createCollectionFirst": "先用「+」建立一個集合，再把檔案上傳到其中。",
+      "createSchedule": "點選「新增排程」來建立。",
+      "runSchedule": "點選「立即執行」來試試這個排程。",
+      "createScheduleFirst": "先用「新增排程」建立一個排程。"
+    },
+    "back": "返回",
+    "goals": {
+      "answers": "從您的工作中取得答案",
+      "projects": "在專案中工作",
+      "knowledge": "建立知識庫",
+      "agents": "建立代理程式",
+      "automate": "自動完成例行工作"
+    },
+    "completeHint": "你已經熟悉用法了。",
+    "open": "開啟：{{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} 已推出。您目前使用的是 {{current}}。",
     "whatsNew": "新功能",

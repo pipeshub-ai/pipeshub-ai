@@ -11931,6 +11931,111 @@
       }
     }
   },
+  "gettingStarted": {
+    "title": "快速上手",
+    "complete": "全部完成",
+    "progress": "已完成 {{done}} / {{total}}",
+    "hide": "隐藏快速上手",
+    "startTour": "开始引导",
+    "doneSuffix": "已完成",
+    "dismiss": "关闭提示",
+    "steps": {
+      "ask": {
+        "label": "提出第一个问题",
+        "description": "用日常语言询问您的工作。每个回答都会显示来源。"
+      },
+      "connector": {
+        "label": "添加第一个连接器",
+        "description": "连接团队使用的应用，让回答来自你们自己的工作。"
+      },
+      "askConnector": {
+        "label": "直接询问某个连接器",
+        "description": "用 @ 指定连接器，回答只读取该应用。"
+      },
+      "skill": {
+        "label": "使用第一个技能",
+        "description": "技能是保存下来的工作方式。用 / 添加。"
+      },
+      "createProject": {
+        "label": "创建项目",
+        "description": "为一项工作建立专属空间，聊天、文件和指令放在一起。"
+      },
+      "instructions": {
+        "label": "添加文件和指令",
+        "description": "项目中的每个对话都从这些指令开始，无需重复粘贴背景。"
+      },
+      "askProject": {
+        "label": "在项目内提问",
+        "description": "回答会优先使用项目的文件和指令。"
+      },
+      "upload": {
+        "label": "上传第一个文件",
+        "description": "添加应用之外的 PDF、演示文稿和笔记，让回答也能引用。"
+      },
+      "collection": {
+        "label": "创建第一个集合",
+        "description": "把同一主题的文件集中在一处并保持更新。"
+      },
+      "askCollection": {
+        "label": "在集合内提问",
+        "description": "把问题指向一个集合，回答只使用其中的文件。"
+      },
+      "createAgent": {
+        "label": "创建第一个智能体",
+        "description": "描述一项重复的任务，配置一个智能体来完成。"
+      },
+      "callAgent": {
+        "label": "向智能体提问",
+        "description": "在与智能体的对话中交给它一项任务。"
+      },
+      "approveAction": {
+        "label": "批准它的第一个操作",
+        "description": "它会先询问再行动，你能清楚看到它要做什么。"
+      },
+      "createSchedule": {
+        "label": "创建第一个计划任务",
+        "description": "选择一项任务，让它每天或在你选定的时间自动运行。"
+      },
+      "runSchedule": {
+        "label": "运行一次",
+        "description": "不用等到设定时间，现在就试一下你的计划任务。"
+      }
+    },
+    "guides": {
+      "ask": "询问任何与工作有关的问题。\n回答会显示所用来源。",
+      "connector": "选择团队使用的应用进行连接。",
+      "askConnector": "输入 @ 并选择一个连接器直接提问。",
+      "skill": "输入 / 并为问题选择一个技能。",
+      "createProject": "点击“新建项目”开始。",
+      "instructions": "在这里添加文件并填写指令，你添加的集合和连接器也会被使用。",
+      "askProject": "在这里提问，回答以本项目的文件和指令为基础。",
+      "upload": "用“新建”把文件上传到这个集合。",
+      "collection": "用“+”为一个主题创建集合。",
+      "askCollection": "输入 @ 并选择集合，回答只使用其中的文件。",
+      "createAgent": "点击“新建智能体”进行配置。",
+      "callAgent": "打开一个智能体并向它提问。",
+      "createProjectName": "为项目命名，并说明它的用途。",
+      "openProject": "打开一个项目，添加文件和指令。",
+      "createFirst": "从“新建项目”开始。",
+      "createAgentFirst": "请先用“新建智能体”创建一个。",
+      "openProjectAsk": "打开你的项目，在其中提问。",
+      "openCollection": "先打开一个集合，再用“新建”上传文件。",
+      "createCollectionFirst": "先用“+”创建一个集合，再向其中上传文件。",
+      "createSchedule": "点击“新建计划任务”来创建。",
+      "runSchedule": "点击“立即运行”来试一下这个计划任务。",
+      "createScheduleFirst": "先用“新建计划任务”创建一个计划任务。"
+    },
+    "back": "返回",
+    "goals": {
+      "answers": "从您的工作中获得答案",
+      "projects": "在项目中工作",
+      "knowledge": "搭建知识库",
+      "agents": "创建智能体",
+      "automate": "自动完成日常任务"
+    },
+    "completeHint": "你已经熟悉用法了。",
+    "open": "打开：{{step}}"
+  },
   "updateNotice": {
     "available": "PipesHub {{latest}} 已发布。您当前使用的是 {{current}}。",
     "whatsNew": "新功能",

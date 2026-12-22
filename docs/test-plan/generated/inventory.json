@@ -3,7 +3,7 @@
  "componentMap": "docs/test-plan/data/components.json",
  "harnessTestFiles": 2160,
  "claimedTestFiles": 4634,
- "claimedTests": 50781,
+ "claimedTests": 50782,
  "claimedFilesByLevel": {
   "cohesion": 64,
   "component": 41,
@@ -16682,7 +16682,7 @@
    "name": "Scheduler",
    "status": "built, Labs off by default",
    "files": 50,
-   "tests": 471,
+   "tests": 472,
    "filesByLevel": {
     "component": 2,
     "contract": 1,
@@ -16697,7 +16697,7 @@
     "e2e-browser": 1,
     "integration": 16,
     "integration-docker": 1,
-    "unit": 398
+    "unit": 399
    },
    "markers": {
     "docker": 1
@@ -16983,7 +16983,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
@@ -28946,14 +28946,14 @@
    "name": "Frontend workspace and admin surfaces",
    "status": "built",
    "files": 406,
-   "tests": 3044,
+   "tests": 3045,
    "filesByLevel": {
     "e2e-browser": 16,
     "unit": 390
    },
    "testsByLevel": {
     "e2e-browser": 56,
-    "unit": 2988
+    "unit": 2989
    },
    "markers": {},
    "unmatchedTestGlobs": [],
@@ -30832,7 +30832,7 @@
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-api.test.ts",
      "level": "unit",
      "markers": [],
-     "tests": 5
+     "tests": 6
     },
     {
      "path": "frontend/app/(main)/workspace/schedules/__tests__/schedules-page.test.tsx",
