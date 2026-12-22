@@ -41,8 +41,8 @@ from app.sources.client.box.box import (
 )
 from app.sources.client.http.read_only import (
     ReadOnlyGuard,
-    _ReadOnlyTransport,
     SourceWriteRefused,
+    _ReadOnlyTransport,
     reads_only,
 )
 from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter

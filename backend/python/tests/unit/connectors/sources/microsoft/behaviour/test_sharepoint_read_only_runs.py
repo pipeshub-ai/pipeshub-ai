@@ -20,12 +20,12 @@ from ms_graph_fakes import _StubAdapter
 from msgraph.generated.models.drive_item import DriveItem
 from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
     DRIVE_ID,
-    PAGES,
     OPS_DRIVE,
     OPS_ID,
+    PAGES,
     RECORD_GROUPS,
-    SITE_ID,
     RECORDS,
+    SITE_ID,
     api,
     connector,
     delta_pages,
