@@ -55,7 +55,8 @@ async def test_a_statement_in_use_is_planned_again_once_its_plan_is_old() -> Non
 
 
 @pytest.mark.asyncio
-async def test_the_grantee_lookup_keeps_its_plan_and_is_planned_again_off_the_request_path() -> None:
+async def test_the_grantee_lookup_keeps_its_plan_and_is_planned_again_off_the_request_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Neo4jProvider, "_KH_KEEP_PLANS", True)  # whatever NEO4J_KH_KEEP_PLANS was at import
     p, client = provider()
     await p._kh_v3_connector_grantees("u1", "c1", None)
     [first] = client.calls

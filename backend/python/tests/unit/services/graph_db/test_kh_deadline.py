@@ -154,6 +154,42 @@ async def test_a_statement_the_database_ends_at_its_limit_says_it_took_too_long(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second_deadline", [30, None], ids=["later-deadline", "no-deadline"])
+async def test_a_shared_lookup_ended_by_the_first_requests_deadline_still_answers_the_second(second_deadline: float | None) -> None:
+    client = FakeClient()
+    p = provider(client)
+
+    async def browse(seconds: float | None) -> list[str]:
+        with deadline_after(seconds):
+            return await p._kh_v3_shared(("grantees", "u1", "o1", "c1"), lambda: p._kh_v3_connector_grantees("u1", "c1", None))
+
+    first = asyncio.create_task(browse(0.05))
+    second = asyncio.create_task(browse(second_deadline))
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await first
+    assert busy.value.timed_out
+    assert len(client.calls) == 1  # one lookup for both, and its planning goes on
+    client.release.set()
+    assert await second == []
+
+
+@pytest.mark.asyncio
+async def test_a_shared_lookup_that_timed_out_without_a_deadline_is_not_asked_again() -> None:
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise KnowledgeHubListingBusy(timed_out=True)  # the statement's own limit on the server
+
+    results = await asyncio.gather(*(p._kh_v3_shared(("grantees", "u1"), compute) for _ in range(2)), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
 async def test_the_route_lists_under_the_knowledge_hub_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KNOWLEDGE_HUB_DEADLINE_SECONDS", "40")
     seen: list[float | None] = []
