@@ -16447,7 +16447,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
         self,
         org_id: str,
         connector_id: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        include_entities: bool = True,
     ) -> dict:
         """
         Get connector statistics for a specific connector or KB collection.
@@ -16456,6 +16458,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
             org_id (str): Organization ID
             connector_id (str): Connector ID (or KB app ID)
             transaction (Optional[str]): Optional transaction ID
+            include_entities (bool): False skips the stage state read per record; ``entitiesStatus`` is then all zero
 
         Returns:
             Dict: Statistics data with success status
@@ -16486,6 +16489,14 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
                 else "MATCH (:App {id: $connector_id})<-[:BELONGS_TO*1..10]-(:RecordGroup)"
                      "<-[:BELONGS_TO]-(r:Record)"
             )
+            # Named entities have no record field: their stage state on the record's revision, by id.
+            entities_match = (
+                f"OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)} "
+                "{id: r.virtualRecordId + ':' + r.contentRev + ':entities'})"
+                if include_entities
+                else ""
+            )
+            entities_status = "s.status" if include_entities else "null"
 
             query = f"""
             {linkage}
@@ -16494,11 +16505,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, IGraphDBProvider)
               AND coalesce(r.isDeleted, false) = false
               AND NOT coalesce(r.mimeType, '') IN $folder_mime_types
             WITH DISTINCT r
-            // Named entities have no record field: their stage state on the record's revision, by id.
-            OPTIONAL MATCH (s:{collection_to_label(CollectionNames.STAGE_STATES.value)}
-                {{id: r.virtualRecordId + ':' + r.contentRev + ':entities'}})
+            {entities_match}
             RETURN r.recordType AS recordType, r.indexingStatus AS indexingStatus,
-                   r.extractionStatus AS extractionStatus, s.status AS entitiesStatus, count(r) AS cnt
+                   r.extractionStatus AS extractionStatus, {entities_status} AS entitiesStatus, count(r) AS cnt
             """
 
             results = await self.client.execute_query(
