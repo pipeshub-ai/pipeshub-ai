@@ -157,6 +157,26 @@ def test_a_16_bit_grey_scan_keeps_its_greys(parser: ImageParser) -> None:
     assert _png_pixel(result.blocks[0].data["uri"]) == (128, 128, 128)
 
 
+@pytest.mark.parametrize(
+    ("mode", "brightest", "grey"),
+    # 12-bit scanner output in a 16-bit file (4095 is white, 2048 mid grey: 2048 * 255 / 4095); 10-bit; 8-bit values in
+    # a 32-bit frame.
+    [("I;16", 4095, 127), ("I;16", 1023, 127), ("I", 255, 128)],
+)
+def test_integer_greys_that_use_part_of_the_range_keep_their_scale(
+    parser: ImageParser, mode: str, brightest: int, grey: int,
+) -> None:
+    """A wide integer frame is scaled by the depth its values use, not a fixed 16-bit scale that turns them black."""
+    frame = Image.new(mode, (40, 30), brightest)  # the white page
+    frame.putpixel((0, 0), (brightest + 1) // 2)  # one mid-grey pixel of text
+    result = parser.parse_image(_encoded("TIFF", [frame]), "tiff")
+
+    uri = result.blocks[0].data["uri"]
+    with Image.open(io.BytesIO(base64.b64decode(uri.split(",", 1)[1]))) as image:
+        rgb = image.convert("RGB")
+        assert (rgb.getpixel((0, 0)), rgb.getpixel((20, 15))) == ((grey,) * 3, (255, 255, 255))
+
+
 def test_a_large_frame_is_shrunk_to_what_indexing_keeps(parser: ImageParser) -> None:
     result = parser.parse_image(_encoded("TIFF", [Image.new("L", (4000, 100), 0)]), "tiff")
 
