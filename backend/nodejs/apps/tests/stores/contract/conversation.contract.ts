@@ -1700,7 +1700,9 @@ export function describeConversationContract(fx: ConversationFixture): void {
     it('citationsAfter pages one org\'s citations in id order after a cursor', async () => {
       const org = fx.newId(), other = fx.newId();
       const ids = [fx.newId(), fx.newId(), fx.newId()].sort();
-      await repo.createCitations(ids.map((id) => ({ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) })));
+      // Written in reverse, so the page's order is its own and not the order the store kept them in.
+      for (const id of [...ids].reverse())
+        await repo.createCitations([{ id, content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(org) }]);
       await repo.createCitations([{ content: 'c', chunkIndex: 0, citationType: 't', metadata: legacyMeta(other) }]);
       const first = await repo.citationsAfter(org, { limit: 2 });
       expect(first.map((c) => c._id)).to.deep.equal(ids.slice(0, 2));
