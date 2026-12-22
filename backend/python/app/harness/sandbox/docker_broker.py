@@ -2672,6 +2672,23 @@ def _is_removal_running(exc: Exception) -> bool:
     return _is_conflict(exc) and "already in progress" in str(exc)
 
 
+def docker_unreachable(exc: BaseException) -> bool:
+    """Whether ``exc`` is the Docker endpoint not answering (refused, unresolved, dropped or timed out), itself or as
+    the explicit cause: docker-py wraps it in a ``DockerException`` when the client is first built. An answer from the
+    daemon, a TLS failure and a bug of ours are not. ``error_class.retry_later`` is not used here: importing it loads
+    the HTTP client stack the broker process stays free of (R25OPS-FU-1)."""
+    import requests
+
+    link: BaseException | None = exc
+    while link is not None:
+        if isinstance(link, requests.exceptions.SSLError):
+            return False
+        if isinstance(link, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)):
+            return True
+        link = link.__cause__
+    return False
+
+
 async def _both[A, B](first: Awaitable[A], second: Awaitable[B]) -> tuple[A, B]:
     """Both at once; neither is left running when the other fails, so a cleanup after finds whatever both made."""
     results = await asyncio.gather(first, second, return_exceptions=True)
@@ -2703,6 +2720,7 @@ __all__ = [
     "DockerProcess",
     "DockerSandboxBroker",
     "DockerSandboxHandle",
+    "docker_unreachable",
     "host_pids_limit",
     "probe",
 ]
