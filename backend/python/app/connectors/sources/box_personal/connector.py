@@ -494,9 +494,6 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
                     raise RuntimeError(f"Box did not answer who is signed in (HTTP {me.status})")
                 if str(_as_dict(me.data).get("id") or "") != self._run_user:
                     self.logger.warning("box_personal.account.changed_during_run")
-                    # A run that never finished saved no position to name this account by, so its drive is owed here.
-                    owed = set(await self._stored_list(OWED_GROUPS_KEY, "groups"))
-                    await self.sync_point.update_sync_point(OWED_GROUPS_KEY, {"groups": sorted(owed | {self._run_user})})
                     self._note(ACCOUNT_CHANGED)
                     raise AccountChangedError(ACCOUNT_CHANGED)
                 self._confirmed_token = token
@@ -543,11 +540,16 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         user = await self._signed_in_user()
         self._run_user = self.box_user_id
         await self._grant_creator(user)
+        position = await self._stored_position()
+        if position is None:
+            # Until this run saves a position nothing else names the account by, were it to stop here and the user to
+            # sign in as another: its drive is owed. A run that finishes strikes out the account it is signed in as.
+            owed_groups = set(await self._stored_list(OWED_GROUPS_KEY, "groups"))
+            await self.sync_point.update_sync_point(OWED_GROUPS_KEY, {"groups": sorted(owed_groups | {str(self.box_user_id)})})
         await self._write_drive(user)
 
         await self._load_last_walk()
         self._scope = await self._located(self._scope)
-        position = await self._stored_position()
         self._pending = await self._stored_pending()
         self._pending_saved = dict(self._pending)
         due = position is not None and self._walk_due()
@@ -1391,7 +1393,8 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
     async def reindex_records(self, records: list[Record]) -> None:
         """Read each record again. A file changed or moved at Box is written anew and indexed, whatever the indexing
         switches say: this is the user asking for it. One the sync filters now leave out, or Box no longer shows this
-        user, is removed; the rest are queued for indexing as they are."""
+        user, is removed; the rest are queued for indexing as they are. One filed under the Box account signed in
+        before is left to the next sync."""
         if not records:
             return
         if self.data_source is None:
@@ -1423,6 +1426,10 @@ class BoxPersonalConnector(FolderIdScoped, BaseConnector):
         self._scope = await self._located(self._scope)
         unchanged: list[Record] = []
         for record in records:
+            if record.external_record_group_id and record.external_record_group_id != self.box_user_id:
+                # That this account does not see it says nothing about the other: only a walk settles what it left.
+                self.logger.warning("box_personal.reindex.earlier_account", extra={"record_id": record.id})
+                continue
             response = await self._read_item(record.external_record_id, _kind(record))
             if not response.success:
                 if _is_final_answer(response):

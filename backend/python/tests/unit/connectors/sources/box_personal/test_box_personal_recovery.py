@@ -4,6 +4,7 @@ account removes the earlier account's records, and a 401 is matched against the 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.box_personal.connector import (
+    OWED_GROUPS_KEY,
     PENDING_KEY,
     POSITION_KEY,
     AccountChangedError,
@@ -300,6 +302,40 @@ async def test_signing_in_as_another_box_account_removes_the_earlier_accounts_re
     assert {r.external_record_group_id for r in world.store.records.values()} == {"u-2"}
     assert world.store.groups_deleted == [USER_ID]
     assert world.points.points[POSITION_KEY]["user_id"] == "u-2"
+
+
+async def test_a_first_sync_cut_off_leaves_no_drive_once_another_account_syncs(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It wrote the drive, and stopped before a record or a position could name the account."""
+    _account(world)
+    monkeypatch.setattr(world.box, "events_get_events", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await world.sync()
+    assert [g.external_group_id for g in world.store.groups] == [USER_ID]
+    assert world.store.records == {}
+    _another_account(world)
+
+    await world.sync()
+
+    assert world.store.groups_deleted == [USER_ID]
+    assert world.points.points[OWED_GROUPS_KEY] == {"groups": []}
+
+
+async def test_a_reindex_leaves_the_earlier_accounts_records_to_the_next_sync(world: World) -> None:
+    """Signed in as another Box account, before its first sync: what that account does not see is not gone."""
+    _account(world)
+    await world.sync()
+    before = dict(world.store.records)
+    _another_account(world)
+    world.connector.box_user_id = None  # as a new process builds it
+    world.box.calls.clear()
+
+    await world.connector.reindex_records([before["f1"]])
+
+    assert world.store.records == before
+    assert world.store.reindexed == []
+    assert world.box.called("files_get_file_by_id") == []
 
 
 # ---- 401s are matched against the token the client sent ----
