@@ -171,7 +171,7 @@ async def test_a_ten_minute_parse_is_answered_not_failed_and_is_asked_for_once(w
     for _ in range(3):  # the turn's reads, with other work between them
         output, took = await _read(context, rid)
         answer = _answer(output)
-        assert answer["status"] == "content_being_prepared"
+        assert answer["status"] == "index_not_ready"
         assert took == pytest.approx(WAIT, abs=3)  # one read never holds the turn longer than its budget
         waited.append(answer["records"][0]["waitedSeconds"])
         message = answer["message"]
@@ -247,7 +247,7 @@ async def test_more_records_than_one_call_may_prepare_are_answered_not_failed(wo
 
     answer = _answer((await _read(_context(world), *DOC_IDS[:4]))[0])
 
-    assert answer["status"] == "content_being_prepared" and len(answer["records"]) == 4
+    assert answer["status"] == "index_not_ready" and len(answer["records"]) == 4
     assert len(world.asked) == parse_now_module.max_per_call() == 3
     assert "read it again by its ID in a call of its own" in answer["message"]
 

@@ -56,7 +56,7 @@ async def test_a_text_read_is_placed_as_before() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["content_being_prepared", "index_not_ready"])
+@pytest.mark.parametrize("status", ["index_not_ready"])
 async def test_a_record_not_ready_to_read_leaves_the_hint_not_a_read(status: str) -> None:
     """Its typed answer names the record, not its text: placed as a read, the model would think the file was read."""
     _, goal = await _read(json.dumps({"status": status, "records": [{"recordId": "rec-a"}], "message": "m"}))
