@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.utils.llm import pick_vision_model_config
+from app.utils.llm import any_model_reads_images, pick_vision_model_config
 
 TEXT = {"provider": "openAI", "modelKey": "t", "isDefault": True, "configuration": {"model": "text-only"}}
 VISION = {"provider": "anthropic", "modelKey": "v", "isMultimodal": True, "configuration": {"model": "vision"}}
@@ -32,6 +32,23 @@ class TestPick:
 
     def test_first_multimodal_when_default_cannot(self) -> None:
         assert pick_vision_model_config([TEXT, NESTED, VISION]) is NESTED
+
+
+class TestAnyModelReadsImages:
+    """The check the settings notice mirrors: the indexing model from any bucket, the fallback from ``llm`` only."""
+
+    LEGACY = {**VISION, "modelKey": "m"}
+
+    def test_a_vision_model_in_an_older_bucket_counts_only_as_the_indexing_model(self) -> None:
+        settings: dict[str, Any] = {"llm": [TEXT], "multiModal": [self.LEGACY]}
+        assert any_model_reads_images(settings) is False
+        settings["modelRoles"] = {"indexing": {"modelType": "multiModal", "modelKey": "m"}}
+        assert any_model_reads_images(settings) is True
+
+    def test_the_llm_fallback_and_no_settings(self) -> None:
+        assert any_model_reads_images({"llm": [TEXT, NESTED]}) is True
+        assert any_model_reads_images({"llm": [TEXT], "modelRoles": {"indexing": {"modelType": "llm", "modelKey": "gone"}}}) is False
+        assert any_model_reads_images(None) is False
 
 
 def _config_service(llms: list[dict[str, Any]]) -> MagicMock:

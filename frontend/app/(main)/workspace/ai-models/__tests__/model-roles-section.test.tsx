@@ -125,15 +125,21 @@ describe('ModelRolesSection cache', () => {
 });
 
 describe('which model reads images', () => {
-  const text = { modelKey: 't', provider: 'openAI', isDefault: true, configuration: {} } as ConfiguredModel;
-  const vision = { modelKey: 'v', provider: 'anthropic', isDefault: false, isMultimodal: true, configuration: {} } as ConfiguredModel;
-  const nested = { modelKey: 'n', provider: 'gemini', isDefault: false, configuration: { isMultimodal: true } } as ConfiguredModel;
+  const text = { modelKey: 't', modelType: 'llm', provider: 'openAI', isDefault: true, configuration: {} } as ConfiguredModel;
+  const vision = { modelKey: 'v', modelType: 'llm', provider: 'anthropic', isDefault: false, isMultimodal: true, configuration: {} } as ConfiguredModel;
+  const nested = { modelKey: 'n', modelType: 'llm', provider: 'gemini', isDefault: false, configuration: { isMultimodal: true } } as ConfiguredModel;
+  const legacy = { ...vision, modelKey: 'm', modelType: 'multiModal' } as ConfiguredModel;
 
   it('follows the indexing service: indexing model, then default, then the first that reads images', () => {
     expect(imageReadingModel([text, vision], 'v')).toBe(vision);
     expect(imageReadingModel([text, nested, vision], 't')).toBe(nested);
     expect(imageReadingModel([text, { ...vision, isDefault: true }], undefined)?.modelKey).toBe('v');
     expect(imageReadingModel([text], 't')).toBeUndefined();
+  });
+
+  it('counts a model in an older bucket only when it is the indexing model, as the indexing service does', () => {
+    expect(imageReadingModel([text, legacy], 't')).toBeUndefined();
+    expect(imageReadingModel([text, legacy], 'm')).toBe(legacy);
   });
 
   describe('notice', () => {

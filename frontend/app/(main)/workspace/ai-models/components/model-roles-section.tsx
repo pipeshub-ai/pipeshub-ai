@@ -17,8 +17,9 @@ import { MODEL_ROLE_NAMES } from '../types';
 const EMPTY_ROLES: Record<string, ModelRoleAssignment> = {};
 
 /**
- * The model that reads images (scanned pages, image files, text inside pictures), by the indexing service's rule:
- * the indexing model when it reads images, else the default model when it does, else the first one that does.
+ * The model that reads images (scanned pages, image files, text inside pictures), by the indexing service's rule
+ * (`any_model_reads_images` in `app/utils/llm.py`): the indexing model when it reads images, else the default `llm`
+ * model when it does, else the first `llm` model that does. Models in the older buckets count only as the indexing model.
  */
 export function imageReadingModel(
   models: ConfiguredModel[],
@@ -27,7 +28,7 @@ export function imageReadingModel(
   const readsImages = (m: ConfiguredModel) => Boolean(m.isMultimodal || m.configuration?.isMultimodal);
   const indexing = models.find((m) => m.modelKey === indexingModelKey);
   if (indexing && readsImages(indexing)) return indexing;
-  const vision = models.filter(readsImages);
+  const vision = models.filter((m) => m.modelType === 'llm' && readsImages(m));
   return vision.find((m) => m.isDefault) ?? vision[0];
 }
 

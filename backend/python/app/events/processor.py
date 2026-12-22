@@ -163,11 +163,11 @@ from app.utils.libreoffice_convert import (
     convert_with_libreoffice,
 )
 from app.utils.llm import (
+    any_model_reads_images,
     get_embedding_model_config,
     get_llm,
     get_llm_for_role,
     load_ai_models,
-    pick_vision_model_config,
 )
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
@@ -398,7 +398,7 @@ class Processor:
             raise AISettingsUnavailableError(
                 "Could not read the workspace's AI settings", record_id=record_id,
             ) from e
-        return pick_vision_model_config(ai_models.get("llm")) is not None
+        return any_model_reads_images(ai_models)
 
     async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
         """Process image content, yielding phase completion events.

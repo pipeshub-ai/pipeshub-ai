@@ -374,6 +374,18 @@ async def _instantiate_llm_from_configs(
     raise ValueError("No LLM found")
 
 
+def _role_config(ai_models: dict | None, role: str) -> tuple[str, dict[str, Any]] | None:
+    """The ``(modelType, config)`` the ``modelRoles`` entry for *role* names, or None when unassigned or not found."""
+    assignment = ((ai_models or {}).get("modelRoles") or {}).get(role)
+    if not assignment:
+        return None
+    model_type: str = assignment.get("modelType", "")
+    model_key: str = assignment.get("modelKey", "")
+    bucket: list = (ai_models or {}).get(model_type, []) or []
+    matched = next((cfg for cfg in bucket if cfg.get("modelKey") == model_key), None)
+    return (model_type, matched) if matched else None
+
+
 async def _try_resolve_role_llm(
     config_service: ConfigurationService,
     ai_models: dict | None,
@@ -383,19 +395,10 @@ async def _try_resolve_role_llm(
     sdk_retries: int | None = None,
 ) -> tuple[BaseChatModel, dict[str, Any]] | None:
     """Resolve modelRoles assignment to an instantiated LLM, or None."""
-    model_roles: dict = (ai_models or {}).get("modelRoles") or {}
-    assignment = model_roles.get(role)
-    if not assignment:
+    resolved = _role_config(ai_models, role)
+    if not resolved:
         return None
-
-    model_type: str = assignment.get("modelType", "")
-    model_key: str = assignment.get("modelKey", "")
-    bucket: list = (ai_models or {}).get(model_type, []) or []
-    matched = next(
-        (cfg for cfg in bucket if cfg.get("modelKey") == model_key), None
-    )
-    if not matched:
-        return None
+    model_type, matched = resolved
 
     await require_placement(config_service, matched["provider"], matched, model_type=model_type or "llm")
     llm = await asyncio.to_thread(
@@ -468,6 +471,16 @@ def pick_vision_model_config(llm_configs: object) -> dict[str, Any] | None:
     configs = [c for c in llm_configs if isinstance(c, dict)] if isinstance(llm_configs, list) else []
     vision = [c for c in configs if is_multimodal_llm(c)]
     return next((c for c in vision if c.get("isDefault")), vision[0] if vision else None)
+
+
+def any_model_reads_images(ai_models: dict | None) -> bool:
+    """Whether a model ``get_vision_llm`` would return reads images: the indexing role's model (from any bucket its
+    assignment names), else ``pick_vision_model_config`` over the ``llm`` models. The AI Models settings notice
+    (``imageReadingModel`` in ``model-roles-section.tsx``) counts the same models."""
+    role = _role_config(ai_models, "indexing")
+    if role and is_multimodal_llm(role[1]):
+        return True
+    return pick_vision_model_config((ai_models or {}).get("llm")) is not None
 
 
 async def get_vision_llm(
