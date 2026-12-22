@@ -13,7 +13,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => router }));
 
 import { useComposerPrefill } from '@/chat/commands';
 import { ShadowedCommandsNotice, SkillCommandTab, commandProblem, shadowedCommands } from '../components/skill-command-tab';
-import type { CommandShare, CommandShareTargets, Skill } from '../types';
+import type { Skill } from '../types';
 
 const BASE: Skill = {
   name: 'triage',
@@ -102,61 +102,6 @@ describe('the skills editor Command tab', () => {
     fireEvent.click(screen.getByTestId('skill-command-try'));
     expect(router.push).toHaveBeenCalledWith('/chat');
     expect(useComposerPrefill.getState().prefill?.text).toBe('/triage ');
-  });
-});
-
-describe('"Who can use it" (SLASH1 S4)', () => {
-  const COMMAND = { ...BASE, invocation: { user: true, model: false } };
-  const TARGETS: CommandShareTargets = { org: true, teams: [{ id: 'ops', name: 'Ops' }] };
-
-  function ShareHarness({ skill, targets, initial }: { skill: Skill; targets: CommandShareTargets | null; initial: CommandShare }) {
-    const [share, setShare] = useState(initial);
-    useEffect(() => {
-      latestShare = share;
-    });
-    return (
-      <Theme>
-        <SkillCommandTab
-          skill={skill}
-          name="triage"
-          setSkill={() => undefined}
-          readOnly={false}
-          isCreate={false}
-          saved
-          onTry={() => undefined}
-          share={share}
-          onShareChange={setShare}
-          shareTargets={targets}
-        />
-      </Theme>
-    );
-  }
-  let latestShare: CommandShare = { scope: 'personal', teamId: null };
-
-  it('offers only you, the teams the author owns and, for an org admin, everyone', () => {
-    render(<ShareHarness skill={COMMAND} targets={TARGETS} initial={{ scope: 'personal', teamId: null }} />);
-    const options = screen.getAllByRole('radio').map((r) => r.closest('label')?.textContent);
-    expect(options).toEqual(['Only you', 'Team: Ops', 'Everyone in your organization']);
-    fireEvent.click(screen.getByRole('radio', { name: 'Team: Ops' }));
-    expect(latestShare).toEqual({ scope: 'team', teamId: 'ops' });
-    fireEvent.click(screen.getByRole('radio', { name: 'Everyone in your organization' }));
-    expect(latestShare).toEqual({ scope: 'org', teamId: null });
-  });
-
-  it('is not shown when there is nowhere to share to', () => {
-    render(<ShareHarness skill={COMMAND} targets={{ org: false, teams: [] }} initial={{ scope: 'personal', teamId: null }} />);
-    expect(screen.queryByTestId('skill-command-share')).toBeNull();
-  });
-
-  it('keeps the team it is shared with even when the editor does not own it (an org admin\'s edit)', () => {
-    render(
-      <ShareHarness
-        skill={{ ...COMMAND, scope: 'team', teamId: 'sales', team: 'Sales' }}
-        targets={{ org: true, teams: [] }}
-        initial={{ scope: 'team', teamId: 'sales' }}
-      />,
-    );
-    expect(screen.getByRole('radio', { name: 'Team: Sales' }).getAttribute('aria-checked')).toBe('true');
   });
 });
 

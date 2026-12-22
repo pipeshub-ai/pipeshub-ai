@@ -25,6 +25,7 @@ flowchart LR
 | `helpers/logger-isolation-global.ts` | Root hook: fails the run when a test left a level method assigned on the shared `Logger` instance |
 | `helpers/telemetry-env-global.ts`, `keep-worker-coverage.ts` | Telemetry on for the suite; lets a c8 worker finish writing coverage before it exits |
 | `helpers/conversation-write-guard-global.ts` | Loaded by `.mocharc.yaml`, `test:itest` and the MongoDB store job: fails a test run in which a module other than `ConversationRepository` or a listed writer (`libs/repositories/support/conversation-stores.ts`) writes a conversation collection |
+| `helpers/conversation-change-rows-global.ts` | Loaded by `.mocharc.yaml`: with no database connected, the change rows conversation writes append (`OutboxEvent.insertMany`) go to `unitChangeRows` instead of waiting for a connection |
 | `helpers/log-capture.ts` | `captureLogRecords`, `newRequestId`, `inRequestContext`, `recordsOf` |
 | `helpers/mock-logger.ts` | `createMockLogger`, `assertNotLogged`, `assertSnakeCaseLogKeys`, `createSnakeCaseLogKeyGuard` |
 | `helpers/env-guard.ts` | `envGuard()`: snapshot and restore `process.env` |
@@ -48,7 +49,7 @@ flowchart LR
 
 **Keep `afterEach(() => sinon.restore())` inside a `describe`.** At file top level Mocha makes it a root hook, which in a serial run also undoes stubs other files made once in `before()`. The parallel run hides this; the redis-cluster job in `unit-test.yml` runs the whole suite with `--no-parallel` and `root-hooks.guard.test.ts` fails there.
 
-**Conversations are written only through `ConversationRepository`.** `libs/repositories/conversation-write-seam.test.ts` finds, with the TypeScript type checker, every module that reaches a conversation model, collection or table, and fails on one that is not the repository's or listed in `libs/repositories/support/conversation-stores.ts` (writers and readers, each with why; the lists only shrink). `helpers/conversation-write-guard-global.ts` checks the same at run time for every MongoDB write in a test run. Test code may write conversations directly to set up a case.
+**Conversations are written only through `ConversationRepository`.** `libs/repositories/conversation-write-seam.test.ts` finds, with the TypeScript type checker, every module that reaches a conversation model, collection or table, and fails on one that is not the repository's or listed in `libs/repositories/support/conversation-stores.ts` (writers and readers, each with why; the lists only shrink). `helpers/conversation-write-guard-global.ts` checks the same at run time for every MongoDB write in a test run. Test code may write conversations directly to set up a case. The same test holds every write to its change row: each function of the repository that writes is listed in `SEAM_WRITE_DUTIES` as writing its change rows (it must still call one), having a caller write them, or needing none (with why), and a module outside the repository writes message rows only when its entry says so and why (`writesMessageRows`, `changeRows`). A build's own pieces of the repository are part of the seam too: `support/edition-conversation-seam.ts` (a seam file, empty here) names their directories, the duty of each of their writing functions and the places they start a conversation, and the same checks hold them (a change row on PostgreSQL is `appendPgChanges`, on MongoDB `appendChanges`). That the rows are written, and roll back with their write, is the shared contract `stores/contract/conversation-changes.contract.ts`.
 
 **Import project modules at the top of the file, not inside a test.** The first load of a container or the harness composition compiles hundreds of files under ts-node; inside an `it` those seconds count against the test's limit, and it times out on a slow runner. If an import must wait for setup, do it in a `before()` with its own limit.
 
@@ -115,6 +116,7 @@ npx cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --no-config --extension t
   --require ./tests/helpers/session-family-hooks.ts --require ./tests/helpers/telemetry-env-global.ts \
   --require ./tests/helpers/harness-switch-env-global.ts --require ./tests/helpers/logger-isolation-global.ts \
   --require ./tests/helpers/stray-async-errors-global.ts --require ./tests/helpers/conversation-write-guard-global.ts \
+  --require ./tests/helpers/conversation-change-rows-global.ts \
   tests/helpers/mock-logger.test.ts
 ```
 

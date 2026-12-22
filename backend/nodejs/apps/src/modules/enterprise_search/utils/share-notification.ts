@@ -2,6 +2,10 @@ import { Logger } from '../../../libs/services/logger.service';
 import { getNotificationRepository } from '../../../libs/repositories/notification';
 import { getUserRepository } from '../../../libs/repositories/user';
 import { NotificationContainer } from '../../notification/container/notification.container';
+import {
+  SHARED_CHAT_EMAIL,
+  notifyAccess,
+} from '../../notification/registry/access-events';
 
 const logger = Logger.getInstance({ service: 'Chat Share Notifications' });
 
@@ -60,6 +64,11 @@ export const notifyChatShared = async ({
 }): Promise<void> => {
   const targets = [...new Set(recipientIds)].filter((id) => id !== ownerId);
   if (targets.length === 0) return;
+  notifyAccess(SHARED_CHAT_EMAIL, orgId, targets, ownerId, {
+    subjectId: conversationId,
+    name: chatTitle?.trim(),
+    link: sharedChatLink(conversationId, agentKey, orgId),
+  });
 
   try {
     const owner = await getUserRepository().getAny(orgId, ownerId);

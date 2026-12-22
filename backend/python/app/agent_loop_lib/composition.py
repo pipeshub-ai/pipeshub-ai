@@ -142,8 +142,10 @@ class AppLogLines:
             logger.log(level, event, extra=event_fields(event, fields), stacklevel=3)
 
     def log_failure(self, logger: logging.Logger, event: str, exc: BaseException, /, **fields: Any) -> None:
-        from app.utils.error_class import log_failure
+        from app.utils.error_class import log_failure, model_key_level
 
+        if event == "llm_call.failed" and fields.get("level") is None:
+            fields["level"] = model_key_level(fields.get("error_class"))  # a refused key alerts once an hour per org
         # The kernel's caller is the line's `[file:line]`: past this method and `harness_core.log_lines`.
         log_failure(logger, event, exc, stacklevel=3, **fields)
 

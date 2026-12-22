@@ -40,10 +40,11 @@ class TestIsSkillsEnabled:
         svc = _config_service({"featureFlags": {"enable_skills": False}})
         assert await is_skills_enabled(svc) is False
 
-    async def test_a_read_failure_falls_back_to_the_default_true(self) -> None:
+    async def test_a_read_failure_answers_the_safe_value_not_the_default(self) -> None:
+        """A store that cannot be read must not switch Skills back on over an admin's opt-out."""
         svc = AsyncMock()
         svc.get_config = AsyncMock(side_effect=RuntimeError("kv store unavailable"))
-        assert await is_skills_enabled(svc) is True
+        assert await is_skills_enabled(svc) is False
 
     async def test_reads_are_live_uncached(self) -> None:
         """Flipping the flag in Labs must take effect on the very next

@@ -921,11 +921,14 @@ async def test_an_unfinished_stage_that_no_longer_applies_ends_skipped_and_is_no
     h.complete("embed")
     for stage in ("classify", "entities"):
         job = StageJob.for_view(_view(), stage=stage, stage_version=1, priority=Priority.BULK, trigger="t", force=False)
-        h.states.put(StageState.from_job(job, status, h.clock()))
+        kept = {"paused_output": "{}", "paused_fingerprint": "fp"}
+        h.states.put(StageState.from_job(job, status, h.clock()).model_copy(update=kept))
 
     dispatched = await ingress.redrive_unchanged(VRID, REV, {"extractionStatus": "COMPLETED"})
 
     assert h.status("classify") is ProgressStatus.SKIPPED
+    skipped = h.states.states[stage_state_key(VRID, REV, "classify")]
+    assert (skipped.paused_output, skipped.paused_fingerprint) == (None, None), "a skip drops what a pause kept"
     assert dispatched == [f"{stage_state_key(VRID, REV, 'entities')}@1"]
     assert [t for t, *_ in h.producer.sent] == ["pipeline.entities"]
     assert h.headlines.writes and h.headlines.writes[-1][2] is ProgressStatus.SKIPPED

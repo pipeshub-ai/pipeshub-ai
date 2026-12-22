@@ -33,11 +33,14 @@ import {
 } from './types';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
 import type { ProjectSummary } from './project-types';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
+import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
 import { chatExtension } from '@/config';
 import { useCompareStore } from './compare/compare-store';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -216,6 +219,8 @@ export interface ChatPreviewFile {
   jumpSeq?: number;
   /** Hold on the cached content behind `url`/`blob`; released when the preview is replaced or closed. */
   lease?: { release(): void };
+  /** A large PDF read by byte ranges (`url` is empty); `lease` destroys it. */
+  rangeSource?: RecordRangeSource;
   /**
    * External URL for the record (e.g. Jira ticket, Confluence page).
    * Used by UnknownPreview to open the source in a new browser tab.
@@ -560,6 +565,8 @@ interface ChatState {
     instanceId?: string;
     iconPath?: string;
   }>;
+  /** The agent's MCP servers this chat leaves out, for the MCP tab to explain. */
+  agentChatUnusableMcpServers: AgentChatUnusableMcpServer[];
   /** Default knowledge scope derived from the agent graph (used to reset UI). */
   agentKnowledgeDefaults: ChatKnowledgeFilters;
   /**
@@ -838,6 +845,8 @@ interface ChatState {
       instanceId?: string;
       iconPath?: string;
     }>;
+    /** The attached MCP servers the chat leaves out, with why. */
+    unusableMcpServers?: AgentChatUnusableMcpServer[];
     connectors: ScopedConnectorRow[];
     kbIds: string[];
     knowledgeCollectionRows: ScopedCollectionRow[];
@@ -1123,6 +1132,7 @@ const initialState = {
     instanceId?: string;
     iconPath?: string;
   }>,
+  agentChatUnusableMcpServers: [] as AgentChatUnusableMcpServer[],
   agentKnowledgeDefaults: { apps: [], kb: [] } as ChatKnowledgeFilters,
   agentKnowledgeScope: null as ChatKnowledgeFilters | null,
   agentContextDisplayName: null as string | null,
@@ -1230,6 +1240,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             id !== slotId &&
             id !== state.activeSlotId &&
             !compared.has(id) &&
+            // Its question waits on the setup card.
+            id !== useSetupRequiredStore.getState().held?.slotId &&
             !chatExtension.slot.isOnScreen(newSlots[id], state.activeSlotId),
         );
         if (pool.length === 0) return false;
@@ -1604,6 +1616,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentToolCatalogFullNames: payload.toolCatalogFullNames,
             agentChatToolGroups: payload.toolGroups,
             agentChatMcpGroups: payload.mcpGroups,
+            agentChatUnusableMcpServers: payload.unusableMcpServers ?? [],
             agentChatConnectors: payload.connectors,
             agentChatKbIds: payload.kbIds,
             agentKnowledgeCollectionRows: payload.knowledgeCollectionRows,
@@ -1638,6 +1651,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentToolCatalogFullNames: [],
             agentChatToolGroups: [],
             agentChatMcpGroups: [],
+            agentChatUnusableMcpServers: [],
             agentChatConnectors: [],
             agentChatKbIds: [],
             agentKnowledgeCollectionRows: [],
