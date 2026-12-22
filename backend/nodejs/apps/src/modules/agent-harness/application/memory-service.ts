@@ -1341,15 +1341,18 @@ export class MemoryService {
     owns: (entry: MemoryEntry) => boolean,
     statuses?: readonly MemoryStatus[],
   ): Promise<MemoryEntry | null> {
+    // Each attempt buries the content it read; an edit in between means a later one buries other words.
+    const buried: MemoryEntry[] = [];
     for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
       const entry = await this.store.get(orgId, memoryId);
       if (entry === null) return null;
       if (!owns(entry)) throw memoryNotFound();
       if (statuses?.includes(entry.status) === false) {
-        if (attempt > 0) await this.withdrawBury(entry);
+        await this.withdrawBuried(buried);
         throw memoryNotReviewable();
       }
       await this.bury(entry);
+      buried.push(entry);
       const { content } = entry;
       if (await this.store.delete(orgId, memoryId, { content, statuses })) {
         await this.bury(entry);
@@ -1360,16 +1363,26 @@ export class MemoryService {
     const last =
       statuses === undefined ? null : await this.store.get(orgId, memoryId);
     if (last !== null && statuses?.includes(last.status) === false) {
-      await this.withdrawBury(last);
+      await this.withdrawBuried(buried);
     }
     throw memoryNotReviewable();
   }
 
-  /** Takes back this memory's mark from a delete that lost to its acceptance; other deletes of the fact stay buried. */
-  private async withdrawBury(entry: MemoryEntry): Promise<void> {
-    const tombstoneId = tombstoneIdOf(entry);
-    if (tombstoneId === null) return;
-    await this.store.withdrawBury(entry.orgId, tombstoneId, entry.memoryId);
+  /**
+   * Takes back the marks a delete that lost to an acceptance left, for every content it buried; other deletes of the
+   * fact stay buried. Deleted meanwhile after all (a delete sharing this memory's mark), it is buried again.
+   */
+  private async withdrawBuried(buried: readonly MemoryEntry[]): Promise<void> {
+    const [first] = buried;
+    if (first === undefined) return;
+    for (const entry of buried) {
+      const tombstoneId = tombstoneIdOf(entry);
+      if (tombstoneId === null) continue;
+      await this.store.withdrawBury(entry.orgId, tombstoneId, entry.memoryId);
+    }
+    if ((await this.store.get(first.orgId, first.memoryId)) === null) {
+      for (const entry of buried) await this.bury(entry);
+    }
   }
 
   /** Lifts the tombstone of a memory that is kept; deleted meanwhile, it is buried again. */

@@ -181,7 +181,9 @@ The worker's `NodeMemorySource.forget` calls it with the interaction id and dige
   delete is also conditional on the content it read (`MemoryStore.delete(…, {content})`), for every delete path.
 - **A rejection that loses to an acceptance takes back only its own mark** (#8284). It lifted the whole tombstone, so
   a delete of the same fact from another memory, even one made after the acceptance, came back unburied.
-  `MemoryStore.withdrawBury` removes only that memory from `memoryIds` and lifts the tombstone once it names none.
+  `MemoryStore.withdrawBury` removes only that memory from `memoryIds` and lifts the tombstone once it names none. It
+  takes back the mark of every content an attempt buried (an edit between attempts changes the words), and a memory
+  deleted meanwhile is buried again.
 - **Corrections on a standalone MongoDB** (#8284). Accepting a correction retires the memory it replaces in the same
   transaction. A supported install may run MongoDB standalone (`REPLICA_SET_AVAILABLE=false`: an external standalone
   server on Compose, `mongodb.architecture=standalone` on Helm), and the memory routes do not check for a replica set,
