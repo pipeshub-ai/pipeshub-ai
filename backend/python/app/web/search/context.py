@@ -46,4 +46,4 @@ class ContextSearch(KeyedProvider):
     def _result(self, item: dict[str, Any]) -> WebResult:
         highlights = item.get("highlights")
         joined = " ".join(text(h) for h in highlights if text(h)) if isinstance(highlights, list) else ""
-        return web_result(self.id, item.get("url"), item.get("title"), joined or text(item.get("description")))
+        return web_result(self.id, item.get("url"), item.get("title"), joined or text(item.get("description")), item.get("published_at"))

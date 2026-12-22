@@ -5897,10 +5897,10 @@
       },
       "context": {
         "apiKeyLabel": "API-Schlüssel",
-        "apiKeyPlaceholder": "Gib deinen Context.dev-API-Schlüssel ein",
-        "apiKeyHelper": "Deinen API-Schlüssel findest du unter {{url}}",
-        "fallbackNotice": "Wenn du Context.dev speicherst, kann es bei aktivierter Websuche Suchanfragen als Ersatzanbieter erhalten.",
-        "configuredFallback": "Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Lege es als Standard fest, um es zuerst abzufragen."
+        "apiKeyPlaceholder": "Geben Sie Ihren Context.dev-API-Schlüssel ein",
+        "apiKeyHelper": "Ihren API-Schlüssel finden Sie unter {{url}}",
+        "fallbackNotice": "Wenn Sie Context.dev speichern, kann es bei aktivierter Websuche Suchanfragen als Ersatzanbieter erhalten.",
+        "configuredFallback": "Context.dev ist eingerichtet und kann Suchanfragen als Ersatzanbieter erhalten. Legen Sie es als Standard fest, um es zuerst abzufragen."
       }
     },
     "profile": {

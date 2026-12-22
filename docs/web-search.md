@@ -64,8 +64,10 @@ When every source fails, the reported `error_type` is the last one's, and `attem
 - Context.dev requests query-relevant Highlights and uses the description when none are returned.
   Saving its configuration also permits fallback searches when web search is enabled.
   Deploy support to all Python search runtimes and update Node and the frontend before saving it.
-  Before rolling back to a version without Context.dev, reassign the workspace default and every
-  agent explicitly using it, then remove its stored configuration.
+  Before rollback, keep all runtimes and management/usage backends on compatible versions while you
+  reassign the workspace default and every agent explicitly using Context.dev, verify that no
+  attachments remain, and remove its stored configuration. Downgrade only after those steps.
+  An empty usage response from an older backend is not evidence that no agents still use it.
 - **Web search is off until an admin chooses a provider.** There is no built-in default: with no stored
   provider marked default, `resolve_web_search` returns `None`, the chat gives the model no web tools,
   and the UI says so (see "Not set up" below). Nothing falls back to a free engine unasked.
