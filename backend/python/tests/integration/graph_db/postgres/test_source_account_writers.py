@@ -166,6 +166,18 @@ async def test_the_authenticator_link_survives_every_relink_of_its_pair(setup: S
     await scenario.authenticator_survives_relinks(setup.processor, setup.w.p, APP, setup.w.org, setup.emails, setup.users, "uid-cal")
 
 
+async def test_credentials_moved_to_another_account_remove_the_link_and_what_it_read(setup: Setup) -> None:
+    await scenario.enable(setup.processor, APP)
+    records = await setup.write()
+    await scenario.credentials_moved_unlink(setup.processor, APP, "uid-creator", setup.readers, records)
+
+
+async def test_the_linked_account_lookup_answers_only_for_this_connectors_account_under_its_key(setup: Setup) -> None:
+    await scenario.enable(setup.processor, APP)
+    await setup.write()
+    await scenario.linked_account_edges(setup.processor, setup.w.p, APP, setup.w.org, setup.users, "uid-creator")
+
+
 async def test_the_linked_account_id_is_read_from_the_source_account_the_sign_in_names(setup: Setup) -> None:
     await scenario.enable(setup.processor, APP)
     await setup.write()

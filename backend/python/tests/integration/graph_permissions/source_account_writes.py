@@ -535,3 +535,86 @@ async def linked_account_reads(processor: Any, provider: Any, connector_id: str,
         "another connector's account"
     assert await linked_to(account_node_id(org_id, connector_id, "s-gone"), None) is None, "a node that is not stored"
     assert await linked_to(account_node_id(org_id, connector_id, "s-cal"), None) == "s-cal", "the real account again"
+
+
+async def credentials_moved_unlink(processor: Any, connector_id: str, creator: str,  # noqa: ANN401
+                                   readers: Callable[[dict[str, FileRecord]], Awaitable[dict[str, set[str]]]],
+                                   records: dict[str, FileRecord]) -> None:
+    """The GitHub sync's check after a credentials move, with the setting on. Run after ``write`` (the creator signed in as cal's
+    account, a member of the group that reads ``by-group``): the same account keeps the link; another account's id removes it,
+    and the creator then reads nothing through the old account."""
+    from unittest.mock import MagicMock
+
+    from app.connectors.sources.github_teams.connector import GitHubTeamsConnector
+
+    connector = MagicMock()
+    connector.connector_id, connector.created_by, connector.data_entities_processor = connector_id, creator, processor
+    assert {n for n, who in (await readers(records)).items() if "creator" in who} == {"by-group"}
+
+    await GitHubTeamsConnector._unlink_an_earlier_account(connector, "s-cal")
+    kept = await processor.get_linked_source_user_id(connector_id, creator)
+    assert {n for n, who in (await readers(records)).items() if "creator" in who} == {"by-group"}, "the same account: still read"
+
+    await GitHubTeamsConnector._unlink_an_earlier_account(connector, "s-new-account")
+    assert {n for n, who in (await readers(records)).items() if "creator" in who} == set(), "credentials moved: nothing through the old account"
+    assert kept == "s-cal", "the same account keeps its link"
+    assert await processor.get_linked_source_user_id(connector_id, creator) is None, "credentials moved: the link goes"
+    connector.logger.warning.assert_not_called()
+
+
+async def linked_account_edges(processor: Any, provider: Any, connector_id: str, org_id: str,  # noqa: ANN401
+                               users: dict[str, str], creator: str) -> None:
+    """What the lookup answers for links and account nodes no writer makes, with the setting on. Run after ``write``."""
+    from app.connectors.core.base.data_processor.source_accounts import account_node_id
+    from app.utils.time_conversion import get_epoch_timestamp_in_ms
+
+    now, creator_key = get_epoch_timestamp_in_ms(), users["creator"]
+    cal = account_node_id(org_id, connector_id, "s-cal")
+
+    async def put(node: str, doc: dict) -> None:
+        await provider.batch_upsert_nodes([{"id": node, "_key": node, "email": f"{node}@acme.example", "previousEmails": [],
+                                            "fullName": None, "isGuest": False, "state": "listed", "createdAtTimestamp": now,
+                                            "updatedAtTimestamp": now, **doc}], ACCOUNTS_COLL)
+
+    async def point(node: str, via: str | None = "authenticator") -> str | None:
+        edge = {"from_id": creator_key, "from_collection": CollectionNames.USERS.value, "to_id": node, "to_collection": ACCOUNTS_COLL,
+                "connectorId": connector_id, "orgId": org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}
+        await provider.remove_authenticated_as(connector_id)
+        await provider.batch_create_edges([{**edge, **({"via": via} if via is not None else {})}], CollectionNames.AUTHENTICATED_AS.value)
+        return await processor.get_linked_source_user_id(connector_id, creator)
+
+    await provider.update_node(cal, ACCOUNTS_COLL, {"state": "withdrawn"})
+    assert await processor.get_linked_source_user_id(connector_id, creator) == "s-cal", "a withdrawn account still names itself"
+    await provider.update_node(cal, ACCOUNTS_COLL, {"state": "listed"})
+
+    # The key binds the org (uuid5 of org, connector and id), so a node under this org's key is this org's account whatever
+    # its orgId label says; the answer is the id that key encodes, and it only decides whether to remove a link.
+    labelled = account_node_id(org_id, connector_id, "s-labelled")
+    await put(labelled, {"orgId": "f" * 24, "connectorId": connector_id, "sourceUserId": "s-labelled"})
+    assert await point(labelled) == "s-labelled", "this org's key with another org's label"
+
+    mismatched = account_node_id(org_id, connector_id, "s-keyed")
+    await put(mismatched, {"orgId": org_id, "connectorId": connector_id, "sourceUserId": "s-named"})
+    assert await point(mismatched) is None, "a doc naming another id than its key's"
+
+    colons = account_node_id(org_id, connector_id, "a:b:c")
+    await put(colons, {"orgId": org_id, "connectorId": connector_id, "sourceUserId": "a:b:c"})
+    assert await point(colons) == "a:b:c", "an id with colons resolves to its own key only"
+
+    relabelled = account_node_id(org_id, "conn-other", "s-relabelled")
+    await put(relabelled, {"orgId": org_id, "connectorId": connector_id, "sourceUserId": "s-relabelled"})
+    assert await point(relabelled) is None, "another connector's key relabelled as this connector's"
+
+    assert await point(cal, None) == "s-cal", "a link with no via is the sign-in, as the stores read it"
+    assert await point(cal, "AUTHENTICATOR") is None, "an unknown via is not the sign-in"
+
+    await point(cal)
+    saved = processor.org_id
+    try:
+        for missing in ("", None):
+            processor.org_id = missing
+            assert await processor.get_linked_source_user_id(connector_id, creator) is None, f"no processor org ({missing!r})"
+    finally:
+        processor.org_id = saved
+    # last: a directory link outlives remove_authenticated_as
+    assert await point(cal, "directory") is None, "a directory link alone is not the sign-in"

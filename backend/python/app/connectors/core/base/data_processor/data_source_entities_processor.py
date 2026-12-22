@@ -7170,6 +7170,7 @@ class DataSourceEntitiesProcessor:
         if not node or not self.org_id:
             return None
         for account in await SourceAccountGraph.stored(tx_store, [node]):
+            # The derived key is the org binding: account_node_id hashes this org into it, so no other org's account has this key.
             sid = account.get("sourceUserId")
             if ((account.get("_key") or account.get("id")) == node and account.get("connectorId") == connector_id and sid
                     and account_node_id(self.org_id, connector_id, str(sid)) == node):
