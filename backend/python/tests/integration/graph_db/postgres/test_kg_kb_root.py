@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from app.plugins.telemetry.modules import kg_metrics
 from app.services.graph_db.postgres import kb_listings
 from app.services.graph_db.postgres.kg import hierarchy as kg_hier
 from app.services.graph_db.postgres.kg import kb_folder as kg_kb_folder
@@ -36,7 +37,7 @@ NAMES = ["alpha", "Alpha", "beta", "Beta", "gamma", "Zed", "_x", "a b", "Ünï",
 @pytest.fixture
 def tally(monkeypatch: pytest.MonkeyPatch) -> Tally:
     t = Tally()
-    monkeypatch.setattr(kg_hier, "HIERARCHY", t)
+    monkeypatch.setattr(kg_metrics.HIERARCHY, "inc", t.inc)
     return t
 
 

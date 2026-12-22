@@ -6,6 +6,7 @@ import { threadId } from 'worker_threads';
 import { parseEnvFlag } from '../utils/env-flags';
 import { FileSink, SinkReport } from './log-file-sink';
 import {
+  currentChannel,
   currentDisplayId,
   getRequestContext,
   LOG_CONTEXT_KEYS,
@@ -152,12 +153,14 @@ const EVENT_FIELD_KEYS = [
 const TEXT_FIELD_KEYS = [
   'org_id',
   'user_id',
+  'channel',
   ...LOG_CONTEXT_KEYS,
   ...EVENT_FIELD_KEYS,
 ] as const;
 
 /** The top-level JSON keys after `request_id`, in order. */
 const JSON_FIELD_KEYS = [
+  'channel',
   'org_id',
   'user_id',
   'organization_id_hash',
@@ -357,8 +360,10 @@ function recordFields(
     user_id: store?.userId ?? (userId as string | undefined) ?? undefined,
   });
   if (!store) return { ...own, ...identity };
+  const channel = currentChannel();
   return {
     request_id: currentDisplayId(),
+    ...(channel ? { channel } : {}),
     thread_id: threadId,
     ...store.logFields,
     ...own,

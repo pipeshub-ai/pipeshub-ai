@@ -201,6 +201,11 @@ async def rows_within(
 READ_BUDGET_FACTOR = 2
 
 
+class ReadBudgetExceeded(Exception):
+    """A bounded read had more records left to decide than its budget allows: the caller answers incomplete (``record_filter_readable``
+    answers ``([], False)``), never a partial list read as complete."""
+
+
 async def bounded_vrids(
     walks: list[Callable[[], Awaitable[list[DatedRow]]]],
     time_range: Mapping[str, Any] | None,

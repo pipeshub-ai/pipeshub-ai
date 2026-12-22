@@ -48,6 +48,16 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
     expect(body.workerCapabilities).to.deep.equal(CURRENT_WORKER_CAPABILITIES);
   });
 
+  it("a run holding the chat turn's dates needs turn_dates, so a worker that predates it never lists records outside them", () => {
+    const input = { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'quick' } };
+    const dated = admissionRequirements({ input: { ...input, modifiedBefore: '2025-03-31' } });
+    expect(dated.features).to.include('turn_dates');
+    expect(admissionRequirements({ input }).features).to.not.include('turn_dates');
+    const older = currentWorker({ features: KNOWN_WORKER_FEATURES.filter((f) => f !== 'turn_dates') });
+    expect(missingFor(v2(dated), older)).to.deep.equal(['feature:turn_dates']);
+    expect(missingFor(v2(dated), currentWorker())).to.deep.equal([]);
+  });
+
   it('RU-2c: admission needs this build\'s fold, and chat or caller only when the run has them', () => {
     const input = {
       query: 'q',
@@ -111,7 +121,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
     expect(missingFor(v2(needs), currentWorker())).to.deep.equal([]);
   });
 
-  it('RU-2c: a run admitted before T4 needs every known run shape at this fold, never a deployment add-on (sign-in, model fallback) or a worker fact (region_aware, trace_content)', () => {
+  it('RU-2c: a run admitted before T4 needs every known run shape at this fold, never a deployment add-on (sign-in, model fallback) or a worker fact (region_aware, trace_content, resolved_notes)', () => {
     expect(requirementsOf({})).to.deep.equal({
       foldVersion: RUN_SPEC_FOLD_VERSION,
       features: KNOWN_WORKER_FEATURES.filter(
@@ -126,6 +136,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'pinned_history',
             'region_aware',
             'trace_content',
+            'resolved_notes',
           ].includes(feature),
       ),
     });
@@ -165,6 +176,7 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
       'feature:steering_by',
       'feature:steering_references',
       'feature:trigger_context',
+      'feature:turn_dates',
       'feature:turn_filters',
       'feature:turn_labels',
       'feature:workspace_forks',
@@ -296,7 +308,12 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
   it('RU-1a: only a release before the runtime was built takes back its attempt', () => {
     expect(unattemptedRelease('drain')).to.equal(true);
     for (const reason of ['drain_timeout', 'fold_incompatible', 'journal_unavailable', 'assembly_failed']) {
-      expect(unattemptedRelease(reason), reason).to.equal(false);
+      expect(unattemptedRelease(reason, ['chat', 'resolved_notes']), reason).to.equal(false);
     }
+    // MEM-V2 V1.5: a worker without resolved_notes bouncing off a fold it cannot read did not attempt the run.
+    for (const reason of ['fold_incompatible', 'spec_fold_version']) {
+      expect(unattemptedRelease(reason, ['chat']), reason).to.equal(true);
+    }
+    expect(unattemptedRelease('journal_unavailable', ['chat'])).to.equal(false);
   });
 });

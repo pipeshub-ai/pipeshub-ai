@@ -1,4 +1,4 @@
-import asyncio
+import functools
 import io
 import json
 import logging
@@ -101,6 +101,16 @@ def _execute_media_download(request: object) -> bytes:
         _, done = downloader.next_chunk()
     buffer.seek(0)
     return buffer.read()
+
+
+def _name_contains(term: str) -> str:
+    """A plain-text query as Drive syntax. The model often quotes the phrase itself; wrapping that again
+    gave ``name contains ""phrase""``, which Drive rejects with 400. Inner quotes and backslashes are escaped."""
+    term = term.strip()
+    if len(term) >= 2 and term[0] == term[-1] and term[0] in "\"'":
+        term = term[1:-1].strip()
+    escaped = term.replace("\\", "\\\\").replace('"', '\\"')
+    return f'name contains "{escaped}"'
 
 
 def _is_structured_query(query: str) -> bool:
@@ -277,7 +287,7 @@ class GoogleDrive:
         if supports_all_drives is not None:
             kwargs["supportsAllDrives"] = supports_all_drives
         request = api.files().get_media(**kwargs)  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
 
     async def _files_export_media_bytes(self, file_id: str, export_mime: str) -> bytes:
         api = _raw_drive_service(self.client)
@@ -285,7 +295,12 @@ class GoogleDrive:
             fileId=file_id,
             mimeType=export_mime,
         )  # type: ignore
-        return await asyncio.to_thread(_execute_media_download, request)
+        return await self._download(request)
+
+    async def _download(self, request: object) -> bytes:
+        # Through the data source's lock: the download shares its httplib2 connection with every other
+        # call of this toolset, and two threads on one TLS connection corrupt memory and crash the process.
+        return await self.client.execute(functools.partial(_execute_media_download, request))
 
     @tool(
         path="/tools/drive/get_files_list",
@@ -354,10 +369,10 @@ class GoogleDrive:
                 if _is_size_query(query):
                     # Size operators are unsupported server-side; fetch all files
                     # and apply client-side filtering after the API call.
-                    logger.warning(f"Query contains unsupported operator: {query}. Ignoring query parameter.")
+                    logger.warning("Query contains an unsupported operator. Ignoring query parameter.")
                     formatted_query = None
                 elif not _is_structured_query(query):
-                    formatted_query = f'name contains "{query}"'
+                    formatted_query = _name_contains(query)
                 else:
                     # Clean up the query - remove spaces around operators
                     formatted_query = query.replace(' = ', '=').replace(' =', '=').replace('= ', '=')
@@ -636,7 +651,7 @@ class GoogleDrive:
         try:
             # Convert simple text queries to proper Google Drive query syntax
             if not _is_structured_query(query):
-                formatted_query = f'name contains "{query}"'
+                formatted_query = _name_contains(query)
             else:
                 formatted_query = query
 
@@ -657,7 +672,7 @@ class GoogleDrive:
                 "formatted_query": formatted_query
             })
         except Exception as e:
-            logger.error(f"Failed to search files with query '{query}': {e}")
+            logger.error("Failed to search files (%s)", type(e).__name__)
             return False, json.dumps({"error": str(e)})
 
     @tool(

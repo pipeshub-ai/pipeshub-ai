@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from app.core.org_context import spawn_detached
+from app.core.org_context import for_org, spawn_detached
 from app.services.model_identity.call_context import peek_call_context
 from app.services.paid_cache.cache import (
     NotCached,
@@ -305,6 +305,8 @@ async def abandon_run(
 
 async def _sweep(cache: PaidResultCache, run: RunScope, log: logging.Logger) -> None:
     try:
-        await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
+        # Detached, so no org is bound here: the store's reads are this org's and are made inside its scope.
+        with for_org(run.org_id, job="paid_cache_sweep"):
+            await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
     except Exception as exc:
         log.warning("Paid-result sweep failed for record %s (%s); the next revision retries it", run.record_id, type(exc).__name__)

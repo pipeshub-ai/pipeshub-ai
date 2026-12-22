@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, TypeVar
 
+from app import platform_events
 from app.config.constants.arangodb import (
     RECORD_TYPE_COLLECTION_MAPPING,
     CollectionNames,
@@ -38,6 +39,7 @@ from app.modules.indexing.parse_now_marker import (
 from app.modules.indexing.replay_set import note_record_completed
 from app.modules.pipeline import parser_identity
 from app.modules.pipeline.ai_mode import IMAGE_DESCRIPTION, indexing_allows
+from app.modules.pipeline.record_indexed import run_record_indexed_hook
 from app.modules.reconciliation.service import INDEX_RUN, index_run_stamp
 from app.modules.record_metadata.builtin import ticket_metadata
 from app.modules.record_metadata.projection import (
@@ -98,11 +100,6 @@ from app.services.graph_db.conditions import NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.parsing.wait_reason import clearing_fields
-from app.telemetry.modules.activity_metrics import record_service_activity
-from app.telemetry.modules.record_storage_metrics import (
-    record_artifact_write,
-    record_property_projection,
-)
 from app.utils.image_utils import INDEX_RECORD_IMAGE_BYTES, fit_image_for_index
 from app.utils.indexing_timing import note, stage
 from app.utils.llm import LLMUnavailableError
@@ -492,7 +489,7 @@ class SinkOrchestrator(Transformer):
                 raise
             if result is False:
                 self._cancel_identity_reads(reads)
-                record_service_activity("indexing_service", "document_indexed", connector=connector, status="failed", org=org, kb=kb, mimetype=record.mime_type or "none")
+                platform_events.emit("document.indexed", status="failed", connector=connector, org_id=org, kb_id=kb, mime_type=record.mime_type or "none")
                 raise IndexingError(
                     message=f"Vector store did not index record {record_id}",
                     record_id=record_id,
@@ -500,7 +497,7 @@ class SinkOrchestrator(Transformer):
 
             self.logger.debug(f"Vector store indexing succeeded for record {record_id}")
             # Per-record indexing success counter (powers the Ingestion dashboard).
-            record_service_activity("indexing_service", "document_indexed", connector=connector, status="ok", org=org, kb=kb, mimetype=record.mime_type or "none")
+            platform_events.emit("document.indexed", status="ok", connector=connector, org_id=org, kb_id=kb, mime_type=record.mime_type or "none")
             # The record's own entity points are written before it is marked indexed: a write that is handed
             # back because the index holds another weight precision (``PrecisionFlip``) must leave the record
             # unfinished, so that the event is run again, and not "already indexed" and acknowledged without them.
@@ -548,6 +545,9 @@ class SinkOrchestrator(Transformer):
             if ctx.indexed_at_ms is not None:
                 with stage("graph.replay_note"):
                     await _landed(note_record_completed(record_id, ctx.indexed_at_ms, self.logger))
+                # After the swap and the writes above, so a cancel during the hook skips none of them.
+                if not ctx.record_indexed_told:
+                    await self._tell_record_indexed(ctx)
         # Also reached when the record was already COMPLETED and nothing was re-indexed.
         with stage("graph.project"):
             await _landed(self._project_properties(ctx, record_doc))
@@ -608,7 +608,7 @@ class SinkOrchestrator(Transformer):
             return
         if ctx.settings.get(RUN_SUPERSEDED):
             # This run's stored write lost: the run is not the newest, so it has no values to stamp as such.
-            record_property_projection("superseded_run")
+            platform_events.emit("record.properties.projected", outcome="superseded_run")
             return
         provided = self._values_for(ctx, record_doc)
         try:
@@ -627,7 +627,7 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Properties of record %s not projected; indexing goes on: %s", ctx.record.id, type(exc).__name__,
             )
-            record_property_projection("error")
+            platform_events.emit("record.properties.projected", outcome="error")
 
     async def _mark_parse_now_stored(
         self, ctx: TransformContext, record_doc: dict[str, Any], *, required: bool
@@ -1090,9 +1090,9 @@ class SinkOrchestrator(Transformer):
                 "Artifact set for record %s (rev %s) not written; indexing goes on: %s %s",
                 record.id, rev, type(exc).__name__, reason,
             )
-            record_artifact_write("failed")
+            platform_events.emit("record.artifact.written", outcome="failed")
             return None
-        record_artifact_write("written" if written is not None else "unavailable")
+        platform_events.emit("record.artifact.written", outcome="written" if written is not None else "unavailable")
         return written
 
     async def _stored_run_is(self, vrid: str, run: str) -> bool:
@@ -1262,7 +1262,14 @@ class SinkOrchestrator(Transformer):
             external_record_group_id=record.external_record_group_id,
             org_id=record.org_id,
         )
+        if swap is None:  # a swap is finished first: the hook runs after `swap.finish` then
+            await self._tell_record_indexed(ctx)
         return True
+
+    async def _tell_record_indexed(self, ctx: TransformContext) -> None:
+        record = ctx.record
+        await run_record_indexed_hook(self.graph_provider, record.org_id, record.id, record.virtual_record_id)
+        ctx.record_indexed_told = True
 
     # ------------------------------------------------------------------
     # Phase 2: ENRICH — run by the classify pipeline stage once the record is
@@ -1394,7 +1401,6 @@ class SinkOrchestrator(Transformer):
         from app.services.featureflag.platform_settings import (
             is_named_entity_extraction_enabled,
         )
-        from app.telemetry.modules.named_entity_metrics import observe_extract
 
         started = time.perf_counter()
         strategy = "none"
@@ -1427,7 +1433,7 @@ class SinkOrchestrator(Transformer):
             )
             return NamedEntityExtraction(status="FAILED", termination_reason="llm_error", strategy="deterministic")
         finally:
-            observe_extract(strategy, time.perf_counter() - started)
+            platform_events.emit("named_entity.extraction.completed", strategy=strategy, duration_seconds=time.perf_counter() - started)
 
     async def reproject_named_entities(
         self,
@@ -1572,6 +1578,16 @@ class SinkOrchestrator(Transformer):
             self.logger.warning(
                 "Delivery of record %s not remembered after a cancel: %s", record_id, type(exc).__name__,
             )
+        record = ctx.record
+        # An open swap was not finished on this cancel: the record's twins still hold the old copy, so no hook.
+        swap_open = keep_old_copy.current_swap(record_id, record.virtual_record_id) is not None
+        if ctx.indexed_at_ms is not None and not ctx.record_indexed_told and not swap_open:
+            # A deadline of its own, longer than the hook's budget: the runner's timeout is what ends it.
+            with contextlib.suppress(Exception):
+                await _landed(
+                    run_record_indexed_hook(self.graph_provider, record.org_id, record_id, record.virtual_record_id),
+                    bounded=True,
+                )
 
     async def _save_reconciliation_metadata(self, ctx: TransformContext, indexed_at: int) -> None:
         if ctx.reconciliation_context and ctx.reconciliation_context.new_metadata:

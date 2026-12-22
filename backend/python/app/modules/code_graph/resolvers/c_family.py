@@ -94,9 +94,9 @@ def _includes(index: SymbolIndex, file_path: str) -> list[str]:
 
 def _resolved_includes(index: SymbolIndex, file_path: str, files: set[str]) -> list[str]:
     """What *file_path*'s `#include`s name among *files*."""
-    record = index.record_by_file.get(file_path)
+    record = index.record_by_file[file_path]
     found: dict[str, None] = {}
-    for block_id in index.blocks_by_record.get(record, ()) if record else ():
+    for block_id in (index.blocks_by_record[record] or ()) if record else ():
         for fact in index.rows[block_id].pending_edges:
             if fact.get("relation") == _IMPORTS_FROM and fact.get("toName"):
                 target = resolve(fact["toName"], file_path, files, index)
@@ -197,8 +197,7 @@ def scoped_types(index: SymbolIndex, file_path: str, name: str, qualifier: str |
     (`oatpp::base::Environment`, `ns.Inner`) keeps only the types whose qualified name ends with it, when
     that leaves any; several left are narrowed to the nearest path."""
     files = _visible(index, file_path)
-    found = [cid for cid in index.candidates(name)
-             if cid in index.type_blocks and index.rows[cid].file_path in files]
+    found = [cid for cid in index.type_candidates(name) if index.rows[cid].file_path in files]
     if qualifier and len(found) > 1:
         tail = "." + qualifier.replace("::", ".").strip(".")
         named = [cid for cid in found if ("." + _path_of(index.rows[cid].qualified_name)).endswith(tail)]
@@ -237,9 +236,9 @@ def owner_type(index: SymbolIndex, block_id: str, _bindings: Mapping[str, object
     """The class an out-of-line C++ method belongs to (`void Foo::bar() {}` in foo.cpp, `class Foo` in
     foo.hpp): the type its qualified name's owner names, among the types its file sees, the nearer of
     two same-named classes. An #include binds no names, so the file's import bindings play no part."""
-    row = index.rows.get(block_id)
+    row = index.rows[block_id]
     while row is not None and row.kind not in ("method", "constructor") and row.parent_block_id:
-        row = index.rows.get(row.parent_block_id)  # a lambda inside the method: the method's class
+        row = index.rows[row.parent_block_id]  # a lambda inside the method: the method's class
     if row is None or row.kind not in ("method", "constructor") or not row.file_path:
         return None
     owner = _path_of(row.qualified_name).rsplit(".", 1)[0] if "." in _path_of(row.qualified_name) else ""
